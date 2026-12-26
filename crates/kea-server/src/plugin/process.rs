@@ -5,11 +5,12 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use kea_protocol::client::Command;
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +23,7 @@ use super::needs::Needs;
 use super::{Call, LATE, STARTS_IN, aside, cage};
 use crate::core::Core;
 use crate::model::refuse;
+use crate::notify;
 use crate::registry::Object;
 use crate::sys;
 
@@ -52,13 +54,46 @@ enum Says {
         id: u64,
         error: String,
     },
-    /// The call `id` wants a program. `run` is the number of this wish.
-    Run {
+    /// The call `id`, or 0 for what runs by itself. `want` is the number of this wish.
+    Want {
         id: u64,
-        run: u64,
+        want: u64,
+        what: What,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    Run {
         line: String,
         values: Object,
     },
+    Notify(Value),
+    /// What the plugin keeps, as JSON in a text.
+    Get,
+    Set(String),
+}
+
+impl What {
+    async fn done(
+        self,
+        core: &Arc<Core>,
+        name: &str,
+        needs: &Needs,
+        from: Option<PaneId>,
+    ) -> Result<Value, String> {
+        match self {
+            What::Run { line, values } => needs.run(core, name, &line, &values, from).await,
+            What::Notify(Value::Object(args)) => {
+                let sent = notify::send_for_plugin(core, name, args).await;
+                sent.map(|()| Value::Null).map_err(|refusal| refusal.why)
+            }
+            What::Notify(_) => Err("'notify' takes an object, such as { title }".to_owned()),
+            What::Get => super::kept(core, name).await.map(Value::from),
+            What::Set(value) => (super::keep(core, name, value).await).map(|()| Value::Null),
+        }
+    }
 }
 
 pub struct Process {
@@ -67,6 +102,7 @@ pub struct Process {
     /// What came and was not read yet.
     came: Vec<u8>,
     seen: PathBuf,
+    name: String,
     needs: Needs,
 }
 
@@ -83,6 +119,7 @@ pub struct Wait {
 impl Process {
     pub async fn start(
         core: &Core,
+        name: &str,
         folder: &Path,
         commands: &[Command],
         needs: Needs,
@@ -124,6 +161,7 @@ impl Process {
             from,
             came: Vec::new(),
             seen: cage::seen(folder).to_owned(),
+            name: name.to_owned(),
             needs,
         };
         // This goes on when nobody waits for the plugin any more, and only then the process is dropped: `bwrap` that is
@@ -187,8 +225,11 @@ impl Process {
         waits: &mut Waits,
     ) -> Option<String> {
         let mut to = self.child.stdin.take().expect("it is a pipe");
-        let (mut last, mut unsent) = (0, Vec::new());
-        let (tell, mut ran) = mpsc::unbounded_channel();
+        // First, it starts what runs by itself.
+        let (mut last, mut unsent) = (0, b"{\"id\":0}\n".to_vec());
+        let (tell, mut did) = mpsc::unbounded_channel();
+        // What belongs to no call.
+        let mut own = JoinSet::new();
         loop {
             // A new version took its place.
             let is_old = calls.is_closed() && calls.is_empty();
@@ -213,36 +254,51 @@ impl Process {
                     let runs = JoinSet::new();
                     waits.insert(last, Wait { until, call, runs });
                 }
-                Some((run, done)) = ran.recv(), if unsent.len() < MOST_UNREAD => {
+                Some((want, done)) = did.recv(), if unsent.len() < MOST_UNREAD => {
                     let line = match done {
-                        Ok(done) => json!({ "ran": run, "done": done }),
-                        Err(why) => json!({ "ran": run, "why": why }),
+                        Ok(done) => json!({ "did": want, "done": done }),
+                        Err(why) => json!({ "did": want, "why": why }),
                     };
                     unsent.extend(format!("{line}\n").into_bytes());
                 }
                 said = self.next(), if unsent.len() < MOST_UNREAD => {
                     let (id, text) = match said {
                         Ok(Says::Done { id, text }) => (id, Ok(text)),
+                        // What runs by itself broke.
+                        Ok(Says::Failed { id: 0, error }) => {
+                            return Some(place(&error, &self.seen).unwrap_or(error));
+                        }
                         Ok(Says::Failed { id, error }) => (id, Err(error)),
-                        Ok(Says::Run { id, run, line, values }) => {
+                        // Now the new version does this. An error would end the last calls too.
+                        Ok(Says::Want { id: 0, .. }) if is_old => continue,
+                        Ok(Says::Want { id, want, what }) => {
                             let tell = tell.clone();
-                            let wait = waits.get_mut(&id).and_then(|wait| {
-                                while wait.runs.try_join_next().is_some() {}
-                                (wait.runs.len() < MOST_CALLS).then_some(wait)
-                            });
-                            let Some(wait) = wait else {
-                                let why = "its call has ended, or runs 100 programs already";
-                                let _ = tell.send((run, Err(why.to_owned())));
+                            let by_itself = Instant::now() + ANSWERS_IN;
+                            let its = match (waits.get_mut(&id), &what) {
+                                (Some(wait), What::Run { .. }) => {
+                                    let until = wait.until - BEFORE_ITS_CALL;
+                                    Some((&mut wait.runs, wait.call.from, until))
+                                }
+                                (None, What::Run { .. }) if id != 0 => None,
+                                // Those are short, and nothing is lost when the call ends before them.
+                                _ => Some((&mut own, None, by_itself)),
+                            };
+                                                        let Some((runs, from, until)) = its.and_then(|its| {
+                                while its.0.try_join_next().is_some() {}
+                                (its.0.len() < MOST_CALLS).then_some(its)
+                            }) else {
+                                let why = "its call has ended, or has 100 programs or wishes already";
+                                let _ = tell.send((want, Err(why.to_owned())));
                                 continue;
                             };
-                            let (needs, core) = (self.needs.clone(), core.clone());
-                            let (from, until) = (wait.call.from, wait.until - BEFORE_ITS_CALL);
-                            wait.runs.spawn(async move {
+                            let (name, needs) = (self.name.clone(), self.needs.clone());
+                            let core = core.clone();
+                            runs.spawn(async move {
                                 let Some(core) = core.upgrade() else { return };
-                                let runs = needs.run(&core, &line, &values, from);
-                                let done: Result<Value, String> = (timeout_at(until, runs).await)
+                                let done = what.done(&core, &name, &needs, from);
+                                let done = (timeout_at(until, done).await)
                                     .unwrap_or_else(|_| Err(TOO_LONG.to_owned()));
-                                let _ = tell.send((run, done));
+                                let _ = tell.send((want, done));
                             });
                             continue;
                         }
@@ -273,7 +329,7 @@ impl Process {
     }
 }
 
-const TOO_LONG: &str = "the program did not end in the 30 seconds of its call";
+const TOO_LONG: &str = "it did not end in 30 seconds, or in those of its call";
 const GARBLED: &str =
     "it wrote something to its output that is no answer. Use 'console.log' or 'return'";
 

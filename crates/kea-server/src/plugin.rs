@@ -6,14 +6,14 @@ mod manifest;
 mod needs;
 mod process;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
@@ -34,6 +34,7 @@ use crate::file;
 use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::registry::{Answer, Lines, Object, Registry, fields};
+use crate::sys;
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
@@ -44,6 +45,11 @@ const LATE: &str = "it was not ready after 10 seconds";
 /// The added plugins by their names, in the folder of the profile.
 const LIST: &str = "plugins.json";
 type List = BTreeMap<String, Added>;
+/// What the plugins keep, beside it: one file for each.
+const KEPT: &str = "plugin-state";
+const MOST_KEPT: usize = 64 << 10;
+/// Each ends after 30 seconds, and only a few can run at once.
+const MOST_PROGRAMS: usize = 1000;
 
 #[derive(Serialize, Deserialize)]
 struct Added {
@@ -60,6 +66,8 @@ pub struct Plugins {
     /// Held while the list on the disk changes.
     list: Arc<Mutex<()>>,
     turns: AtomicU64,
+    /// The last programs that ran for plugins: the process, when it started, and the name of the plugin.
+    programs: std::sync::Mutex<VecDeque<(u32, u64, String)>>,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
 }
@@ -196,7 +204,7 @@ fields! {
 pub fn add_to(all: &mut Registry) {
     all.add_work(
         "plugin.new",
-        "Write a small plugin that works, as a start for your own, and add it",
+        "Write a small plugin that works, as a start for your own, and add it. First read 'kea guide plugin'",
         new,
     );
     all.add_work(
@@ -211,7 +219,7 @@ pub fn add_to(all: &mut Registry) {
     );
     all.add_work(
         "plugin.remove",
-        "Stop a plugin and forget it. Its files stay",
+        "Stop a plugin, and forget it and what it kept with 'state'. Its files stay",
         remove,
     );
     all.add_work(
@@ -293,6 +301,18 @@ async fn remove(core: Arc<Core>, Named { name }: Named) -> Result<Answer<Removed
     let own = name.clone();
     let folder = change_list(&core, move |list| Ok(list.remove(&own))).await?;
     core.plugins.all.send_modify(|all| drop(all.remove(&name)));
+    let kept = core.starter.folder.join(KEPT).join(format!("{name}.json"));
+    // Only now, when nothing of it writes any more.
+    change_list(&core, move |list| match list.contains_key(&name) {
+        false => match fs::remove_file(kept) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                refuse(Reason::System, format!("cannot remove what it kept: {e}"))
+            }
+            _ => Ok(()),
+        },
+        true => Ok(()),
+    })
+    .await?;
     match folder {
         Some(Added { folder, .. }) => Ok(Removed { folder }.into()),
         None => refuse(Reason::Plugin, NOT_ADDED),
@@ -424,6 +444,36 @@ async fn change_list<T: Send + 'static>(
     aside(change).await
 }
 
+/// What a plugin keeps, as it gave it.
+async fn kept(core: &Core, name: &str) -> Result<Option<String>, String> {
+    let path = (core.starter.folder.join(KEPT)).join(format!("{name}.json"));
+    aside(move || match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    })
+    .await
+}
+
+async fn keep(core: &Core, name: &str, value: String) -> Result<(), String> {
+    if value.len() > MOST_KEPT {
+        return Err("a plugin keeps at most 64 KB, as JSON".to_owned());
+    }
+    // With the list, or it could come back after a `remove`.
+    let alone = core.plugins.list.clone().lock_owned().await;
+    let (around, name) = (core.starter.folder.clone(), name.to_owned());
+    let write = move || {
+        let _alone = alone;
+        if !read_list(&around)?.contains_key(&name) {
+            return Err(io::Error::other("the plugin was removed"));
+        }
+        let folder = around.join(KEPT);
+        (DirBuilder::new().recursive(true).mode(0o700)).create(&folder)?;
+        file::swap(&folder, &format!("{name}.json"), value.as_bytes())
+    };
+    (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
+}
+
 /// Whether a plugin was added, for a command line that finds no server. `folder`: of the profile.
 pub fn is_added(folder: &Path, name: &str) -> bool {
     read_list(folder).is_ok_and(|list| list.contains_key(name))
@@ -523,7 +573,7 @@ async fn load(
             }
         });
         let folder = PathBuf::from(OsString::from(real));
-        let process = Process::start(core, &folder, &commands, needs.clone()).await?;
+        let process = Process::start(core, name, &folder, &commands, needs.clone()).await?;
         let may = may(&needs);
         let shows = move |plugin: &mut Plugin| {
             shows(plugin);
@@ -616,6 +666,33 @@ impl Plugins {
                 change(plugin);
             }
         });
+    }
+
+    fn runs_program(&self, process: u32, name: &str) {
+        let started = sys::process(process).map_or(0, |found| found.started);
+        let mut programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
+        programs.push_back((process, started, name.to_owned()));
+        if programs.len() > MOST_PROGRAMS {
+            programs.pop_front();
+        }
+    }
+
+    /// The plugin that a command comes from through a program of its list. `chain`: [`Caller::chain`], which has the
+    /// first process of the program also when that ended already.
+    pub fn of_program(&self, chain: &[u32]) -> Option<String> {
+        let programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_it = |(process, started, _): &&(u32, u64, String)| {
+            chain.contains(process)
+                && sys::process(*process).is_none_or(|found| found.started == *started)
+        };
+        Some(programs.iter().rev().find(is_it)?.2.clone())
+    }
+
+    /// See [`Needs::offers`].
+    pub fn offers(&self, name: &str, command: &[String]) -> bool {
+        let all = self.all.borrow();
+        all.get(name)
+            .is_some_and(|plugin| plugin.needs.offers(name, command))
     }
 
     /// Waits after a start of the server, for at most 2 seconds.
