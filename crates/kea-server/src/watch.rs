@@ -37,6 +37,8 @@ struct Times {
     runs: Duration,
     /// The clock of a sleep stands still while the machine sleeps, so nothing sleeps longer than this.
     naps: Duration,
+    /// So long an agent rests, or waits for the person, before anybody hears of it.
+    rests: Duration,
 }
 
 impl Times {
@@ -49,6 +51,7 @@ impl Times {
             longest: Duration::from_secs(10 * 60) / by,
             runs: Duration::from_secs(60) / by,
             naps: Duration::from_secs(20) / by,
+            rests: Duration::from_secs(2 * 60) / by,
         }
     }
 }
@@ -139,6 +142,30 @@ pub async fn run(core: Arc<Core>) {
             _ = changes.changed() => {}
             () = core.reaches(Phase::Stopping) => return,
         }
+    }
+}
+
+/// Looks at the agents of the tasks, for as long as one is there. It begins later, for the same reason as [`run`].
+pub async fn agents(core: Arc<Core>) {
+    let times = Times::get();
+    let began = tasks::now();
+    let mut changes = core.messages.changes();
+    let mut gone = Vec::new();
+    loop {
+        changes.borrow_and_update();
+        let all = core.look(|model| core.messages.read(model)).tasks;
+        let next = async {
+            if all.iter().all(|task| task.pane().is_none()) {
+                // The sender is in `core`.
+                let _ = changes.changed().await;
+            }
+            sleep(times.shortest).await;
+        };
+        tokio::select! {
+            () = next => {}
+            () = core.reaches(Phase::Stopping) => return,
+        }
+        gone = tasks::look_at_agents(&core, (began, times.rests.as_secs()), &gone).await;
     }
 }
 

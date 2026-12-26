@@ -106,9 +106,6 @@ pub fn whole(task: Task, is_far: bool) -> String {
             // Each line ends with a command that a shell takes as it is, with the text and KEA_END below it.
             said +=
                 &format!("when it is done: \"$KEA_BIN\" task done {id} --report - <<'KEA_END'\n");
-            if let Some(PaneId(from)) = task.from.filter(|from| from.0 != pane) {
-                said += &format!("then tell pane {from}: \"$KEA_BIN\" send {from} - <<'KEA_END'\n");
-            }
         }
     }
     if let Some(Watch::Command { run, folder, .. }) = task.watch() {

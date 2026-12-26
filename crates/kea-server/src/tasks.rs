@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Message, MessageState, PaneId, ProjectId, Task, TaskState, WaitsFor, Wanted, Watch,
+    Level, Message, MessageState, PaneId, ProjectId, Status, Task, TaskState, Told, WaitsFor,
+    Wanted, Watch,
 };
 use kea_protocol::text::Text;
 
@@ -45,6 +46,17 @@ pub fn is_done(task: &Task) -> bool {
     matches!(task.state, TaskState::Done { .. })
 }
 
+/// What the person must do for it.
+fn for_person(state: &TaskState) -> Option<&str> {
+    match state {
+        TaskState::Waits {
+            on: WaitsFor::Person(what),
+            ..
+        } => Some(&what.title),
+        _ => None,
+    }
+}
+
 /// What the end of a pane or of a project means for its tasks.
 pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
     tasks.retain(|task| model.projects.iter().any(|own| own.id == task.project));
@@ -59,6 +71,7 @@ pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
 pub fn without_texts(tasks: &[Task]) -> Vec<Task> {
     let mut tasks = without_long_texts(tasks);
     for task in &mut tasks {
+        task.told = Told::Nothing;
         if let TaskState::Waits { on, .. } = &mut task.state
             && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
         {
@@ -105,12 +118,34 @@ pub enum Event {
     CannotRun,
 }
 
-/// A task whose pane has no agent that hears of the event.
+/// What no agent hears, so that the person must.
 struct Unheard {
     task: u64,
     project: ProjectId,
-    goes_on: bool,
-    what: String,
+    level: Level,
+    title: String,
+    text: String,
+}
+
+/// One line of Kea about a task, for the agent in this pane.
+fn line(
+    saved: &mut Saved,
+    model: &Model,
+    to: PaneId,
+    task: u64,
+    what: &str,
+) -> Result<u64, Refusal> {
+    messages::post(saved, model, |id| Message {
+        id,
+        from: None,
+        name: None,
+        to,
+        answers: None,
+        task: Some(task),
+        since: now(),
+        state: MessageState::Waiting,
+        text: format!("{what}. More: \"$KEA_BIN\" task show {task}"),
+    })
 }
 
 /// The task goes on, or it only says why it still waits, and its agent gets a line of it: all in one step, so that it
@@ -120,6 +155,7 @@ fn hear(
     model: &Model,
     id: u64,
     event: Event,
+    by: Option<PaneId>,
 ) -> Result<Option<Unheard>, Refusal> {
     let at = at(saved, id)?;
     let task = &mut Arc::make_mut(&mut saved.tasks)[at];
@@ -153,53 +189,235 @@ fn hear(
             ),
         ),
     };
+    let (project, title) = (task.project, task.title.clone());
     if goes_on {
-        go(task, Way::Take(pane), None)?;
+        step(saved, id, Way::Take(pane), None)?;
     } else if let Some(Watch::Command { told, .. }) = task.watch_mut()
         && std::mem::replace(told, true)
     {
         return Ok(None);
     }
-    let project = task.project;
-    let what = format!("task {id} {:?} {what}", task.title);
-    let text = format!("{what}. More: \"$KEA_BIN\" task show {id}");
-    let heard = messages::post(saved, model, |number| Message {
-        id: number,
-        from: None,
-        name: None,
-        to: pane,
-        answers: None,
-        task: Some(id),
-        since: now(),
-        state: MessageState::Waiting,
-        text,
-    });
-    let unheard = Unheard {
+    // It did this itself.
+    if by == Some(pane) {
+        return Ok(None);
+    }
+    let what = format!("task {id} {title:?} {what}");
+    if line(saved, model, pane, id, &what).is_ok() {
+        return Ok(None);
+    }
+    let can = if goes_on { "can go on" } else { "still waits" };
+    Ok(Some(Unheard {
         task: id,
         project,
-        goes_on,
-        what,
-    };
-    Ok(heard.is_err().then_some(unheard))
+        level: Level::Info,
+        title: format!("Task {id} {can}, and no agent knows it"),
+        text: format!("{what}. No agent that Kea can write to runs in its pane"),
+    }))
 }
 
-/// In place of the agent, the person hears of it.
-async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
-    for Unheard {
-        task,
-        project,
-        goes_on,
-        what,
-    } in unheard
+/// What the pane that gave a task hears of it.
+#[derive(Clone, Copy, PartialEq)]
+enum News {
+    Done,
+    /// It waits for the person.
+    Person,
+    /// Nobody does it any more.
+    Free,
+    Silent(Silence),
+}
+
+/// Of the agent that does a task.
+#[derive(Clone, Copy, PartialEq)]
+enum Silence {
+    /// It ended its turn, and the task still says that it works.
+    Rests,
+    /// It waits for the person, such as for a permission.
+    Blocked,
+    Ended,
+}
+
+/// The pane that gave the task gets one line. When no agent there can hear it, the person does, but for what a dot in
+/// the window says. `by`: the pane whose doing it is. It counts as a message from there, so two agents that wake each
+/// other come to the same end as two that write to each other.
+fn tell(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    news: News,
+    by: Option<PaneId>,
+) -> Result<Option<Unheard>, Refusal> {
+    let task = &saved.tasks[at(saved, id)?];
+    let (from, project) = (task.from, task.project);
+    let (what, card) = match news {
+        News::Done => (
+            "is done".to_owned(),
+            Some((Level::Info, format!("Task {id} is done"))),
+        ),
+        News::Person => {
+            let what = for_person(&task.state).unwrap_or_default();
+            let card = format!("Task {id} waits for you");
+            (
+                format!("waits for the person: {what:?}"),
+                Some((Level::Warning, card)),
+            )
+        }
+        News::Free => {
+            let card = format!("Nobody does task {id} any more");
+            (
+                "is not done, and nobody does it any more".to_owned(),
+                Some((Level::Info, card)),
+            )
+        }
+        News::Silent(Silence::Ended) => {
+            let card = format!("Task {id} has no agent any more");
+            (
+                "is not done, and its agent ended".to_owned(),
+                Some((Level::Warning, card)),
+            )
+        }
+        News::Silent(Silence::Rests) => {
+            ("still says 'working', but its agent rests".to_owned(), None)
+        }
+        News::Silent(Silence::Blocked) => {
+            let what = "still says 'working', but its agent waits for the person";
+            (what.to_owned(), None)
+        }
+    };
+    let what = format!("task {id} {:?} {what}", task.title);
+    if let Some(from) = from
+        && saved.agent_in(from, model).is_some()
+        && saved.count(by, from, now()).is_ok()
+        && line(saved, model, from, id, &what).is_ok()
     {
-        let title = match goes_on {
-            true => format!("Task {task} can go on, and no agent knows it"),
-            false => format!("Task {task} still waits, and no agent knows it"),
-        };
-        let text = format!(
-            "{what}. No agent that Kea can write to runs in its pane. More: kea task show {task}"
-        );
-        notify::of_task(core, task, project, &title, text).await;
+        return Ok(None);
+    }
+    Ok(card.map(|(level, title)| Unheard {
+        task: id,
+        project,
+        level,
+        title,
+        text: what,
+    }))
+}
+
+/// The same for what somebody did with a command. Nobody hears of their own doing.
+fn tell_others(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    news: News,
+    caller: Option<PaneId>,
+) -> Result<Option<Unheard>, Refusal> {
+    if saved.tasks[at(saved, id)?].from == caller {
+        return Ok(None);
+    }
+    let unheard = tell(saved, model, id, news, caller)?;
+    Ok(unheard.filter(|_| caller.is_some()))
+}
+
+/// What somebody must hear of the agent of a task now. `began`: when the server did, for an agent that has rested since
+/// before that. `rests`: so long it may, in seconds.
+fn silence(
+    saved: &Saved,
+    model: &Model,
+    task: &Task,
+    (began, rests): (u64, u64),
+) -> Option<Silence> {
+    let pane = task.pane()?;
+    if task.told == Told::Ended {
+        return None;
+    }
+    let mut all = model.statuses.iter();
+    let says = all.find(|says| says.pane == pane).map(|s| &s.reported);
+    if model.program_in(pane).is_none() || says.is_none() && saved.lost_agent(pane) {
+        return Some(Silence::Ended);
+    }
+    // For the person, the dot of the pane says the rest.
+    let hears = |from: &PaneId| *from != pane && saved.agent_in(*from, model).is_some();
+    let from = task.from.filter(hears)?;
+    let is_silent = matches!(task.state, TaskState::Working { .. }) && task.told != Told::Rests;
+    // Who asked the one that gave the task can only wait for the answer.
+    if !is_silent || saved.has_asked(pane, from, task.since) {
+        return None;
+    }
+    let says = says?;
+    let silence = match says.status {
+        Status::Working => return None,
+        Status::Blocked { .. } => Silence::Blocked,
+        Status::Idle | Status::Done | Status::Error => Silence::Rests,
+    };
+    let asked = match task.told {
+        Told::Agent { at } => at,
+        _ => 0,
+    };
+    let since = says.since.unwrap_or(began).max(task.since).max(asked);
+    (now() >= since + rests).then_some(silence)
+}
+
+/// First the agent hears that it says nothing, and only when that does not help, the pane that gave the task.
+fn break_silence(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    silence: Silence,
+) -> Result<Option<Unheard>, Refusal> {
+    let at = at(saved, id)?;
+    let Some(pane) = saved.tasks[at].pane() else {
+        return Ok(None);
+    };
+    let is_first = silence == Silence::Rests && saved.tasks[at].told == Told::Nothing;
+    let ask = format!(
+        "your task {id} {:?} still says 'working', and you rest. Say what is so: \"$KEA_BIN\" task done {id}, or what it waits for: \"$KEA_BIN\" task wait {id} --for",
+        saved.tasks[at].title
+    );
+    let told = match silence {
+        _ if is_first && line(saved, model, pane, id, &ask).is_ok() => Told::Agent { at: now() },
+        Silence::Rests | Silence::Blocked => Told::Rests,
+        Silence::Ended => Told::Ended,
+    };
+    Arc::make_mut(&mut saved.tasks)[at].told = told;
+    match told {
+        Told::Agent { .. } => Ok(None),
+        _ => tell(saved, model, id, News::Silent(silence), Some(pane)),
+    }
+}
+
+/// Finds each agent that is silent, and says it once. `gone`: whose agent was not there at the last look. One that
+/// starts again is not there for a moment, so only the second look counts. Gives those of this look.
+pub async fn look_at_agents(core: &Arc<Core>, times: (u64, u64), gone: &[u64]) -> Vec<u64> {
+    let found: Vec<_> = core.look(|model| {
+        let saved = core.messages.read(model);
+        let all = saved.tasks.iter();
+        all.filter_map(|task| Some((task.id, silence(&saved, model, task, times)?)))
+            .collect()
+    });
+    let mut ended = Vec::new();
+    for (id, found) in found {
+        if found == Silence::Ended {
+            ended.push(id);
+            if !gone.contains(&id) {
+                continue;
+            }
+        }
+        let unheard = change(core, move |saved, model| {
+            let task = &saved.tasks[at(saved, id)?];
+            match silence(saved, model, task, times) {
+                Some(silence) if silence == found => break_silence(saved, model, id, silence),
+                _ => Ok(None),
+            }
+        });
+        // One that was not saved comes again with the next look.
+        if let Ok(unheard) = unheard.await {
+            tell_person(core, unheard).await;
+        }
+    }
+    ended
+}
+
+async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
+    for one in unheard {
+        let text = format!("{}. More: kea task show {}", one.text, one.task);
+        notify::of_task(core, (one.task, one.project), one.level, &one.title, text).await;
     }
 }
 
@@ -212,7 +430,7 @@ pub async fn wake(core: Arc<Core>, waiting: Waiting, event: Event, output: Optio
             return Ok(None);
         }
         task.output = output;
-        hear(saved, model, waiting.task, event)
+        hear(saved, model, waiting.task, event, None)
     });
     // One that was not saved comes again with the next look.
     if let Ok(unheard) = unheard.await {
@@ -255,8 +473,13 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.done",
-        "End a task that somebody does, with a report for the pane that gave it. A task that waits for it goes on by itself. To tell anybody else: 'kea send'",
+        "End a task that somebody does, with a report. The pane that gave it gets one line, and a task that waits for it goes on by itself, so 'kea send' is not needed",
         done,
+    );
+    all.add_work(
+        "task.free",
+        "Take a task back from the pane that does it, so that nobody does it and another one can. Its agent gets one line, and what runs in the pane goes on",
+        free,
     );
     all.add_work(
         "task.cancel",
@@ -333,7 +556,7 @@ fields! {
     struct Nothing {}
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs())
 }
@@ -415,6 +638,7 @@ fn is_over<T>(id: u64) -> Result<T, Refusal> {
 enum Way {
     Take(PaneId),
     Wait(WaitsFor),
+    Free,
     End { report: Option<String> },
 }
 
@@ -423,7 +647,7 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
     let id = task.id;
     let next = match (&task.state, way) {
         (TaskState::Done { .. }, _) => return is_over(id),
-        (TaskState::Next, Way::Wait(_) | Way::End { .. }) => {
+        (TaskState::Next, Way::Wait(_) | Way::Free | Way::End { .. }) => {
             let why = format!(
                 "nobody does task {id} yet. Take it first: kea task take {id}. Or: kea task cancel {id}"
             );
@@ -439,6 +663,7 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             return refuse(Reason::TaskState, why);
         }
         (_, Way::Take(pane)) => TaskState::Working { pane },
+        (TaskState::Working { .. } | TaskState::Waits { .. }, Way::Free) => TaskState::Next,
         (TaskState::Working { pane } | TaskState::Waits { pane, .. }, Way::Wait(on)) => {
             TaskState::Waits { pane: *pane, on }
         }
@@ -448,12 +673,30 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
         }
     };
     if task.state != next {
-        if matches!(next, TaskState::Waits { .. } | TaskState::Done { .. }) {
+        if !matches!(next, TaskState::Working { .. }) {
             task.output = None;
         }
-        (task.state, task.since) = (next, now());
+        (task.state, task.since, task.told) = (next, now(), Told::Nothing);
     }
     Ok(())
+}
+
+/// [`go`], and nobody reads any more what was so before. Gives the state from before.
+fn step(
+    saved: &mut Saved,
+    id: u64,
+    way: Way,
+    caller: Option<PaneId>,
+) -> Result<TaskState, Refusal> {
+    let at = at(saved, id)?;
+    let task = &mut Arc::make_mut(&mut saved.tasks)[at];
+    let (old, before) = (task.state.clone(), task.pane());
+    go(task, way, caller)?;
+    if task.state != old {
+        let panes = [task.from, before, task.pane()];
+        saved.forget(id, &panes);
+    }
+    Ok(old)
 }
 
 async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
@@ -484,6 +727,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             no_agent: false,
             about,
             output: None,
+            told: Told::Nothing,
         });
         Ok(id)
     })
@@ -558,14 +802,32 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
 /// The new pane of `kea split --task` does it.
 pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal> {
     change_by(core, move |saved, _, caller| {
-        let at = at(saved, id)?;
-        go(
-            &mut Arc::make_mut(&mut saved.tasks)[at],
-            Way::Take(pane),
-            caller,
-        )
+        step(saved, id, Way::Take(pane), caller).map(drop)
     })
     .await
+}
+
+async fn free(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
+    let id = args.task;
+    let unheard = change_by(&core, move |saved, model, caller| {
+        let task = own(saved, id, caller)?;
+        let (pane, from, title) = (task.pane(), task.from, task.title.clone());
+        step(saved, id, Way::Free, caller)?;
+        if let Some(pane) = pane.filter(|pane| Some(*pane) != caller)
+            && saved.count(caller, pane, now()).is_ok()
+        {
+            let what = format!("task {id} {title:?} is not yours any more, so stop with it");
+            // Without an agent there, nobody needs to hear it.
+            let _ = line(saved, model, pane, id, &what);
+        }
+        match from == pane {
+            true => Ok(None),
+            false => tell_others(saved, model, id, News::Free, caller),
+        }
+    })
+    .await?;
+    tell_person(&core, unheard).await;
+    Ok(Nothing {}.into())
 }
 
 async fn take(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
@@ -677,7 +939,7 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
             return refuse(Reason::InvalidParams, why);
         }
     };
-    change_by(&core, move |saved, _, caller| {
+    let unheard = change_by(&core, move |saved, model, caller| {
         if let WaitsFor::Task { task } = on {
             if is_done(&saved.tasks[at(saved, task)?]) {
                 let why = format!("task {task} is done, so there is nothing to wait for");
@@ -696,24 +958,36 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
                 next = found.and_then(waits_for);
             }
         }
-        go(own(saved, args.task, caller)?, Way::Wait(on), caller)
+        own(saved, args.task, caller)?;
+        let old = step(saved, args.task, Way::Wait(on), caller)?;
+        let wanted = for_person(&saved.tasks[at(saved, args.task)?].state);
+        match wanted.is_some() && wanted != for_person(&old) {
+            true => tell_others(saved, model, args.task, News::Person, caller),
+            false => Ok(None),
+        }
     })
     .await?;
+    tell_person(&core, unheard).await;
     Ok(Nothing {}.into())
 }
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     let report = text(args.report)?;
     let unheard = change_by(&core, move |saved, model, caller| {
-        go(own(saved, args.task, caller)?, Way::End { report }, caller)?;
+        let from = own(saved, args.task, caller)?.from;
+        step(saved, args.task, Way::End { report }, caller)?;
         let wait = saved
             .tasks
             .iter()
             .filter(|task| waits_for(task) == Some(args.task));
-        let wait: Vec<_> = wait.map(|task| task.id).collect();
+        let wait: Vec<_> = wait.map(|task| (task.id, task.pane())).collect();
         let mut unheard = Vec::new();
-        for task in wait {
-            unheard.extend(hear(saved, model, task, Event::Done(args.task))?);
+        // The line that wakes it says this too.
+        if from.is_none() || wait.iter().all(|(_, pane)| *pane != from) {
+            unheard.extend(tell_others(saved, model, args.task, News::Done, caller)?);
+        }
+        for (task, _) in wait {
+            unheard.extend(hear(saved, model, task, Event::Done(args.task), caller)?);
         }
         let mut ends: Vec<_> = saved.tasks.iter().filter(|task| is_done(task)).collect();
         ends.sort_by_key(|task| task.since);

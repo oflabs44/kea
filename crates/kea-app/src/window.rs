@@ -3149,6 +3149,7 @@ impl Window {
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
             Action::EndTask => self.end_task(tx),
+            Action::FreeTask => self.free_task(tx),
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
             Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),

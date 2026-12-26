@@ -78,21 +78,13 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
         let line = shown.lines().find_map(|line| line.strip_prefix(start));
         line.unwrap_or_else(|| panic!("{start}: {shown}"))
     };
-    let (done, tell) = (
-        after("when it is done: "),
-        after(&format!("then tell pane {lead}: ")),
-    );
+    let done = after("when it is done: ");
     let report = "It's \"all\" of it.\nEND\n\techo $HOME";
-    let script = format!("{done}\n{report}\nKEA_END\n{tell}\n{report}\nKEA_END\n");
+    let script = format!("{done}\n{report}\nKEA_END\n");
     fs::write(home.path.join("script"), script).unwrap();
-    let said = home.path.join("said");
-    let script = home.path.join("script");
-    let line = format!(". '{}' >'{}' 2>&1", script.display(), said.display());
+    let line = format!(". '{}'", home.path.join("script").display());
     home.run(&["pane", "send", &worker.to_string(), &line, "--enter"]);
-    eventually("both commands ran", || {
-        // Nothing in the pane of the lead has a link, and Kea says so when it understood the command.
-        fs::read_to_string(&said).is_ok_and(|said| said.starts_with("kea: no agent with a link"))
-    });
+    eventually("it is done", || state(&home, task)["state"] == "done");
     let mine = asks(&home, lead, "mine", "task list --mine")();
     assert_eq!(mine["tasks"][0]["state"], "done");
     let done = state(&home, task);

@@ -397,6 +397,11 @@ impl Window {
         self.change_task("done", tx);
     }
 
+    /// It asks nothing: another one can take the task again.
+    pub fn free_task(&mut self, tx: &mut Tx) {
+        self.change_task("free", tx);
+    }
+
     /// The first time, it asks.
     pub fn cancel_task(&mut self, tx: &mut Tx) {
         let is_open = (self.chosen_task()).is_some_and(|(_, task)| Group::of(task) != Group::Done);
@@ -641,11 +646,15 @@ impl Window {
             let done = button("Done", theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
+        let free = (is_there && item.1.pane().is_some()).then(|| {
+            let free = button("Take back", theme);
+            free.on_press(|s: &mut Window, tx: &mut Tx| s.free_task(tx))
+        });
         let cancel = (is_there && group != Group::Done).then(|| {
             let cancel = button("Cancel", theme);
             cancel.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx))
         });
-        let all: Vec<_> = [go, done, cancel].into_iter().flatten().collect();
+        let all: Vec<_> = [go, done, free, cancel].into_iter().flatten().collect();
         (!all.is_empty()).then(|| line.children(all))
     }
 
