@@ -1159,6 +1159,10 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 [Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.wait`, `task.done`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
+- **`task.wait`** takes `for`, or one of `until` (with `folder` and `limit`), `at`, and `in`. In `task.show` and `task.list`, `on` then has `watch`: `until` is `time` with `at`, or `command` with `run`, `folder`, `limit` in seconds, `told` (the agent heard that it still waits), and `next`, when it runs again. Without `next`, it runs now. The state and its events have no `watch`.
+- **`output`** in `task.show` is the end of what the command printed.
+- **The message that wakes an agent** has `task` and no `from`: it is from Kea. A notification about a task is from `kea` without a pane, with the key `task/` and the number.
+
 ### Notifications
 
 Something for the person that needs no answer, from anybody: one list on the server, which stays over a restart.

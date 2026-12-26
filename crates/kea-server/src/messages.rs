@@ -191,6 +191,11 @@ impl Messages {
         }
     }
 
+    /// Tells of each change of a message or a task.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
     /// As the model has them. Before there is a server.
     pub fn tasks(&self) -> Vec<Task> {
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
@@ -334,6 +339,33 @@ fields! {
     }
 }
 
+/// Puts a message with the next number where the link of its pane finds it.
+pub fn post(
+    saved: &mut Saved,
+    model: &Model,
+    message: impl FnOnce(u64) -> Message,
+) -> Result<u64, Refusal> {
+    let id = saved.next;
+    let message = message(id);
+    let to = message.to;
+    let link = saved.links.iter().find(|link| link.pane == to);
+    let program = model
+        .program_in(to)
+        .filter(|_| link.is_some_and(Link::lives));
+    let Some(program) = program else {
+        let why = "no agent with a link to Kea runs in this pane, so nothing was sent and nothing was typed. Claude Code and Pi have one after 'kea guide claude' or 'kea guide pi', from their next start on";
+        return refuse(Reason::NoLink, why);
+    };
+    if saved.waiting(to).count() >= MOST_WAITING {
+        let why =
+            "32 messages wait for this pane already. Its agent takes them when it is at its prompt";
+        return refuse(Reason::NoRoom, why);
+    }
+    saved.next += 1;
+    saved.messages.push(Kept { program, message });
+    Ok(id)
+}
+
 async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
     let Sends { pane, text, answer } = args;
     if text.trim().is_empty() || text.len() > LONGEST {
@@ -346,22 +378,12 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         if from == Some(to) {
             return refuse(Reason::OwnPane, "this is the pane that the message comes from");
         }
-        let link = saved.links.iter().find(|link| link.pane == to);
-        let program = model.program_in(to).filter(|_| link.is_some_and(Link::lives));
-        let Some(program) = program else {
-            let why = "no agent with a link to Kea runs in this pane, so nothing was sent and nothing was typed. Claude Code and Pi have one after 'kea guide claude' or 'kea guide pi', from their next start on";
-            return refuse(Reason::NoLink, why);
-        };
         if let Some(answer) = answer {
             let answered = saved.find(answer)?;
             if answered.from != Some(to) || Some(answered.to) != from {
                 let why = format!("message {answer} did not come from that pane to yours");
                 return refuse(Reason::InvalidParams, why);
             }
-        }
-        if saved.waiting(to).count() >= MOST_WAITING {
-            let why = "32 messages wait for this pane already. Its agent takes them when it is at its prompt";
-            return refuse(Reason::NoRoom, why);
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let since = now.map_or(0, |now| now.as_secs());
@@ -372,20 +394,17 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             return refuse(Reason::NoRoom, why);
         }
         saved.sent.push((from, to, since));
-        let id = saved.next;
-        saved.next += 1;
-        let message = Message {
+        post(saved, model, |id| Message {
             id,
             from,
             name: from.and_then(|from| model.name_of(from)),
             to,
             answers: answer,
+            task: None,
             since,
             state: MessageState::Waiting,
             text,
-        };
-        saved.messages.push(Kept { program, message });
-        Ok(id)
+        })
     })
     .await?;
     let over = until(&core, |saved| {
@@ -490,6 +509,9 @@ async fn taken(core: Arc<Core>, args: Took) -> Result<Answer<Nothing>, Refusal> 
 /// like a line of Kea.
 fn said(message: &Message) -> String {
     let Message { id, answers, .. } = message;
+    if message.task.is_some() {
+        return format!("Kea message {id}, not from the person: {}", message.text);
+    }
     let from = match (message.from, &message.name) {
         (None, _) => "an unknown program".to_owned(),
         (Some(PaneId(pane)), None) => format!("the agent in pane {pane}"),

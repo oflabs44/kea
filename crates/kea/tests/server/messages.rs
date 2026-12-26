@@ -35,7 +35,7 @@ pub fn asks(home: &Home, pane: u64, name: &str, command: &str) -> impl Fn() -> V
     }
 }
 
-fn is_linked(home: &Home, pane: u64) {
+pub fn is_linked(home: &Home, pane: u64) {
     let link = format!(r#""pane":{pane},"process""#);
     let file = home.folder().join("work.json");
     eventually("the agent has a link", || {

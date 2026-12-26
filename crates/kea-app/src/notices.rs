@@ -107,6 +107,7 @@ pub fn new<'a>(
         let again = old.is_none_or(|old| (old.since, old.times) != (one.since, one.times));
         one.state == NotificationState::New && (again || old.is_some_and(|old| !is_open(old)))
     };
-    let of_editor = |one: &&Notification| matches!(one.from, Sender::Kea { .. });
+    // Its editor shows it. One about a task has no pane.
+    let of_editor = |one: &&Notification| matches!(one.from, Sender::Kea { pane: Some(_) });
     now.iter().filter(move |one| !of_editor(one) && is_new(one))
 }

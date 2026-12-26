@@ -5,13 +5,18 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Task, TaskState, WaitsFor, Wanted};
+use kea_protocol::state::{
+    Message, MessageState, PaneId, ProjectId, Task, TaskState, WaitsFor, Wanted, Watch,
+};
+use kea_protocol::text::Text;
 
 use crate::core::Core;
-use crate::messages::{Caller, LONGEST, Saved, change};
+use crate::messages::{self, Caller, LONGEST, Saved, change};
 use crate::model::{Model, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
-use crate::registry::{Answer, Registry, fields};
+use crate::registry::{Answer, Registry, Time, fields};
+use crate::watch::Waiting;
+use crate::{notify, sys};
 
 /// Of all projects. With the longest titles, they still fit in one message with the largest state.
 const MOST_OPEN: usize = 300;
@@ -20,6 +25,10 @@ const MOST_DONE: usize = 200;
 const LONGEST_TITLE: usize = 100;
 /// So many of those that are done are in the list.
 const DONE_IN_LIST: usize = 10;
+/// Of a command that somebody waits for, in bytes.
+const LONGEST_COMMAND: usize = 1000;
+/// After so long, in seconds, an agent hears that its task still waits: one day.
+const LIMIT: u64 = 24 * 60 * 60;
 
 /// The number of the other task.
 fn waits_for(task: &Task) -> Option<u64> {
@@ -48,9 +57,21 @@ pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
 
 /// As every client gets them with each change.
 pub fn without_texts(tasks: &[Task]) -> Vec<Task> {
+    let mut tasks = without_long_texts(tasks);
+    for task in &mut tasks {
+        if let TaskState::Waits { on, .. } = &mut task.state
+            && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
+        {
+            what.watch = None;
+        }
+    }
+    tasks
+}
+
+fn without_long_texts(tasks: &[Task]) -> Vec<Task> {
     let mut tasks = tasks.to_vec();
     for task in &mut tasks {
-        task.about = None;
+        (task.about, task.output) = (None, None);
         match &mut task.state {
             TaskState::Done { report } => *report = None,
             TaskState::Waits { on, .. } => match on {
@@ -68,6 +89,134 @@ impl Model {
         let mut tasks = self.tasks.to_vec();
         settle(&mut tasks, self);
         tasks
+    }
+}
+
+/// What the agent of a task that waits hears of.
+#[derive(Clone, Copy)]
+pub enum Event {
+    /// The task that it waits for is done.
+    Done(u64),
+    Time,
+    /// Its command ended with 0.
+    Command,
+    /// It still waits.
+    Late,
+    CannotRun,
+}
+
+/// A task whose pane has no agent that hears of the event.
+struct Unheard {
+    task: u64,
+    project: ProjectId,
+    goes_on: bool,
+    what: String,
+}
+
+/// The task goes on, or it only says why it still waits, and its agent gets a line of it: all in one step, so that it
+/// happens once.
+fn hear(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    event: Event,
+) -> Result<Option<Unheard>, Refusal> {
+    let at = at(saved, id)?;
+    let task = &mut Arc::make_mut(&mut saved.tasks)[at];
+    let Some(pane) = task.pane() else {
+        return Ok(None);
+    };
+    let wanted = match &task.state {
+        TaskState::Waits {
+            on: WaitsFor::Person(what) | WaitsFor::Outside(what),
+            ..
+        } => {
+            format!(" for {:?}", what.title)
+        }
+        _ => String::new(),
+    };
+    let (goes_on, what) = match event {
+        Event::Done(other) => (true, format!("goes on: task {other} is done")),
+        Event::Time => (true, "goes on: its time has come".to_owned()),
+        Event::Command => (
+            true,
+            format!("goes on. It waited{wanted}, and its command ended with 0"),
+        ),
+        Event::Late => (
+            false,
+            format!("still waits{wanted}. Kea looks on, and says this once"),
+        ),
+        Event::CannotRun => (
+            false,
+            format!(
+                "still waits{wanted}, but the shell cannot run its command. Kea looks on, and says this once"
+            ),
+        ),
+    };
+    if goes_on {
+        go(task, Way::Take(pane), None)?;
+    } else if let Some(Watch::Command { told, .. }) = task.watch_mut()
+        && std::mem::replace(told, true)
+    {
+        return Ok(None);
+    }
+    let project = task.project;
+    let what = format!("task {id} {:?} {what}", task.title);
+    let text = format!("{what}. More: \"$KEA_BIN\" task show {id}");
+    let heard = messages::post(saved, model, |number| Message {
+        id: number,
+        from: None,
+        name: None,
+        to: pane,
+        answers: None,
+        task: Some(id),
+        since: now(),
+        state: MessageState::Waiting,
+        text,
+    });
+    let unheard = Unheard {
+        task: id,
+        project,
+        goes_on,
+        what,
+    };
+    Ok(heard.is_err().then_some(unheard))
+}
+
+/// In place of the agent, the person hears of it.
+async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
+    for Unheard {
+        task,
+        project,
+        goes_on,
+        what,
+    } in unheard
+    {
+        let title = match goes_on {
+            true => format!("Task {task} can go on, and no agent knows it"),
+            false => format!("Task {task} still waits, and no agent knows it"),
+        };
+        let text = format!(
+            "{what}. No agent that Kea can write to runs in its pane. More: kea task show {task}"
+        );
+        notify::of_task(core, task, project, &title, text).await;
+    }
+}
+
+/// What a [`Waiting`] came to. Nothing, when the task does not wait for the same any more.
+pub async fn wake(core: Arc<Core>, waiting: Waiting, event: Event, output: Option<String>) {
+    let unheard = change(&core, move |saved, model| {
+        let at = at(saved, waiting.task)?;
+        let task = &mut Arc::make_mut(&mut saved.tasks)[at];
+        if Waiting::of(task).as_ref() != Some(&waiting) {
+            return Ok(None);
+        }
+        task.output = output;
+        hear(saved, model, waiting.task, event)
+    });
+    // One that was not saved comes again with the next look.
+    if let Ok(unheard) = unheard.await {
+        tell_person(&core, unheard).await;
     }
 }
 
@@ -95,12 +244,18 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.wait",
-        "Say what a task waits for, and end your turn. Nobody wakes you yet when it is there. To go on: 'kea task take'",
+        "Say what a task waits for, and end your turn. When another task is done, a time comes ('--at', '--in'), or a \
+         command ends with 0 ('--until'), your task is 'working' again, and you get one line about it.\n\n\
+         A pull request that was merged or closed:\n  \
+         kea task wait 28 --for person --title 'Merge 88' --until 'gh pr view 88 --json state --jq .state | grep -v OPEN'\n\
+         Checks that ended, well or not. 'kea task show 28' then says 'pass', 'fail pass', or so:\n  \
+         kea task wait 28 --until 'gh pr checks 88 --json bucket --jq \"map(.bucket) | unique | @tsv\" | grep -v pending'\n\n\
+         Without '--at', '--in', '--until', or a task, nobody wakes you: 'kea task take' goes on",
         wait,
     );
     all.add_work(
         "task.done",
-        "End a task that somebody does, with a report for the pane that gave it. Nobody tells it yet, so do that with 'kea send'",
+        "End a task that somebody does, with a report for the pane that gave it. A task that waits for it goes on by itself. To tell anybody else: 'kea send'",
         done,
     );
     all.add_work(
@@ -150,12 +305,22 @@ fields! {
     struct Wait {
         /// The number of the task
         task: u64,
-        /// 'person', when they must do something, such as a merge. 'outside', for all else that nobody here does. Or the number of another task. A question to the agent that gave the task is no reason to wait: 'kea send' it
-        r#for: String,
-        /// What must happen, in a few words. Needed for 'person' and 'outside'
+        /// 'person', when they must do something, such as a merge. 'outside', for all else that nobody here does. Or the number of another task. Not needed with 'until', 'at', or 'in'. A question to the agent that gave the task is no reason to wait: 'kea send' it
+        r#for: Option<String>,
+        /// What must happen, in a few words. Needed for 'person' and 'outside', but not with 'until', 'at', or 'in'
         title: Option<String>,
         /// More about it. '-' reads it from the standard input
         about: Option<String>,
+        /// A command for 'sh', in one line. The server runs it now and then, less often with the time, from 15 seconds to 10 minutes apart. When it ends with 0, the task goes on. It gets the environment of your login shell, runs for 60 seconds at most, and must change nothing. It is saved, so no secrets in it
+        until: Option<String>,
+        /// Where 'until' runs. Without it: here
+        folder: Option<Text>,
+        /// When you hear once that 'until' still did not end with 0. The server looks on after it. Without it: 24h
+        limit: Option<Time>,
+        /// The next time that the clock of the server shows this, such as 9:00
+        at: Option<String>,
+        /// So long from now on, such as 30m
+        r#in: Option<Time>,
     }
 
     struct Done {
@@ -282,6 +447,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
         }
     };
     if task.state != next {
+        if matches!(next, TaskState::Waits { .. } | TaskState::Done { .. }) {
+            task.output = None;
+        }
         (task.state, task.since) = (next, now());
     }
     Ok(())
@@ -314,6 +482,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             state: TaskState::Next,
             no_agent: false,
             about,
+            output: None,
         });
         Ok(id)
     })
@@ -324,7 +493,11 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     let chain = Caller::chain();
     let tasks = core.look(|model| {
-        let mut tasks = model.shown_tasks();
+        let mut tasks = without_long_texts(&core.messages.read(model).tasks);
+        settle(&mut tasks, model);
+        tasks.iter_mut().for_each(|task| core.watches.add_to(task));
+        // Of those that watch.
+        tasks.iter_mut().for_each(|task| task.output = None);
         if let Some(project) = &args.project {
             let project = model.projects[model.position(project)?].id;
             tasks.retain(|task| task.project == project);
@@ -354,6 +527,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         let settled = |task: &Task| {
             let mut one = vec![task.clone()];
             settle(&mut one, model);
+            one.iter_mut().for_each(|task| core.watches.add_to(task));
             let gone = || Refusal::new(Reason::InvalidParams, "the project of this task is gone");
             one.pop().ok_or_else(gone)
         };
@@ -403,12 +577,94 @@ async fn take(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal>
     Ok(Nothing {}.into())
 }
 
+/// Such as `9:00`.
+fn clock(text: &str) -> Option<u64> {
+    let (hour, minute) = text.split_once(':')?;
+    let is_number =
+        |text: &str| (1..=2).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    if !is_number(hour) || !is_number(minute) || minute.len() != 2 {
+        return None;
+    }
+    let (hour, minute) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour < 24 && minute < 60).then(|| sys::next_at(hour, minute, now()))?
+}
+
+/// Where a command runs when nobody said it, such as one from another machine: where the pane of the task is.
+fn folder_of(core: &Core, task: u64) -> Text {
+    let own = core.look(|model| {
+        let saved = core.messages.read(model);
+        let pane = saved.tasks[at(&saved, task).ok()?].pane()?;
+        Some(model.look(pane).ok()?.0.folder.clone())
+    });
+    own.unwrap_or_else(|| core.home.clone().into_os_string().into())
+}
+
+/// What the server looks for, and a title for it.
+fn watch(core: &Core, args: &Wait) -> Result<Option<(Watch, String)>, Refusal> {
+    let wrong = |why| refuse(Reason::InvalidParams, why);
+    if args.until.is_none() && (args.folder.is_some() || args.limit.is_some()) {
+        return wrong("'folder' and 'limit' are only for 'until'");
+    }
+    let watch = match (&args.until, &args.at, &args.r#in) {
+        (None, None, None) => return Ok(None),
+        (Some(run), None, None) => {
+            if run.trim().is_empty() || run.len() > LONGEST_COMMAND || harmless(run) != *run {
+                return wrong(
+                    "'until' is one line of 1 to 1000 bytes, without characters that hide",
+                );
+            }
+            let watch = Watch::Command {
+                run: run.clone(),
+                folder: args
+                    .folder
+                    .clone()
+                    .unwrap_or_else(|| folder_of(core, args.task)),
+                limit: args
+                    .limit
+                    .as_ref()
+                    .map_or(LIMIT, |Time(limit)| limit.as_secs()),
+                told: false,
+                next: None,
+            };
+            let most = LONGEST_TITLE - 1;
+            let title = match run.trim().char_indices().nth(most) {
+                Some((end, _)) => format!("{}…", &run.trim()[..end]),
+                None => run.trim().to_owned(),
+            };
+            (watch, title)
+        }
+        (None, Some(at), None) => match clock(at) {
+            Some(time) => (Watch::Time { at: time }, at.clone()),
+            None => return wrong("'at' is a time of the day, such as 9:00 or 17:30"),
+        },
+        (None, None, Some(Time(time))) => {
+            let at = now() + time.as_secs();
+            (Watch::Time { at }, "a time".to_owned())
+        }
+        _ => return wrong("only one of 'until', 'at', and 'in'"),
+    };
+    Ok(Some(watch))
+}
+
 async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
+    let (watch, own_title) = watch(&core, &args)?.unzip();
     let about = text(args.about)?;
-    let what = args.title.map(title).transpose()?;
-    let on = match (&*args.r#for, what) {
-        ("person", Some(title)) => WaitsFor::Person(Wanted { title, about }),
-        ("outside", Some(title)) => WaitsFor::Outside(Wanted { title, about }),
+    let what = args.title.map(title).transpose()?.or(own_title);
+    let who = args
+        .r#for
+        .as_deref()
+        .or(watch.is_some().then_some("outside"));
+    let on = match (who.unwrap_or_default(), what) {
+        ("person", Some(title)) => WaitsFor::Person(Wanted {
+            title,
+            about,
+            watch,
+        }),
+        ("outside", Some(title)) => WaitsFor::Outside(Wanted {
+            title,
+            about,
+            watch,
+        }),
         (number, None)
             if about.is_none()
                 && let Ok(task) = number.parse() =>
@@ -416,7 +672,7 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
             WaitsFor::Task { task }
         }
         _ => {
-            let why = "'for' is 'person' or 'outside', each with a 'title', or only the number of another task";
+            let why = "'for' is 'person' or 'outside', each with a 'title', or only the number of another task. Or give 'until', 'at', or 'in'";
             return refuse(Reason::InvalidParams, why);
         }
     };
@@ -447,8 +703,17 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     let report = text(args.report)?;
-    change_by(&core, move |saved, _, caller| {
+    let unheard = change_by(&core, move |saved, model, caller| {
         go(own(saved, args.task, caller)?, Way::End { report }, caller)?;
+        let wait = saved
+            .tasks
+            .iter()
+            .filter(|task| waits_for(task) == Some(args.task));
+        let wait: Vec<_> = wait.map(|task| task.id).collect();
+        let mut unheard = Vec::new();
+        for task in wait {
+            unheard.extend(hear(saved, model, task, Event::Done(args.task))?);
+        }
         let mut ends: Vec<_> = saved.tasks.iter().filter(|task| is_done(task)).collect();
         ends.sort_by_key(|task| task.since);
         if let [oldest, ..] = ends[..]
@@ -457,9 +722,10 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
             let oldest = oldest.id;
             Arc::make_mut(&mut saved.tasks).retain(|task| task.id != oldest);
         }
-        Ok(())
+        Ok(unheard)
     })
     .await?;
+    tell_person(&core, unheard).await;
     Ok(Nothing {}.into())
 }
 
