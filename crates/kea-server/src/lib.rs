@@ -53,7 +53,7 @@ mod watch;
 
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,7 +67,7 @@ use kea_protocol::text::Environment;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
-pub use plugin::is_added;
+pub use plugin::{is_added, node_of};
 pub use registry::{folded, is_key, time};
 
 use crate::core::{Core, Phase};
@@ -243,11 +243,13 @@ fn private_folder(folder: &Path) -> io::Result<()> {
         Err(e) => return Err(cannot_make(folder, &e)),
     }
     let found = fs::symlink_metadata(folder).map_err(|e| cannot_make(folder, &e))?;
-    if found.is_dir() && found.permissions().mode() & 0o077 == 0 {
+    // Its owner could open it again after this.
+    let is_ours = found.uid() == sys::user();
+    if found.is_dir() && is_ours && found.permissions().mode() & 0o077 == 0 {
         return Ok(());
     }
     Err(io::Error::other(format!(
-        "{} must be a folder that only you can open (mode 0700)",
+        "{} must be a folder of yours that only you can open (mode 0700)",
         folder.display()
     )))
 }

@@ -141,8 +141,11 @@ pub enum Level {
 /// What a plugin says at the bottom of the window. The text is safe to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FooterWord {
-    /// The name of the plugin. Each has one word at most.
+    /// The name of the plugin.
     pub plugin: String,
+    /// For this project only. Without one, it is for each project that the plugin has no own word for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
     pub text: String,
     pub level: Level,
 }
@@ -464,7 +467,7 @@ pub struct State {
     /// The oldest first, without their long texts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<Task>,
-    /// By the names of the plugins.
+    /// By the names of the plugins. Each has one word at most for the machine, and one for each project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub footer: Vec<FooterWord>,
 }

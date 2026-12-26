@@ -1,0 +1,39 @@
+# Kea brings one fixed Node for its plugins. This says when a security release of the same major is newer.
+name: Node
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open an issue when Kea's Node has a known hole
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          pin=$(sed -nE 's/^ *let version = "([0-9]+\.[0-9]+\.[0-9]+)";$/\1/p' crates/kea-server/src/plugin/node.rs)
+          test -n "$pin"
+          curl -fsSL --proto '=https' --retry 3 https://nodejs.org/dist/index.json -o "$RUNNER_TEMP/all.json"
+          newest=$(jq -r --arg pin "$pin" '
+            def numbers: split(".") | map(tonumber);
+            [.[] | select(.security) | .version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | .[1:]
+              | select((numbers[0] == ($pin | numbers[0])) and (numbers > ($pin | numbers)))]
+            | max_by(numbers) // empty' "$RUNNER_TEMP/all.json")
+          if [ -z "$newest" ]; then echo "Node $pin has no newer security release"; exit; fi
+          title="Kea's Node needs the security release $newest"
+          open=$(gh issue list --state open --limit 200 --json title --jq '.[].title')
+          if grep -qxF "$title" <<<"$open"; then echo "The issue is open already"; exit; fi
+          gh issue create --title "$title" --body "Plugins run in Node $pin. Put the new version and its checksums into \`crates/kea-server/src/plugin/node.rs\`, and the version into \`mise.toml\`."

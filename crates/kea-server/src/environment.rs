@@ -3,7 +3,7 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kea_protocol::state::{PaneId, WorkerId};
 use kea_protocol::text::{Environment, Text};
@@ -161,6 +161,22 @@ pub fn for_pane(
         all.0.push((name, Text::Utf8(port.to_string())));
     }
     all
+}
+
+/// Puts folders behind those that a list, such as `PATH`, has already.
+pub fn add_folders(env: &mut Environment, list: &str, folders: Vec<PathBuf>) {
+    if folders.is_empty() {
+        return;
+    }
+    let is_it = |(name, _): &(Text, Text)| matches!(name, Text::Utf8(name) if name == list);
+    let old = env.0.iter().find(|one| is_it(one));
+    let old = old.map_or(OsString::new(), |(_, value)| value.clone().into());
+    let old = env::split_paths(&old).filter(|folder| !folder.as_os_str().is_empty());
+    // A folder with a `:` in its name cannot be there.
+    if let Ok(new) = env::join_paths(old.chain(folders)) {
+        env.0.retain(|one| !is_it(one));
+        env.0.push((Text::Utf8(list.to_owned()), new.into()));
+    }
 }
 
 /// Several panes can share one Neovim, so it has no pane of its own. Its setup, data, state, and cache

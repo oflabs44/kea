@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use kea_protocol::state::PaneId;
 use kea_protocol::text::split;
@@ -12,9 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::watched;
 use crate::core::Core;
+use crate::environment;
 use crate::registry::Object;
-use crate::{editor, environment, login, sys};
 
 /// Of the output of a program, and of its errors.
 const MOST_OUTPUT: usize = 1 << 20;
@@ -26,6 +26,9 @@ pub struct Needs {
     pub network: bool,
     /// Whole command lines, as in the manifest.
     pub run: Vec<String>,
+    /// The folder of its mod for Claude Code, in its own folder. A list of an older Kea does not have it.
+    #[serde(default)]
+    pub claude: Option<String>,
 }
 
 impl Needs {
@@ -52,6 +55,7 @@ impl Needs {
         Needs {
             network: self.network && !kept.network,
             run: new.cloned().collect(),
+            claude: (self.claude.clone()).filter(|_| self.claude != kept.claude),
         }
     }
 
@@ -59,8 +63,11 @@ impl Needs {
     pub fn words(&self) -> Vec<String> {
         let network = "use the network, also what listens only on this machine";
         let network = self.network.then(|| network.to_owned());
+        let claude = self.claude.iter().map(|folder| {
+            format!("change each Claude Code in a new pane, with its rights and outside the sandbox: {folder}")
+        });
         let run = self.run.iter().map(|line| format!("run as you: {line}"));
-        network.into_iter().chain(run).collect()
+        network.into_iter().chain(claude).chain(run).collect()
     }
 
     /// Whether the plugin `name` may offer this command of Kea to the person: one of its own, or a line of its list.
@@ -120,20 +127,9 @@ impl Needs {
             let env = environment::for_program(&login, &core.starter);
             (env, core.home.clone())
         });
-        // With a `.` on the PATH, it could be a file of a project.
-        let program = editor::on_path(&env, &words[0]).filter(|found| found.is_absolute());
-        let program = program
-            .ok_or_else(|| format!("no '{}' is on the PATH of your login shell", words[0]))?;
-
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", login::WATCHED]).arg(program);
-        command.args(&words[1..]).env_clear();
-        let env = env.0.into_iter();
-        command.envs(env.map(|(name, value)| (OsString::from(name), OsString::from(value))));
+        let mut command = watched(env, &words[0])?;
+        command.args(&words[1..]);
         command.current_dir(if folder.is_dir() { &folder } else { &core.home });
-        command.stdin(Stdio::piped());
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        sys::lead_a_session(&mut command);
         let mut child = (tokio::process::Command::from(command).spawn())
             .map_err(|e| format!("cannot run '{}': {e}", words[0]))?;
         if let Some(id) = child.id() {

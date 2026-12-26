@@ -4,6 +4,7 @@
 mod cage;
 mod manifest;
 mod needs;
+mod node;
 mod process;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
@@ -19,7 +21,7 @@ use std::time::Duration;
 use kea_protocol::client::{Command, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{FooterWord, Level, PaneId, ProjectId};
-use kea_protocol::text::Text;
+use kea_protocol::text::{Environment, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -28,6 +30,7 @@ use tokio::time::{sleep, timeout};
 
 use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
+use self::node::Pin;
 use self::process::{IS_OLD, Process};
 use crate::core::Core;
 use crate::file;
@@ -35,11 +38,11 @@ use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Fields, Lines, Object, Registry, fields};
-use crate::sys;
+use crate::{editor, environment, login, sys};
 
 /// Each one takes about 30 MB.
 const MOST_PLUGINS: usize = 32;
-/// With the reading of its files, so that a drive that is gone ends it too.
+/// To read its files, so that a drive that is gone ends it too, and then the same again to start.
 const STARTS_IN: Duration = Duration::from_secs(10);
 const LATE: &str = "it was not ready after 10 seconds";
 
@@ -68,6 +71,8 @@ pub struct Plugins {
     all: watch::Sender<BTreeMap<String, Plugin>>,
     /// Held while the list on the disk changes.
     list: Arc<Mutex<()>>,
+    /// Held while Kea gets Node.
+    node: Arc<Mutex<()>>,
     turns: AtomicU64,
     /// The programs that run for plugins, by the process that leads the group: when it started, and the plugin.
     programs: std::sync::Mutex<BTreeMap<u32, (u64, String)>>,
@@ -116,8 +121,8 @@ struct Version {
     turn: u64,
     calls: mpsc::UnboundedSender<Call>,
     by_itself: ByItself,
-    /// What it says in the footer. The next version goes on with it.
-    word: Option<FooterWord>,
+    /// What it says in the footer: for the machine, and for projects. The next version goes on with it.
+    words: BTreeMap<Option<ProjectId>, FooterWord>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -223,6 +228,10 @@ fields! {
         text: String,
         /// How much they matter
         level: Option<Level>,
+    }
+    struct Of {
+        /// The project that the words are for, by its name or number
+        project: ProjectRef,
     }
     struct All {
         /// Each plugin with its state: `starting`, `running`, `faulty` when its commands work but what it does by itself had an error, `last_good` when the newest version does not start and the one before goes on, or `broken`. The last three have the reason
@@ -419,6 +428,9 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
     let folder = core.starter.folder.clone();
     let read = aside(move || read_list(&folder)).await;
     read.or_else(|e| refuse(Reason::System, e.to_string()))?;
+    let node_comes = core.plugins.node.try_lock().is_err();
+    let waits = node_comes.then(|| Pin::here().ok().map(|pin| pin.comes()));
+    let waits = waits.flatten();
     let all = core.plugins.all.borrow();
     let plugins = all.iter().map(|(name, plugin)| Shown {
         name: name.clone(),
@@ -426,9 +438,13 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         about: plugin.about.clone(),
         off: names(&core, &plugin.off),
         may: shortened(name, may(&plugin.needs)),
-        footer: (plugin.state.answers()).and_then(|version| version.word.clone()),
+        footer: core.look(|model| {
+            let version = plugin.state.answers().into_iter();
+            let words = version.flat_map(|version| version.words.values());
+            words.filter(|word| model.can_say(word)).cloned().collect()
+        }),
         state: match &plugin.state {
-            State::Starting => PluginState::Starting,
+            State::Starting => PluginState::Starting { why: waits.clone() },
             State::Running(version) | State::Swapping(version) => match &version.by_itself {
                 ByItself::Fine => PluginState::Running,
                 ByItself::Failed(why) => PluginState::Faulty { why: why.clone() },
@@ -517,14 +533,25 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
     (aside(write).await).map_err(|e| format!("cannot keep it: {e}"))
 }
 
-/// Changes what a plugin says in the footer. `turn`: as in [`keep`].
-fn says(core: &Core, name: &str, turn: u64, word: Option<Object>) -> Result<Value, String> {
-    let word = match word.map(Word::read).transpose() {
-        Ok(word) => word,
-        Err(refusal) => return Err(refusal.why),
-    };
+/// Changes what a plugin says in the footer, for the machine or for one project. No word takes away the one of the
+/// project, or all of them. `turn`: as in [`keep`].
+fn says(
+    core: &Core,
+    name: &str,
+    turn: u64,
+    word: Option<Object>,
+    of: Option<Object>,
+) -> Result<Value, String> {
+    let why = |refusal: Refusal| refusal.why;
+    let word = word.map(Word::read).transpose().map_err(why)?;
+    let of = of.map(Of::read).transpose().map_err(why)?;
+    let project = of.map(|Of { project }| {
+        core.look(|model| (model.position(&project)).map(|at| model.projects[at].id))
+    });
+    let project = project.transpose().map_err(why)?;
     let word = word.map(|Word { text, level }| FooterWord {
         plugin: name.to_owned(),
+        project,
         text: harmless(text.trim()),
         level: level.unwrap_or(Level::Info),
     });
@@ -540,7 +567,11 @@ fn says(core: &Core, name: &str, turn: u64, word: Option<Object>) -> Result<Valu
         let plugin = all.get_mut(name);
         let version = plugin.and_then(|plugin| plugin.state.version(turn));
         answers = version.is_some();
-        version.is_some_and(|version| std::mem::replace(&mut version.word, word.clone()) != word)
+        version.is_some_and(|Version { words, .. }| match (word, project) {
+            (Some(word), _) => words.insert(project, word.clone()) != Some(word),
+            (None, Some(_)) => words.remove(&project).is_some(),
+            (None, None) => !std::mem::take(words).is_empty(),
+        })
     });
     match answers {
         true => Ok(Value::Null),
@@ -553,10 +584,14 @@ async fn tell_words(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<String, 
     // An error: the server ends.
     while all.changed().await.is_ok() {
         let words = (all.borrow_and_update().values())
-            .filter_map(|plugin| plugin.state.answers()?.word.clone())
+            .filter_map(|plugin| plugin.state.answers())
+            .flat_map(|version| version.words.values().cloned())
             .collect();
         let Some(core) = core.upgrade() else { return };
-        core.learn(|model| model.footer = words);
+        core.learn(|model| {
+            model.footer = words;
+            model.forget_words();
+        });
         drop(core);
         sleep(WORDS_EACH).await;
     }
@@ -607,6 +642,57 @@ async fn in_time<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, 
     (timeout(STARTS_IN, work).await).unwrap_or_else(|_| Err(LATE.to_owned()))
 }
 
+/// The program that all plugins run in, by its real path, because a link leads nowhere in the sandbox. Kea gets it when
+/// it is not there, and the server does its other work meanwhile.
+async fn node(core: &Arc<Core>) -> Result<PathBuf, String> {
+    let pin = Pin::here()?;
+    let path = pin.path(&core.starter.folder);
+    // Also when Node is there: nobody else may have put it there.
+    let around = path.parent().expect("`Pin::path` made it").to_owned();
+    let private = aside(move || crate::private_folder(&around)).await;
+    private.map_err(|e| format!("cannot use the folder of Node: {e}"))?;
+    let real = |path: &Path| {
+        let path = path.to_owned();
+        aside(move || fs::canonicalize(path))
+    };
+    if let Ok(node) = real(&path).await {
+        return Ok(node);
+    }
+    let turn = core.plugins.node.clone().lock_owned().await;
+    let (login, _) = core.login.get().await;
+    let env = environment::for_program(&login, &core.starter);
+    let node = path.clone();
+    let get = move || {
+        // Also when nobody waits for this any more: the next plugin needs it too.
+        let _turn = turn;
+        node::get(&pin, &node, &env)
+    };
+    aside(get).await?;
+    (real(&path).await).map_err(|e| format!("cannot use {}: {e}", path.display()))
+}
+
+/// The folder of a profile, and where its server looks for the Node of the plugins.
+pub fn node_of(folder: &Path) -> Result<PathBuf, String> {
+    Pin::here().map(|pin| pin.path(folder))
+}
+
+/// A program from the PATH of an environment, which it gets too. It and its group end when its input closes, so also
+/// when somebody kills the server.
+fn watched(env: Environment, program: &str) -> Result<std::process::Command, String> {
+    // With a `.` on the PATH, it could be a file of a project.
+    let found = editor::on_path(&env, program).filter(|found| found.is_absolute());
+    let found =
+        found.ok_or_else(|| format!("no '{program}' is on the PATH of your login shell"))?;
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", login::WATCHED]).arg(found).env_clear();
+    let env = env.0.into_iter();
+    command.envs(env.map(|(name, value)| (OsString::from(name), OsString::from(value))));
+    command.stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    sys::lead_a_session(&mut command);
+    Ok(command)
+}
+
 /// `kept`: what it may do, when nobody asked for this load. Else it gets what its manifest has now.
 async fn load(
     core: &Arc<Core>,
@@ -616,7 +702,7 @@ async fn load(
 ) -> Result<Answer<Runs>, Refusal> {
     let turn = core.plugins.set(name, &folder);
     let started = async {
-        let (real, manifest) = read(core, folder.clone()).await?;
+        let (real, manifest) = in_time(read(core, folder.clone())).await?;
         if manifest.name != name {
             let why = "to give a plugin another name, remove it and add it again";
             return Err(format!("plugin.json: the name was '{name}'. {why}"));
@@ -653,7 +739,9 @@ async fn load(
             }
         });
         let folder = PathBuf::from(OsString::from(real));
-        let process = Process::start(core, name, &folder, &commands, needs.clone(), turn).await?;
+        let node = node(core).await?;
+        let process = Process::start(&node, name, &folder, &commands, needs.clone(), turn);
+        let process = in_time(process).await?;
         // Only now, because one that does not start must not change what the version before it may do.
         if kept.is_none() {
             let (own, new) = (name.to_owned(), needs.clone());
@@ -663,7 +751,7 @@ async fn load(
                 }
                 Ok(())
             });
-            kept.await.map_err(|refusal| refusal.why)?;
+            in_time(async { kept.await.map_err(|refusal| refusal.why) }).await?;
         }
         let may = may(&needs);
         let shows = move |plugin: &mut Plugin| {
@@ -675,7 +763,7 @@ async fn load(
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
     let started = tokio::select! {
-        started = in_time(started) => started,
+        started = started => started,
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
@@ -726,12 +814,13 @@ async fn load(
         while plugin.versions.try_join_next().is_some() {}
         plugin.versions.spawn(answers);
         let by_itself = ByItself::Fine;
-        let word = (plugin.state.answers()).and_then(|before| before.word.clone());
+        let before = plugin.state.answers();
+        let words = before.map_or(BTreeMap::new(), |before| before.words.clone());
         plugin.state = State::Running(Version {
             turn,
             calls,
             by_itself,
-            word,
+            words,
         });
     });
     let name = name.to_owned();
@@ -809,6 +898,25 @@ impl Plugins {
         let all = self.all.borrow();
         all.get(name)
             .is_some_and(|plugin| plugin.needs.offers(name, command))
+    }
+
+    /// The mods for a Claude Code that starts in this project. Only of plugins that run: one that was refused, such as
+    /// because its folder is a link now, must not get around that here. One that starts is waited for, but not for long.
+    pub async fn claude_mods(&self, project: ProjectId) -> Vec<PathBuf> {
+        let starts = |plugin: &Plugin| {
+            plugin.needs.claude.is_some() && matches!(plugin.state, State::Starting)
+        };
+        let mut all = self.all.subscribe();
+        let decided = all.wait_for(|all| !all.values().any(starts));
+        let _ = timeout(Duration::from_secs(2), decided).await.map(drop);
+        let all = self.all.borrow();
+        let runs =
+            |plugin: &&Plugin| plugin.state.answers().is_some() && !plugin.off.contains(&project);
+        let mods = all.values().filter(runs).filter_map(|plugin| {
+            let folder = PathBuf::from(OsString::from(plugin.folder.clone()));
+            Some(folder.join(plugin.needs.claude.as_ref()?))
+        });
+        mods.collect()
     }
 
     /// Waits after a start of the server, for at most 2 seconds.

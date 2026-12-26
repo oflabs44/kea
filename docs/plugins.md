@@ -2,6 +2,17 @@
 
 A plugin adds commands to Kea. You write it in TypeScript, and it works at once, with no restart. An agent needs only `kea guide plugin`, which is shorter than this page. Views and files outside its folder are not built yet.
 
+## The weekly limit of Claude
+
+[`plugins/claude-week`](../plugins/claude-week) comes with this repository. It is of use, and it is an example of a whole plugin: a command, `state`, a notification, a text in the footer, and a mod for Claude Code.
+
+```text
+kea plugin add plugins/claude-week     once on each machine
+kea claude-week left                   how much is left, and when the new week begins
+```
+
+Each Claude Code that starts in a new pane then tells it how much of the week is used, and the footer shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When the footer stays empty after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there.
+
 ## Make one
 
 ```text
@@ -47,6 +58,8 @@ export function greet({ who, times = 1, loud }: { who: string; times?: number; l
 
 - **What it returns is the answer.** A text is printed as it is, and anything else as JSON. The function can be `async`. With `--json`, the caller gets `{"text": "..."}`. An answer is the plugin's words and not Kea's, also when it looks like a message of Kea.
 - **An argument** is a `text`, a `number` (whole, from 0 on), or a `flag`. An optional one is given by its name: `kea hello greet Ada --times 2 --loud`. Kea checks them before your code runs.
+- **A command with a name that JavaScript has itself,** such as `delete`, needs another name in the code: `export { drop as delete }`.
+- **No types of Kea exist to import.** Write those that you use, as below, or none.
 - **Names** have small letters, digits, and `_`, that of a plugin `-` in its place. A plugin cannot have the name of a command of Kea, such as `pane`. When a later Kea gets a command with the name of your plugin, Kea's wins, and `plugin list` says so.
 - **TypeScript** is what Node runs by itself: types, but no `enum`. An import of your own file ends in `.ts`. Packages must be in `node_modules` in the folder before you load. Kea installs nothing.
 - **An `about`** is one line of at most 200 characters, because `kea --help` shows it in full.
@@ -81,7 +94,7 @@ type Kea = {
 		change: (how: (old: any) => unknown) => Promise<any>;
 	};
 	notify: (what: { title: string; [field: string]: unknown }) => Promise<void>;
-	footer: (word?: { text: string; level?: "info" | "warning" | "error" }) => Promise<void>;
+	footer: (word?: { text: string; level?: "info" | "warning" | "error" }, of?: { project: number | string }) => Promise<void>;
 };
 
 export async function list({ repo }: { repo: string }, { run }: Kea) {
@@ -99,6 +112,19 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 - **`"network": true`** opens the whole network, also what listens only on this machine. On Linux, that has the sockets with abstract names too, such as the one of X11, over which a program can read keys and type into windows of X11. The socket of Kea has no such name.
 - **A list grows only by `plugin add` and `plugin load`.** When the server starts and the file asks for more, such as after a `git pull`, the plugin does not start. The error says what is new.
 
+## Change Claude Code too
+
+A plugin can bring a mod: a [plugin for Claude Code](https://code.claude.com/docs/en/plugins/create) in a folder of its own. `plugin.json` names that folder:
+
+```json
+"claude": "claude-mod"
+```
+
+- **Each Claude Code that starts in a new pane loads it,** as long as the plugin runs. One that is broken gives none. Kea puts the folder at the end of `CLAUDE_CODE_PLUGIN_DIRS` in the pane, behind your own folders and those of other plugins. No file of yours changes. Not in a project where the plugin is off.
+- **It runs with all rights of Claude Code, and not in the sandbox.** So this one line is full trust, and `plugin add`, `load`, and `list` say it. As with the other things that a plugin asks for, only `plugin add` and `plugin load` allow it.
+- **To tell the plugin something,** the mod runs one of its commands with the `kea` in `KEA_BIN`.
+- **A pane that is open already** keeps what it has. After `kea plugin remove`, a Claude Code that starts there still loads the mod.
+
 ## Keep something, tell the person, work by itself
 
 The second argument has these beside `run`:
@@ -114,7 +140,10 @@ export function start({ notify }: Kea) {
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time, so change it with `state.change`, which gets the old value, and keeps and returns the new one, with no other change between. Its function is not `async`. A `get` and then a `set` could lose what another command kept. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case. A line `kea notify` with `--on` or `--profile` is refused, because another Kea does not know that a plugin asks. A line that runs `kea` through another program, such as `env` or `setsid`, gets around these checks: it is full trust too.
-- **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words at the bottom of the window, 30 characters at most. A longer text is an error, because half of it could say something else. Each plugin has one text, and the next one takes its place. `footer()` takes it away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
+- **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words at the bottom of the window, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
+- **`footer({ text: "19:48" }, { project: 3 })`** is for one project, by its number or its name. A window shows each plugin once: with the text for the project in front, or else with the one for the machine. So write no name of a project into the text. `footer(undefined, { project: 3 })` takes only this one away, and a project that is removed takes its text with it.
+- **The projects** come from a line in `run`: `"kea project list --json"` prints `{ "projects": [{ "id", "name", "folders", … }] }`. Nothing tells a plugin yet that there is a new one, or which project a call comes from. So ask again on your timer.
+- **Times are those of the person.** `new Date(time).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })` gives `Monday 14:00`. The zone is that of the machine where the plugin runs, as it was at the last load.
 - **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds, and the plugin itself decides when it looks again. After an error that nobody catches, also in a timer, the commands go on: `plugin list` says `faulty`, with the last error, until the next load.
 - **`start` belongs to no project.** So `kea plugin off` in one project does not stop it: it only refuses the commands there. `kea plugin remove` ends it.
 
@@ -140,7 +169,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 
 ## The sandbox
 
-Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables. What it has in memory is gone after each load, unlike its `state`.
+Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables but the time zone (`TZ`). What it has in memory is gone after each load, unlike its `state`.
 
 - **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons.
 - **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. With `"network": true`, nothing refuses. So add no folder that has sockets, such as `~/.ssh`.
@@ -150,7 +179,7 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 
 | Limit | |
 | --- | --- |
-| To start, with the reading of its files, and to answer a call | 10 seconds, and 30 seconds. Then the plugin is ended |
+| To read its files, to start, and to answer a call | 10 seconds, 10 seconds, and 30 seconds. Then the plugin is ended |
 | Arguments, and an answer | 64 KB, and 1 MB |
 | Calls at once | 100. The next one is refused |
 | Plugins | 32 |
@@ -161,4 +190,11 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 
 ## Node
 
-Plugins need Node 26. Kea does not get it by itself yet. Unpack the download for your system from <https://nodejs.org>, so that `node/bin/node` is in the state folder of the profile, such as `~/.local/state/kea-dev/node/bin/node`. The error of `plugin load` names the folder. Kea never uses the Node on your PATH.
+Plugins run in Node 26, and **Kea gets it by itself**: one fixed version from <https://nodejs.org>, at the first plugin. That is about 60 MB to download and 150 MB on the disk, once for all profiles. Kea never uses the Node on your PATH.
+
+- **While it comes,** `plugin add`, `plugin load`, and a call of the plugin wait. After a second they say why (not with `--json`), and `plugin list` says it too. Everything else in Kea goes on.
+- **It needs** `curl` and `tar` on the PATH of your login shell. macOS and most Linux systems have both.
+- **Its checksum is built into Kea,** and Kea compares it before it unpacks or runs anything.
+- **When it does not work,** such as without a network, the error says why and what to do. The next `plugin load` or start of the server begins anew.
+- **It is in `~/.local/state/kea_node`** (or in `$XDG_STATE_HOME`), such as `node-v26.15.1-linux-x64`, which is only the program itself.
+- **A later Kea can bring a newer Node.** It gets that one, and then removes the older ones that Kea itself put there. An older Kea that still runs beside it gets its own again when it next loads a plugin.
