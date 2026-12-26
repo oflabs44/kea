@@ -231,8 +231,7 @@ impl Terminal {
         }
     }
 
-    /// The program writes this, and the pane has its connection.
-    #[cfg(test)]
+    /// A program writes this, as if the pane had a connection.
     pub fn writes(&self, output: &str) {
         let mut shown = self.pane.shown();
         shown.contact = Contact::Showing;

@@ -14,7 +14,9 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
-use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, TabId, Worker};
+use crate::state::{
+    PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen, TabId, Worker,
+};
 use crate::text::Text;
 use crate::worker::{Exit, Size};
 
@@ -84,6 +86,8 @@ pub enum PickSource {
     Files,
     /// The lines of these files that have a text.
     Text,
+    /// The rows that a program gave with its question.
+    Question(QuestionId),
     /// From a newer client.
     #[serde(other)]
     Unknown,
@@ -254,7 +258,9 @@ pub enum Ask {
     #[serde(rename = "pick.open")]
     OpenPick {
         source: PickSource,
-        project: ProjectId,
+        /// Not for a question, which has its rows itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
         /// Also hidden files, and those that `.gitignore` and its like name.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
@@ -483,23 +489,45 @@ pub enum PickState {
 }
 
 /// Something to pick.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickRow {
     /// To show: the name of a file from its folder on, or a line without its indent. It is cut when it
     /// is long. A character that would move or hide others is `\u{fffd}`.
     pub text: String,
     /// The letters of `text` that matched: from the first to before the second, in characters, from 0.
+    #[serde(default)]
     pub marks: Vec<(u32, u32)>,
-    /// To show beside it: the file of a line.
+    /// To show beside it: the file of a line, or what a program says about its row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// To open: a whole path.
-    pub file: Text,
+    /// To open, or to show beside the list: a whole path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<Text>,
     /// Where in the file. Both count from 1, the column in characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<u64>,
+    // The rest is only in the rows that a program gives with a question.
+    /// Its place among them, from 1. The answer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u64>,
+    /// The one that the program would take.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+    /// What the program gets for it, in place of `text`. A picker leaves this and `preview` out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// A text to show beside the list, when there is no file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// What the letters of a query are looked for in.
+impl AsRef<str> for PickRow {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
 }
 
 /// The colours of a preview, by the names that Neovim has for them. A client has its own look for each.
@@ -547,6 +575,9 @@ pub struct Changed {
     /// The editor that agents see, always whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Box<Seen>>,
+    /// The questions that wait for the person, always all of them, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

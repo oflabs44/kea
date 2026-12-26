@@ -137,6 +137,14 @@ pub fn character(line: &str, byte: usize) -> u32 {
     row(&line.as_bytes()[..byte]).chars().count() as u32
 }
 
+/// The lines of a text that is no file.
+pub fn text(text: &str) -> String {
+    let rows = text.lines().take(LINES as usize);
+    rows.map(|line| row(line.as_bytes()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn row(line: &[u8]) -> String {
     let mut row = String::new();
     let mut col = 0;

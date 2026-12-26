@@ -19,6 +19,7 @@ mod link;
 mod machine;
 mod naming;
 mod order;
+mod page;
 mod pane;
 mod panel;
 mod running;

@@ -225,6 +225,7 @@ profile = "dev"
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
+| `git branch \| kea pick show --title "Which one?"` | A question to the person: rows in, their choice out. Any program or agent in a pane can ask. In the window: the leader and `a` |
 | `kea wait 3 --timeout 5m` | Waits for the end of the program, and ends with its exit code. `wait` is short for `pane wait` |
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |
@@ -232,7 +233,7 @@ profile = "dev"
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
-| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
+| `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea theme list`, `set kea-light`, `print`, `check foggy` | The colours of the window of this machine: a file for each theme |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
 | `kea serve` | Runs the server in the foreground |

@@ -6,7 +6,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
-use kea_client::{HiddenPane, Layout, PaneId, PaneStatus, ProgramStatus, ProjectId, Tab, TabId};
+use kea_client::{
+    HiddenPane, Layout, PaneId, PaneStatus, ProgramStatus, ProjectId, Question, QuestionId, Tab,
+    TabId,
+};
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
@@ -15,12 +18,15 @@ use rune::{
 };
 
 use crate::agent::{self, Files, Sign, word};
+use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer::short;
 use crate::layout::{self, LINE, Rect, TITLE, has, place};
 use crate::link::{Server, Work};
 use crate::machine::{At, HERE, Machine, On, works};
-use crate::panel::Lists;
+use crate::order::Did;
+use crate::page;
+use crate::panel::{Choice, Lists};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -37,7 +43,7 @@ static FOLDED: Icon = Icon::svg(
     "folded",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m6 4 4 4-4 4"/></svg>"#,
 );
-static OPEN: Icon = Icon::svg(
+pub static OPEN: Icon = Icon::svg(
     "open",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m12 6-4 4-4-4"/></svg>"#,
 );
@@ -307,8 +313,13 @@ pub enum Waiting {
 }
 
 /// The next one after this pane, in the order of the sidebar, also in what is folded. After the last one
-/// comes the first.
-pub fn next_waiting(machines: &[Machine], after: Option<On<PaneId>>) -> Option<Waiting> {
+/// comes the first. With its question, if it asks one. `left`: the person went away from this
+/// one, so it is not the next one.
+pub fn next_waiting(
+    machines: &[Machine],
+    after: Option<On<PaneId>>,
+    left: Option<On<QuestionId>>,
+) -> Option<(Waiting, Option<On<Question>>)> {
     let mut all = Vec::new();
     let works: Vec<_> = works(machines).collect();
     let projects = works
@@ -334,8 +345,21 @@ pub fn next_waiting(machines: &[Machine], after: Option<On<PaneId>>) -> Option<W
             agent.pane == pane.id && matches!(agent.reported.status, ProgramStatus::Blocked { .. })
         })
     };
-    let next = all.into_iter().find(|(pane, _)| waits(*pane));
-    next.map(|(_, waiting)| waiting)
+    let own = after.and_then(|pane| question(machines, pane));
+    let own = own.map(|asked| asked.machine.on(asked.id.id));
+    if own.is_some() && own != left {
+        // Where the person is already.
+        all.rotate_right(1);
+    }
+    let (pane, to) = all.into_iter().find(|(pane, _)| waits(*pane))?;
+    Some((to, question(machines, pane)))
+}
+
+/// The question that this pane asks first.
+pub fn question(machines: &[Machine], pane: On<PaneId>) -> Option<On<Question>> {
+    let work = machines[pane.machine.0].server.now()?;
+    let asked = work.questions.iter().find(|asked| asked.pane == pane.id)?;
+    Some(pane.machine.on(*asked))
 }
 
 /// The name that the machine has in its network, without the network.
@@ -392,6 +416,8 @@ pub fn sections<'a>(
 /// What it draws, apart from the theme.
 pub struct Sidebar<'a> {
     pub sections: Vec<Section<'a>>,
+    /// Whether the window shows the page with the settings. `None`: it is not open.
+    pub page: Option<bool>,
     /// The window has no bar of the system: its buttons are here, and one can drag it here.
     pub has_top: bool,
     /// The room that it has.
@@ -428,6 +454,7 @@ impl Sidebar<'_> {
         let TextStyle { size, family, .. } = theme.font;
         let version = (
             sections,
+            self.page,
             (size.to_bits(), family),
             &theme.colours,
             self.has_top,
@@ -479,7 +506,8 @@ impl Sidebar<'_> {
             true => rest,
             false => rest.scroll(ScrollSpec::default()),
         };
-        let rest = rest.children(sections).child(el().h(END));
+        let page = self.page.map(|is_shown| page_row(is_shown, theme));
+        let rest = rest.children(sections).children(page).child(el().h(END));
         col()
             .w(WIDTH)
             .h_full()
@@ -509,7 +537,8 @@ impl Sidebar<'_> {
             });
             ABOVE + machine + rows.sum::<f32>() + BELOW
         });
-        TITLE + sections.sum::<f32>() <= self.height
+        let page = self.page.map_or(0.0, |_| ABOVE + Is::TAB + BELOW);
+        TITLE + sections.sum::<f32>() + page <= self.height
     }
 }
 
@@ -581,11 +610,44 @@ impl Section<'_> {
     }
 }
 
+/// The page belongs to the window, so it is in no project.
+fn page_row(is_shown: bool, theme: &Theme) -> El {
+    let line = row()
+        .key("page")
+        .label(page::NAME)
+        .w_full()
+        .h(Is::TAB)
+        .pl(TAB)
+        .gap(GAP)
+        .items_center()
+        .hover_group()
+        .press_on_down()
+        .on_press(|s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(Action::Settings)), tx)
+        });
+    let (line, font, color) = match is_shown {
+        true => (line.fill(rgb(theme.selected)), theme.medium, theme.ink),
+        false => (line, theme.font, theme.quiet),
+    };
+    let name = named(page::NAME, font, theme.ink);
+    let line = line.child(sign_of_page(color)).child(name);
+    let part = col().w_full().pt(ABOVE).pb(BELOW).child(line);
+    part.border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
+}
+
+/// As wide as the sign of a tab.
+pub fn sign_of_page(color: Rgb) -> El {
+    let sign = icon(&page::SIGN, 16.0).color(rgb(color));
+    el().size(SIGN, SIGN).center().child(sign)
+}
+
 impl Is {
+    const TAB: f32 = 30.0;
+
     fn height(self) -> f32 {
         match self {
             Is::Open(_) | Is::Folded(_) => 28.0,
-            Is::Tab(_) | Is::Hidden(_) => 30.0,
+            Is::Tab(_) | Is::Hidden(_) => Is::TAB,
         }
     }
 }
@@ -730,6 +792,7 @@ mod tests {
                 status(4, json!({ "state": "working", "app": "pi" })),
                 status(9, json!({ "state": "done" })),
             ],
+            ..Work::default()
         };
         let mut folded = Folded::default();
         let open = [
@@ -764,9 +827,12 @@ mod tests {
         let mut work = Work {
             projects: vec![shop, project(2, "bar", vec![tab(20, &[5])])],
             statuses: vec![status(1, json!({ "state": "working" }))],
+            questions: Vec::new(),
         };
         let on = |at: usize, pane| At(at).on(PaneId(pane));
         let shown = |at: usize, tab, pane| Waiting::Shown(At(at).on(TabId(tab)), on(at, pane));
+        let next_waiting =
+            |machines: &[Machine], after| next_waiting(machines, after, None).map(|(to, _)| to);
         let one = |work: &Work| [machine("mac", work.clone())];
         assert_eq!(next_waiting(&one(&work), Some(on(0, 1))), None);
         // Not in the order in which they began to wait.
@@ -794,6 +860,37 @@ mod tests {
         assert_eq!(next_waiting(&both, Some(on(0, 5))), Some(second));
     }
 
+    #[test]
+    fn a_question_opens_where_the_person_is_and_not_the_one_that_they_left() {
+        let asks = |id: u64, pane: u64| Question {
+            id: QuestionId(id),
+            pane: PaneId(pane),
+            typed: false,
+        };
+        let blocked = |pane| status(pane, json!({ "state": "blocked", "kind": "question" }));
+        let work = Work {
+            projects: vec![project(1, "shop", vec![tab(10, &[1, 2, 3])])],
+            statuses: vec![blocked(1), blocked(2)],
+            questions: vec![asks(7, 2), asks(8, 1), asks(9, 1)],
+        };
+        let machines = [machine("mac", work)];
+        let on = |pane| HERE.on(PaneId(pane));
+        let left = |id| Some(HERE.on(QuestionId(id)));
+        let next = |after, left| {
+            let (to, asks) = super::next_waiting(&machines, Some(on(after)), left).unwrap();
+            let pane = match to {
+                Waiting::Shown(_, pane) => pane.id.0,
+                Waiting::Hidden(pane) => pane.id.0,
+            };
+            (pane, asks.unwrap().id.id.0)
+        };
+        // The first question of its own pane, then that of another one.
+        assert_eq!(next(1, None), (1, 8));
+        assert_eq!(next(1, left(8)), (2, 7));
+        assert_eq!(next(2, left(7)), (1, 8));
+        assert_eq!(next(3, None), (1, 8));
+    }
+
     fn lost(machine: &Machine) -> Server {
         Server::Away {
             since: 1000,
@@ -806,7 +903,7 @@ mod tests {
     fn a_lost_machine_keeps_its_rows_as_they_were_and_says_why() {
         let work = |name| Work {
             projects: vec![project(1, name, vec![tab(10, &[1])])],
-            statuses: Vec::new(),
+            ..Work::default()
         };
         let mut machines = [machine("mac", work("shop")), machine("pc", work("bar"))];
         let mut folded = Folded::default();

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName};
@@ -67,6 +67,8 @@ pub struct Core {
     tabs: broadcast::Sender<(u64, TabId)>,
     /// Whether that look is a light one. `None`: no window said it yet.
     is_light: watch::Sender<Option<bool>>,
+    /// How many windows are open. Only they show a question.
+    pub windows: AtomicUsize,
     /// The places for open pickers.
     pub picks: Arc<Semaphore>,
     /// Whether somebody was told what a logout does to the programs.
@@ -160,6 +162,7 @@ impl Core {
             look_of: Mutex::new(None),
             tabs: broadcast::Sender::new(16),
             is_light: watch::Sender::new(None),
+            windows: AtomicUsize::new(0),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),
@@ -354,14 +357,20 @@ impl Core {
         let result = change(&mut draft)?;
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
+        // A number is used only once, also after a new start.
+        let is_saved = same_projects
+            && model.next_id == current.model.next_id
+            && model.person.is_saved_as(&current.model.person);
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
+            model.forget_questions();
         }
         if same_projects
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.person == current.model.person
+            && model.questions == current.model.questions
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -370,7 +379,7 @@ impl Core {
             return refuse(Reason::NoRoom, "the server has no new revisions left");
         }
         let revision = current.revision + 1;
-        if !same_projects || !model.person.is_saved_as(&current.model.person) {
+        if !is_saved {
             let mut bytes = file::encode(revision, &model);
             if bytes.len() > MAX_STATE {
                 // They are only hints, and hiding a pane must not be refused for one.
@@ -602,8 +611,9 @@ impl Core {
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
             workers: current.model.workers.clone(),
-            statuses: current.model.statuses.clone(),
+            statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
+            questions: current.model.open_questions(),
         }
     }
 
@@ -626,8 +636,9 @@ impl Core {
             projects: projects.iter().map(|project| project.id).collect(),
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
-            statuses: current.model.statuses.clone(),
+            statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
+            questions: current.model.open_questions(),
         }
     }
 }

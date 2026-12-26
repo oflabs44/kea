@@ -22,6 +22,22 @@ pub struct TabId(pub u64);
 #[serde(transparent)]
 pub struct PaneId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct QuestionId(pub u64);
+
+/// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the
+/// state, and only who shows the question needs its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: QuestionId,
+    /// The one that asks.
+    pub pane: PaneId,
+    /// The person typed the command that asks, so a window can show it at once when this pane has the keys there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
+}
+
 /// One worker process: 8 hexadecimal digits, chosen at random, and never used for a second one. Its
 /// folder and its service have this name too.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -109,6 +125,9 @@ pub struct State {
     /// The editor that agents see. `None`: the person used none yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+    /// The questions that wait for the person, always all of them, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose

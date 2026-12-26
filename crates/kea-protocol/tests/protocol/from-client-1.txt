@@ -17,6 +17,7 @@
 2 {"jsonrpc":"2.0","method":"connection.alive","params":{}}
 2 {"jsonrpc":"2.0","id":14,"method":"pick.open","params":{"source":"files","project":1}}
 2 {"jsonrpc":"2.0","id":15,"method":"pick.open","params":{"source":"text","project":1,"all":true}}
+2 {"jsonrpc":"2.0","id":16,"method":"pick.open","params":{"source":{"question":7}}}
 2 {"jsonrpc":"2.0","method":"pick.query","params":{"number":1,"text":"sess list","first":0,"rows":20}}
 2 {"jsonrpc":"2.0","method":"pick.close","params":{}}
 2 {"jsonrpc":"2.0","method":"window.look","params":{"text":[59,66,82],"background":[250,250,247],"cursor":[1,2,3],"palette":[[0,0,255],[1,0,255],[2,0,255],[3,0,255],[4,0,255],[5,0,255],[6,0,255],[7,0,255],[8,0,255],[9,0,255],[10,0,255],[11,0,255],[12,0,255],[13,0,255],[14,0,255],[15,0,255]],"light":true}}

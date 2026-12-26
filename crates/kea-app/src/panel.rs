@@ -4,8 +4,11 @@
 
 use std::cmp::Reverse;
 
+use kea_client::look::Setting;
 use kea_client::theme::Colours;
-use kea_client::{Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, TabId, Text};
+use kea_client::{
+    Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
+};
 use kea_nvim::command::{CommandLine, Kind, List, Source};
 use kea_nvim::talk::Answer;
 use rune::text::measure;
@@ -25,7 +28,8 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
-use crate::search::{self, Search};
+use crate::page;
+use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
 use crate::terminal::Shows;
 use crate::theme::Theme;
@@ -62,6 +66,8 @@ pub enum Lists {
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
     Themes,
+    /// The fonts of this machine.
+    Fonts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +95,8 @@ pub enum Choice {
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Edit(Edit),
+    /// To the program that asked.
+    Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
     Folders(At),
     /// Looks into this folder: the panel stays, with this in its field.
@@ -97,6 +105,8 @@ pub enum Choice {
     Project(At, String),
     /// Changes to the theme with this name. The window has its colours as long as it is the chosen line.
     Theme(String, Box<Colours>),
+    /// Gives the setting with this name this font.
+    Font(&'static str, String),
     Act(Action),
     /// What else a key can call.
     Call(Call),
@@ -111,6 +121,14 @@ pub struct Edit {
     pub column: Option<u64>,
     /// In a new pane, also when the tab has an editor.
     pub is_split: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// Its number, from 1.
+    Row(u64),
+    Words(String),
+    No,
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
@@ -296,6 +314,7 @@ impl Lines {
                 }
                 Lists::Hidden(_) => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
+                Lists::Fonts => "No font here has this name.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
             let line = row().w_full().h(LINE_HEIGHT).px(PAD).items_center();
@@ -320,11 +339,14 @@ impl Lines {
 impl Panel {
     /// The key that opened it is still held, and does nothing in it.
     pub fn is_held(&self, key: &Key, does: Option<InList>) -> bool {
-        // It chose the row that opened this list, and would open the first folder too.
-        if matches!(
-            (does, &self.has),
-            (Some(InList::Take | InList::TakeBeside), Has::Folders(_))
-        ) {
+        // It chose the row that opened this list, and would open the first folder too. And nobody holds a key to answer
+        // a question.
+        let takes_once = match &self.has {
+            Has::Folders(_) => true,
+            Has::Search(search) => search.question().is_some(),
+            Has::Lines(_) => false,
+        };
+        if takes_once && matches!(does, Some(InList::Take | InList::TakeBeside)) {
             return true;
         }
         let is_new = self.typed.range() == (0, self.typed.text.len());
@@ -355,6 +377,38 @@ impl Panel {
         let at = themes.iter().position(|(name, _)| name == in_use);
         let all = themes.into_iter().map(line).collect();
         let (lists, at) = (Lists::Themes, at.unwrap_or(0));
+        Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// It starts at the one in use. For code, those with characters of one width come first.
+    pub fn fonts(setting: &Setting, in_use: &str) -> Panel {
+        let usual = page::usual(setting);
+        let is_for_code = setting.name == "font.family";
+        let mut fonts = page::fonts();
+        if is_for_code {
+            fonts.sort_by_key(|(_, is_mono)| !is_mono);
+        }
+        let line = |&(name, is_mono): &(&str, bool)| {
+            let says = [
+                (is_for_code && !is_mono, "not for code"),
+                (name == usual, "default"),
+                (name == in_use, "in use"),
+            ];
+            let says: Vec<_> = (says.into_iter())
+                .filter_map(|(is_so, says)| is_so.then_some(says))
+                .collect();
+            Line {
+                sign: None,
+                status: None,
+                place: says.join(", "),
+                finds: name.to_owned(),
+                name: name.to_owned(),
+                does: Choice::Font(setting.name, name.to_owned()),
+            }
+        };
+        let at = fonts.iter().position(|(name, _)| *name == in_use);
+        let all = fonts.iter().map(line).collect();
+        let (lists, at) = (Lists::Fonts, at.unwrap_or(0));
         Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
     }
 
@@ -453,10 +507,7 @@ impl Panel {
                 let folder = folders.enter()?;
                 Some(Choice::Project(folders.machine, folder))
             }
-            Has::Search(search) => {
-                let row = search.chosen(now)?;
-                Some(Choice::Edit(search.edit(row, is_split)))
-            }
+            Has::Search(search) => search.enter(is_split, now),
         }
     }
 
@@ -496,26 +547,33 @@ impl Panel {
 
     /// Over the window, which has this size.
     pub fn view(&self, size: (f32, f32), theme: &Theme) -> El {
-        let place = search::Place::of(size);
         let stand = match &self.has {
             Has::Lines(_) | Has::Folders(_) => in_window(size, WIDTH.min(size.0 * 0.8)),
-            Has::Search(_) => in_window(size, place.width),
+            Has::Search(search) => in_window(size, search.place(size).width),
         };
+        let title =
+            (self.searches()).and_then(|search| search.title(stand.width, stand.room, theme));
+        let (title, above) = title.map_or((None, 0.0), |(title, height)| (Some(title), height));
+        let is_ready = self.searches().is_none_or(Search::is_ready);
         let (list, count) = match &self.has {
             Has::Lines(lines) => {
                 let list = lines.view(&self.typed.text, stand.width, stand.room, theme);
                 (Some(list), None)
             }
             Has::Search(search) => {
-                let list = search.view(&place, stand.room, theme);
+                let list = search.view(&search.place(size), stand.room - above, theme);
                 (list, Some(search.count()))
             }
             Has::Folders(folders) => (folders.view(stand.room, theme), folders.elsewhere.clone()),
         };
         card(&stand, self.asks(), theme)
             .key("panel")
-            // Esc, and a click beside it.
+            // A click beside it. Esc is another word, also when the field does not have the keys.
             .modal(true, Window::close_panel)
+            .on_escape(|s: &mut Window, _: &mut Tx| s.say_no())
+            // Nobody sees it, but at 0 its field would not get the keys.
+            .opacity(if is_ready { 1.0 } else { 0.002 })
+            .children(title)
             .child(self.field(count, theme))
             .children(list.map(|list| below(list, theme)))
     }
@@ -528,6 +586,7 @@ impl Panel {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
+                Lists::Fonts => "Change the font".to_owned(),
             },
         }
     }
@@ -579,7 +638,7 @@ impl Panel {
                             panel.step(by, tx);
                         }
                     }
-                    (InList::Close, _) => s.close_panel(),
+                    (InList::Close, _) => s.say_no(),
                     (does, None) => s.pick_found(does == InList::TakeBeside, tx),
                 }
                 true
@@ -672,7 +731,7 @@ const NARROW: f32 = 300.0;
 /// A question has fewer words than the panel.
 const QUESTION: f32 = 460.0;
 /// Above and below its words.
-const ABOVE: f32 = 10.0;
+pub const ABOVE: f32 = 10.0;
 
 /// A command line, with the field and as many lines as the panel of Kea has.
 const COMMAND: Needs = Needs {
@@ -1038,6 +1097,7 @@ mod tests {
                 status(3, "working"),
                 status(2, "done"),
             ],
+            questions: Vec::new(),
         }
     }
 

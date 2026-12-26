@@ -92,7 +92,7 @@ pub fn word(status: ProgramStatus) -> &'static str {
 }
 
 /// Of the design (`docs/design/app.js`).
-static PLUS: Icon = Icon::svg(
+pub static PLUS: Icon = Icon::svg(
     "plus",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
 );

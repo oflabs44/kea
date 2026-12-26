@@ -179,10 +179,7 @@ fn row(folder: PathBuf) -> PickRow {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     PickRow {
         text: harmless(&name),
-        marks: Vec::new(),
-        detail: None,
-        file: Text::from(OsString::from(folder)),
-        line: None,
-        column: None,
+        file: Some(Text::from(OsString::from(folder))),
+        ..PickRow::default()
     }
 }

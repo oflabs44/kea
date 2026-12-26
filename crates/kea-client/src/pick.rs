@@ -26,7 +26,11 @@ pub struct Pick {
 
 impl Connection {
     /// Opens a picker. A connection has one, so it takes the place of the one before.
-    pub async fn pick(&self, source: PickSource, project: ProjectId) -> Result<Pick, Error> {
+    pub async fn pick(
+        &self,
+        source: PickSource,
+        project: Option<ProjectId>,
+    ) -> Result<Pick, Error> {
         let id = LAST.fetch_add(1, Relaxed) + 1;
         let (tell, rows) = watch::channel(None);
         // First, so that this also closes one whose answer nobody waited for.

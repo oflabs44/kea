@@ -99,6 +99,10 @@ pub enum Reason {
     Restarting = 120,
     /// The editor restarted, and its setup has an error.
     Setup = 121,
+    /// No window of Kea is open, so nobody can see a question.
+    NoWindow = 122,
+    /// It was answered or taken back, or its pane or the server ended.
+    NoSuchQuestion = 123,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -107,7 +111,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 40] = [
+    const ALL: [Reason; 42] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -148,6 +152,8 @@ impl Reason {
         Reason::NoEditor,
         Reason::Restarting,
         Reason::Setup,
+        Reason::NoWindow,
+        Reason::NoSuchQuestion,
     ];
 
     fn from_code(code: i64) -> Reason {

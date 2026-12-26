@@ -161,7 +161,8 @@ pub trait Fields: Sized {
 
 /// Makes structs that are [`Fields`]. The comment on a field is its description.
 macro_rules! fields {
-    ($(struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
+    ($($(#[derive($($Derive:ident),*)])? struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
+        $(#[derive($($Derive),*)])?
         struct $Name { $($field: $Type),* }
 
         impl $crate::registry::Fields for $Name {

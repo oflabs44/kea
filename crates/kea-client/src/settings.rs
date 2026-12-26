@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -82,6 +83,25 @@ impl Settings {
         !self.machines.is_empty()
     }
 
+    /// Changes one setting here only: a window shows a change before it is in the file.
+    pub fn change(&mut self, setting: &Setting, word: &str) -> Result<(), String> {
+        let value = setting.read(word)?;
+        let failed = |e: serde_json::Error| e.to_string();
+        let mut all = serde_json::to_value(&*self).map_err(failed)?;
+        if let Some(place) = all.pointer_mut(&setting.pointer()) {
+            *place = value;
+        }
+        let new = serde_json::from_value(all).map_err(failed)?;
+        // These two are not in the JSON.
+        let (machines, env) = (mem::take(&mut self.machines), mem::take(&mut self.env));
+        *self = Settings {
+            machines,
+            env,
+            ..new
+        };
+        Ok(())
+    }
+
     /// Writes one setting into the file, and leaves all else in it as it is. A file that is wrong stays as it is.
     pub fn set(profile: &Profile, setting: &Setting, word: &str) -> Result<(), String> {
         let path = profile.settings()?;
@@ -130,6 +150,10 @@ fn write(path: &Path, old: &str, text: &str) -> io::Result<()> {
     let mut file = File::create_new(&new)?;
     let written = (|| {
         if let Ok(old) = fs::metadata(path) {
+            // Else the new file would take the place of one that nobody may write.
+            if old.permissions().readonly() {
+                return Err(io::Error::other("it is read only"));
+            }
             file.set_permissions(old.permissions())?;
         }
         file.write_all(text.as_bytes())?;
@@ -554,6 +578,18 @@ mod tests {
                 "{word}"
             );
         }
+    }
+
+    #[test]
+    fn a_change_in_the_window_only_keeps_the_machines_and_the_variables() {
+        let text = "[env]\nKEY = 'a'\n[machines.pc]\naddresses = ['pc']\n";
+        let mut settings = Settings::read(text, &Profile::named("dev").unwrap()).unwrap();
+        let size = Setting::named("font.size").unwrap();
+        settings.change(size, "20").unwrap();
+        assert_eq!(settings.font.size, 20.0);
+        assert!(settings.has_machines() && settings.env.contains_key("KEY"));
+        assert!(settings.change(size, "100").is_err());
+        assert_eq!(settings.font.size, 20.0);
     }
 
     #[test]

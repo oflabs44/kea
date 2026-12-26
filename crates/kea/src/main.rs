@@ -71,8 +71,9 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
-start, or the other machine cannot be reached. 'kea attach' and 'kea wait' end as the program of the pane does: see
-their help.
+start, or the other machine cannot be reached. 'kea attach' and 'kea wait' end as
+the program of the pane does, and 'kea pick show' says how the person answered:
+see their help.
 ";
 
 const EVENTS_HELP: &str = "\
@@ -89,9 +90,10 @@ Options:
   --json            Print one JSON object on each line: 'run' and 'revision',
                     'projects' (the ID of every project), 'changed' (each project
                     that is new or different, whole), 'workers' (all),
-                    'statuses' (all), and 'seen' (the editor pane that agents
-                    see: its file and folder, and the cursor and what is selected
-                    there when they rest).
+                    'statuses' (all), 'questions' (all that wait for the person),
+                    and 'seen' (the editor pane that agents see: its file and
+                    folder, and the cursor and what is selected there when they
+                    rest).
                     The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'

@@ -148,109 +148,180 @@ impl Default for Scroll {
     }
 }
 
-/// One setting, for a list and for a change.
+/// One setting, for a list, for a change, and for the page of the window.
 pub struct Setting {
     /// With a dot between the table and the key.
     pub name: &'static str,
+    /// Where a person looks for it, and its name there.
+    pub group: Group,
+    pub title: &'static str,
     pub says: &'static str,
     pub takes: Takes,
+    /// `None`: a window has a change at once.
+    pub from: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    Code,
+    Interface,
+    Cursor,
+    Scrolling,
+    Window,
 }
 
 /// What a setting can be.
 pub enum Takes {
-    /// From the first number to the second.
-    Number(f64, f64),
+    /// From the first number to the second. The third one is a step of a button.
+    Number(f64, f64, f64),
     Switch,
     One(&'static [&'static str]),
     Fonts,
     Theme,
 }
 
-const fn setting(name: &'static str, takes: Takes, says: &'static str) -> Setting {
-    Setting { name, says, takes }
+const fn setting(
+    name: &'static str,
+    group: Group,
+    title: &'static str,
+    takes: Takes,
+    says: &'static str,
+) -> Setting {
+    Setting {
+        name,
+        group,
+        title,
+        says,
+        takes,
+        from: None,
+    }
 }
 
-/// Every setting, but the machines and the variables.
+/// Every setting, but the machines and the variables. In the order of the page, so each group is in one piece.
 pub const ALL: &[Setting] = &[
     setting(
-        "theme",
-        Takes::Theme,
-        "The colours of the whole window, with the code and the terminals",
+        "font.family",
+        Group::Code,
+        "Font",
+        Takes::Fonts,
+        "The font of code and terminals",
+    ),
+    setting(
+        "font.size",
+        Group::Code,
+        "Size",
+        Takes::Number(6.0, 72.0, 1.0),
+        "Its size in points",
+    ),
+    setting(
+        "font.weight",
+        Group::Code,
+        "Weight",
+        Takes::Number(100.0, 900.0, 100.0),
+        "How strong it is",
     ),
     setting(
         "line_height",
-        Takes::Number(1.0, 3.0),
+        Group::Code,
+        "Line height",
+        Takes::Number(1.0, 3.0, 0.05),
         "A row of an editor, as so many times the size of its font",
     ),
     setting(
+        "terminal.line_height",
+        Group::Code,
+        "Line height in terminals",
+        Takes::Number(1.0, 3.0, 0.05),
+        "A row of a terminal, as so many times the size of its font",
+    ),
+    setting(
         "current_line",
+        Group::Code,
+        "Current line",
         Takes::One(&["none", "gutter", "line", "all"]),
         "What marks the line with the cursor in an editor: its number, the band, or both",
     ),
     setting(
-        "reduce_motion",
-        Takes::One(&["system", "on", "off"]),
-        "Less motion: a notch of the wheel does not slide the text",
-    ),
-    setting(
-        "font.family",
-        Takes::Fonts,
-        "The font of code and terminals",
-    ),
-    setting("font.size", Takes::Number(6.0, 72.0), "Its size in points"),
-    setting(
-        "font.weight",
-        Takes::Number(100.0, 900.0),
-        "How strong it is",
+        "theme",
+        Group::Interface,
+        "Theme",
+        Takes::Theme,
+        "The colours of the whole window, with the code and the terminals",
     ),
     setting(
         "ui_font.family",
+        Group::Interface,
+        "Font",
         Takes::Fonts,
         "The font of the sidebar, the titles, and the status bar",
     ),
     setting(
         "ui_font.size",
+        Group::Interface,
+        "Size",
         // The rows of the sidebar and the bars have a fixed height.
-        Takes::Number(6.0, 18.0),
+        Takes::Number(6.0, 18.0, 0.5),
         "Its size in points",
     ),
     setting(
-        "terminal.line_height",
-        Takes::Number(1.0, 3.0),
-        "A row of a terminal, as so many times the size of its font",
-    ),
-    setting(
         "cursor.style",
+        Group::Cursor,
+        "Shape",
         Takes::One(&["solid", "outline", "soft", "underline"]),
         "How a cursor that is a block looks",
     ),
     setting(
         "cursor.blink",
+        Group::Cursor,
+        "Blinking",
         Takes::Switch,
         "Whether the cursor may blink",
     ),
     setting(
-        "sidebar.show",
-        Takes::Switch,
-        "The sidebar, when the window opens",
-    ),
-    setting("status_bar.show", Takes::Switch, "The bar at the bottom"),
-    setting(
         "scroll.sensitivity",
-        Takes::Number(0.1, 10.0),
+        Group::Scrolling,
+        "Speed",
+        Takes::Number(0.1, 10.0, 0.1),
         "How far the wheel scrolls, as so many times the usual",
     ),
     setting(
-        "claude.link",
-        Takes::Switch,
-        "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server",
+        "reduce_motion",
+        Group::Scrolling,
+        "Less motion",
+        Takes::One(&["system", "on", "off"]),
+        "Less motion: a notch of the wheel does not slide the text",
     ),
+    setting(
+        "sidebar.show",
+        Group::Window,
+        "Sidebar",
+        Takes::Switch,
+        "The sidebar, when the window opens",
+    ),
+    setting(
+        "status_bar.show",
+        Group::Window,
+        "Status bar",
+        Takes::Switch,
+        "The bar at the bottom",
+    ),
+    Setting {
+        from: Some("Counts from the next start of the server"),
+        ..setting(
+            "claude.link",
+            Group::Window,
+            "Claude Code sees your selection",
+            Takes::Switch,
+            "Whether a Claude Code in a pane of this machine sees your selection live and sends it to Anthropic with your next message, from the next start of the server",
+        )
+    },
 ];
 
 impl fmt::Display for Takes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Takes::Number(least, most) => write!(f, "a number from {least} to {most}"),
+            Takes::Number(least, most, _) => write!(f, "a number from {least} to {most}"),
             Takes::Switch => write!(f, "true or false"),
             Takes::One(names) => write!(f, "one of {}", names.join(", ")),
             Takes::Fonts => write!(f, "a font, or several with commas between them"),
@@ -264,7 +335,7 @@ impl Takes {
     fn allows(&self, value: &Value) -> bool {
         match self {
             // `null` is what JSON has for a number like `nan`.
-            Takes::Number(least, most) => {
+            Takes::Number(least, most, _) => {
                 (value.as_f64()).is_some_and(|n| (*least..=*most).contains(&n))
             }
             Takes::Fonts => value.as_str().is_some_and(|names| !names.trim().is_empty()),
@@ -273,19 +344,24 @@ impl Takes {
         }
     }
 
-    /// The word of a command, as the file has it.
-    fn written(&self, word: &str) -> Option<String> {
+    /// What the word of a command means. `None`: it cannot be this.
+    fn read(&self, word: &str) -> Option<Value> {
         let value = match self {
             Takes::Number(..) => Value::from(word.parse::<f64>().ok()?),
             Takes::Switch => Value::from(word.parse::<bool>().ok()?),
             Takes::One(names) => Value::from(*names.iter().find(|name| **name == word)?),
             Takes::Fonts | Takes::Theme => Value::from(word),
         };
-        // JSON writes all of these as TOML does.
-        self.allows(&value).then(|| match value.as_f64() {
-            Some(number) => number.to_string(),
-            None => value.to_string(),
-        })
+        self.allows(&value).then_some(value)
+    }
+}
+
+/// A value as a person writes it, and as the word of a command.
+pub fn word(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.as_f64().map_or(String::new(), |n| n.to_string()),
+        value => value.to_string(),
     }
 }
 
@@ -298,8 +374,16 @@ impl Setting {
     /// What it is there.
     pub fn of(&self, settings: &Settings) -> Value {
         let all = serde_json::to_value(settings).unwrap_or_default();
-        let path = format!("/{}", self.name.replace('.', "/"));
-        all.pointer(&path).cloned().unwrap_or_default()
+        all.pointer(&self.pointer()).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn read(&self, word: &str) -> Result<Value, String> {
+        let value = self.takes.read(word);
+        value.ok_or_else(|| format!("{} must be {}", self.name, self.takes))
+    }
+
+    pub(crate) fn pointer(&self) -> String {
+        format!("/{}", self.name.replace('.', "/"))
     }
 
     /// The table that it is in, and its key there.
@@ -323,8 +407,12 @@ impl Setting {
     /// The text of the file with this value. All else in it stays as it is. The caller reads the new text before it
     /// writes it: a table such as `font = { size = 14 }` has no line for one more key.
     pub(crate) fn put(&self, text: &str, word: &str) -> Result<String, String> {
-        let value = (self.takes.written(word))
-            .ok_or_else(|| format!("{} must be {}", self.name, self.takes))?;
+        let value = self.read(word)?;
+        // JSON writes all of these as TOML does.
+        let value = match value.as_f64() {
+            Some(number) => number.to_string(),
+            None => value.to_string(),
+        };
         let file = DeTable::parse(text).map_err(|e| e.message().to_owned())?;
         let file = file.get_ref();
         let (table, key) = self.path();
@@ -392,4 +480,17 @@ pub(crate) fn check(settings: &Settings, text: &str) -> Result<(), String> {
         "line {line}: {} must be {}",
         setting.name, setting.takes
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_is_in_one_piece() {
+        // Else the page of the window shows its name twice.
+        let mut groups: Vec<_> = ALL.iter().map(|setting| setting.group as u8).collect();
+        groups.dedup();
+        assert!(groups.is_sorted_by(|a, b| a < b), "{groups:?}");
+    }
 }

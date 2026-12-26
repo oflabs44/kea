@@ -38,8 +38,8 @@ pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
     Agent, Asked, Axis, Content, Diagnosis, Direction, Doubt, Editor, EditorView, HiddenPane,
     Holds, Label, Layout, Life, Need, Pane, PaneId, PaneStatus, Part, Places, Position, Project,
-    ProjectId, Reported, ScreenState, Seen, Selected, Selection, Severity, Spot,
-    Status as ProgramStatus, Tab, TabId, Terminal, Truth, Worker, WorkerState, with_worker,
+    ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Severity,
+    Spot, Status as ProgramStatus, Tab, TabId, Terminal, Truth, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

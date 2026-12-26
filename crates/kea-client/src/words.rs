@@ -208,8 +208,8 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
             let has = |values: &[String]| values.iter().any(|value| value == text);
             match &field.kind {
                 Kind::Choice(values) => field.optional && has(values),
-                // `kea editor show 5`. Beside another pane, a second one needs its name.
-                Kind::Pane => command.args.iter().all(|field| field.optional),
+                // `kea editor show 5`, `kea pick wait 7`. Beside another pane, a second one needs its name.
+                Kind::Pane | Kind::Number => command.args.iter().all(|field| field.optional),
                 _ => false,
             }
         });

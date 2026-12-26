@@ -3,9 +3,9 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use kea_client::look::{ALL, Setting};
+use kea_client::look::{ALL, Setting, word};
 use kea_client::{Profile, Settings};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::cli::{Failure, Side, columns};
 
@@ -74,15 +74,15 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Fai
         let value = setting.of(&read()?);
         Ok(match json {
             true => format!("{}\n", json!({ "name": setting.name, "value": value })),
-            false => format!("{}\n", plain(&value)),
+            false => format!("{}\n", word(&value)),
         })
     };
     match wanted {
         Wanted::List => list(&read()?, profile, json),
         Wanted::Get(setting) => one(setting),
-        Wanted::Set(setting, word) => {
-            Settings::set(profile, setting, word).map_err(Failure::Other)?;
-            if setting.name == "claude.link" && !json {
+        Wanted::Set(setting, value) => {
+            Settings::set(profile, setting, value).map_err(Failure::Other)?;
+            if setting.from.is_some() && !json {
                 // A person who switches it off must not think that nothing goes out any more.
                 let _ = writeln!(std::io::stderr(), "{NOT_YET}");
             }
@@ -99,6 +99,8 @@ fn list(settings: &Settings, profile: &Profile, json: bool) -> Result<String, Fa
         let all = all.map(|(setting, value, default)| {
             json!({
                 "name": setting.name,
+                "group": setting.group,
+                "title": setting.title,
                 "value": value,
                 "default": default,
                 "takes": setting.takes.to_string(),
@@ -112,21 +114,12 @@ fn list(settings: &Settings, profile: &Profile, json: bool) -> Result<String, Fa
     rows.extend(all.map(|(setting, value, default)| {
         [
             setting.name.to_owned(),
-            plain(&value),
-            plain(&default),
+            word(&value),
+            word(&default),
             setting.takes.to_string(),
             setting.says.to_owned(),
         ]
     }));
     let table = columns(&rows, [Side::Left; 5]);
     Ok(format!("{table}\nFrom {}\n", file.display()))
-}
-
-/// As a person writes it.
-fn plain(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.as_f64().map_or(String::new(), |n| n.to_string()),
-        value => value.to_string(),
-    }
 }

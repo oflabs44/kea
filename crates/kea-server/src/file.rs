@@ -125,6 +125,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     statuses: Vec::new(),
                     person: Person::default(),
                     before: Default::default(),
+                    questions: Vec::new(),
                 },
             };
             // Now, so that a disk that takes nothing is told at once.
@@ -174,6 +175,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         statuses: Vec::new(),
         person: file.person,
         before: Default::default(),
+        questions: Vec::new(),
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {

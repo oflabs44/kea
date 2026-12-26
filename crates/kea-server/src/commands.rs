@@ -46,7 +46,7 @@ use crate::registry::{
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, servers, setup, shell};
+use crate::{editor, ending, engine, environment, file, questions, servers, setup, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
@@ -208,6 +208,7 @@ pub fn all() -> Registry {
     );
     servers::add(&mut all);
     claude::add(&mut all);
+    questions::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
