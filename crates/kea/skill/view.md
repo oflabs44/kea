@@ -79,7 +79,8 @@ LIMITS: a text has 20,000 letters, all texts of a view 200,000, and the paths of
 CORNERS are square, always, also when the person asks for round ones: that is the design of Kea.
 LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
 EQUAL COLUMNS: <box minCol={220} gap={12}> has as many as fit, each 220 wide or more. In a narrow pane they
-  go below each other. Not 'grow' for this: it makes a child with more padding wider.
+  go below each other. A fixed number, such as the bars of a chart: <box cols={7} gap={8}>.
+  Not 'grow' for this: it makes a child with more padding or a longer word wider.
 
 ALL OF THEM TAKE (what is in brackets is about the word before it)
   size      w h (also "full" and "40%"), minW maxW minH maxH, grow, shrink, aspect
