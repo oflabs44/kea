@@ -252,7 +252,13 @@ impl Search {
                 true => all_of(line, &marks),
                 false => Vec::new(),
             };
-            let spans = painted.spans(nth, line, is_chosen, &found);
+            let (spans, behind) = painted.spans(nth, line, is_chosen, &found);
+            let behind = behind.into_iter().map(|(from, to, color)| {
+                let [from, to] = [from, to].map(|at| advance(&line[..at], font));
+                let mark = el().absolute(from, 0.0).size(to - from, font.line_height);
+                mark.fill(rgb(color))
+            });
+            let behind: Vec<_> = behind.collect();
             let line = rich(line.clone(), spans).font(font).color(rgb(theme.ink));
             let whole = self::row()
                 .w_full()
@@ -265,6 +271,7 @@ impl Search {
                     el().grow(1.0)
                         .min_w(0.0)
                         .clip_fade_x_edges(0.0, 2.0 * PAD)
+                        .children(behind)
                         .child(line.nowrap()),
                 );
             match is_chosen {
