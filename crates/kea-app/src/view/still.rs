@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::DirBuilder;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -171,16 +171,13 @@ fn paint(
     height: Option<u32>,
     rows: String,
 ) -> Result<Vec<u8>, String> {
-    // Rune writes a picture to a file only. Nobody else can look into this folder.
-    let folder = std::env::temp_dir().join(format!("kea-picture-{}", std::process::id()));
-    let made = DirBuilder::new().mode(0o700).create(&folder);
-    match made {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-            return Err(format!("cannot make a folder for the picture: {e}"));
-        }
-        // One of a run that was killed. When it is not ours, nothing is written below.
-        _ => {}
-    }
+    // Rune writes a picture to a file only. The folder is a new one, so nobody else can put a link there.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |since| since.as_nanos());
+    let folder = format!("kea-picture-{}-{now}", std::process::id());
+    let folder = std::env::temp_dir().join(folder);
+    (DirBuilder::new().mode(0o700).create(&folder))
+        .map_err(|e| format!("cannot make a folder for the picture: {e}"))?;
     let file = folder.join("view.png");
     let mut args = vec![
         "--snap".to_owned(),
