@@ -113,7 +113,7 @@ ink = "#27343a"
 active = "#2f6b78"
 ```
 
-- **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, and those of programs under `[terminal]`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code and of states, where the file does not give them.
+- **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, those of programs under `[terminal]`, and those of the word for the mode of an editor under `[mode]`: `normal`, `insert`, `visual`, `replace`, `command`, and `terminal`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code, of modes, and of states, where the file does not give them.
 - **`from = "kea-dark"`** starts from all that another theme says, and the file changes some of it.
 - **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it. Where a program has one of the 16 colours behind its text, such as the bar of `tmux`, and one could not read it there, Kea draws the text in `surface`.
 - **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the status bar says why.
@@ -125,7 +125,7 @@ active = "#2f6b78"
 
 ## The keys
 
-`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong.
+`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
 
 **What a key can do,** after the leader (`[leader_map]`) or at once (`[shortcuts]`):
 

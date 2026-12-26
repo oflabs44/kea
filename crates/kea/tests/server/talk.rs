@@ -49,7 +49,7 @@ pub async fn sees(window: &mut Window, what: &str, so: impl Fn(&Screen) -> bool)
 
 fn last(screen: &Screen) -> Option<(Level, &str, u64)> {
     let last = screen.notes().0.last()?;
-    Some((last.level, &last.text, last.times))
+    Some((last.level, &last.says.title, last.times))
 }
 
 async fn asks(window: &mut Window, says: &str) -> Question {
@@ -115,6 +115,15 @@ fn a_message_is_a_note_and_what_one_sees_anyway_says_nothing() {
             window.command("echo 'one'").await;
             sees(&mut window, "a note", |s| {
                 last(s) == Some((Level::Info, "one", 1))
+            })
+            .await;
+            // A plugin can give the title.
+            window
+                .command("lua vim.notify('Done', nil, { title = 'lazy' })")
+                .await;
+            sees(&mut window, "a title", |s| {
+                let last = s.notes().0.last();
+                last.is_some_and(|note| note.says.whole() == "lazy\nDone")
             })
             .await;
             window.command("nothing").await;
@@ -521,7 +530,7 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
                     .notes()
                     .0
                     .iter()
-                    .any(|note| note.text.contains("WARNING"))
+                    .any(|note| note.says.title.contains("WARNING"))
             );
             if window.screen().question().is_some() {
                 let open = asks(&mut window, says).await;
@@ -777,6 +786,17 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
                 s.notes().0.iter().any(|note| note.offer.is_some())
             })
             .await;
+            // Others do not take its place, and an agent sees it too.
+            let says = "for n = 1, 4 do vim.api.nvim_echo({ { 'Note ' .. n, 'WarningMsg' } }, true, {}) end";
+            editors.lua(&pane, &format!("(function() {says} return 1 end)()"));
+            sees(&mut window, "the others", |s| {
+                last(s).is_some_and(|(_, text, _)| text == "Note 4")
+            })
+            .await;
+            let all = editors.home.call(&["editor", "messages"]);
+            let mut all = all["text"].as_str().unwrap().lines();
+            let begin = format!("pane {pane}, warning: ");
+            assert!(all.any(|one| one.starts_with(&begin) && one.ends_with("[offers: Show it]")));
             let hidden = window
                 .screen()
                 .notes()
@@ -789,7 +809,44 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
             let shows = Typed::Show(hidden.unwrap());
             window.input.send_whole(shows.encode()).await;
             sees(&mut window, "the text", |s| first_row(s).contains("mine ")).await;
+            sees(&mut window, "no offer any more", |s| {
+                s.notes().0.iter().all(|note| note.offer.is_none())
+            })
+            .await;
         });
+    });
+}
+
+#[test]
+fn a_word_that_nobody_knows_says_so_and_why() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let nothing = "Nothing is known about this word";
+        // No server is there for the first one, and the program of the second one is not there. The third one has help.
+        let server = [
+            "The Lua helper does not start.",
+            "lua_ls: lua-language-server is not on the PATH of your login shell.",
+        ];
+        for (file, says) in [("a.txt", ["", ""]), ("a.lua", server), ("a.vim", ["", ""])] {
+            fs::write(editors.home.path.join("shop").join(file), "nosuchword\n").unwrap();
+            let pane = editors.edit(&format!("shop/{file}"), &[]);
+            block_on(async {
+                let mut window = window(&open(&editors.home).await, &pane).await;
+                window.press(&["K"]).await;
+                sees(&mut window, nothing, |s| {
+                    last(s) == Some((Level::Info, nothing, 1))
+                })
+                .await;
+                let note = window.screen().notes().0.last().unwrap().says.clone();
+                assert_eq!([&note.text[..], &note.details[..]], says);
+                // Who types the name of the manual reads about the manual.
+                window.command("Man nosuchword").await;
+                sees(&mut window, "the words of Neovim", |s| {
+                    last(s).is_some_and(|(_, text, _)| text.contains("no manual entry"))
+                })
+                .await;
+            });
+        }
     });
 }
 

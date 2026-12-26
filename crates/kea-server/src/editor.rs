@@ -1220,6 +1220,30 @@ impl Editor {
         is_on.as_bool().map_or_else(makes_no_sense, Ok)
     }
 
+    /// Its last notes, each with its pane and its offer in the first line, and the rest of it below. One that is not connected now has none.
+    pub fn said(&self) -> Vec<String> {
+        let Some(nvim) = self.connected() else {
+            return Vec::new();
+        };
+        nvim.screen(|screen| {
+            let notes = screen.last_notes().map(|(pane, note)| {
+                let pane = pane.map_or("no pane".to_owned(), |pane| format!("pane {pane}"));
+                let offer = note
+                    .offer
+                    .map(|offer| format!(" [offers: {}]", offer.says()));
+                let (level, offer) = (note.level.name(), offer.unwrap_or_default());
+                let whole = note.says.whole();
+                let (title, rest) = whole.split_once('\n').unwrap_or((&whole, ""));
+                let rest = rest.lines().map(|row| format!("\n  {row}"));
+                format!(
+                    "{pane}, {level}: {title}{offer}{}",
+                    rest.collect::<String>()
+                )
+            });
+            notes.collect()
+        })
+    }
+
     /// The list of `:messages`.
     pub async fn messages(&self) -> Result<String, Refusal> {
         let said = self

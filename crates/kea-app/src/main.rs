@@ -20,6 +20,7 @@ mod leader;
 mod link;
 mod machine;
 mod naming;
+mod notices;
 mod order;
 mod page;
 mod pane;

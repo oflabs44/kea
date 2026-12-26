@@ -38,7 +38,7 @@ Say "this function", "here", or "the selected code": the guide tells the agent t
 
 - `kea editor show`: the file, your cursor, the lines on your screen, and what you selected with its text. It is the editor pane that had your keys last, also while you type to the agent in a terminal.
 - `kea editor show` and `kea capture` also say what the editor asks you, with the choices. `kea editor answer` answers it by its number, so never another one that opened meanwhile, but the guide tells an agent that your questions are yours.
-- `kea editor messages`: what the editor said, as `:messages` has it.
+- `kea editor messages`: the last notes of all editors, each with its pane and with what it offers you, and its text and details in the rows below. With a pane: all that this editor said, as `:messages` has it.
 - `kea editor restart`: after a change of [the editor's setup](editor-setup.md#change-it-from-inside-kea). With text that you did not save, it is refused.
 - `kea editor read`: the text as it is now, also what you did not save. `--first` and `--last` choose lines, `--file` another file that is open.
 - `kea events`: a line when you go to another file, move the cursor, or select something, once it rests.

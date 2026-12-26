@@ -1,32 +1,37 @@
 //! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or how
-//! long its agent works or waits. Sizes and spaces are those of `docs/design/app.css`.
+//! the work of its agent ended. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{ProgramStatus, Reported};
-use rune::{El, el, row, spacer, text};
+use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
 
 use crate::agent::DOT;
+use crate::command::Action;
 use crate::draw::rgb;
+use crate::editor::Mode;
 use crate::layout::LINE;
+use crate::order::Did;
+use crate::panel::Choice;
 use crate::theme::Theme;
+use crate::window::Window;
 
 /// With the line above it.
 pub const HEIGHT: f32 = 32.0 + LINE;
+
+/// The dot on the bell.
+const MARK: f32 = 6.0;
+
+static BELL: Icon = Icon::svg(
+    "bell",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4 11.5V7a4 4 0 0 1 8 0v4.5M2 11.5h12M6.5 14h3"/></svg>"#,
+);
 
 /// Seconds since 1970, as the server counts them.
 pub fn time() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs())
-}
-
-/// Since when an agent works or waits, when somebody knows it.
-pub fn counts_from(agent: &Reported) -> Option<u64> {
-    match agent.status {
-        ProgramStatus::Working | ProgramStatus::Blocked { .. } => agent.since,
-        ProgramStatus::Idle | ProgramStatus::Done | ProgramStatus::Error => None,
-    }
 }
 
 /// The whole minutes that passed, and the seconds until there is one more.
@@ -35,23 +40,22 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     (passed / 60, 60 - passed % 60)
 }
 
-/// The right end. `cursor`: where it is, for a pane without an agent.
-pub fn says(agent: Option<&Reported>, cursor: Option<String>, time: u64) -> Option<String> {
-    let Some(agent) = agent else {
-        return cursor;
-    };
-    let does = match agent.status {
-        ProgramStatus::Working => "Working",
-        ProgramStatus::Blocked { .. } => "Waiting",
+/// A part of the right end.
+#[derive(Debug, PartialEq)]
+pub enum Says {
+    Words(String),
+    /// The mode of an editor, and the word for it. It has the colour of the mode.
+    Mode(Mode, &'static str),
+}
+
+/// How the work of an agent ended. That it works or waits, one sees in its pane.
+pub fn ended(agent: &Reported) -> Option<&'static str> {
+    match agent.status {
         // Else, in a tab with several panes, nobody sees which one it was.
-        ProgramStatus::Done => return Some("Done".to_owned()),
-        ProgramStatus::Error => return Some("Failed".to_owned()),
-        ProgramStatus::Idle => return None,
-    };
-    let Some(since) = counts_from(agent) else {
-        return Some(does.to_owned());
-    };
-    Some(format!("{does} for {}", passed(since, time)))
+        ProgramStatus::Done => Some("Done"),
+        ProgramStatus::Error => Some("Failed"),
+        ProgramStatus::Working | ProgramStatus::Blocked { .. } | ProgramStatus::Idle => None,
+    }
 }
 
 /// How long that is, in words.
@@ -138,11 +142,13 @@ fn decoded(path: &str) -> Option<String> {
 
 /// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
 /// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
+/// `has_missed`: an offer, a warning, or an error went away before the person saw it. Then the bell has a dot.
 pub fn view(
     machine: Option<(&str, Option<&'static str>)>,
     folder: Option<String>,
-    says: Option<String>,
+    says: Vec<Says>,
     trouble: Option<String>,
+    has_missed: bool,
     theme: &Theme,
 ) -> El {
     // Each digit has the same width, so that nothing moves while they change.
@@ -187,8 +193,40 @@ pub fn view(
         Some(_) => 8.0,
         None => 18.0,
     };
+    let (color, help) = match has_missed {
+        true => (theme.ink, "Notifications that you did not see"),
+        false => (theme.quiet, "Notifications"),
+    };
+    let mark = has_missed.then(|| {
+        let dot = el().size(MARK, MARK).radius(MARK / 2.0);
+        dot.fill(rgb(theme.needs_you)).absolute(15.0, 3.0)
+    });
+    let bell = el()
+        .key("bell")
+        .role("button")
+        .label(help)
+        .help(help)
+        .cursor(Cursor::Pointer)
+        .size(24.0, 24.0)
+        .center()
+        .hover_group()
+        .hover_fill(rgb(theme.selected))
+        .on_press(|s: &mut Window, tx: &mut Tx| {
+            s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
+        })
+        .child(
+            icon(&BELL, 16.0)
+                .color(rgb(color))
+                .group_color(rgb(theme.ink)),
+        )
+        .children(mark);
+    let says = says.into_iter().map(|says| match says {
+        Says::Words(words) => text(words).font(numbers).color(ink),
+        Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
+    });
     row()
-        .px(14.0)
+        .pl(14.0)
+        .pr(8.0)
         .gap(gap)
         .items_center()
         .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -197,34 +235,22 @@ pub fn view(
         .children(machine)
         .children(folder)
         .child(spacer())
-        .children(says.map(|says| text(says).font(numbers).color(ink)))
+        .child(row().gap(12.0).children(says))
+        // In the corner, where a longer or shorter text does not move it.
+        .child(bell)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
     #[test]
-    fn it_says_how_long_an_agent_works_or_waits_and_else_where_the_cursor_is() {
-        let says = |agent: Value, time| {
-            let agent: Reported = serde_json::from_value(agent).unwrap();
-            says(Some(&agent), Some("3:7".to_owned()), time).unwrap_or_default()
-        };
-        let works = |time| says(json!({ "state": "working", "since": 1000 }), time);
-        assert_eq!(works(1059), "Working for less than a minute");
-        assert_eq!(works(1060), "Working for 1 min");
-        assert_eq!(works(1000 + 65 * 60), "Working for 1 h 5 min");
+    fn a_time_is_in_words() {
+        assert_eq!(passed(1000, 1059), "less than a minute");
+        assert_eq!(passed(1000, 1060), "1 min");
+        assert_eq!(passed(1000, 1000 + 65 * 60), "1 h 5 min");
         // The clock of the other machine can be ahead.
-        assert_eq!(works(900), "Working for less than a minute");
-        let waits = json!({ "state": "blocked", "kind": "question", "since": 1000 });
-        assert_eq!(says(waits, 1130), "Waiting for 2 min");
-        // Since before the server started.
-        assert_eq!(says(json!({ "state": "working" }), 1130), "Working");
-        let ended = |state| says(json!({ "state": state, "since": 1000 }), 1130);
-        assert_eq!(["idle", "done", "error"].map(ended), ["", "Done", "Failed"]);
-        assert_eq!(super::says(None, Some("3:7".to_owned()), 0).unwrap(), "3:7");
-        assert_eq!(super::says(None, None, 0), None);
+        assert_eq!(passed(1000, 900), "less than a minute");
     }
 
     #[test]

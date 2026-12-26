@@ -33,9 +33,12 @@ local MOST_SVELTE = 1000
 -- By name: what this Neovim waits for. One from an older server does not come any more.
 local lost = kept.colours or {}
 kept.colours = {}
+local function failed(name, why)
+  why.title, why.level = ('The finer colours for %s did not come'):format(name), 'warning'
+  M.note(why, 'kea_finer_' .. name)
+end
 for name in pairs(lost) do
-  local says = ('The finer colours for %s did not come, because the server of Kea stopped.'):format(name)
-  api.nvim_echo({ { says, 'WarningMsg' } }, true, {})
+  failed(name, { text = "Kea's server stopped meanwhile." })
 end
 
 -- The person has a setup of their own for it.
@@ -76,6 +79,7 @@ function M.colours_there()
       start(buf)
     end
   end
+  M.check_offers()
 end
 M.colours_there()
 api.nvim_create_autocmd('FileType', {
@@ -98,10 +102,19 @@ local function missing()
 end
 
 local function about(kind)
-  return ('Get the finer colours for %s? Kea gets the parser from github.com, compiles it, and puts it into %s.'):format(
-    kind[1],
-    vim.fn.fnamemodify(own, ':~')
-  )
+  return {
+    title = ('Finer colours for %s'):format(kind[1]),
+    text = 'Kea can get them from github.com and compile them here.',
+    details = ('Kea gets the parser for %s, compiles it, and puts it into %s.'):format(
+      kind[1],
+      vim.fn.fnamemodify(own, ':~')
+    ),
+  }
+end
+
+-- The name of a language for a person.
+function M.language(filetype)
+  return KINDS[filetype] and KINDS[filetype][1] or (filetype:gsub('^%l', string.upper))
 end
 
 -- Why there is nothing to get for this buffer, or nil.
@@ -122,11 +135,14 @@ local function why_not(buf)
 end
 
 -- What Kea says of a language is one note, and the next one takes its place.
-local function say(name, says, is_wrong)
-  api.nvim_echo({ { says, is_wrong and 'WarningMsg' or nil } }, true, { id = 'kea_finer_' .. name })
+local function say(name, title)
+  M.note({ title = title }, 'kea_finer_' .. name)
 end
 local function offer(buf)
-  api.nvim_echo({ { about(KINDS[vim.bo[buf].filetype]) } }, true, { id = 'kea_colours_' .. buf })
+  local kind = KINDS[vim.bo[buf].filetype]
+  M.offer('kea_colours_' .. buf, about(kind), function()
+    return api.nvim_buf_is_loaded(buf) and not is_there(kind)
+  end)
 end
 
 -- The person said yes, to the offer or in the command panel. 0 is the buffer that they are in.
@@ -137,7 +153,8 @@ function M.colours_get(buf)
   buf = buf == 0 and api.nvim_get_current_buf() or buf
   local why = why_not(buf)
   if why then
-    return say('', why:gsub('^%l', string.upper) .. '.', true)
+    local text = why:gsub('^%l', string.upper) .. '.'
+    return M.note({ title = 'Nothing to get for this file', text = text, level = 'warning' }, 'kea_finer_')
   end
   local kind = KINDS[vim.bo[buf].filetype]
   kept.colours[kind[1]] = true
@@ -151,9 +168,9 @@ function M.colours_done(name, why)
   kept.colours[name] = nil
   M.works('colours ' .. name, nil)
   if why == vim.NIL then
-    say(name, ('%s has finer colours now.'):format(name))
+    say(name, ('%s has finer colours now'):format(name))
   else
-    say(name, ('The finer colours for %s did not come: %s'):format(name, why), true)
+    failed(name, { text = 'You can try again from the command panel.', details = why })
   end
 end
 

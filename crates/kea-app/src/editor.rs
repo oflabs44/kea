@@ -19,8 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
-use kea_client::theme::Behind;
-use kea_client::theme::mix;
+use kea_client::theme::{Behind, mix};
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
@@ -40,6 +39,7 @@ use tokio::sync::oneshot;
 use crate::comment;
 use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::files::File;
+use crate::footer::Says;
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::machine::On;
@@ -232,7 +232,7 @@ enum Keys {
 
 /// What Neovim does with a key, as the footer says it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum Mode {
+pub enum Mode {
     #[default]
     Normal,
     Insert,
@@ -261,13 +261,25 @@ impl Mode {
 
     fn word(self) -> &'static str {
         match self {
-            Mode::Normal => "Normal",
-            Mode::Insert => "Insert",
-            Mode::Replace => "Replace",
-            Mode::Visual => "Visual",
-            Mode::Select => "Select",
-            Mode::Command => "Command",
-            Mode::Terminal => "Terminal",
+            Mode::Normal => "NORMAL",
+            Mode::Insert => "INSERT",
+            Mode::Replace => "REPLACE",
+            Mode::Visual => "VISUAL",
+            Mode::Select => "SELECT",
+            Mode::Command => "COMMAND",
+            Mode::Terminal => "TERMINAL",
+        }
+    }
+
+    pub fn color(self, theme: &Theme) -> Rgb {
+        let mode = &theme.mode;
+        match self {
+            Mode::Normal => mode.normal,
+            Mode::Insert => mode.insert,
+            Mode::Replace => mode.replace,
+            Mode::Visual | Mode::Select => mode.visual,
+            Mode::Command => mode.command,
+            Mode::Terminal => mode.terminal,
         }
     }
 }
@@ -510,7 +522,7 @@ impl Editor {
     }
 
     /// For the footer.
-    pub fn says(&self) -> Option<String> {
+    pub fn says(&self) -> Option<Vec<Says>> {
         let drawn = self.drawn.borrow();
         let at = match drawn.glide.rests() {
             true => drawn.at,
@@ -520,21 +532,22 @@ impl Editor {
         let place = format!("{row}:{col}");
         let Foot { found, records, .. } = &drawn.foot;
         if drawn.keys == Keys::Other {
-            return Some(place);
+            return Some(vec![Says::Words(place)]);
         }
         let said = self.said.borrow();
-        let parts = [
+        let before = [
             said.progress().map(str::to_owned),
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
             (self.half.stage >= Stage::Footer).then(|| self.half.keys.clone()),
-            Some(match (&drawn.page, drawn.mode) {
-                (Some(_), Mode::Normal) => "Page".to_owned(),
-                (_, mode) => mode.word().to_owned(),
-            }),
-            Some(place),
         ];
-        Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
+        let word = match (&drawn.page, drawn.mode) {
+            (Some(_), Mode::Normal) => "PAGE",
+            (_, mode) => mode.word(),
+        };
+        let mut says: Vec<_> = before.into_iter().flatten().map(Says::Words).collect();
+        says.extend([Says::Mode(drawn.mode, word), Says::Words(place)]);
+        Some(says)
     }
 
     /// What can follow the keys of a command that is not whole, once somebody waits in it.
@@ -834,10 +847,11 @@ impl Editor {
         Some(Self::band(own, row?, height))
     }
 
-    /// The notes, inside a pane of this size. `below`: the height of what the pane says about itself.
+    /// The notes, inside a pane of this size. `who`: its name. `below`: the height of what the pane says about itself.
     pub fn notes(
         &self,
         id: On<PaneId>,
+        who: &str,
         (w, h): (f32, f32),
         below: f32,
         shows: &Shows,
@@ -854,7 +868,7 @@ impl Editor {
             ..here
         });
         let mut said = self.said.borrow_mut();
-        said.view(Some(id), (w, h - below), line, shows.theme)
+        said.view(Some(id), who, (w, h - below), line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
