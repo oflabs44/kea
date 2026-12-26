@@ -280,7 +280,11 @@ async fn ends(
             // It ended before a server died, or just now.
             true = link.ended(program) => None,
             left = editor.leave() => match left {
-                Ok(turn) => Some(turn),
+                Ok(turn) => {
+                    // A hang-up in the middle of its end makes Neovim leave its swap files.
+                    let _ = timeout(ENDS, link.ended(program)).await;
+                    Some(turn)
+                }
                 // Its connection ended without a word. When it ended too, another one can start.
                 Err(why) if why.reason == Reason::Ended => {
                     match timeout(ENDS, link.ended(program)).await {

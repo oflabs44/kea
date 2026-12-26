@@ -401,7 +401,8 @@ fn what_one_types_before_the_news_of_a_restart_comes_reaches_the_next_neovim() {
     });
 }
 
-/// As oil.nvim shows a folder: the list comes later, and then it says so.
+/// As oil.nvim shows a folder: the list comes later, and then it says so. It keeps a swap file, so it fails when the last
+/// Neovim left one.
 const LIST: &str = "
 autocmd BufReadCmd oil://* lua List(vim.api.nvim_get_current_buf())
 lua << E
@@ -435,7 +436,8 @@ fn the_cursor_in_a_list_of_files_is_where_it_was() {
         editors.press(&list, &["4", "0", "j"]);
         assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
         editors.home.call(&["editor", "restart", &first]);
-        eventually("the list again", is_there);
-        assert_eq!(editors.lua(&list, "vim.fn.line('.')"), "41");
+        eventually("the list again, and the cursor", || {
+            is_there() && editors.lua(&list, "vim.fn.line('.')") == "41"
+        });
     });
 }

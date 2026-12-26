@@ -25,10 +25,12 @@ function M.install(languages)
   vim.fn.mkdir(folder .. '/parser', 'p')
   vim.fn.mkdir(folder .. '/queries/rust', 'p')
   vim.fn.writefile({ '(comment) @comment' }, folder .. '/queries/rust/highlights.scm')
-  vim.fn.writefile({ 'const void *tree_sitter_c(void);', 'const void *tree_sitter_rust(void) { return tree_sitter_c(); }' },
-    folder .. '/rust.c')
+  -- The one of C under another name. It is loaded and not linked, because on macOS nothing links against it.
   local c = vim.api.nvim_get_runtime_file('parser/c.so', false)[1]
-  local built = vim.system({ 'cc', '-shared', '-fPIC', folder .. '/rust.c', c, '-Wl,-rpath,' .. vim.fs.dirname(c),
+  vim.fn.writefile({ '#include <dlfcn.h>', 'const void *tree_sitter_rust(void) {',
+    ('  void *c = dlopen("%s", RTLD_NOW);'):format(c),
+    '  return ((const void *(*)(void))dlsym(c, "tree_sitter_c"))();', '}' }, folder .. '/rust.c')
+  local built = vim.system({ 'cc', '-shared', '-fPIC', folder .. '/rust.c',
     '-o', folder .. '/parser/rust.so' }, { text = true }):wait()
   assert(built.code == 0, built.stderr)
   return { wait = function() return true end }
@@ -145,6 +147,9 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         let home = editors.home.path.clone();
         fs::write(home.join("how"), "hangs").unwrap();
         let pane = editors.edit("shop/a.rs", &[]);
+        eventually("the file is open", || {
+            editors.capture(&pane).to_string().contains("fn main")
+        });
         block_on(async {
             let mut window = window(&open(&editors.home).await, &pane).await;
             window.input.send_whole(Typed::Colours(0).encode()).await;
@@ -162,13 +167,15 @@ fn a_server_that_stops_takes_the_download_with_it_and_says_so() {
         });
         editors.serve(env!("CARGO_BIN_EXE_kea"));
         eventually("it says so", || {
-            let said = editors.home.call(&["editor", "messages", &pane]);
-            said.to_string().contains("Rust did not come")
+            // Neovim can be busy with its start.
+            let said = editors.home.kea(&["editor", "messages", &pane]);
+            String::from_utf8_lossy(&said.stdout).contains("Rust did not come")
         });
 
         program(&home, "tree-sitter", "#!/bin/sh\necho tree-sitter 0.25.9\n");
-        let out = editors.home.kea(&["editor", "colours", &pane]);
-        let why = String::from_utf8_lossy(&out.stderr);
-        assert!(why.contains("need tree-sitter 0.26.1 or newer"), "{why}");
+        eventually("it says what is too old", || {
+            let out = editors.home.kea(&["editor", "colours", &pane]);
+            String::from_utf8_lossy(&out.stderr).contains("need tree-sitter 0.26.1 or newer")
+        });
     });
 }

@@ -107,7 +107,9 @@ impl Window {
                 Ok(is_whole) if is_whole && so(self.screen()) => return,
                 Ok(_) => {}
                 Err(_) => panic!(
-                    "never: {what}. {:?} {:#?}",
+                    "never: {what}. {:?} {:?} {:?} {:#?}",
+                    self.screen().notes(),
+                    self.screen().question(),
                     self.screen().pane(),
                     self.text()
                 ),
