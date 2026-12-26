@@ -6,12 +6,14 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::mpsc;
 
-use kea_client::{KeysFile, NewPane, Placed, Profile, Wrong};
+use kea_client::{Calls, Command, KeysFile, NewPane, Placed, Profile, Wrong};
 use kea_term::Key;
 
-use crate::command::{self, Action, Command};
+use crate::call::{self, Call};
+use crate::command::{self, Action};
 use crate::follow;
 use crate::link::Wake;
+use crate::panel::MOST;
 
 pub const START: &str = include_str!("keys.toml");
 
@@ -20,9 +22,18 @@ pub struct Keys {
     anywhere: Combo,
     plain: Option<Combo>,
     /// In the order of the file.
-    after: Vec<(Vec<Combo>, &'static Command)>,
-    direct: Vec<(Combo, &'static Command)>,
+    after: Vec<(Vec<Combo>, Bound)>,
+    direct: Vec<(Combo, Bound)>,
+    lists: Vec<(Combo, InList)>,
     pub opens: Vec<Opens>,
+}
+
+/// What the person gave to a key.
+struct Bound {
+    call: Call,
+    /// For the hints.
+    says: String,
+    line: usize,
 }
 
 /// A key with all that is held, and how the person wrote it.
@@ -32,18 +43,87 @@ struct Combo {
     written: String,
 }
 
+/// What a key does in a list: in the panel, a picker, the folders, and a question of an editor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InList {
+    Next,
+    Previous,
+    PageDown,
+    PageUp,
+    /// Looks into the chosen folder. In a list without folders, it is `Next`.
+    Into,
+    Take,
+    /// A file gets a pane of its own. For all else, it is `Take`.
+    TakeBeside,
+    Close,
+}
+
+/// Their names in the file.
+const IN_LIST: [(&str, InList); 8] = [
+    ("next", InList::Next),
+    ("previous", InList::Previous),
+    ("page-down", InList::PageDown),
+    ("page-up", InList::PageUp),
+    ("look-into", InList::Into),
+    ("take", InList::Take),
+    ("take-beside", InList::TakeBeside),
+    ("close", InList::Close),
+];
+
+impl InList {
+    /// How many rows down it goes, if it does.
+    pub fn steps(self) -> Option<isize> {
+        match self {
+            InList::Next | InList::Into => Some(1),
+            InList::Previous => Some(-1),
+            InList::PageDown => Some(MOST as isize),
+            InList::PageUp => Some(-(MOST as isize)),
+            InList::Take | InList::TakeBeside | InList::Close => None,
+        }
+    }
+}
+
+/// These work in each list whatever the file says, so that nobody is locked in. They are the only keys in the code.
+fn always(key: &Key) -> Option<InList> {
+    match &key.to_string()[..] {
+        "enter" => Some(InList::Take),
+        "escape" => Some(InList::Close),
+        "down" => Some(InList::Next),
+        "up" => Some(InList::Previous),
+        _ => None,
+    }
+}
+
 /// One thing that a new pane can open.
 #[derive(Debug, PartialEq)]
 pub struct Opens {
     pub key: char,
     pub name: String,
-    /// The program and its arguments. `None`: the shell of the person on that machine.
-    pub command: Option<Vec<String>>,
+    pub runs: Runs,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Runs {
+    /// Of the person on that machine.
+    Shell,
+    /// The program and its arguments.
+    Program(Vec<String>),
+    /// None: the person picks a file of the project, and its editor comes into the pane.
+    File,
+}
+
+impl Opens {
+    pub fn program(&self) -> Option<&[String]> {
+        match &self.runs {
+            Runs::Program(command) => Some(command),
+            Runs::Shell | Runs::File => None,
+        }
+    }
 }
 
 /// What comes after some keys.
 pub enum Next {
-    Does(Action),
+    Does(Call),
     /// More keys.
     Waits,
     Nothing,
@@ -55,7 +135,7 @@ impl Keys {
         let anywhere = shortcut(&file.leader_anywhere)?;
         let plain = file.leader.as_ref().map(combo).transpose()?;
 
-        let mut after: Vec<(Vec<Combo>, &Command)> = Vec::new();
+        let mut after: Vec<(Vec<Combo>, Bound)> = Vec::new();
         let mut lines = Vec::new();
         for (keys, call) in &file.leader_map {
             let combos = keys.is.split_whitespace().map(|key| parse(key, keys.line));
@@ -81,7 +161,7 @@ impl Keys {
             lines.push(keys.line);
         }
 
-        let mut direct: Vec<(Combo, &Command)> = Vec::new();
+        let mut direct: Vec<(Combo, Bound)> = Vec::new();
         for (key, call) in &file.shortcuts {
             let combo = shortcut(key)?;
             let is_leader = [Some(&anywhere), plain.as_ref()];
@@ -93,6 +173,12 @@ impl Keys {
             }
             direct.push((combo, called(call)?));
         }
+
+        let taken = |key: &Key| {
+            let leader = key == &anywhere.key;
+            leader || direct.iter().any(|(combo, _)| combo.key == *key)
+        };
+        let lists = lists(&file.list_keys, taken)?;
 
         let mut opens: Vec<Opens> = Vec::new();
         for entry in file.new_pane {
@@ -109,6 +195,7 @@ impl Keys {
             plain,
             after,
             direct,
+            lists,
             opens,
         })
     }
@@ -118,42 +205,56 @@ impl Keys {
         *key == self.anywhere.key || plain.is_some_and(|plain| *key == plain.key)
     }
 
+    /// What this key does in a list.
+    pub fn in_list(&self, key: &Key) -> Option<InList> {
+        let mut lists = self.lists.iter();
+        let found = lists.find(|(combo, _)| combo.key == *key);
+        found.map(|(_, does)| *does).or_else(|| always(key))
+    }
+
+    /// The first key that does this in a list with a field, for a hint. The field gets one that types a character.
+    pub fn list_key(&self, does: InList) -> Option<&str> {
+        let mut lists = self.lists.iter();
+        let found = lists.find(|(combo, other)| *other == does && combo.key.types().is_none());
+        found.map(|(combo, _)| &combo.written[..])
+    }
+
     /// What this key does without the leader.
-    pub fn direct(&self, key: &Key) -> Option<Action> {
+    pub fn direct(&self, key: &Key) -> Option<Call> {
         let mut direct = self.direct.iter();
         let found = direct.find(|(combo, _)| combo.key == *key);
-        found.map(|(_, command)| command.action)
+        found.map(|(_, bound)| bound.call.clone())
     }
 
     /// What these keys do after the leader.
     pub fn after(&self, keys: &[Key]) -> Next {
         match self.follow(keys).next() {
-            Some(([], command)) => Next::Does(command.action),
+            Some(([], bound)) => Next::Does(bound.call.clone()),
             Some(_) => Next::Waits,
             None => Next::Nothing,
         }
     }
 
-    /// All that can follow these keys after the leader: the keys that are left, and the command.
-    fn follow(&self, keys: &[Key]) -> impl Iterator<Item = (&[Combo], &'static Command)> {
-        self.after.iter().filter_map(move |(combos, command)| {
+    /// All that can follow these keys after the leader: the keys that are left, and what they do.
+    fn follow(&self, keys: &[Key]) -> impl Iterator<Item = (&[Combo], &Bound)> {
+        self.after.iter().filter_map(move |(combos, bound)| {
             let is_same = combos.len() >= keys.len()
                 && combos
                     .iter()
                     .zip(keys)
                     .all(|(combo, key)| combo.key == *key);
-            is_same.then(|| (&combos[keys.len()..], *command))
+            is_same.then(|| (&combos[keys.len()..], bound))
         })
     }
 
     /// The lines of the hints after these keys, in the order of the file. Keys that do the same kind of
     /// thing are on one line.
-    pub fn hints(&self, keys: &[Key]) -> Vec<(Vec<String>, &'static str)> {
+    pub fn hints(&self, keys: &[Key]) -> Vec<(Vec<String>, &str)> {
         let mut hints: Vec<(Vec<String>, &str)> = Vec::new();
-        for (rest, command) in self.follow(keys) {
-            let says = match command.action {
-                Action::Focus(_) => "Move between panes",
-                _ => command.says,
+        for (rest, bound) in self.follow(keys) {
+            let says = match bound.call {
+                Call::Act(Action::Focus(_)) => "Move between panes",
+                _ => &bound.says,
             };
             match hints.iter_mut().find(|(_, other)| *other == says) {
                 Some((keys, _)) => keys.push(written(rest)),
@@ -163,14 +264,80 @@ impl Keys {
         hints
     }
 
+    /// The first command that the server of this machine does not have, or not with these arguments. All other keys
+    /// work.
+    pub fn check(&self, commands: &[Command]) -> Option<String> {
+        let after = self.after.iter().map(|(_, bound)| bound);
+        let all = after.chain(self.direct.iter().map(|(_, bound)| bound));
+        let wrong = all.filter_map(|bound| {
+            let Call::Server(words) = &bound.call else {
+                return None;
+            };
+            // Where `..` leads depends on the folder of the pane.
+            let words = words.iter().map(|word| word.to_string_lossy());
+            let words: Vec<_> = words.map(|word| word.replace("..", "-").into()).collect();
+            let why = call::asks(&words, commands, &call::anybody()).err()?;
+            Some((bound.line, why))
+        });
+        let (line, why) = wrong.min_by_key(|(line, _)| *line)?;
+        Some(format!(
+            "keys.toml, line {line}: {why}. The other keys work."
+        ))
+    }
+
     /// Every way to do this by keys, for a person. Empty: there is none.
     pub fn ways(&self, action: Action) -> String {
-        let after = self.after.iter().filter(|(_, c)| c.action == action);
+        let does = |bound: &Bound| bound.call == Call::Act(action);
+        let after = self.after.iter().filter(|(_, bound)| does(bound));
         let after = after.map(|(keys, _)| format!("{} {}", self.anywhere.written, written(keys)));
-        let direct = self.direct.iter().filter(|(_, c)| c.action == action);
+        let direct = self.direct.iter().filter(|(_, bound)| does(bound));
         let direct = direct.map(|(combo, _)| combo.written.clone());
         after.chain(direct).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// The keys of the lists: those of the person, and for each action without one, those that Kea starts with. A key of
+/// the person wins over the same one of Kea. `taken`: what never comes to a list.
+fn lists(
+    file: &[(Placed<String>, Placed<String>)],
+    taken: impl Fn(&Key) -> bool,
+) -> Result<Vec<(Combo, InList)>, Wrong> {
+    let read = |(key, does): &(Placed<String>, Placed<String>)| {
+        let combo = combo(key)?;
+        let found = IN_LIST.iter().find(|(name, _)| *name == does.is);
+        let Some((_, does)) = found else {
+            let names = IN_LIST.map(|(name, _)| name).join(", ");
+            let why = format!("a list has no '{}'. It has: {names}", does.is);
+            return wrong(does.line, why);
+        };
+        Ok((combo, *does))
+    };
+    let mut lists: Vec<(Combo, InList)> = Vec::new();
+    for entry in file {
+        let (key, line) = (&entry.0.is, entry.0.line);
+        let (combo, does) = read(entry)?;
+        if always(&combo.key).is_some() {
+            return wrong(line, format!("'{key}' does the same in each list always"));
+        }
+        if taken(&combo.key) {
+            let why = format!("'{key}' is the leader or a shortcut, so no list gets it");
+            return wrong(line, why);
+        }
+        if lists.iter().any(|(other, _)| other.key == combo.key) {
+            return wrong(line, format!("the key '{key}' is there twice"));
+        }
+        lists.push((combo, does));
+    }
+    let own = lists.len();
+    let start = KeysFile::read(START).expect("a test reads the starting file");
+    for entry in &start.list_keys {
+        let (combo, does) = read(entry)?;
+        let mut mine = lists[..own].iter();
+        if !mine.any(|(other, did)| other.key == combo.key || *did == does) {
+            lists.push((combo, does));
+        }
+    }
+    Ok(lists)
 }
 
 fn wrong<T>(line: usize, why: impl Into<String>) -> Result<T, Wrong> {
@@ -218,8 +385,15 @@ fn shortcut(key: &Placed<String>) -> Result<Combo, Wrong> {
     }
 }
 
-fn called(call: &Placed<String>) -> Result<&'static Command, Wrong> {
-    command::find(&call.is).or_else(|why| wrong(call.line, why))
+fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
+    let line = calls.line;
+    let call = Call::read(&calls.is).or_else(|why| wrong(line, why))?;
+    let says = match (&call, &calls.is) {
+        (Call::Act(action), _) => command::says(*action).to_owned(),
+        (_, Calls::Command(written)) => written.clone(),
+        (_, Calls::Program(program, _)) => program.join(" "),
+    };
+    Ok(Bound { call, says, line })
 }
 
 fn open(entry: NewPane) -> Result<Opens, Wrong> {
@@ -231,16 +405,29 @@ fn open(entry: NewPane) -> Result<Opens, Wrong> {
     if entry.name.is.trim().is_empty() {
         return wrong(entry.name.line, "a new_pane entry needs a name");
     }
-    if let Some(command) = &entry.command
-        && command.is.first().is_none_or(|program| program.is_empty())
-    {
-        let why = "the command has no program. Leave the line out for your shell";
-        return wrong(command.line, why);
-    }
+    let runs = match (entry.command, entry.action) {
+        (None, None) => Runs::Shell,
+        (Some(command), None) => {
+            if command.is.first().is_none_or(|program| program.is_empty()) {
+                let why = "the command has no program. Leave the line out for your shell";
+                return wrong(command.line, why);
+            }
+            Runs::Program(command.is)
+        }
+        (None, Some(action)) if action.is == "pick.files" => Runs::File,
+        (None, Some(action)) => {
+            let why = "the action of a new_pane entry can only be 'pick.files'";
+            return wrong(action.line, why);
+        }
+        (Some(_), Some(action)) => {
+            let why = "a new_pane entry has a command or an action, not both";
+            return wrong(action.line, why);
+        }
+    };
     Ok(Opens {
         key: key.to_lowercase().next().unwrap_or(key),
         name: entry.name.is,
-        command: entry.command.map(|command| command.is),
+        runs,
     })
 }
 
@@ -254,7 +441,7 @@ pub fn follow(profile: &Profile, wake: Wake) -> Result<(Read, mpsc::Receiver<Rea
         // When that fails, reading it says why.
         let _ = write(&path);
     }
-    Ok(follow::follow(path, read, wake))
+    Ok(follow::follow(path, |path| (read(path), Vec::new()), wake))
 }
 
 /// For the time until there is a right file.
@@ -284,6 +471,7 @@ fn write(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::follow::Kept;
+    use kea_client::PickSource;
 
     #[test]
     fn the_starting_file_is_never_written_over_a_file_of_the_person() {
@@ -321,12 +509,17 @@ mod tests {
             ("f", Action::Find),
             ("e", Action::Files),
             ("t", Action::Text),
+            ("y", Action::Pick(PickSource::Symbols)),
+            ("i", Action::Pick(PickSource::Outline)),
+            ("d", Action::Pick(PickSource::Diagnostics)),
+            ("g", Action::Pick(PickSource::Changed)),
+            ("q", Action::List),
             ("b", Action::Sidebar),
             ("o", Action::Fold),
         ] {
             let does = keys.after(&[written.parse().unwrap()]);
             assert!(
-                matches!(does, Next::Does(has) if has == action),
+                matches!(does, Next::Does(has) if has == Call::Act(action)),
                 "{written}"
             );
         }
@@ -337,17 +530,18 @@ mod tests {
                 .iter()
                 .all(|(k, _)| written(k).chars().all(is_easy))
         );
-        let [claude, pi, terminal] = &keys.opens[..] else {
+        let [claude, pi, terminal, file] = &keys.opens[..] else {
             panic!("{:?}", keys.opens);
         };
         assert_eq!((claude.key, pi.key), ('c', 'p'));
-        assert_eq!(claude.command.as_ref().unwrap(), &["claude"]);
-        let [first, option, hello] = &pi.command.as_ref().unwrap()[..] else {
+        assert_eq!(claude.program().unwrap(), ["claude"]);
+        let [first, option, hello] = pi.program().unwrap() else {
             panic!("{pi:?}");
         };
         assert_eq!([&**first, &**option], ["pi", "--append-system-prompt"]);
         assert!(hello.contains(r#""$KEA_BIN" guide"#), "{hello}");
-        assert_eq!((terminal.key, &terminal.command), ('t', &None));
+        assert_eq!((terminal.key, &terminal.runs), ('t', &Runs::Shell));
+        assert_eq!((file.key, &file.runs), ('o', &Runs::File));
     }
 
     #[test]
@@ -360,7 +554,7 @@ mod tests {
                 5,
                 "the key 'v' is there twice",
             ),
-            ("[leader_map]\nv = 1", 4, "expected a string"),
+            ("[leader_map]\nv = 1", 4, "a command, or { program"),
             ("[leader_maps]", 3, "leader_maps"),
             (
                 "[leader_map]\n\n'hyper+v' = 'pane.zoom'",
@@ -368,22 +562,24 @@ mod tests {
                 "no key 'hyper+v'",
             ),
             ("[leader_map]\n'' = 'pane.zoom'", 4, "missing"),
-            (
-                "[leader_map]\n'v' = 'pane.zoomed'",
-                4,
-                "no command 'pane.zoomed'",
-            ),
             ("[leader_map]\n'v' = ''", 4, "missing"),
+            ("[leader_map]\n'v' = 'attach 3'", 4, "only in a terminal"),
             (
-                "[leader_map]\n'v' = 'pane.zoom direction=up'",
+                "[leader_map]\n'v' = 'server  stop'",
                 4,
-                "no argument",
+                "only in a terminal",
             ),
-            ("[leader_map]\n'v' = 'pane.split'", 4, "direction=right"),
+            ("[leader_map]\n'v' = 'pane send \"a'", 4, "end of the text"),
+            ("[leader_map]\n'v' = { program = [] }", 4, "missing"),
             (
-                "[leader_map]\n'v' = 'pane.split direction=in'",
+                "[leader_map]\n\n'v' = { program = ['a'], side = 'in' }",
+                5,
+                "right",
+            ),
+            (
+                "[leader_map]\n'v' = { program = ['a'], shell = 'b' }",
                 4,
-                "direction=right",
+                "shell",
             ),
             (
                 "[leader_map]\n'v x' = 'tab.new'\n'v' = 'tab.next'",
@@ -411,6 +607,14 @@ mod tests {
             ("[shortcuts]\n't' = 'tab.new'", 4, "nobody can type it"),
             ("[shortcuts]\n'enter' = 'tab.new'", 4, "nobody can type it"),
             ("[shortcuts]\n'ctrl+a t' = 'tab.new'", 4, "no key"),
+            ("[list_keys]\n'ctrl+j' = 'down'", 4, "page-down"),
+            ("[list_keys]\n'esc' = 'next'", 4, "always"),
+            ("[list_keys]\n'ctrl+b' = 'next'", 4, "leader"),
+            (
+                "[list_keys]\n'ctrl+j' = 'next'\n'ctrl+J' = 'close'",
+                5,
+                "twice",
+            ),
             (
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\n[[new_pane]]\nkey = 'c'\nname = 'B'",
                 7,
@@ -422,6 +626,16 @@ mod tests {
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\ncommand = []",
                 6,
                 "no program",
+            ),
+            (
+                "[[new_pane]]\nkey = 'c'\nname = 'A'\naction = 'tab.new'",
+                6,
+                "'pick.files'",
+            ),
+            (
+                "[[new_pane]]\nkey = 'c'\nname = 'A'\ncommand = ['a']\naction = 'pick.files'",
+                7,
+                "not both",
             ),
             (
                 "[[new_pane]]\nkey = 'c'\nname = 'A'\nprogram = 'x'",
@@ -437,6 +651,46 @@ mod tests {
         }
         assert!(Keys::read("").is_err());
         assert_eq!(Keys::read("leader_anywhere = 'b'").err().unwrap().line, 1);
+    }
+
+    #[test]
+    fn a_list_keeps_the_key_of_each_action_that_the_file_leaves_out() {
+        let with =
+            |table: &str| Keys::read(&format!("leader_anywhere = 'ctrl+b'\n{table}")).unwrap();
+        let does = |keys: &Keys, key: &str| keys.in_list(&key.parse().unwrap());
+        // A file from before there was this table, and an empty one.
+        for keys in [with(""), with("[list_keys]")] {
+            for (key, action) in [
+                ("ctrl+n", InList::Next),
+                ("shift+tab", InList::Previous),
+                ("ctrl+p", InList::Previous),
+                ("pagedown", InList::PageDown),
+                ("pageup", InList::PageUp),
+                ("tab", InList::Into),
+                ("ctrl+enter", InList::TakeBeside),
+                ("ctrl+c", InList::Close),
+                ("ctrl+[", InList::Close),
+            ] {
+                assert_eq!(does(&keys, key), Some(action), "{key}");
+            }
+        }
+        // `ctrl+p` was for `previous`, which still has its other key.
+        let keys = with("[list_keys]\n'ctrl+j' = 'next'\n'ctrl+p' = 'close'");
+        assert_eq!(does(&keys, "ctrl+j"), Some(InList::Next));
+        assert_eq!(does(&keys, "ctrl+n"), None);
+        assert_eq!(does(&keys, "ctrl+p"), Some(InList::Close));
+        assert_eq!(does(&keys, "ctrl+c"), None);
+        assert_eq!(does(&keys, "shift+tab"), Some(InList::Previous));
+        assert_eq!(does(&keys, "enter"), Some(InList::Take));
+        assert_eq!(does(&keys, "escape"), Some(InList::Close));
+        assert_eq!(does(&keys, "up"), Some(InList::Previous));
+        // The field gets a letter, so no hint names it.
+        let keys = with("[list_keys]\n'o' = 'look-into'\n'ctrl+o' = 'look-into'");
+        assert_eq!(keys.list_key(InList::Into), Some("ctrl+o"));
+        assert_eq!(
+            with("[list_keys]\n'o' = 'look-into'").list_key(InList::Into),
+            None
+        );
     }
 
     #[test]

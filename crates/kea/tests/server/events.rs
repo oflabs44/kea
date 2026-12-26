@@ -110,6 +110,16 @@ fn events_say_what_another_client_changes() {
             json!({"pane": 4, "direction": "up", "by": 5}),
             "shop: layout changed",
         ),
+        (
+            "pane.rename",
+            json!({"pane": 5, "name": "logs"}),
+            "shop: pane 5 named logs",
+        ),
+        (
+            "pane.rename",
+            json!({"pane": 5, "name": ""}),
+            "shop: pane 5 has no name now",
+        ),
         ("pane.hide", json!({"pane": 5}), "shop: pane 5 hidden"),
         (
             "pane.show",
@@ -303,6 +313,7 @@ fn changed(revision: u64) -> Changed {
         workers: Vec::new(),
         statuses: Vec::new(),
         seen: None,
+        questions: Vec::new(),
     }
 }
 

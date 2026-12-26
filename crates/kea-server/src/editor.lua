@@ -25,6 +25,10 @@ kept.copied = kept.copied or {}
 kept.paused = kept.paused or {}
 local M = {}
 _G.kea_editor = M
+-- Not in the middle of a setup that waits, such as for a download.
+if vim.v.vim_did_enter == 1 and _G.kea_setup_ran then
+  _G.kea_setup_ran()
+end
 
 -- Runs `f`, and raises its error as the message alone. From Kea v1 (`src/editor.lua`).
 local function plainly(f, ...)
@@ -78,8 +82,8 @@ end
 -- file that it has already the name from before.
 local function name_of(win)
   local buf = api.nvim_win_get_buf(win)
-  -- `acwrite`: a plugin saves it, such as a folder in oil.nvim.
-  local is_file = vim.list_contains({ '', 'acwrite' }, vim.bo[buf].buftype)
+  -- `acwrite`: a plugin saves it, such as a folder in oil.nvim. A page of the help has a pane of its own.
+  local is_file = vim.list_contains({ '', 'acwrite', 'help' }, vim.bo[buf].buftype)
   local name = is_file and api.nvim_buf_get_name(buf) or ''
   local given = vim.w[win].kea_file
   return given and given.buf == buf and given.name == name and given.file or name
@@ -174,16 +178,18 @@ local function tell()
     local size = kept.sizes[pane] or { vim.fn.winwidth(win), vim.fn.winheight(win) }
     told[pane] = is_unsaved(api.nvim_win_get_buf(win))
     local _, at = doing(win)
-    local cursor = spot(api.nvim_win_get_buf(win), at[2], at[3])
+    local buf = api.nvim_win_get_buf(win)
+    local cursor, is_help = spot(buf, at[2], at[3]), vim.bo[buf].buftype == 'help'
     table.insert(
       panes,
-      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor }
+      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help }
     )
   end
   -- Between two servers nobody listens.
   pcall(vim.rpcnotify, channel, 'kea_panes', panes, kept.pane or 0, vim.fn.reg_recording())
 end
 
+local help_moves, list_moves
 local waits = false
 local function tell_soon()
   if waits then
@@ -197,6 +203,8 @@ local function tell_soon()
         vim.w[win].kea_pane = kept.pane
       end
     end
+    help_moves()
+    list_moves()
     tell()
   end)
 end
@@ -370,9 +378,32 @@ local function go_to_place(line, column)
   vim.cmd('normal! zvzz')
 end
 
--- Shows `file` in a new window for `pane`. Gives the swap file of another Neovim, when there is one: it
--- runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
-function M.open(pane, file, line, own_folder, column)
+-- `:edit`, where an error in an autocommand of the setup, or in Neovim's own memory of other files, is said and the
+-- file opens all the same, as when somebody types it. Without `emsg_silent`, the first one would stop it in the middle.
+local function edit(file)
+  vim.v.errmsg = ''
+  plainly(vim.cmd.edit, { args = { vim.fn.fnameescape(file) }, mods = { silent = false, emsg_silent = true } })
+  local why = vim.v.errmsg
+  if api.nvim_get_current_buf() ~= vim.fn.bufadd(file) then
+    error(why, 0)
+  end
+  if why ~= '' then
+    api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+  end
+end
+
+-- What new windows show, by the number that goes to the server and comes back with `M.open`: a buffer and its view,
+-- and a command that runs there.
+local gives, given = {}, 0
+local function give(what)
+  given = given + 1
+  gives[given] = what
+  return given
+end
+
+-- Shows `file` in a new window for `pane`, or what `number` stands for. Gives the swap file of another Neovim, when
+-- there is one: it runs, or ended before it saved. Neovim would ask what to do at a prompt, which holds up everything.
+function M.open(pane, file, line, own_folder, column, number)
   local there = shown()[pane]
   if there then
     return vim.w[there].kea_swap or vim.NIL
@@ -384,6 +415,8 @@ function M.open(pane, file, line, own_folder, column)
     kept.pane = pane
   end
   enter(win, pane)
+  local what = gives[number] or {}
+  gives[number or 0] = nil
   local asks = api.nvim_create_autocmd('SwapExists', {
     group = group,
     callback = function()
@@ -397,17 +430,35 @@ function M.open(pane, file, line, own_folder, column)
       vim.cmd.lcd(vim.fn.fnameescape(vim.fs.dirname(file)))
     end
     -- To read it again would lose that text, so Neovim refuses it.
-    local buf = vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
-    if buf and is_unsaved(buf) then
+    local buf = file ~= '' and vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
+    if what.buf and api.nvim_buf_is_valid(what.buf) then
+      api.nvim_win_set_buf(0, what.buf)
+      -- Its options are those of the window where Neovim showed it first.
+      if vim.bo.buftype == 'help' then
+        api.nvim_exec_autocmds('FileType', { pattern = 'help', modeline = false })
+      end
+      if what.view then
+        vim.fn.winrestview(what.view)
+      end
+    elseif file == '' then
+      vim.cmd.enew()
+    elseif buf and is_unsaved(buf) then
       api.nvim_win_set_buf(0, buf)
     else
-      plainly(vim.cmd.edit, vim.fn.fnameescape(file))
+      edit(file)
       vim.w[win].kea_swap = vim.w[win].kea_swap or other_swap()
+      -- After a restart, a page of the help is one again.
+      if vim.startswith(file, vim.env.VIMRUNTIME .. '/doc/') then
+        vim.bo.buftype, vim.bo.modifiable = 'help', false
+      end
     end
     buf = api.nvim_get_current_buf()
     vim.w[win].kea_file = { file = file, buf = buf, name = api.nvim_buf_get_name(buf) }
     if line ~= vim.NIL then
       go_to_place(line, column)
+    end
+    if what.runs then
+      plainly(vim.cmd, what.runs)
     end
   end)
   opens = false
@@ -491,6 +542,19 @@ function M.unsaved(panes)
   end, lost(panes))
 end
 
+-- Writes the text of these buffers.
+function M.save(bufs)
+  for _, buf in ipairs(bufs) do
+    local wrote = api.nvim_buf_call(buf, function()
+      return { pcall(plainly, vim.cmd, 'silent write') }
+    end)
+    if not wrote[1] then
+      -- Not in there, where the message gets the place in this code.
+      error(wrote[2], 0)
+    end
+  end
+end
+
 -- Kea itself closes windows, and has asked about their text.
 local closes = false
 
@@ -530,15 +594,7 @@ function M.close(pane, unsaved, about)
     end
   end
   if unsaved == 'save' then
-    for _, buf in ipairs(lost({ pane })) do
-      local wrote = api.nvim_buf_call(buf, function()
-        return { pcall(plainly, vim.cmd, 'silent write') }
-      end)
-      if not wrote[1] then
-        -- Not in there, where the message gets the place in this code.
-        error(wrote[2], 0)
-      end
-    end
+    M.save(lost({ pane }))
   end
   local drops = lost({ pane })
   if #drops > 0 and unsaved ~= 'drop' then
@@ -705,18 +761,19 @@ local function resume(pane)
   end
 end
 
+-- How often. The server presses keys of its own before it, and a person does not wait for those.
+local focused = 0
 function M.focus(pane)
+  focused = focused + 1
   local win = shown()[pane]
   if not win then
     error('the pane has no window', 0)
   end
   api.nvim_set_current_win(win)
-  -- It can have been the current one already, when the window of another pane closed. Then nothing
-  -- else tells the server, and it would end the mode before each key.
-  if kept.pane ~= pane then
-    kept.pane = pane
-    tell()
-  end
+  -- At once: what `WinEnter` tells later waits behind the next key. When that begins a command, such as `Ctrl+W`, the
+  -- server would not know that the pane has the keys, and end the command with the key after it.
+  kept.pane = pane
+  tell()
   resume(pane)
 end
 
@@ -1004,8 +1061,8 @@ function M.read(pane, names, first, last, most)
 end
 
 -- The colours of `count` lines after the first `first` ones of a text that no buffer has, for a preview: the
--- highlights, and the marks in the order in which they cover each other. nil: there is no parser for it, or it takes
--- too long. Nothing of this can be seen in Neovim. As in `vim.treesitter.highlighter`, which needs a buffer.
+-- highlights, and the marks in the order in which they cover each other. nil: there are none for it, or it takes too
+-- long. Nothing of this can be seen in Neovim. With a parser, as `vim.treesitter.highlighter`, which needs a buffer.
 
 -- For the parser, and again for the query, in nanoseconds.
 local BUDGET = 25e6
@@ -1015,12 +1072,100 @@ local PIECE, SLOW_PIECE = 4096, 15e6
 local MOST_MARKS = 20000
 -- The languages that it had a text of. With the first one, it also loads the parsers of those inside of it.
 local met = {}
-local function colours(name, text, first, count)
-  local lines, last = vim.split(text, '\n', { plain = true }), first + count
-  local kind = vim.filetype.match({ filename = name, contents = lines })
-  local language = kind and vim.treesitter.language.get_lang(kind)
-  if not language or not vim.treesitter.language.add(language) then
+
+-- The highlights that marks have so far, and what gives the place of one there. false: it has no look.
+local function palette()
+  local highlights, numbers = {}, {}
+  return highlights, function(id)
+    id = vim.fn.synIDtrans(id)
+    if numbers[id] == nil then
+      local look = api.nvim_get_hl(0, { id = id, link = false })
+      numbers[id] = false
+      if next(look) ~= nil then
+        local own = { vim.fn.synIDattr(id, 'name'), look.bold == true, look.italic == true, look.underline == true }
+        numbers[id] = #highlights
+        highlights[#highlights + 1] = own
+      end
+    end
+    return numbers[id]
+  end
+end
+
+-- Without a parser, the editor has the colours of `syntax/<kind>.vim`, and so has the preview. They need a buffer,
+-- which is gone again before anything else runs.
+
+-- So many lines before the preview count, and the first one of the text, without which PHP is no PHP.
+local BEFORE = 200
+-- Neovim cannot stop inside a line, and nonsense takes eight times as long for twice the bytes. A longer line is empty.
+local LONGEST_LINE = 400
+-- For all lines, in nanoseconds: as much as a parser has with its pieces and its query.
+local SYNTAX_BUDGET = 4 * BUDGET
+local function syntax_colours(kind, detect, lines, first, count)
+  if not vim.g.syntax_on then
     return nil
+  end
+  local from = math.max(first - BEFORE, 1)
+  local before = first - from + 1
+  local near = vim.list_extend({ lines[1] }, lines, from + 1, first + count)
+  for at, line in ipairs(near) do
+    near[at] = #line > LONGEST_LINE and '' or line
+  end
+  local highlights, number_of = palette()
+  local marks = {}
+  local function load()
+    -- Such as which shell a script is for.
+    if detect then
+      detect(api.nvim_get_current_buf())
+    end
+    for one in vim.gsplit(kind, '.', { plain = true }) do
+      -- As Neovim's `synload.vim`.
+      vim.cmd(('silent! runtime! syntax/%s.{vim,lua} syntax/%s/*.{vim,lua}'):format(one, one))
+    end
+  end
+  local function mark()
+    -- Each line goes on from the one before it. With a gap, Neovim looks for a start itself, in one step without a limit.
+    local ends = vim.uv.hrtime() + SYNTAX_BUDGET
+    for at, line in ipairs(near) do
+      if vim.uv.hrtime() > ends then
+        error('it takes too long', 0)
+      end
+      local open
+      for col = 1, at > before and #line or 1 do
+        local id = vim.fn.synID(at, col, 1)
+        local number = at > before and id ~= 0 and number_of(id)
+        if open and open[4] == number then
+          open[3] = col
+        else
+          open = number and { at - before - 1, col - 1, col, number } or nil
+          marks[#marks + 1] = open
+        end
+      end
+    end
+  end
+  -- Not `eventignore`: its own change is an event too. This is private to Neovim. Without it, the preview is plain.
+  vim._with({ noautocmd = true }, function()
+    local buf = api.nvim_create_buf(false, true)
+    local ok, why = pcall(function()
+      -- Before the text is there: some syntax files, such as the one of XPM, run commands that they make from it. Nobody
+      -- opened this file, so it must not run anything.
+      api.nvim_buf_call(buf, load)
+      api.nvim_buf_set_lines(buf, 0, -1, false, near)
+      api.nvim_buf_call(buf, mark)
+    end)
+    api.nvim_buf_delete(buf, { force = true })
+    if not ok then
+      error(why, 0)
+    end
+  end)
+  return { highlights, marks }
+end
+
+-- `kind`: its file type. `detect`: see `vim.filetype.match()`.
+local function colours_of(kind, detect, text, lines, first, count)
+  local last = first + count
+  local language = vim.treesitter.language.get_lang(kind)
+  if not language or not vim.treesitter.language.add(language) then
+    return syntax_colours(kind, detect, lines, first, count)
   end
   local budget = met[language] and BUDGET or 10 * BUDGET
   met[language] = true
@@ -1045,21 +1190,8 @@ local function colours(name, text, first, count)
   if not is_done then
     return nil
   end
-  local highlights, numbers, found = {}, {}, {}
-  local function number_of(capture, of)
-    local group = '@' .. capture .. '.' .. of
-    if numbers[group] == nil then
-      local id = vim.fn.synIDtrans(api.nvim_get_hl_id_by_name(group))
-      local look = api.nvim_get_hl(0, { id = id, link = false })
-      numbers[group] = false
-      if next(look) ~= nil and capture:sub(1, 1) ~= '_' then
-        local own = { vim.fn.synIDattr(id, 'name'), look.bold == true, look.italic == true, look.underline == true }
-        numbers[group] = #highlights
-        highlights[#highlights + 1] = own
-      end
-    end
-    return numbers[group]
-  end
+  local highlights, number_of = palette()
+  local found = {}
   -- Neovim reads a query once, and that takes long, so it does not count.
   parser:for_each_tree(function(_, of)
     vim.treesitter.query.get(of:lang(), 'highlights')
@@ -1074,7 +1206,9 @@ local function colours(name, text, first, count)
       if vim.uv.hrtime() > ends then
         error('it takes too long', 0)
       end
-      local number = number_of(query.captures[id], of:lang())
+      local capture = query.captures[id]
+      local group = '@' .. capture .. '.' .. of:lang()
+      local number = capture:sub(1, 1) ~= '_' and number_of(api.nvim_get_hl_id_by_name(group))
       if number then
         local own = data[id]
         local range = vim.treesitter.get_range(node, text, own)
@@ -1102,6 +1236,12 @@ local function colours(name, text, first, count)
   return { highlights, marks }
 end
 
+local function colours(name, text, first, count)
+  local lines = vim.split(text, '\n', { plain = true })
+  local kind, detect = vim.filetype.match({ filename = name, contents = lines })
+  return kind and colours_of(kind, detect, text, lines, first, count)
+end
+
 function M.colours(...)
   local ok, found = pcall(colours, ...)
   return ok and found or vim.NIL
@@ -1122,6 +1262,23 @@ vim.on_key(function()
     end)
   end
 end, api.nvim_create_namespace('kea_keys'))
+-- Says when a key ran, and what it left for later, such as `:help`. Kea's own keys before `M.focus` do not count.
+local runs_since
+vim.on_key(function()
+  local since = focused
+  if runs_since == since then
+    return
+  end
+  runs_since = since
+  vim.schedule(function()
+    runs_since = nil
+    vim.schedule(function()
+      if since == focused then
+        pcall(vim.rpcnotify, channel, 'kea_ran')
+      end
+    end)
+  end)
+end, api.nvim_create_namespace('kea_ran'))
 local function is_typed()
   if opens or M.is_idle() then
     return false
@@ -1391,58 +1548,440 @@ local function type_soon()
   end)
 end
 
--- What a person means with these is the pane. `all`: every editor pane of its tab that has this Neovim.
+local function complain(why)
+  api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+end
+-- The rest of a macro would run before Kea is in the other pane, so it ends here, as with any error.
+local function in_macro()
+  local is_one = vim.fn.reg_executing() ~= ''
+  if is_one then
+    while vim.fn.getchar(0) ~= 0 do
+    end
+    complain('A macro cannot change the panes of Kea.')
+  end
+  return is_one
+end
+local function call(command, args)
+  pcall(vim.rpcnotify, channel, 'kea_calls', vim.json.encode({ command, args }))
+end
+
+-- What a person means with these is the pane. `closes`: more than that, as in `Closes` (`nvim.rs`). `keeps`: `!` drops
+-- no text, as in Neovim.
 local quits = {
   quit = {}, wq = { writes = true }, xit = { writes = true }, exit = { writes = true },
-  qall = { all = true }, quitall = { all = true },
-  wqall = { all = true, writes = true }, xall = { all = true, writes = true },
+  qall = { closes = 'editors' }, quitall = { closes = 'editors' },
+  wqall = { closes = 'editors', writes = true }, xall = { closes = 'editors', writes = true },
+  close = { keeps = true }, only = { closes = 'others', keeps = true }, tabclose = { closes = 'tab', keeps = true },
 }
 
--- Whether Kea does this command, which a person typed, and not Neovim: when it closes panes, and has to ask about text
--- that is not saved, or closes more than one. A line with more than that is Neovim's, and so is a window that covers
--- the one of the pane, such as help.
-local function takes(typed)
-  local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
-  local how = ok and quits[cmd.cmd]
-  local win = api.nvim_get_current_win()
+-- Whether Kea closes something here, and not Neovim: when it has to ask about text that is not saved, or closes more than
+-- one pane. A window that covers the one of the pane, such as a list, is Neovim's.
+local function closes_panes(cmd, win, pane)
+  local how = quits[cmd.cmd]
+  -- Neovim counts the windows of all panes, also in other tabs.
+  if #(cmd.range or {}) > 0 then
+    complain('Kea does not count panes. Go to the pane, and close it without a number.')
+    return true
+  end
   -- From a float, `:qa` would else end Neovim, with the panes of all tabs.
-  local pane = is_real(win) and pane_of(win) or how and how.all and kept.pane
-  if not how or not pane or cmd.nextcmd ~= '' or #cmd.args > 0 or #(cmd.range or {}) > 0 then
+  pane = pane or how.closes and kept.pane
+  if not pane or #cmd.args > 0 then
     return false
   end
-  if vim.fn.getcmdwintype() ~= '' then
-    return false
-  end
-  if not how.all then
+  if not how.closes then
     local covers = vim.tbl_filter(function(other)
       return is_real(other) and pane_of(other) == pane
     end, api.nvim_list_wins())
     local loses = vim.tbl_filter(function(buf)
       return not (how.writes and buf == api.nvim_win_get_buf(win))
     end, lost({ pane }))
-    if #covers > 1 or cmd.bang or #loses == 0 then
+    -- Neovim never closes its last window with `:close`.
+    if #covers > 1 or not how.keeps and (cmd.bang or #loses == 0) then
       return false
     end
   end
   vim.schedule(function()
     if how.writes then
-      local wrote, why = pcall(plainly, vim.cmd, how.all and 'silent wall' or 'silent update')
+      local wrote, why = pcall(plainly, vim.cmd, how.closes and 'silent wall' or 'silent update')
       if not wrote then
-        api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
-        return
+        return complain(why)
       end
     end
-    pcall(vim.rpcnotify, channel, 'kea_quit', pane, how.all or false, cmd.bang)
+    pcall(vim.rpcnotify, channel, 'kea_quit', pane, how.closes or 'pane', cmd.bang and not how.keeps)
   end)
   return true
 end
--- For `ZZ` and `ZQ`.
-function M.quit(typed)
+
+-- The side of a new pane, or nil for a new tab. The options and the words before the command say it, as in Neovim.
+local function side_of(cmd, is_wide)
+  local mods = cmd.mods
+  if mods.tab >= 0 then
+    return nil
+  end
+  local after = vim.o[is_wide and 'splitright' or 'splitbelow']
+  if mods.split ~= '' then
+    after = mods.split == 'belowright' or mods.split == 'botright'
+  end
+  return is_wide and (after and 'right' or 'left') or (after and 'down' or 'up')
+end
+
+-- What `pane.resize` gets for so many rows or columns more, or fewer.
+local function resizes(pane, is_wide, by)
+  local percent = math.min(math.abs(by) / (is_wide and vim.o.columns or vim.o.lines) * 100, 100)
+  local words = is_wide and { 'wider', 'narrower' } or { 'taller', 'shorter' }
+  call('pane.resize', { pane = pane, direction = words[by > 0 and 1 or 2], by = percent })
+end
+
+-- `:split` and its family. `how`: `wide` for a pane on the right or left, `new` for one without the text of this one.
+local function splits(how)
+  return function(cmd, win, pane)
+    local arg = cmd.args[1] or ''
+    if not pane or arg:find('^%+%+') then
+      return false
+    end
+    local is_wide = how.wide or cmd.mods.vertical
+    local side = not how.tab and side_of(cmd, is_wide) or nil
+    local size = kept.sizes[pane]
+    if side and size and size[is_wide and 1 or 2] < (is_wide and 20 or 6) then
+      complain('There is no room for another pane here.')
+      return true
+    end
+    local runs, file = arg:match('^%+(%S*)%s*(.*)$')
+    file = vim.fn.expandcmd(file or arg):gsub('\\(.)', '%1')
+    local what = { runs = runs and (runs == '' and '$' or runs) }
+    if file:find('^%a[%w+.-]*://') then
+      what.buf = vim.fn.bufadd(file)
+    elseif file ~= '' then
+      file = vim.fn.fnamemodify(file, ':p')
+    elseif how.new then
+      what.buf = api.nvim_create_buf(true, false)
+    else
+      what.buf, what.view, file = api.nvim_win_get_buf(win), vim.fn.winsaveview(), name_of(win)
+    end
+    -- Without a buffer, the file can belong to another Neovim.
+    local number = (what.buf or what.runs) and give(what)
+    pcall(vim.rpcnotify, channel, 'kea_opens', pane, side, file, number, vim.NIL)
+    return true
+  end
+end
+
+local no_exact = 'Kea cannot set an exact size. Make the pane bigger or smaller.'
+local function goes_to_tab(to)
+  return function(cmd, _, pane)
+    local arg = cmd.args[1] or tostring((cmd.range or {})[1] or '')
+    local sign, count = arg:match('^([+-]?)(%d*)$')
+    if not pane or not sign and arg ~= '$' then
+      return false
+    end
+    local how = to
+    if arg == '$' then
+      how = 'last'
+    elseif to == 'next' and arg ~= '' then
+      how = sign == '+' and 'next' or sign == '-' and 'previous' or 'first'
+    end
+    call('tab.focus', { from = pane, to = how, count = tonumber(count) })
+    return true
+  end
+end
+
+-- A page of the help goes from the window that Neovim made for it into a pane of its own. Neovim uses the window of
+-- another page again: when that pane is in the same tab, it is the one.
+local function help_goes(win, pane, side)
+  local own, buf = pane_of(win), api.nvim_win_get_buf(win)
+  local uses = own and own ~= pane and own or vim.NIL
+  local number = give({ buf = buf, view = api.nvim_win_call(win, vim.fn.winsaveview) })
+  if uses == vim.NIL then
+    closes = true
+    pcall(api.nvim_win_close, win, true)
+    closes = false
+  end
+  pcall(vim.rpcnotify, channel, 'kea_opens', pane, side, api.nvim_buf_get_name(buf), number, uses)
+end
+-- The same for help that something else opened, such as a mapping.
+function help_moves()
+  local wins = vim.tbl_filter(is_real, api.nvim_list_wins())
+  for _, win in ipairs(wins) do
+    local covers = vim.iter(wins):any(function(other)
+      return other ~= win and pane_of(other) == pane_of(win)
+    end)
+    if pane_of(win) and covers and vim.bo[api.nvim_win_get_buf(win)].buftype == 'help' then
+      help_goes(win, pane_of(win), 'right')
+    end
+  end
+end
+
+-- The quickfix list, or the location list of a pane that showed that one last (`kept.locals`), as `getqflist` gives it.
+kept.locals = kept.locals or {}
+local function list_of(pane, what)
+  local win = shown()[pane]
+  return win and kept.locals[pane] and vim.fn.getloclist(win, what) or vim.fn.getqflist(what)
+end
+-- The window of a list never stays: the picker of Kea shows it. One place that a language server found opens at once.
+function list_moves()
+  for _, win in ipairs(api.nvim_list_wins()) do
+    local kind, pane = vim.fn.win_gettype(win), pane_of(win)
+    local covers = vim.iter(api.nvim_list_wins()):any(function(other)
+      return other ~= win and is_real(other) and pane_of(other) == pane
+    end)
+    if pane and covers and (kind == 'quickfix' or kind == 'loclist') then
+      kept.locals[pane] = kind == 'loclist'
+      closes = true
+      pcall(api.nvim_win_close, win, true)
+      closes = false
+      api.nvim_set_current_win(shown()[pane])
+      local list = list_of(pane, { size = 0, context = 0 })
+      local method = type(list.context) == 'table' and list.context.method
+      if list.size == 1 and vim.startswith(method or '', 'textDocument/') then
+        pcall(vim.cmd, kept.locals[pane] and 'lfirst' or 'cfirst')
+      else
+        pcall(vim.rpcnotify, channel, 'kea_list')
+      end
+    end
+  end
+end
+-- Gives the rows, how many there are, and which one is the current one. A column is in characters when Neovim has the
+-- text of the line, and else as the list has it.
+function M.list(pane, most)
+  local list, rows = list_of(pane, { items = 0, size = 0, idx = 0 }), {}
+  for i = 1, math.min(#list.items, most) do
+    local one = list.items[i]
+    local has_file = one.valid == 1 and one.bufnr > 0
+    local column = math.max(one.col, 1)
+    if has_file and one.lnum > 0 and api.nvim_buf_is_loaded(one.bufnr) then
+      column = spot(one.bufnr, one.lnum, column)[2]
+    end
+    rows[i] = { has_file and api.nvim_buf_get_name(one.bufnr) or '', one.lnum, column, (cut(one.text, 2000)), one.type }
+  end
+  return { rows, list.size, list.idx }
+end
+-- The person opened a row of the list of `pane`, and it shows in `to`. The list can be another one by now, and then its
+-- row is not what they opened.
+function M.at_row(pane, row, to)
+  local win, from = shown()[to], shown()[pane]
+  local one = list_of(pane, { items = 0, idx = row }).items[1]
+  if not win or not one or api.nvim_win_get_buf(win) ~= one.bufnr then
+    return
+  end
+  -- The last line, when that one is gone.
+  if api.nvim_win_get_cursor(win)[1] ~= math.max(math.min(one.lnum, api.nvim_buf_line_count(one.bufnr)), 1) then
+    return
+  end
+  if from and kept.locals[pane] then
+    vim.fn.setloclist(from, {}, 'a', { idx = row })
+  else
+    vim.fn.setqflist({}, 'a', { idx = row })
+  end
+  -- Only now Neovim has the line in which the column counts.
+  if one.lnum > 0 and one.col > 0 then
+    pcall(api.nvim_win_set_cursor, win, { one.lnum, one.col - 1 })
+  end
+end
+
+-- A key of `Ctrl+W`, and what it does with the pane. Those that are not here are Neovim's.
+local sides = { h = 'left', j = 'down', k = 'up', l = 'right' }
+local toward = { w = 'next', W = 'previous', t = 'first', b = 'last', p = 'before' }
+local typed_for = {
+  s = 'split', S = 'split', v = 'vsplit', n = 'new', ['^'] = 'split #', q = 'quit', c = 'close', o = 'only',
+}
+local sized = { ['+'] = { 1 }, ['-'] = { -1 }, ['>'] = { 1, true }, ['<'] = { -1, true } }
+-- The next window of the same pane on a side, such as the file beside the tree of a plugin. Neovim's own answer can be
+-- the window of another pane.
+local function own_beside(win, key)
+  local along = (key == 'h' or key == 'l') and 2 or 1
+  local across, back = 3 - along, key == 'h' or key == 'k'
+  local function edges(of)
+    local at = api.nvim_win_get_position(of)
+    return at, { at[1] + api.nvim_win_get_height(of), at[2] + api.nvim_win_get_width(of) }
+  end
+  local from, to = edges(win)
+  local best, nearest
+  for _, other in ipairs(api.nvim_list_wins()) do
+    if other ~= win and is_real(other) and pane_of(other) == pane_of(win) then
+      local start, stop = edges(other)
+      local far = back and from[along] - start[along] or start[along] - from[along]
+      if far > 0 and start[across] < to[across] and from[across] < stop[across] and far < (nearest or math.huge) then
+        best, nearest = other, far
+      end
+    end
+  end
+  return best
+end
+-- Gives false when Neovim has to do it. `count`: 0 when there is none.
+local function window(key, count)
+  local win = api.nvim_get_current_win()
+  local pane = is_real(win) and pane_of(win)
+  if not pane or vim.fn.getcmdwintype() ~= '' then
+    return false
+  elseif in_macro() then
+    return true
+  end
+  local steps = count > 0 and count or nil
+  if sides[key] then
+    local beside = own_beside(win, key)
+    if beside then
+      api.nvim_set_current_win(beside)
+      return true
+    end
+    call('pane.focus', { pane = pane, to = sides[key], count = steps })
+  elseif toward[key] then
+    local to = key:lower() == 'w' and steps and 'first' or toward[key]
+    call('pane.focus', { pane = pane, to = to, count = to == 'first' and steps or nil })
+  elseif typed_for[key] then
+    M.run((steps or '') .. typed_for[key])
+  elseif sides[key:lower()] then
+    call('pane.move', { pane = pane, to = sides[key:lower()] })
+  elseif key == 'x' then
+    call('pane.swap', { pane = pane, to = 'next' })
+  elseif key == '=' then
+    call('pane.even', { pane = pane })
+  elseif sized[key] then
+    resizes(pane, sized[key][2], sized[key][1] * math.max(count, 1))
+  elseif (key == '_' or key == '|') and not steps then
+    resizes(pane, key == '|', 10000)
+  elseif ('rRT_|'):find(key, 1, true) then
+    complain(key:find('[rRT]') and 'Kea has no command for this key.' or no_exact)
+  else
+    return false
+  end
+  return true
+end
+-- For the mappings of `Ctrl+W` (`setup.lua`).
+function M.window(key, count)
+  if not window(key, count) then
+    local ok, why = pcall(plainly, vim.cmd, (count > 0 and count or '') .. 'wincmd ' .. key)
+    if not ok then
+      complain(why)
+    end
+  end
+end
+
+-- The one table from the words of a person to what Kea does with its panes and tabs. Each gives false when Neovim has to
+-- do it after all.
+local does = {
+  split = splits({}), vsplit = splits({ wide = true }),
+  new = splits({ new = true }), vnew = splits({ new = true, wide = true }),
+  tabnew = splits({ new = true, tab = true }), tabedit = splits({ new = true, tab = true }),
+  tabnext = goes_to_tab('next'), tabprevious = goes_to_tab('previous'), tabNext = goes_to_tab('previous'),
+  tabfirst = goes_to_tab('first'), tabrewind = goes_to_tab('first'), tablast = goes_to_tab('last'),
+  wincmd = function(cmd)
+    return window(cmd.args[1], (cmd.range or {})[1] or 0)
+  end,
+  resize = function(cmd, _, pane)
+    local sign, count = (cmd.args[1] or ''):match('^([+-]?)(%d*)$')
+    if not pane or not sign then
+      return false
+    end
+    if sign == '' and (count ~= '' or #(cmd.range or {}) > 0) then
+      complain(no_exact)
+    else
+      local by = tonumber(count) or sign == '' and 10000 or 1
+      resizes(pane, cmd.mods.vertical, sign == '-' and -by or by)
+    end
+    return true
+  end,
+  help = function(cmd, win, pane, typed)
+    if not pane then
+      return false
+    end
+    vim.schedule(function()
+      local ok, why = pcall(plainly, vim.cmd, typed)
+      local now = api.nvim_get_current_win()
+      if not ok then
+        complain(why)
+      elseif vim.bo.buftype == 'help' and now ~= win then
+        help_goes(now, pane, cmd.mods.tab < 0 and 'right' or nil)
+      end
+    end)
+    return true
+  end,
+  terminal = function(cmd, _, pane, typed)
+    local text = typed:match('ter%a*!?%s+(.*)$')
+    local program = vim.split(vim.o.shell, '%s+')
+    if not pane then
+      return false
+    elseif text then
+      vim.list_extend(program, { vim.o.shellcmdflag, vim.fn.expandcmd(text) })
+    end
+    call('pane.split', {
+      pane = pane,
+      direction = side_of(cmd, cmd.mods.vertical) or 'right',
+      folder = vim.fn.getcwd(),
+      program = text and program or nil,
+    })
+    return true
+  end,
+}
+for name in pairs(quits) do
+  does[name] = closes_panes
+end
+
+-- Whether Kea does this line, which a person typed, and not Neovim. One with more than one command is Neovim's.
+local function takes(typed)
+  local ok, cmd = pcall(api.nvim_parse_cmd, typed, {})
+  local one = ok and cmd
+  while one and one.nextcmd ~= '' do
+    local parsed, next_one = pcall(api.nvim_parse_cmd, one.nextcmd, {})
+    one = parsed and next_one
+    -- Neovim would close the panes of all tabs.
+    if cmd.cmd == 'only' or one and one.cmd == 'only' then
+      complain("Type ':only' alone: Kea closes the panes.")
+      return true
+    end
+  end
+  if not ok or not does[cmd.cmd] or cmd.nextcmd ~= '' or vim.fn.getcmdwintype() ~= '' then
+    return false
+  elseif in_macro() then
+    return true
+  end
+  local win = api.nvim_get_current_win()
+  local did, result = pcall(does[cmd.cmd], cmd, win, is_real(win) and pane_of(win) or nil, typed)
+  if not did then
+    complain((tostring(result):gsub('^.-Vim[^:]*:', '')))
+  end
+  return not did or result
+end
+-- Does what this line does when somebody types it: for a mapping, and for `:Kea`.
+function M.run(typed)
   if not takes(typed) then
     local ok, why = pcall(plainly, vim.cmd, typed)
     if not ok then
-      api.nvim_echo({ { why, 'ErrorMsg' } }, true, {})
+      complain(why)
     end
+  end
+end
+-- A setup from an older server has this one.
+M.quit = M.run
+function M.not_done(why)
+  complain(why:sub(1, 1):upper() .. why:sub(2) .. '.')
+end
+
+-- A mapping for `Ctrl+W` and a key counts only while Neovim waits for the second key, for a second. After that, and in a
+-- mapping of the person that may not be mapped again (`<C-w>h` in `vim.keymap.set`), Neovim would do it itself.
+local is_after = false
+vim.on_key(function(key)
+  if is_after then
+    is_after = false
+    local map = vim.fn.maparg('<C-w>' .. vim.fn.keytrans(key), 'n', false, true)
+    if map.desc == 'Panes of Kea' and map.callback then
+      local count, ends = vim.v.count, in_macro()
+      api.nvim_feedkeys('\27', 'in', false)
+      if not ends then
+        vim.schedule(function()
+          map.callback(count)
+        end)
+      end
+      return ''
+    end
+  elseif key == '\23' then
+    local mode = vim.fn.mode(1)
+    is_after = mode == 'n' or mode:find('^[vV\22]') ~= nil
+  end
+end, api.nvim_create_namespace('kea_window'))
+-- The same for a mapping in Lua, such as `vim.cmd.wincmd('h')`.
+kept.wincmd = kept.wincmd or vim.cmd.wincmd
+vim.cmd.wincmd = function(how, ...)
+  if not (sides[how] and is_typed() and window(how, 0)) then
+    return kept.wincmd(how, ...)
   end
 end
 -- A `:q` that nobody typed out. In a mapping, only Neovim can tell what it does, so Neovim refuses it, as it does with a
@@ -1694,6 +2233,8 @@ local function show_page(name, pieces, at_end, closed)
       end
     end, { buffer = buf, nowait = true, desc = 'Close this list' })
   end
+  -- After the keys, so that a `FileType` command of the person can change them.
+  vim.bo[buf].filetype = 'kea-list'
   if at_end then
     api.nvim_win_set_cursor(win, { #lines, 0 })
   end
@@ -1760,6 +2301,146 @@ end
 function M.not_closed(why)
   api.nvim_echo({ { 'Not closed: ' .. why, 'ErrorMsg' } }, true, {})
 end
+
+-- ---- A restart, such as after a change of the setup ----
+
+-- A file can be gone from the disk, and then its text is only here.
+local function is_only_here(buf)
+  local name = api.nvim_buf_get_name(buf)
+  if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].buftype ~= '' or name == '' then
+    return false
+  end
+  local _, _, code = vim.uv.fs_stat(name)
+  return code == 'ENOENT' and (api.nvim_buf_line_count(buf) > 1 or api.nvim_buf_get_lines(buf, 0, 1, true)[1] ~= '')
+end
+
+-- Why this Neovim cannot restart, or where the next one goes on:
+-- - `{ 'unsaved', { { buffer, file }, … } }`: this text would be lost, whether a pane shows it or not.
+-- - `{ 'can', { { pane, line, column, view }, … }, pane with the keys }`.
+function M.restarts()
+  local bufs = api.nvim_list_bufs()
+  for _, buf in ipairs(bufs) do
+    if runs(buf) then
+      error('a program still runs in a terminal of this editor', 0)
+    end
+  end
+  -- The rest of what somebody types would do something else in the next one. Keys can wait here while a command runs.
+  if vim.fn.mode(1) ~= 'n' or vim.fn.getchar(1) ~= 0 then
+    error('somebody is in the middle of typing or of a selection in this editor', 0)
+  end
+  local texts = {}
+  for _, buf in ipairs(bufs) do
+    if is_unsaved(buf) or is_only_here(buf) then
+      table.insert(texts, { buf, file_of(buf, ':~') })
+    end
+  end
+  if #texts > 0 then
+    return { 'unsaved', texts }
+  end
+  local panes = {}
+  for pane, win in pairs(shown()) do
+    -- Help and the like cover the file, and the next Neovim opens the file.
+    if name_of(win) ~= '' then
+      local at = api.nvim_win_get_cursor(win)
+      local place = spot(api.nvim_win_get_buf(win), at[1], at[2] + 1)
+      table.insert(panes, { pane, place[1], place[2], api.nvim_win_call(win, vim.fn.winsaveview) })
+    end
+  end
+  return { 'can', panes, kept.pane or vim.NIL }
+end
+
+-- Ends this Neovim when it can restart. The server hears it before, so that it knows an end that hangs.
+function M.end_for_next()
+  local can = M.restarts()
+  if can[1] ~= 'can' then
+    error('there is text now that is not saved', 0)
+  end
+  local confirm = vim.o.confirm
+  vim.o.confirm = false
+  closes = true
+  vim.rpcnotify(channel, 'kea_leaves', true)
+  local _, why = pcall(plainly, vim.cmd, 'qall')
+  -- It is still here.
+  vim.rpcnotify(channel, 'kea_leaves', false)
+  closes = false
+  vim.o.confirm = confirm
+  error(why or 'something in the setup kept Neovim from its end', 0)
+end
+
+-- The file of a pane is open again.
+function M.go_back(pane, view)
+  local win = shown()[pane]
+  if win then
+    api.nvim_win_call(win, function()
+      vim.fn.winrestview(view)
+    end)
+  end
+end
+
+-- `texts`: the Neovim, the buffer, and the file of each. It can be the text of other editors too.
+function M.ask_restart(texts)
+  local names, saves = {}, {}
+  for _, one in ipairs(texts) do
+    if one[3] == '' then
+      return M.not_restarted('there is text without a file name that is not saved.')
+    end
+    table.insert(names, vim.fs.basename(one[3]))
+    table.insert(saves, { one[1], one[2] })
+  end
+  vim.schedule(function()
+    local what = #names == 1 and names[1] or #names == 2 and names[1] .. ' and ' .. names[2]
+    local says = ('Save %s before the editor restarts?'):format(what or #names .. ' files')
+    if not what then
+      says = says .. '\n' .. table.concat(names, ', ')
+    end
+    if vim.fn.confirm(says, '&Save and restart\n&Not now', 1) == 1 then
+      pcall(vim.rpcnotify, channel, 'kea_restart', unpack(saves))
+    end
+  end)
+end
+function M.not_restarted(why)
+  api.nvim_echo({ { 'Not restarted: ' .. why, 'ErrorMsg' } }, true, {})
+end
+
+-- The setup counts when a Neovim starts. So a save in its folder offers a restart, while it is another one than at the
+-- start. The texts from then outlive a server.
+kept.setup = kept.setup or {}
+local setup = vim.uv.fs_realpath(vim.fn.stdpath('config'))
+-- The name of a file of the setup, or nil.
+local function in_setup(buf)
+  local file = vim.bo[buf].buftype == '' and vim.uv.fs_realpath(api.nvim_buf_get_name(buf))
+  return file and setup and vim.startswith(file, setup .. '/') and file or nil
+end
+local function text_in(buf)
+  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, true), '\n')
+end
+api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
+  group = group,
+  callback = function(event)
+    local file = in_setup(event.buf)
+    if not file then
+      return
+    end
+    local known = kept.setup[file]
+    local text = text_in(event.buf)
+    if event.event == 'BufReadPost' then
+      kept.setup[file] = known or { first = text, last = text }
+      return
+    end
+    -- One that is new has no text from the start.
+    known = known or { first = '', last = '' }
+    kept.setup[file] = known
+    local is_new = text ~= known.last
+    known.last = text
+    local differs = vim.iter(kept.setup):any(function(_, one)
+      return one.first ~= one.last
+    end)
+    -- The same ID, so that several saves have one note.
+    if is_new and differs then
+      api.nvim_echo({ { 'The setup changed.' } }, true, { id = 'kea_setup' })
+    end
+  end,
+})
 
 -- ---- A file that somebody else changed on the disk ----
 --
@@ -2099,6 +2780,789 @@ api.nvim_create_autocmd('LspDetach', {
   end,
 })
 
+-- ---- The card of a word ----
+
+-- What the language servers say about a word (`K`, or a mouse that rests on it), and what is wrong there. Kea draws it.
+-- `nil`: none is open. `kind`: `word`, or `call` for the arguments of a function, below. Else it waits for the servers, or shows (`number`). The same key again enters it, and then the
+-- window has the keys that scroll. What the servers say later comes below what one sees already.
+local card
+local last_card = 0
+-- In milliseconds. After that, what is there shows alone.
+local CARD_WAITS = 250
+-- In bytes: of one text, and of one diagnostic. In nanoseconds: for the colours of all code in one text.
+local MOST_SAID, MOST_WRONG, CODE_BUDGET = 32768, 4096, 60e6
+local MOST_FOUND, MOST_FIXES = 10, 6
+-- In bytes. To find what is under the mouse in a line of a megabyte takes a third of a second.
+local MOST_UNDER = 10000
+local card_group = api.nvim_create_augroup('kea_card', {})
+
+-- The buffer with the call whose card somebody closed.
+local dismissed
+
+-- The answers that it waits for do not count any more.
+local function cancel(own)
+  for _, asked in ipairs(own.asked) do
+    asked.client:cancel_request(asked.id)
+  end
+  own.asked = {}
+end
+
+local function close_card(by_hand)
+  local was = card
+  card = nil
+  if not was then
+    return
+  end
+  if by_hand and was.kind == 'call' and was.number then
+    dismissed = was.buf
+  end
+  api.nvim_clear_autocmds({ group = card_group })
+  cancel(was)
+  if was.number then
+    pcall(vim.rpcnotify, channel, 'kea_card')
+  end
+end
+
+-- What a scroll, or another size, changes.
+local function view_of(win)
+  -- With this, Neovim brings the view up to date after a jump.
+  vim.fn.line('w0', win)
+  local view = api.nvim_win_call(win, vim.fn.winsaveview)
+  local size = { api.nvim_win_get_width(win), api.nvim_win_get_height(win) }
+  return { view.topline, view.topfill, view.leftcol, view.skipcol, size }
+end
+
+-- The row and the first and the last column of a byte in the grid of a window, from 0. nil: it does not show.
+local function cell_of(win, line, byte)
+  local info, at = vim.fn.getwininfo(win)[1], vim.fn.screenpos(win, line, byte)
+  if at.row > 0 then
+    return at.row - info.winrow, at.col - info.wincol, at.endcol - info.wincol
+  end
+end
+
+-- The line and the byte that a cell shows, both from 1. nil: there is no text.
+local function under(win, row, col)
+  local line
+  for one = vim.fn.line('w0', win), vim.fn.line('w$', win) do
+    local first = cell_of(win, one, 1)
+    if first and first > row then
+      break
+    end
+    line = one
+  end
+  local text = line and vim.fn.getbufoneline(api.nvim_win_get_buf(win), line) or ''
+  if #text > MOST_UNDER then
+    return
+  end
+  local low, high = 1, #text
+  while low < high do
+    local middle = math.ceil((low + high) / 2)
+    local at, from = cell_of(win, line, middle)
+    if at and (at > row or at == row and from > col) then
+      high = middle - 1
+    else
+      low = middle
+    end
+  end
+  local at, from, to = cell_of(win, line or 1, low)
+  if text ~= '' and at == row and from <= col and col <= to then
+    return line, low
+  end
+end
+
+-- The bytes of the word there, from 0 to before the end. Without a word, the one character, and false.
+local function word_at(buf, line, byte)
+  local from, to = vim.regex(([[\k*\%%%dc\k\+]]):format(byte)):match_line(buf, line - 1)
+  if from then
+    return from, to, true
+  end
+  return byte - 1, byte, false
+end
+
+local function diagnostics_at(own, by_line, options)
+  local line = own.line - 1
+  local filter = { lnum = line, namespace = options.namespace, severity = options.severity }
+  local found = vim.diagnostic.is_enabled({ bufnr = own.buf }) and vim.diagnostic.get(own.buf, filter) or {}
+  found = vim.tbl_filter(function(one)
+    local from = one.lnum < line and 0 or one.col
+    local to = (one.end_lnum or line) > line and math.huge or math.max(one.end_col or 0, from + 1)
+    return by_line or from < own.to and to > own.from
+  end, found)
+  table.sort(found, function(a, b)
+    return a.severity < b.severity or a.severity == b.severity and a.col < b.col
+  end)
+  return vim.list_slice(found, 1, MOST_FOUND), #found - MOST_FOUND
+end
+
+-- The highlights of the code in a Markdown text, and its marks: from a byte to before another one, from 0.
+local function colours_of_code(text)
+  local highlights, marks = {}, {}
+  local ends = vim.uv.hrtime() + CODE_BUDGET
+  local at, open = 0, nil
+  for line in vim.gsplit(text, '\n', { plain = true }) do
+    local fence, language = line:match('^%s*([`~][`~][`~]+)%s*([%w_+#-]*)')
+    if open and fence and vim.startswith(fence, open.fence) and line:match('^%s*[`~]+%s*$') then
+      local code = text:sub(open.from + 1, at - 1)
+      local kind = vim.filetype.match({ filename = 'x.' .. open.language }) or open.language
+      if kind ~= '' and vim.uv.hrtime() < ends then
+        local lines = vim.split(code, '\n', { plain = true })
+        local ok, own = pcall(colours_of, kind, nil, code, lines, 0, #lines)
+        local starts, sum = {}, open.from
+        for nth, one in ipairs(lines) do
+          starts[nth], sum = sum, sum + #one + 1
+        end
+        for _, mark in ipairs(ok and own and own[2] or {}) do
+          local start = starts[mark[1] + 1]
+          marks[#marks + 1] = { start + mark[2], start + mark[3], #highlights + mark[4] }
+        end
+        vim.list_extend(highlights, ok and own and own[1] or {})
+      end
+      open = nil
+    elseif fence and not open then
+      open = { fence = fence, language = language, from = at + #line + 1 }
+    end
+    at = at + #line + 1
+  end
+  return highlights, marks
+end
+
+-- A text of a language server as a part of a card. nil: it says nothing.
+local function said(text, is_plain)
+  local short, is_long = cut(vim.trim(text), MOST_SAID)
+  local highlights, marks = {}, {}
+  if not is_plain then
+    highlights, marks = colours_of_code(short)
+  end
+  return short ~= '' and { 'said', short, is_plain, is_long, highlights, marks } or nil
+end
+
+local function show_card()
+  local own = card
+  if not own.number then
+    -- Later ones only come below it.
+    table.sort(own.parts, function(a, b)
+      return a.rank < b.rank
+    end)
+    own.view = view_of(own.win)
+    local row, from = cell_of(own.win, own.line, own.from + 1)
+    local last, _, to = cell_of(own.win, own.line, own.to)
+    if not row then
+      return close_card()
+    end
+    -- The word can go on in the next row.
+    local ends = last == row and to or vim.fn.getwininfo(own.win)[1].width - 1
+    own.place = { row, from, ends, last or row }
+    last_card = last_card + 1
+    own.number = last_card
+  end
+  local parts = vim.tbl_map(function(part)
+    return part.says
+  end, own.parts)
+  pcall(vim.rpcnotify, channel, 'kea_card', own.number, own.is_entered, own.place, parts)
+end
+
+-- `how`: `by_mouse`, `stays_out` when the same call again does not enter it, `by_line` for all that is wrong in the line, `asks` for the language servers too, `says` when
+-- somebody wants to hear that there is nothing, and what `vim.diagnostic.get()` takes.
+local function open_card(win, line, byte, how)
+  local buf = api.nvim_win_get_buf(win)
+  local from, to, is_word = word_at(buf, line, byte)
+  if card and card.win == win and card.line == line and card.from == from and not how.by_mouse then
+    -- Now it is for the keys, wherever the mouse goes.
+    card.is_entered, card.by_mouse = card.is_entered or not how.stays_out, false
+    return card.number and show_card()
+  end
+  close_card()
+  local own = { kind = 'word', win = win, buf = buf, line = line, from = from, to = to, by_mouse = how.by_mouse }
+  own.at, own.is_entered, own.parts, own.asked = api.nvim_win_get_cursor(win), false, {}, {}
+  own.fixes, own.tick = {}, api.nvim_buf_get_changedtick(buf)
+  card = own
+  local waits, is_late = 0, false
+  local function add(rank, says)
+    own.parts[#own.parts + 1] = { rank = rank * 1000 + #own.parts, says = says }
+  end
+  local function add_rest(rank, count)
+    if count > 0 then
+      add(rank, { 'said', ('And %d more'):format(count), true, false, {}, {} })
+    end
+  end
+  local function look()
+    if #own.parts > 0 and (waits == 0 or is_late) then
+      show_card()
+    elseif waits == 0 and #own.parts == 0 then
+      close_card()
+      if how.says then
+        vim.notify('Nothing is known about this')
+      end
+    end
+  end
+  local function ask(client, method, params, hears)
+    local ok, id = client:request(method, params, function(_, result)
+      if card ~= own then
+        return
+      end
+      waits = waits - 1
+      local before = #own.parts
+      if result then
+        hears(result)
+      end
+      if not own.number or #own.parts > before then
+        look()
+      end
+    end, buf)
+    if ok then
+      waits = waits + 1
+      own.asked[#own.asked + 1] = { client = client, id = id }
+    end
+  end
+  local text = vim.fn.getbufoneline(buf, line)
+  local function place(client, at)
+    return { line = line - 1, character = vim.str_utfindex(text, client.offset_encoding, math.min(at, #text), false) }
+  end
+  local document = vim.lsp.util.make_text_document_params(buf)
+
+  local found, rest = diagnostics_at(own, how.by_line, how)
+  for _, one in ipairs(found) do
+    local message = how.format and how.format(one) or one.message
+    local from_whom = vim.trim((one.source or '') .. ' ' .. tostring(one.code or ''))
+    local wrong, is_long = cut(message, MOST_WRONG)
+    add(1, { 'found', one.severity, wrong .. (is_long and '…' or ''), from_whom })
+  end
+  add_rest(1, rest)
+  for _, client in ipairs(#found > 0 and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/codeAction' }) or {}) do
+    local wrong = {}
+    for _, one in ipairs(found) do
+      local theirs = one.user_data and one.user_data.lsp
+      -- Such as `nvim.lsp.vtsls.1`, and more after it for what a server is asked for.
+      local name = vim.diagnostic.get_namespace(one.namespace).name .. '.'
+      if theirs and name:find(('.%s.%d.'):format(client.name, client.id), 1, true) then
+        wrong[#wrong + 1] = theirs
+      end
+    end
+    local context = { diagnostics = wrong, only = { 'quickfix' }, triggerKind = 1 }
+    local range = how.by_line and wrong[1] and wrong[1].range or { start = place(client, from), ['end'] = place(client, to) }
+    local params = { textDocument = document, range = range, context = context }
+    if #wrong > 0 then
+      ask(client, 'textDocument/codeAction', params, function(actions)
+        local titles, more = {}, 0
+        for _, action in ipairs(actions) do
+          if not action.disabled and #own.fixes < MOST_FIXES then
+            titles[#titles + 1] = (cut(action.title, 200):gsub('%s+', ' '))
+            own.fixes[#own.fixes + 1] = { client = client, action = action }
+          elseif not action.disabled then
+            more = more + 1
+          end
+        end
+        if #titles > 0 then
+          add(2, { 'fixes', #own.fixes - #titles, titles })
+        end
+        add_rest(2, more)
+      end)
+    end
+  end
+  local heard = {}
+  for _, client in ipairs(how.asks and (is_word or not how.by_mouse) and vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/hover' }) or {}) do
+    ask(client, 'textDocument/hover', { textDocument = document, position = place(client, byte - 1) }, function(result)
+      local contents = result.contents
+      local is_plain = type(contents) == 'table' and contents.kind == 'plaintext'
+      local lines = is_plain and { contents.value } or vim.lsp.util.convert_input_to_markdown_lines(contents or '')
+      local part = said(table.concat(lines, '\n'), is_plain)
+      if part and not heard[part[2]] then
+        heard[part[2]] = true
+        add(3, part)
+      end
+    end)
+  end
+
+  local function closes(events, when)
+    api.nvim_create_autocmd(events, {
+      group = card_group,
+      callback = function()
+        if card == own and (not when or when()) then
+          close_card()
+        end
+      end,
+    })
+  end
+  -- The event of a jump that opened it can come after it.
+  closes({ 'CursorMoved', 'CursorMovedI' }, function()
+    return api.nvim_get_current_win() ~= win or not vim.deep_equal(api.nvim_win_get_cursor(win), own.at)
+  end)
+  closes({ 'WinScrolled', 'WinResized' }, function()
+    return own.view and (not api.nvim_win_is_valid(win) or not vim.deep_equal(view_of(win), own.view))
+  end)
+  closes({ 'TextChanged', 'TextChangedI', 'InsertEnter', 'BufLeave', 'WinLeave' })
+  -- A mapping such as `:lua vim.lsp.buf.hover()<CR>` leaves the command line after it.
+  closes('ModeChanged', function()
+    return not vim.v.event.old_mode:find('^c')
+  end)
+  look()
+  vim.defer_fn(function()
+    if card == own and not own.number then
+      is_late = true
+      look()
+    end
+  end, CARD_WAITS)
+end
+
+vim.on_key(function(_, typed)
+  if card and (typed == '\27' or typed == '\3') then
+    close_card(true)
+  end
+end, api.nvim_create_namespace('kea_card'))
+
+-- The mouse rests on this cell of a pane, or left the word and its card.
+function M.hover(pane, row, col)
+  local win = api.nvim_get_current_win()
+  if card and not card.by_mouse then
+    return
+  end
+  local line, byte
+  if row and shown()[pane] == win and vim.fn.mode(1) == 'n' then
+    line, byte = under(win, row, col)
+  end
+  if not line then
+    return close_card()
+  end
+  local is_same = card and card.win == win and card.line == line and card.from < byte and byte <= card.to
+  if not is_same then
+    open_card(win, line, byte, { by_mouse = true, asks = true })
+  end
+end
+
+-- Does what the card with this number offers, from 0: as `vim.lsp.buf.code_action()`, and only to the text that it is for.
+function M.fix(number, nth)
+  local own = card
+  local fix = own and own.number == number and own.fixes[nth + 1]
+  if not fix then
+    return
+  end
+  close_card()
+  local client, given = fix.client, fix.action
+  if client:is_stopped() then
+    return vim.notify('The language server of this has ended')
+  end
+  local function apply(action)
+    if vim.fn.getbufvar(own.buf, 'changedtick') ~= own.tick then
+      return vim.notify('The text changed, so this does not fit any more')
+    elseif not vim.bo[own.buf].modifiable then
+      return vim.notify('This text cannot be changed')
+    end
+    local command = action.command
+    if action.edit then
+      vim.lsp.util.apply_workspace_edit(action.edit, client.offset_encoding)
+    end
+    if command then
+      client:exec_cmd(type(command) == 'table' and command or action, { bufnr = own.buf })
+    end
+  end
+  if type(given.command) == 'string' or given.edit and given.command or not client:supports_method('codeAction/resolve') then
+    return apply(given)
+  end
+  client:request('codeAction/resolve', given, function(_, whole)
+    apply(whole or given)
+  end, own.buf)
+end
+
+-- ---- The menu of a completion ----
+
+-- Neovim tells the server the rows, and here is what is known about the chosen one. It is kept for a moment while the
+-- server looks for the next one, so nothing comes and goes when somebody walks through the rows.
+local asks_about
+local function choose_row()
+  if asks_about then
+    asks_about.client:cancel_request(asks_about.id)
+  end
+  local own = {}
+  asks_about = nil
+  local item = vim.v.event.completed_item or {}
+  local function tell(parts)
+    own.is_told = true
+    pcall(vim.rpcnotify, channel, 'kea_about', vim.o.pumheight, parts)
+  end
+  local function tell_about(found)
+    local parts = {}
+    -- A keyword is only its own name there.
+    local detail, about = found.detail, found.documentation
+    if type(detail) == 'string' and detail ~= '' and detail ~= found.label then
+      parts[1] = said(('```%s\n%s\n```'):format(vim.bo.filetype, detail), false)
+    end
+    -- Some servers send `null`.
+    if type(about) == 'table' then
+      parts[#parts + 1] = said(about.value or '', about.kind == 'plaintext')
+    elseif type(about) == 'string' then
+      parts[#parts + 1] = said(about, true)
+    end
+    tell(parts)
+  end
+  local ours = type(item.user_data) == 'table' and vim.tbl_get(item.user_data, 'nvim', 'lsp') or {}
+  local found = ours.completion_item
+  if not found then
+    return tell({ said(item.info or '', true) })
+  end
+  local client = vim.lsp.get_client_by_id(ours.client_id)
+  if found.documentation or not client or not client:supports_method('completionItem/resolve') then
+    return tell_about(found)
+  end
+  local ok, id = client:request('completionItem/resolve', found, function(_, whole)
+    if asks_about == own then
+      asks_about = nil
+      tell_about(whole or found)
+    end
+  end, api.nvim_get_current_buf())
+  own.client, own.id = client, id
+  asks_about = ok and own or nil
+  vim.defer_fn(function()
+    if asks_about == own then
+      tell({})
+    end
+  end, CARD_WAITS)
+end
+api.nvim_create_autocmd('CompleteChanged', { group = group, callback = choose_row })
+api.nvim_create_autocmd('CompleteDone', {
+  group = group,
+  callback = function()
+    asks_about = nil
+  end,
+})
+
+-- Somebody clicked this row, from 0. With a slow line, the menu can be another one by now.
+function M.choose(nth, text)
+  local item = vim.fn.pumvisible() == 1 and vim.fn.complete_info({ 'items' }).items[nth + 1]
+  if item and vim.startswith((item.abbr or '') ~= '' and item.abbr or item.word, text) then
+    api.nvim_select_popupmenu_item(nth, true, true, {})
+  end
+end
+
+-- ---- The card of a call ----
+
+-- The arguments of a function while one types them. The same card, with the kind `call`: it stands at the name of the
+-- function, and never has the keys. A letter asks nothing. A sign that a language server named does, and while the card
+-- is open also a bracket, a comma, and another line. The server says which call it is, and when it is over.
+local SIGNATURE = 'textDocument/signatureHelp'
+-- In bytes: the text of a function, and what it says about one argument. In lines: how far back its name can be.
+local MOST_FORM, MOST_ABOUT, MOST_ARGUMENTS, CALL_LINES = 4096, 240, 100, 200
+-- Holds the name of the function. When somebody deletes it, the call is gone.
+local call_space, CALL = api.nvim_create_namespace('kea_call'), 1
+-- What was before the cursor when it was looked at last, and the signs of the language servers there.
+local typed
+
+local function takes_text()
+  return api.nvim_get_mode().mode:find('^[is]') ~= nil
+end
+
+-- The line of the name and its first byte, both from 1.
+local function held(buf)
+  local at = api.nvim_buf_get_extmark_by_id(buf, call_space, CALL, { details = true })
+  if at[1] and not at[3].invalid then
+    return { at[1] + 1, at[2] + 1 }
+  end
+end
+
+-- What it says about an argument: the first words of it, without code.
+local function about(argument)
+  local said = argument.documentation or ''
+  local is_plain = type(said) == 'string' or said.kind == 'plaintext'
+  said = type(said) == 'table' and said.value or said
+  said = vim.trim((said:gsub('```.-```', ''))):gsub('^[-–]%s+', '')
+  said = said:match('^(.-)\n%s*\n') or said
+  local short, is_long = cut(said, MOST_ABOUT)
+  if is_long then
+    short = short:match('^(.*[.!?])%s') or short:gsub('%s*%S*$', '') .. '…'
+  end
+  return { 'said', short, is_plain, false, {}, {} }
+end
+
+-- The bytes of an argument in the text of its function, from 0 to before the end.
+local function argument_in(form, nth)
+  local from, to = nil, (form.label:find('(', 1, true) or 0)
+  for at = 1, nth do
+    local label = form.parameters[at].label
+    if type(label) == 'table' then
+      from, to = vim.str_byteindex(form.label, 'utf-16', label[1], false), vim.str_byteindex(form.label, 'utf-16', label[2], false)
+    else
+      local first, last = form.label:find(label, to + 1, true)
+      if not first then
+        return
+      end
+      from, to = first - 1, last
+    end
+  end
+  return from, to
+end
+
+-- From the name of the function to the line that one types in. A call that begins above the window has its first row.
+local function place_of_call(own)
+  local at = held(own.buf)
+  local row, from, to = cell_of(own.win, at[1], at[2])
+  local last = vim.fn.winline() - 1
+  if not row then
+    row, from, to = 0, vim.fn.wincol() - 1, vim.fn.wincol() - 1
+  end
+  return { math.min(row, last), from, to, last }
+end
+
+local function show_call(own)
+  local form = own.forms[own.nth]
+  local parameters, nth = form.parameters or {}, form.activeParameter or own.argument or 0
+  local argument = {}
+  if parameters[nth + 1] then
+    argument = { nth, argument_in(form, nth + 1) }
+  end
+  own.place = place_of_call(own)
+  if not own.number then
+    last_card = last_card + 1
+    own.number = last_card
+  end
+  own.parts = { { 'call', form.label, vim.tbl_map(about, vim.list_slice(parameters, 1, MOST_ARGUMENTS)), argument, own.nth, #own.forms } }
+  pcall(vim.rpcnotify, channel, 'kea_card', own.number, false, own.place, own.parts)
+end
+
+local function hear_call(own, help)
+  local before = own.number and own.forms[own.nth].label
+  local is_same = false
+  own.forms, own.argument = help.signatures, help.activeParameter
+  own.nth = own.forms[(help.activeSignature or 0) + 1] and (help.activeSignature or 0) + 1 or 1
+  for nth, form in ipairs(own.forms) do
+    form.label = cut(form.label, MOST_FORM)
+    own.nth = form.label == own.chosen and nth or own.nth
+    is_same = is_same or form.label == before
+  end
+  if not (is_same and held(own.buf)) then
+    local line, byte = unpack(api.nvim_win_get_cursor(own.win))
+    local name = own.forms[own.nth].label:match('([%w_$\128-\255]+)%s*[(<]') or ''
+    local first = math.max(1, line - CALL_LINES)
+    local at = name ~= '' and vim.fn.searchpos('\\V\\C\\<' .. name .. '\\>\\s\\*\\[(<]', 'bnW', first, 10) or { 0, 0 }
+    if at[1] == 0 then
+      -- It has another name here, such as after an `import`, or the server names none. Then the call is at its bracket.
+      name, at = '(', vim.fn.searchpairpos('(', '', ')', 'bnW', '', first, 10)
+    end
+    local is_there = at[1] > 0
+    at = is_there and at or { line, math.max(byte, 1) }
+    if is_there and dismissed == own.buf and vim.deep_equal(held(own.buf), at) then
+      return close_card()
+    end
+    local to = math.min(at[2] - 1 + (is_there and #name or 1), #vim.fn.getline(at[1]))
+    api.nvim_buf_set_extmark(own.buf, call_space, at[1] - 1, at[2] - 1, { id = CALL, end_col = to, invalidate = true })
+  end
+  show_call(own)
+end
+
+-- `context`: why, as the protocol has it. What a server said before counts no more, also when it comes later. The first
+-- one that knows the call gives the card, and the others are not asked again.
+local function ask_call(own, context)
+  cancel(own)
+  local asked, waits = own.asked, 0
+  context.isRetrigger = own.number ~= nil
+  local function knows_none()
+    close_card()
+    if own.says then
+      vim.notify('No arguments are known here')
+    end
+  end
+  local knows = own.client and not own.client:is_stopped() and { own.client }
+  for _, client in ipairs(knows or vim.lsp.get_clients({ bufnr = own.buf, method = SIGNATURE })) do
+    local params = vim.lsp.util.make_position_params(own.win, client.offset_encoding)
+    params.context = context
+    local ok, id = client:request(SIGNATURE, params, function(_, help)
+      if card ~= own or own.asked ~= asked then
+        return
+      end
+      waits = waits - 1
+      if help and help.signatures and help.signatures[1] then
+        cancel(own)
+        own.client = client
+        hear_call(own, help)
+      elseif waits == 0 then
+        knows_none()
+      end
+    end, own.buf)
+    if ok then
+      waits = waits + 1
+      asked[#asked + 1] = { client = client, id = id }
+    end
+  end
+  if #asked == 0 then
+    return knows_none()
+  end
+  vim.defer_fn(function()
+    if card == own and own.asked == asked and own.number then
+      -- What it shows is about another argument.
+      own.number = nil
+      pcall(vim.rpcnotify, channel, 'kea_card')
+    end
+  end, CARD_WAITS)
+end
+
+-- A snippet goes through Normal mode to select its next place, so this looks after the keys that are there.
+local leaves_text = vim.schedule_wrap(function(own, by_hand)
+  if card == own and not takes_text() then
+    -- When the keys only go to another pane, they come back, and from `Ctrl+O` and `Ctrl+R` `=` too.
+    close_card(by_hand and not kept.paused[kept.pane] and api.nvim_get_mode().mode == 'n')
+  end
+end)
+
+local function open_call(context, says)
+  close_card()
+  local own = { kind = 'call', win = api.nvim_get_current_win(), buf = api.nvim_get_current_buf(), says = says }
+  own.asked, own.fixes = {}, {}
+  card = own
+  local function on(events, does)
+    api.nvim_create_autocmd(events, {
+      group = card_group,
+      callback = function(event)
+        if card == own then
+          does(event.event)
+        end
+      end,
+    })
+  end
+  on({ 'CursorMoved', 'CursorMovedI', 'TextChangedI', 'TextChangedP', 'ModeChanged' }, M.typed)
+  function own.follows()
+    if own.number and not vim.deep_equal(place_of_call(own), own.place) then
+      show_call(own)
+    end
+  end
+  on({ 'WinScrolled', 'WinResized' }, own.follows)
+  on({ 'BufLeave', 'WinLeave' }, function()
+    close_card()
+  end)
+  ask_call(own, context)
+end
+
+-- Somebody typed, or the cursor moved. `setup.lua` says it for every buffer.
+function M.typed(event)
+  local own = card and card.kind == 'call' and card or nil
+  -- Its event comes just before the mode.
+  if not takes_text() and event ~= 'InsertEnter' then
+    return own and leaves_text(own, event == 'ModeChanged')
+  end
+  local buf, at, tick = api.nvim_get_current_buf(), api.nvim_win_get_cursor(0), vim.b.changedtick
+  local before = typed
+  local is_new = event == 'InsertEnter' or event == 'LspAttach' or not before or before.buf ~= buf
+  if not is_new and before.tick == tick and before.row == at[1] and before.col == at[2] then
+    return
+  end
+  typed = { buf = buf, row = at[1], col = at[2], tick = tick }
+  typed.text = at[2] <= MOST_UNDER and api.nvim_get_current_line():sub(1, at[2]) or ''
+  if is_new then
+    typed.signs = {}
+    for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf, method = SIGNATURE })) do
+      local provider = client.server_capabilities.signatureHelpProvider or {}
+      for _, sign in ipairs(provider.triggerCharacters or {}) do
+        typed.signs[sign] = true
+      end
+    end
+    return
+  end
+  typed.signs = before.signs
+  -- What came before the cursor, or went from there. A choice in the menu can change all of a word.
+  local text, is_other = typed.text, before.row ~= at[1]
+  local came, went = text:sub(-1), ''
+  if is_other then
+    came = text
+  elseif vim.startswith(text, before.text) then
+    came = text:sub(#before.text + 1)
+  elseif vim.startswith(before.text, text) then
+    came, went = '', before.text:sub(#text + 1)
+  end
+  local sign
+  for one in (came .. went):gmatch('.') do
+    sign = (typed.signs[one] or one:find('[(),]')) and one or sign
+  end
+  local is_named = tick ~= before.tick and came ~= '' and typed.signs[sign]
+  local context = is_named and { triggerKind = 2, triggerCharacter = sign } or { triggerKind = 3 }
+  if own then
+    if own.number and not held(buf) then
+      close_card()
+    elseif sign or is_other then
+      ask_call(own, context)
+    else
+      own.follows()
+    end
+  elseif is_named and is_real(0) and pane_of(0) then
+    open_call(context)
+  end
+end
+
+-- `setup.lua` calls these in place of Neovim's own, and `false` leaves it to Neovim.
+local draws = _G.kea_draws or {}
+
+-- A fix or a new name can change files that no pane shows.
+function draws.apply_workspace_edit()
+  local function unseen()
+    return vim.tbl_filter(function(buf)
+      return is_unsaved(buf) and #vim.fn.win_findbuf(buf) == 0
+    end, api.nvim_list_bufs())
+  end
+  local before = unseen()
+  vim.schedule(function()
+    local names = {}
+    for _, buf in ipairs(unseen()) do
+      if not vim.list_contains(before, buf) then
+        names[#names + 1] = vim.fn.fnamemodify(api.nvim_buf_get_name(buf), ':~:.')
+      end
+    end
+    if #names > 0 then
+      local more = #names > 3 and (' and %d more'):format(#names - 3) or ''
+      vim.notify(('Also changed, and not saved: %s%s. `:wall` saves all.'):format(table.concat(names, ', ', 1, math.min(#names, 3)), more))
+    end
+  end)
+  return false
+end
+
+do
+  local function here()
+    local win = api.nvim_get_current_win()
+    local at = api.nvim_win_get_cursor(win)
+    return is_real(win) and pane_of(win) ~= nil and channel ~= 0, win, at[1], at[2] + 1
+  end
+  local function stays_out(options)
+    return options.focus == false or options.focusable == false
+  end
+  function draws.hover(options)
+    local is_ours, win, line, byte = here()
+    if not is_ours then
+      return false
+    end
+    options = options or {}
+    open_card(win, line, byte, { asks = true, says = not options.silent, stays_out = stays_out(options) })
+  end
+
+  function draws.signature_help(options)
+    options = options or {}
+    if not here() then
+      return false
+    elseif not card or card.kind ~= 'call' then
+      dismissed = nil
+      -- What stands before the cursor now, also when nobody looked before.
+      M.typed('LspAttach')
+      open_call({ triggerKind = 1 }, not options.silent)
+    elseif card.number and not stays_out(options) then
+      card.nth = card.nth % #card.forms + 1
+      card.chosen = card.forms[card.nth].label
+      show_call(card)
+    end
+  end
+
+  function draws.open_float(options, more)
+    local is_ours, win, line, byte = here()
+    local usual = vim.diagnostic.config().float
+    -- The old way: a buffer, or nil, and then the options.
+    if type(options) ~= 'table' then
+      options = vim.tbl_extend('force', more or {}, { bufnr = options })
+    end
+    options = vim.tbl_extend('keep', options, type(usual) == 'table' and usual or {})
+    local scope = (options.scope or 'line'):sub(1, 1)
+    local other = options.bufnr and options.bufnr ~= 0 and options.bufnr ~= api.nvim_get_current_buf()
+    if not is_ours or other or scope == 'b' or options.pos then
+      return false
+    end
+    local how = { by_line = scope == 'l', format = options.format, stays_out = stays_out(options) }
+    how.namespace, how.severity = options.namespace, options.severity
+    open_card(win, line, byte, how)
+  end
+end
+
 -- The window asks for rows ahead of the text and gives them back, and Neovim takes its cursor along with them. So the
 -- cursor goes to where the rows that stay would have moved it: when the wheel rests, and before the next key.
 local wheel = { [vim.keycode('<ScrollWheelDown>')] = true, [vim.keycode('<ScrollWheelUp>')] = true }
@@ -2163,6 +3627,95 @@ vim.on_key(function(key)
   end))
 end, api.nvim_create_namespace('kea_wheel'))
 
+-- ---- The hints of keys ----
+
+-- A function, because Lua allows only 200 locals in one, and the file itself has almost as many.
+local function hints()
+  -- Neovim's own mappings say only which function they call. By that `desc`, or by the command when there is none.
+  local words = {
+    ['vim.lsp.buf.code_action()'] = 'Fix or change',
+    ['vim.lsp.buf.rename()'] = 'New name',
+    ['vim.lsp.buf.references()'] = 'Where it is used',
+    ['vim.lsp.buf.implementation()'] = 'Where it is implemented',
+    ['vim.lsp.buf.type_definition()'] = 'Where its type is defined',
+    ['vim.lsp.buf.document_symbol()'] = 'Symbols of this file',
+    ['vim.lsp.codelens.run()'] = 'Run what the line offers',
+    ['Opens filepath or URI under cursor with the system handler (file explorer, web browser, …)'] = 'Open the link or file',
+    ['Comment textobject'] = 'Comment',
+    ['Add empty line above cursor'] = 'Empty line above',
+    ['Add empty line below cursor'] = 'Empty line below',
+    ['Show diagnostics under the cursor'] = 'What is wrong here',
+    ['Jump to the previous diagnostic in the current buffer'] = 'Problem before',
+    ['Jump to the next diagnostic in the current buffer'] = 'Next problem',
+    ['Jump to the first diagnostic in the current buffer'] = 'First problem',
+    ['Jump to the last diagnostic in the current buffer'] = 'Last problem',
+    ['Select parent (outer) node'] = 'More of the code around',
+    ['Select child (inner) node'] = 'Less of the code',
+    ['Select previous node'] = 'Piece of code before',
+    ['Select next node'] = 'Next piece of code',
+    ['Select previous sibling node'] = 'Also the piece before',
+    ['Select next sibling node'] = 'Also the next piece',
+    [':cpfile'] = 'File before, in the quickfix list',
+    [':cnfile'] = 'Next file in the quickfix list',
+    [':lpfile'] = 'File before, in the location list',
+    [':lnfile'] = 'Next file in the location list',
+    [':ptprevious'] = 'Previous tag, in the preview',
+    [':ptnext'] = 'Next tag, in the preview',
+    ['<Plug>(MatchitVisualTextObject)'] = 'Block with its ends',
+  }
+  for _, mode in ipairs({ 'Normal', 'Visual', 'Operation' }) do
+    words['<Plug>(Matchit' .. mode .. 'Backward)'] = 'Other end, backward'
+    words['<Plug>(Matchit' .. mode .. 'MultiBackward)'] = 'Begin of the block'
+    words['<Plug>(Matchit' .. mode .. 'MultiForward)'] = 'End of the block'
+  end
+  for list, what in pairs({ [''] = 'argument', b = 'open file', c = 'in the quickfix list', l = 'in the location list', t = 'tag' }) do
+    for does, which in pairs({ previous = 'Previous', next = 'Next', rewind = 'First', last = 'Last' }) do
+      words[':' .. list .. does] = which .. ' ' .. what
+    end
+  end
+
+  -- The mappings that can follow another key, for `hints.rs`. It knows the panes of Kea and the other keys of Neovim.
+  local mappings
+  local function tell_mappings()
+    local all = {}
+    -- The window shows them after 300 milliseconds, and one needs time to read. When Neovim gives up on a mapping sooner
+    -- than this, only its own keys show, because by then only those work.
+    local can_read = not vim.o.timeout or vim.o.timeoutlen >= 800
+    for _, mode in ipairs(can_read and { 'n', 'x', 'o', 'i' } or {}) do
+      -- Those of the buffer win, so they are the last.
+      for _, some in ipairs({ api.nvim_get_keymap(mode), api.nvim_buf_get_keymap(0, mode) }) do
+        for _, map in ipairs(some) do
+          -- A newer Neovim has names for these two, and 0.12 has not.
+          local keys = vim.fn.keytrans(map.lhsraw):gsub('<Bslash>', '\\'):gsub('<Bar>', '|')
+          local desc = vim.trim(map.desc or '')
+          if #map.lhsraw > 1 and not keys:find('^<Plug>') and desc ~= 'Panes of Kea' then
+            local own = words[desc] or words[map.rhs]
+            if keys == 'gra' and own then
+              -- Before the others, so a mapping of the person to `gr` wins.
+              table.insert(all, 1, { mode, 'gr', 'Language server', '' })
+            end
+            local says = own or desc ~= '' and desc or map.callback and 'Lua function' or map.rhs or ''
+            local is_cut
+            says, is_cut = cut(says:gsub('%c', ' '), 48)
+            if says ~= '' then
+              table.insert(all, { mode, keys, is_cut and says .. '…' or says, desc == '' and not own and 'bare' or '' })
+            end
+          end
+        end
+      end
+    end
+    if not vim.deep_equal(all, mappings) then
+      mappings = all
+      pcall(vim.rpcnotify, channel, 'kea_keys', all)
+    end
+  end
+  local rest = assert(vim.uv.new_timer())
+  function M.hint_soon()
+    rest:start(250, 0, vim.schedule_wrap(tell_mappings))
+  end
+end
+hints()
+
 -- The first list says that all of this is there. It comes only after the setup of the person.
 local function begin()
   -- The footer has the mode and what is recorded.
@@ -2183,6 +3736,8 @@ local function begin()
   keep_names()
   no_text()
   tell()
+  -- Not when the person removed the group.
+  pcall(api.nvim_exec_autocmds, 'CursorHold', { group = 'kea_hints' })
 end
 if vim.v.vim_did_enter == 1 then
   begin()

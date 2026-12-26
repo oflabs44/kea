@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -16,12 +17,15 @@ use crate::look::{
     self, Bar, Claude, CurrentLine, Cursor, Font, ReduceMotion, Scroll, Setting, Terminal, UiFont,
 };
 use crate::machine::{From, Machine};
+use crate::theme::SHIPPED;
 
 /// The whole file. What is not in it has its default. The variables can be secrets, so it has no `Debug`, and they
 /// are never written out.
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    /// Its name. Whether there is one is not checked here.
+    pub theme: String,
     pub line_height: f64,
     pub current_line: CurrentLine,
     pub reduce_motion: ReduceMotion,
@@ -42,6 +46,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            theme: SHIPPED[0].0.to_owned(),
             line_height: 1.618,
             current_line: CurrentLine::All,
             reduce_motion: ReduceMotion::System,
@@ -76,6 +81,25 @@ impl Settings {
 
     pub fn has_machines(&self) -> bool {
         !self.machines.is_empty()
+    }
+
+    /// Changes one setting here only: a window shows a change before it is in the file.
+    pub fn change(&mut self, setting: &Setting, word: &str) -> Result<(), String> {
+        let value = setting.read(word)?;
+        let failed = |e: serde_json::Error| e.to_string();
+        let mut all = serde_json::to_value(&*self).map_err(failed)?;
+        if let Some(place) = all.pointer_mut(&setting.pointer()) {
+            *place = value;
+        }
+        let new = serde_json::from_value(all).map_err(failed)?;
+        // These two are not in the JSON.
+        let (machines, env) = (mem::take(&mut self.machines), mem::take(&mut self.env));
+        *self = Settings {
+            machines,
+            env,
+            ..new
+        };
+        Ok(())
     }
 
     /// Writes one setting into the file, and leaves all else in it as it is. A file that is wrong stays as it is.
@@ -126,6 +150,10 @@ fn write(path: &Path, old: &str, text: &str) -> io::Result<()> {
     let mut file = File::create_new(&new)?;
     let written = (|| {
         if let Ok(old) = fs::metadata(path) {
+            // Else the new file would take the place of one that nobody may write.
+            if old.permissions().readonly() {
+                return Err(io::Error::other("it is read only"));
+            }
             file.set_permissions(old.permissions())?;
         }
         file.write_all(text.as_bytes())?;
@@ -344,7 +372,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
 }
 
 /// It becomes the name of a file.
-fn check_name(name: &str) -> Result<(), &'static str> {
+pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
     let fine = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     match !name.is_empty() && !name.starts_with('-') && name.bytes().all(fine) {
         true => Ok(()),
@@ -550,6 +578,18 @@ mod tests {
                 "{word}"
             );
         }
+    }
+
+    #[test]
+    fn a_change_in_the_window_only_keeps_the_machines_and_the_variables() {
+        let text = "[env]\nKEY = 'a'\n[machines.pc]\naddresses = ['pc']\n";
+        let mut settings = Settings::read(text, &Profile::named("dev").unwrap()).unwrap();
+        let size = Setting::named("font.size").unwrap();
+        settings.change(size, "20").unwrap();
+        assert_eq!(settings.font.size, 20.0);
+        assert!(settings.has_machines() && settings.env.contains_key("KEY"));
+        assert!(settings.change(size, "100").is_err());
+        assert_eq!(settings.font.size, 20.0);
     }
 
     #[test]

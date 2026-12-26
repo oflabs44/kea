@@ -2,6 +2,7 @@
 //! names. Those that the server has too have its names (`kea commands`).
 
 use kea_client::Direction::{self, Down, Left, Right, Up};
+use kea_client::PickSource;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
@@ -17,24 +18,42 @@ pub enum Action {
     Copy,
     /// Shows what the editor of the pane said, as a list.
     Messages,
+    /// Opens the setup of the editor.
+    Setup,
+    /// Restarts all editors, so that a change of their setup counts.
+    Restart,
     /// Opens the panel.
     Find,
     /// Opens the panel with the files of the project.
     Files,
     /// Opens the panel with the lines in them that have a text.
     Text,
+    /// The same with the rows of another source.
+    Pick(PickSource),
+    /// The same with the quickfix or location list of the editor.
+    List,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
     /// Goes to the next agent that waits for the person.
     NextWaiting,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
+    /// Opens the field for the name of the pane, in its title.
+    Name,
     /// One pane fills the tab, or all have their places again.
     Zoom,
+    /// Opens the panel with the themes.
+    Theme,
     /// Shows the sidebar, or takes it away.
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Shows the page with the settings.
+    Settings,
+    /// Opens the settings file of the window in an editor.
+    SettingsFile,
+    /// Opens the keys file.
+    Keys,
 }
 
 pub struct Command {
@@ -78,12 +97,15 @@ pub const COMMANDS: &[Command] = &[
     ),
     command("pane.split direction=up", "Split up", Action::Split(Up)),
     command("pane.zoom", "Zoom this pane", Action::Zoom),
+    command("pane.rename", "Name this pane", Action::Name),
     command("pane.copy", "Copy what is selected", Action::Copy),
     command(
         "editor.messages",
         "Messages of this editor",
         Action::Messages,
     ),
+    command("editor.setup", "Setup of the editor", Action::Setup),
+    command("editor.restart", "Restart the editor", Action::Restart),
     command("pane.close", "Close this pane", Action::Close),
     command("panel.hidden", "Bring back a hidden pane", Action::Hidden),
     command("tab.new", "New tab", Action::NewTab),
@@ -97,8 +119,37 @@ pub const COMMANDS: &[Command] = &[
     command("panel.open", "Find anything", Action::Find),
     command("pick.files", "Find a file", Action::Files),
     command("pick.text", "Find text in all files", Action::Text),
+    command(
+        "pick.symbols",
+        "Find a symbol in the project",
+        Action::Pick(PickSource::Symbols),
+    ),
+    command(
+        "pick.outline",
+        "Symbols of this file",
+        Action::Pick(PickSource::Outline),
+    ),
+    command(
+        "pick.diagnostics",
+        "Errors and warnings",
+        Action::Pick(PickSource::Diagnostics),
+    ),
+    command(
+        "pick.changed",
+        "Changed files",
+        Action::Pick(PickSource::Changed),
+    ),
+    command("pick.list", "The quickfix or location list", Action::List),
+    command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold this project", Action::Fold),
+    command("settings.show", "Open the settings", Action::Settings),
+    command(
+        "settings.open",
+        "Open the settings file",
+        Action::SettingsFile,
+    ),
+    command("keys.open", "Open the keys file", Action::Keys),
     // Nobody looks for these in the panel, so they come last.
     command(
         "pane.focus direction=left",
@@ -122,25 +173,16 @@ pub const COMMANDS: &[Command] = &[
     ),
 ];
 
-/// The one that this text calls. An error is for the person.
-pub fn find(call: &str) -> Result<&'static Command, String> {
-    let words: Vec<_> = call.split_whitespace().collect();
-    let Some(name) = words.first() else {
-        return Err("a command is missing".to_owned());
-    };
-    let same_name = |command: &&Command| command.call.split(' ').next() == Some(*name);
-    let calls: Vec<_> = COMMANDS.iter().filter(same_name).collect();
-    let found = calls.iter().find(|command| command.call == words.join(" "));
-    if let Some(command) = found {
-        return Ok(command);
-    }
-    let takes: Vec<_> = calls
-        .iter()
-        .filter_map(|command| Some(command.call.split_once(' ')?.1))
-        .collect();
-    Err(match (calls.is_empty(), takes.is_empty()) {
-        (true, _) => format!("there is no command '{name}'"),
-        (false, true) => format!("'{name}' takes no argument"),
-        (false, false) => format!("'{name}' needs one of {}", takes.join(", ")),
-    })
+/// The one that this text calls.
+pub fn find(call: &str) -> Option<&'static Command> {
+    let call: Vec<_> = call.split_whitespace().collect();
+    let call = call.join(" ");
+    COMMANDS.iter().find(|command| command.call == call)
+}
+
+/// Of this action, for a person.
+pub fn says(action: Action) -> &'static str {
+    let mut commands = COMMANDS.iter();
+    let command = commands.find(|command| command.action == action);
+    command.map_or("", |command| command.says)
 }

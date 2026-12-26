@@ -53,6 +53,8 @@ pub enum Contact {
 pub struct Shown {
     pub contact: Contact,
     pub screen: Screen,
+    /// Those of the theme.
+    colors: Colors,
     /// The last finished picture that was taken of the screen.
     view: View,
     pub earlier: Earlier,
@@ -90,12 +92,14 @@ enum Draws {
 }
 
 impl Shown {
-    fn new(mut screen: Screen) -> Result<Shown, kea_term::Error> {
+    fn new(mut screen: Screen, colors: Colors) -> Result<Shown, kea_term::Error> {
+        screen.set_colors(&colors)?;
         let mut view = View::new()?;
         view.update(&mut screen)?;
         Ok(Shown {
             contact: Contact::Connecting,
             screen,
+            colors,
             view,
             earlier: Earlier::new(More::Open),
             selection: Selection::None,
@@ -106,6 +110,15 @@ impl Shown {
             is_new: true,
             trouble: None,
         })
+    }
+
+    /// The theme is another one.
+    pub fn recolour(&mut self, colors: Colors) -> Result<(), kea_term::Error> {
+        self.screen.set_colors(&colors)?;
+        self.earlier.recolour(&colors)?;
+        self.colors = colors;
+        self.is_new = true;
+        Ok(())
     }
 
     /// The newest finished picture, and where it is in the text.
@@ -472,16 +485,14 @@ pub struct Reader {
     /// The last [`Tell::Released`], until the server took it.
     released: Option<MouseEvent>,
     size: watch::Receiver<Option<Size>>,
-    colors: Colors,
 }
 
 impl Pane {
     pub fn new(colors: Colors) -> Result<(Pane, Reader), kea_term::Error> {
         // Until the first one comes: empty, and without a cursor.
         let mut screen = Screen::new(80, 24)?;
-        screen.set_colors(&colors)?;
         screen.write(b"\x1b[?25l");
-        let shown = Arc::new(Mutex::new(Shown::new(screen)?));
+        let shown = Arc::new(Mutex::new(Shown::new(screen, colors)?));
         let (tell, told) = mpsc::unbounded_channel();
         let (size, sizes) = watch::channel(None);
         let asks = Arc::new(Notify::new());
@@ -491,7 +502,6 @@ impl Pane {
             told,
             released: None,
             size: sizes,
-            colors,
         };
         let pane = Pane {
             shown,
@@ -623,16 +633,15 @@ impl Half for Reader {
             told,
             released,
             size,
-            colors,
         } = self;
         lock(shown).pictures = 0;
         // Apart, because input can wait for the server, and output must not wait for that.
         let stop = tokio::select! {
-            stop = read(shown, colors, wake, output, &whole) => {
+            stop = read(shown, wake, output, &whole) => {
                 stop.unwrap_or_else(|e| Stop::Over(e.to_string()))
             }
             why = send(shown, &mut input, told, released, size, is_whole, &holds) => Stop::Over(why),
-            e = look_back(shown, asks, &before, colors, wake) => Stop::Over(e.to_string()),
+            e = look_back(shown, asks, &before, wake) => Stop::Over(e.to_string()),
         };
         match unsure(&holds, &input) {
             Some(says) if matches!(stop, Stop::Lost) => {
@@ -705,6 +714,10 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                 match half.show(&connection, pane, &wake).await {
                     Ok(Stop::Lost) => was_there = true,
                     Ok(Stop::Over(why)) => break why,
+                    Ok(Stop::Restarts) => {
+                        was_there = false;
+                        continue;
+                    }
                     Ok(Stop::Again(why)) => {
                         half.says(Contact::Lost(why));
                         wake();
@@ -778,13 +791,14 @@ pub enum Stop {
     Lost,
     /// Only the stream, for this reason. The pane is still there, so ask for it again.
     Again(String),
+    /// The same, but it comes back by itself in a moment. What the pane shows stays, and what somebody types waits.
+    Restarts,
     Over(String),
 }
 
 /// `whole`: hears whether the screen has all that the server sent of it at first.
 async fn read(
     shown: &Mutex<Shown>,
-    colors: &Colors,
     wake: &Wake,
     mut output: Output,
     whole: &watch::Sender<bool>,
@@ -811,7 +825,7 @@ async fn read(
             Some(Err(_)) => return Ok(Stop::Lost),
             Some(Ok(News::Screen { size, bytes, .. })) => {
                 let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
-                screen.set_colors(colors)?;
+                screen.set_colors(&shown.colors)?;
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
                 shown.unselect();
@@ -876,7 +890,6 @@ async fn look_back(
     shown: &Mutex<Shown>,
     asks: &Notify,
     before: &Before,
-    colors: &Colors,
     wake: &Wake,
 ) -> kea_term::Error {
     loop {
@@ -892,15 +905,16 @@ async fn look_back(
             };
             (shown.pictures, shown.earlier.count())
         };
-        let (part, older, cols) = match before.next(picture, count as u64).await {
-            Ok(came) => match Part::new(&came, colors) {
+        let came = before.next(picture, count as u64).await;
+        let mut shown = lock(shown);
+        let (part, older, cols) = match came {
+            Ok(came) => match Part::new(&came, &shown.colors) {
                 Ok(part) => (part, came.more, came.cols.get()),
                 Err(e) => return e,
             },
             // An older server does not know the question. Else the next picture opens it again.
             Err(_) => (None, 0, 0),
         };
-        let mut shown = lock(shown);
         if (shown.pictures, shown.earlier.count()) == (picture, count) {
             if let Err(e) = shown.came(part, older, cols) {
                 return e;
@@ -997,7 +1011,11 @@ mod tests {
         let output = update("a") + &update("b") + &update("c") + "\x1b[?2026h\x1b[Hd";
         // However the output is cut.
         for cut in 0..=output.len() {
-            let mut shown = Shown::new(Screen::new(2, 1).unwrap()).unwrap();
+            let mut shown = Shown::new(
+                Screen::new(2, 1).unwrap(),
+                crate::theme::Theme::default().terminal(),
+            )
+            .unwrap();
             let mut last = drawn(&mut shown);
             for piece in [&output[..cut], &output[cut..]] {
                 shown.read(piece.as_bytes()).unwrap();

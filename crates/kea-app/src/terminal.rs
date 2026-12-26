@@ -220,7 +220,10 @@ impl Terminal {
     }
 
     /// The look is another one, so every row is drawn again, and the text is in its place.
-    pub fn renew(&mut self) {
+    pub fn renew(&mut self, theme: &Theme) {
+        if let Err(e) = self.pane.shown().recolour(theme.terminal()) {
+            self.pane.tell(Tell::Failed(e.to_string()));
+        }
         let drawn = self.drawn.get_mut();
         drawn.glide.land();
         for row in &mut drawn.rows {
@@ -228,8 +231,7 @@ impl Terminal {
         }
     }
 
-    /// The program writes this, and the pane has its connection.
-    #[cfg(test)]
+    /// A program writes this, as if the pane had a connection.
     pub fn writes(&self, output: &str) {
         let mut shown = self.pane.shown();
         shown.contact = Contact::Showing;
@@ -664,6 +666,7 @@ impl Terminal {
             cell: shows.cell,
             behind: drawn.background,
             block: theme.block,
+            on_named: (theme.is_light()).then_some((theme.colours.terminal, theme.surface)),
         };
         let (w, h) = look.cell;
         let cursor = drawn.cursor;

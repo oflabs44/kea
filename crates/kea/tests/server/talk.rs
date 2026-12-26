@@ -8,7 +8,7 @@ use std::time::Duration;
 use kea_client::{Connection, Draws};
 use kea_nvim::input::Input as Typed;
 use kea_nvim::screen::Screen;
-use kea_nvim::talk::{Answer, Level, Question};
+use kea_nvim::talk::{Answer, Level, Offer, Question};
 use serde_json::json;
 use tokio::time::sleep;
 
@@ -701,6 +701,11 @@ fn a_file_that_another_neovim_has_opens_with_a_question_and_a_killed_one_has_not
 
             // Its parent, which is this test, does not collect it yet, so its process ID is still there.
             other.kill().unwrap();
+            eventually("the other one has ended", || {
+                let id = other.id().to_string();
+                let out = Command::new("ps").args(["-o", "stat=", "-p", &id]).output();
+                out.unwrap().stdout.trim_ascii_start().starts_with(b"Z")
+            });
             window.command("edit a.txt").await;
             let says = "An editor ended before it saved a.txt. Its text is still there.";
             let open = asks(&mut window, says).await;
@@ -771,10 +776,10 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
             right
                 .press(&["i", "m", "i", "n", "e", "space", "escape"])
                 .await;
-            right.command("close!").await;
+            right.command("execute 'close!'").await;
             let mut window = window(&connection, &pane).await;
             sees(&mut window, "the note", |s| {
-                s.notes().0.iter().any(|note| note.hidden.is_some())
+                s.notes().0.iter().any(|note| note.offer.is_some())
             })
             .await;
             let hidden = window
@@ -782,10 +787,59 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
                 .notes()
                 .0
                 .iter()
-                .find_map(|note| note.hidden);
+                .find_map(|note| match note.offer? {
+                    Offer::Show(buffer) => Some(buffer),
+                    Offer::Restart => None,
+                });
             let shows = Typed::Show(hidden.unwrap());
             window.input.send_whole(shows.encode()).await;
             sees(&mut window, "the text", |s| first_row(s).contains("mine ")).await;
+        });
+    });
+}
+
+#[test]
+fn a_change_of_the_setup_offers_a_restart_that_saves_first() {
+    on_each(|folder| {
+        let editors = Editors::with_setup(folder, Some("vim.g.version = 1\n"));
+        let pane = editors.edit("shop/a.txt", &[]);
+        let opened = editors.home.call(&["editor", "setup", &editors.first]);
+        let setup = opened["pane"].to_string();
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut text = window(&connection, &pane).await;
+            text.press(&["i", "m", "i", "n", "e", "escape"]).await;
+            let mut window = window(&connection, &setup).await;
+            let offers = |s: &Screen| {
+                let notes = &s.notes().0;
+                notes.iter().any(|note| note.offer == Some(Offer::Restart))
+            };
+            // Saved without a change, and then a change that goes again.
+            window.command("write").await;
+            window.command("s/1/2/ | s/2/1/ | write").await;
+            window.settle().await;
+            assert!(!offers(window.screen()));
+            window.command("s/1/2/ | write").await;
+            sees(&mut window, "the offer", offers).await;
+            window.input.send_whole(Typed::Restart.encode()).await;
+            sees(&mut window, "the question", |s| {
+                s.question()
+                    .is_some_and(|q| q.says.contains("Save a.txt before the editor restarts?"))
+            })
+            .await;
+            let question = window.screen().question().unwrap().number;
+            let choice = Some(0);
+            let answer = Typed::Answer { question, choice };
+            window.input.send_whole(answer.encode()).await;
+            sees(&mut window, "no question", |s| s.question().is_none()).await;
+        });
+        let file = editors.home.path.join("shop/a.txt");
+        eventually("the text is saved", || {
+            std::fs::read_to_string(&file).is_ok_and(|text| text.starts_with("mine"))
+        });
+        eventually("the editor of the text has the new setup", || {
+            let shown = editors.home.kea(&["editor", "show", &pane]);
+            shown.status.success() && editors.lua(&pane, "vim.g.version") == "2"
         });
     });
 }

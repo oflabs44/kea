@@ -12,9 +12,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, HiddenPane, Layout, Life, Pane, PaneId, PaneStatus,
-    Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Terminal, Was, Window,
-    Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, Editor, HiddenPane, Label, Layout, Life, Pane, PaneId,
+    PaneStatus, Part, Project, ProjectId, Reported, ScreenState, Seen, Tab, TabId, Terminal, Was,
+    Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -23,6 +23,8 @@ use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
 use crate::person::{self, Person};
+use crate::questions;
+use crate::registry::folded;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -113,6 +115,37 @@ fn in_order<T>(direction: Direction, old: T, new: T) -> [T; 2] {
 #[derive(Clone, Copy)]
 pub struct Percent(pub u16);
 
+/// Another pane of the same tab.
+#[derive(Clone, Copy)]
+pub enum Toward {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// In the order of the layout. After the last one comes the first.
+    Next,
+    Previous,
+    First,
+    Last,
+    /// The one that had the keys before.
+    Before,
+}
+
+/// How a pane changes its size.
+#[derive(Clone, Copy)]
+pub enum Sizing {
+    /// It grows on this side.
+    Right,
+    Left,
+    Up,
+    Down,
+    /// On the side that has a border.
+    Taller,
+    Shorter,
+    Wider,
+    Narrower,
+}
+
 /// Where a pane is: the place of its project, and its place in there.
 enum Place {
     Tab(usize, usize),
@@ -127,6 +160,14 @@ impl Place {
     }
 }
 
+/// A Neovim, as its panes have it.
+pub struct Neovim {
+    pub state: Life,
+    pub worker: Option<WorkerId>,
+    /// At least one.
+    pub panes: Vec<(PaneId, Editor)>,
+}
+
 /// Cheap to copy, because only the projects that change are copied whole.
 #[derive(Clone)]
 pub struct Model {
@@ -139,10 +180,14 @@ pub struct Model {
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
     pub person: Person,
+    /// The pane that had the keys of a tab before the one that has them now. It is never saved.
+    pub before: BTreeMap<TabId, PaneId>,
+    /// Those that wait for the person, and the last ones that they answered.
+    pub questions: Vec<questions::Asked>,
 }
 
 impl Model {
-    fn id(&mut self) -> u64 {
+    pub fn id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -204,6 +249,7 @@ impl Model {
         let content = self.content(runs);
         Pane {
             id,
+            name: None,
             folder,
             content,
         }
@@ -331,6 +377,94 @@ impl Model {
         Ok(id)
     }
 
+    /// The pane there, or the pane itself at the edge. `count`: so many steps, or which one from the first.
+    pub fn toward(&self, pane: PaneId, to: Toward, count: usize) -> Result<PaneId, Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        let tab = &self.projects[at].tabs[tab_at];
+        let mut places = Vec::new();
+        place_all(&tab.layout, [0.0, 0.0, 1.0, 1.0], &mut places);
+        let ids: Vec<_> = places.iter().map(|(id, _)| *id).collect();
+        let here = ids.iter().position(|id| *id == pane).unwrap_or(0);
+        let steps = count % ids.len();
+        let on_side = |side| {
+            let steps = 0..count.min(ids.len());
+            steps.fold(pane, |from, _| {
+                neighbour(&places, from, side).unwrap_or(from)
+            })
+        };
+        Ok(match to {
+            Toward::Left => on_side(Direction::Left),
+            Toward::Right => on_side(Direction::Right),
+            Toward::Up => on_side(Direction::Up),
+            Toward::Down => on_side(Direction::Down),
+            Toward::Next => ids[(here + steps) % ids.len()],
+            Toward::Previous => ids[(here + ids.len() - steps) % ids.len()],
+            Toward::First => ids[count.saturating_sub(1).min(ids.len() - 1)],
+            Toward::Last => ids[ids.len() - 1],
+            Toward::Before => {
+                let before = self.before.get(&tab.id).copied();
+                before.filter(|id| ids.contains(id)).unwrap_or(pane)
+            }
+        })
+    }
+
+    /// Two panes of one tab change places.
+    pub fn swap(&mut self, one: PaneId, other: PaneId) -> Result<(), Refusal> {
+        let (at, tab_at, first) = self.find_shown(one)?;
+        let (first, second) = (first.clone(), self.find_shown(other)?.2.clone());
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        for pane in all_mut(layout) {
+            if pane.id == one {
+                *pane = second.clone();
+            } else if pane.id == other {
+                *pane = first.clone();
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a pane to the edge of its tab, over all of it.
+    pub fn move_to(&mut self, id: PaneId, edge: Direction) -> Result<(), Refusal> {
+        let (at, tab_at, pane) = self.find_shown(id)?;
+        let pane = pane.clone();
+        let layout = self.projects[at].tabs[tab_at].layout.clone();
+        let Some(rest) = without(layout, id) else {
+            return Ok(());
+        };
+        let axis = axis_of(edge);
+        let beside = match &rest {
+            Layout::Split { axis: own, parts } if *own == axis => parts.len(),
+            _ => 1,
+        };
+        let share = (WHOLE / (beside as u16 + 1)).max(SMALLEST);
+        let part = |share, layout| Part { share, layout };
+        let rest = part(WHOLE - share, rest);
+        let parts = in_order(edge, rest, part(share, Layout::Pane(pane)));
+        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
+        *layout = flat(axis, parts.into());
+        Ok(())
+    }
+
+    /// Gives the panes of the tab the same space, as far as its splits let them.
+    pub fn even(&mut self, pane: PaneId) -> Result<(), Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        even(&mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout);
+        Ok(())
+    }
+
+    /// The tab that shows a pane, and its place in the tabs of its project.
+    pub fn tab_of(&self, pane: PaneId) -> Result<(&Project, usize), Refusal> {
+        let (at, tab_at, _) = self.find_shown(pane)?;
+        Ok((&self.projects[at], tab_at))
+    }
+
+    /// The pane that has the keys in the tab of this one.
+    pub fn has_keys(&self, beside: PaneId) -> Option<PaneId> {
+        let (project, at) = self.tab_of(beside).ok()?;
+        let tab = &project.tabs[at];
+        tab.focus.or_else(|| Some(panes(&tab.layout).first()?.id))
+    }
+
     /// The panes of a tab.
     pub fn panes_of(&self, tab: TabId) -> Result<Vec<PaneId>, Refusal> {
         let (at, tab_at) = self.find_tab(tab)?;
@@ -386,7 +520,7 @@ impl Model {
                 Ok(None)
             }
             (Some(Life::Ending), _) => Ok(Some(id)),
-            (Some(Life::Starting | Life::Running { .. } | Life::Ended(_)), Some(worker)) => {
+            (Some(_), Some(worker)) => {
                 self.usable(worker)?;
                 self.set(id, Life::Ending);
                 Ok(Some(id))
@@ -416,8 +550,12 @@ impl Model {
             Content::Editor(editor) => Some(editor),
             Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
         });
-        let lives =
-            |editor: &&Editor| matches!(editor.state, Life::Starting | Life::Running { .. });
+        let lives = |editor: &&Editor| match editor.state {
+            Life::Starting | Life::Running { .. } => true,
+            // It comes back, and opens this file too.
+            Life::Restarting { .. } | Life::StartingAgain => true,
+            Life::Ended(_) | Life::Ending | Life::Lost => false,
+        };
         Ok(editors
             .find(|editor| editor.root.as_ref() == root && lives(editor))
             .cloned())
@@ -492,6 +630,7 @@ impl Model {
             Some(like) => Editor {
                 file,
                 unsaved: false,
+                help: false,
                 window,
                 ..like
             },
@@ -502,6 +641,7 @@ impl Model {
                 state: Life::Starting,
                 file,
                 unsaved: false,
+                help: false,
                 window,
             },
         };
@@ -510,6 +650,7 @@ impl Model {
         if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
             pane.content = Content::Editor(editor);
         }
+        self.person.goes_to(id);
         Ok(())
     }
 
@@ -589,6 +730,88 @@ impl Model {
         self.find_shown(id).map(drop)
     }
 
+    /// The panes of a Neovim, whatever worker it has. Not there: no pane has it.
+    pub fn neovim(&self, program: ProgramId) -> Option<Neovim> {
+        let all = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let of_it = |pane: &Pane| match &pane.content {
+            Content::Editor(editor) if editor.program == program => Some((pane.id, editor.clone())),
+            _ => None,
+        };
+        let panes: Vec<_> = all.filter_map(of_it).collect();
+        let (first, editor) = panes.first()?;
+        let project = &self.projects[self.find(*first).ok()?.0.project()];
+        Some(Neovim {
+            state: editor.state,
+            worker: project.worker.clone(),
+            panes,
+        })
+    }
+
+    /// Every Neovim that is in this state.
+    pub fn neovims_that(&self, are: impl Fn(Life) -> bool) -> Vec<ProgramId> {
+        let all = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let programs = all.filter_map(|pane| match &pane.content {
+            Content::Editor(editor) if are(editor.state) => Some(editor.program),
+            _ => None,
+        });
+        programs.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// A Neovim that runs is to restart, and its panes open again at these places. `process`: the one that somebody asked
+    /// for these. False: it does not run any more, such as when somebody else restarts it.
+    pub fn restarts(
+        &mut self,
+        program: ProgramId,
+        process: u32,
+        places: &BTreeMap<PaneId, At>,
+    ) -> bool {
+        let Some(Neovim {
+            state: Life::Running { pid },
+            panes,
+            ..
+        }) = self.neovim(program)
+        else {
+            return false;
+        };
+        if pid != process {
+            return false;
+        }
+        for (id, _) in &panes {
+            self.change_editor(*id, |editor| {
+                let at = places.get(id);
+                if editor.window == Window::Open {
+                    editor.window = Window::Opening {
+                        line: at.map(|(line, _)| *line),
+                        column: at.map(|(_, column)| *column),
+                    };
+                }
+            });
+        }
+        self.set(panes[0].0, Life::Restarting { pid });
+        true
+    }
+
+    /// The restart did not work: the old one stays, or no new one started.
+    pub fn restarts_not(&mut self, program: ProgramId) {
+        match self.neovim(program) {
+            Some(Neovim {
+                state: Life::Restarting { pid },
+                panes,
+                ..
+            }) => {
+                self.set(panes[0].0, Life::Running { pid });
+            }
+            Some(Neovim {
+                state: Life::StartingAgain,
+                panes,
+                ..
+            }) => {
+                self.set(panes[0].0, Life::Lost);
+            }
+            _ => {}
+        }
+    }
+
     /// Every Neovim that runs.
     pub fn neovims(&self) -> BTreeSet<(WorkerId, ProgramId)> {
         let mut found = BTreeSet::new();
@@ -597,8 +820,9 @@ impl Model {
                 continue;
             };
             for pane in self.panes_in(at) {
+                // One that is to restart must first say what it has.
                 if let Content::Editor(editor) = &pane.content
-                    && let Life::Running { .. } = editor.state
+                    && let Life::Running { .. } | Life::Restarting { .. } = editor.state
                 {
                     found.insert((worker.clone(), editor.program));
                 }
@@ -646,11 +870,16 @@ impl Model {
             return;
         }
         for (id, editor) in self.editors(worker, program) {
+            // What the next one opens is settled.
+            if let Life::Restarting { .. } | Life::StartingAgain = editor.state {
+                continue;
+            }
             match (shown.get(&id), editor.window) {
                 (Some((shown, unsaved)), _) => {
                     self.change_editor(id, |editor| {
                         editor.window = Window::Open;
                         editor.unsaved = *unsaved;
+                        editor.help = shown.is_help;
                         if let Some(file) = &shown.file {
                             editor.file = file.clone();
                         }
@@ -732,6 +961,46 @@ impl Model {
         }
     }
 
+    /// The pane with this name: in the project of this worker, or else the only one that has it.
+    pub fn named(&self, name: &str, from: Option<&WorkerId>) -> Result<PaneId, Refusal> {
+        let name_folded = folded(name);
+        let mut found = Vec::new();
+        for (at, project) in self.projects.iter().enumerate() {
+            let is_it = |pane: &&Pane| {
+                (pane.name.as_ref()).is_some_and(|name| folded(name.as_str()) == name_folded)
+            };
+            if let Some(pane) = self.panes_in(at).find(is_it) {
+                if from.is_some() && project.worker.as_ref() == from {
+                    return Ok(pane.id);
+                }
+                found.push((pane.id, &project.name));
+            }
+        }
+        match found[..] {
+            [] => refuse(Reason::NoSuchPane, format!("no pane has the name '{name}'")),
+            [(only, _)] => Ok(only),
+            _ => {
+                let all = found
+                    .iter()
+                    .map(|(PaneId(pane), project)| format!("pane {pane} of '{project}'"));
+                let all = all.collect::<Vec<_>>().join(", ");
+                let why =
+                    format!("more than one pane has the name '{name}': {all}. Say its number");
+                refuse(Reason::InvalidParams, why)
+            }
+        }
+    }
+
+    /// `None` takes the name away.
+    pub fn name(&mut self, id: PaneId, name: Option<Label>) -> Result<(), Refusal> {
+        let at = self.find(id)?.0.project();
+        let project = Arc::make_mut(&mut self.projects[at]);
+        if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
+            pane.name = name;
+        }
+        Ok(())
+    }
+
     /// The pane, its program, and the worker of its project.
     pub fn look(&self, id: PaneId) -> Result<(&Pane, Option<&WorkerId>), Refusal> {
         let (place, pane) = self.find(id)?;
@@ -766,6 +1035,14 @@ impl Model {
         refuse(Reason::NoWorker, why)
     }
 
+    /// The server starts the program of this pane. In a restart, the next server must know that it is one.
+    fn starts(&mut self, pane: PaneId) {
+        let restarts = |pane: &Pane| matches!(&pane.content, Content::Editor(editor) if editor.state == Life::StartingAgain);
+        if !self.find(pane).is_ok_and(|(_, pane)| restarts(pane)) {
+            self.set(pane, Life::Starting);
+        }
+    }
+
     /// Gives a pane whose program will start the worker for it: the one of the project, or a new
     /// one with this ID.
     pub fn worker_for(&mut self, pane: PaneId, new: WorkerId) -> Result<WorkerId, Refusal> {
@@ -773,10 +1050,10 @@ impl Model {
         if let Some(worker) = &self.projects[at].worker {
             self.usable(worker)?;
             let worker = worker.clone();
-            self.set(pane, Life::Starting);
+            self.starts(pane);
             return Ok(worker);
         }
-        self.set(pane, Life::Starting);
+        self.starts(pane);
         let project = Arc::make_mut(&mut self.projects[at]);
         project.worker = Some(new.clone());
         self.workers.push(Worker {
@@ -843,6 +1120,8 @@ impl Model {
                 .position(|other| id_of(other) == Some(program));
             match (place.map(|place| others.remove(place)), state) {
                 (Some(_), Life::Ending) => ending.push(program),
+                // Whoever restarts it goes on with that.
+                (Some(_), Life::Restarting { .. }) => {}
                 (Some(Listed::Program(found)), _) => {
                     self.set(pane, life_of(&found));
                     if let Life::Ended(exit) = life_of(&found)
@@ -906,6 +1185,7 @@ impl Model {
             };
             let pane = Pane {
                 id: PaneId(self.next_id),
+                name: None,
                 folder: found.folder.clone(),
                 content: Content::Terminal(Terminal {
                     program: found.program,
@@ -950,7 +1230,9 @@ impl Model {
     }
 
     pub fn program_started(&mut self, worker: &WorkerId, program: ProgramId, pid: u32) {
-        if let Some((pane, Life::Starting | Life::Lost)) = self.terminal(worker, program) {
+        if let Some((pane, Life::Starting | Life::Lost | Life::StartingAgain)) =
+            self.terminal(worker, program)
+        {
             self.set(pane, Life::Running { pid });
         }
     }
@@ -958,7 +1240,7 @@ impl Model {
     /// `true`: nobody needs what is left of it, so the worker can forget it.
     pub fn program_ended(&mut self, worker: &WorkerId, program: ProgramId, exit: Exit) -> bool {
         match self.terminal(worker, program) {
-            Some((_, Life::Ending)) => {}
+            Some((_, Life::Ending | Life::Restarting { .. })) => {}
             Some((pane, _)) => {
                 self.set(pane, Life::Ended(exit));
                 return self.neovim_ended(pane, exit);
@@ -1010,6 +1292,15 @@ impl Model {
         }
     }
 
+    /// Whether something runs in this pane.
+    pub fn runs(&self, pane: PaneId) -> bool {
+        self.find(pane).is_ok_and(|(_, pane)| match &pane.content {
+            Content::Terminal(terminal) => has_status(terminal.state),
+            Content::Editor(editor) => !matches!(editor.state, Life::Ended(_) | Life::Lost),
+            Content::Empty | Content::Unknown(_) => false,
+        })
+    }
+
     /// A status goes with its program.
     pub fn forget_statuses(&mut self) {
         let mut statuses = std::mem::take(&mut self.statuses);
@@ -1041,6 +1332,18 @@ impl Model {
         self.seen_where(|editor| project(editor) == Some(own))
     }
 
+    /// The place of the project that has this pane.
+    pub fn project_with(&self, pane: PaneId) -> Result<usize, Refusal> {
+        Ok(self.find(pane)?.0.project())
+    }
+
+    /// The same in the project at this place.
+    pub fn seen_in(&self, project: usize) -> Result<Seen, Refusal> {
+        let is_there = |pane| self.project_with(pane).ok() == Some(project);
+        let seen = self.seen_where(is_there);
+        seen.ok_or_else(|| Refusal::new(Reason::NoEditor, "this project has no editor with a file"))
+    }
+
     fn seen_where(&self, counts: impl Fn(PaneId) -> bool) -> Option<Seen> {
         let can_see = |pane| counts(pane) && self.is_shown(pane).is_ok() && self.runs_editor(pane);
         let seen = self.person.sees(can_see)?;
@@ -1054,6 +1357,7 @@ impl Model {
     /// The panes that have a status, in the order of the projects and tabs.
     pub fn agents(&self) -> Vec<Agent> {
         let mut agents = Vec::new();
+        let statuses = self.shown_statuses();
         for project in &self.projects {
             let shown = (project.tabs.iter()).flat_map(|tab| {
                 panes(&tab.layout)
@@ -1062,10 +1366,11 @@ impl Model {
             });
             let hidden = project.hidden.iter().map(|hidden| (None, &hidden.pane));
             for (tab, pane) in shown.chain(hidden) {
-                let status = self.statuses.iter().find(|status| status.pane == pane.id);
+                let status = statuses.iter().find(|status| status.pane == pane.id);
                 agents.extend(status.map(|status| Agent {
                     project: project.id,
                     name: project.name.clone(),
+                    pane_name: pane.name.clone(),
                     tab,
                     status: status.clone(),
                 }));
@@ -1109,6 +1414,9 @@ impl Model {
     /// The worker has nothing of this program any more, so its pane goes.
     pub fn program_forgotten(&mut self, worker: &WorkerId, program: ProgramId) {
         if let Some((pane, state)) = self.terminal(worker, program) {
+            if let Life::Restarting { .. } = state {
+                return self.set(pane, Life::StartingAgain);
+            }
             // The pane of a Neovim that did not end by itself says so until somebody closes it.
             if !(matches!(state, Life::Ended(_)) && self.is_editor(pane)) {
                 self.remove_all(pane);
@@ -1157,7 +1465,8 @@ impl Model {
             Life::Starting | Life::Running { .. } => self.set(pane, Life::Lost),
             // Nothing is left to end.
             Life::Ending => self.remove_all(pane),
-            Life::Ended(_) | Life::Lost => {}
+            Life::Restarting { .. } => self.set(pane, Life::StartingAgain),
+            Life::Ended(_) | Life::Lost | Life::StartingAgain => {}
         }
     }
 
@@ -1335,8 +1644,48 @@ impl Model {
         }
     }
 
-    /// Moves the border on one side of a pane outwards, so that the pane grows. Gives how far.
+    /// Moves a border of a pane. Gives how far.
     pub fn resize(
+        &mut self,
+        pane: PaneId,
+        sizing: Sizing,
+        by: Percent,
+    ) -> Result<Percent, Refusal> {
+        let rows = [
+            (Toward::Down, Direction::Down, Direction::Up),
+            (Toward::Up, Direction::Up, Direction::Down),
+        ];
+        let columns = [
+            (Toward::Right, Direction::Right, Direction::Left),
+            (Toward::Left, Direction::Left, Direction::Right),
+        ];
+        let (sides, is_larger) = match sizing {
+            Sizing::Right => return self.grow(pane, Direction::Right, by),
+            Sizing::Left => return self.grow(pane, Direction::Left, by),
+            Sizing::Up => return self.grow(pane, Direction::Up, by),
+            Sizing::Down => return self.grow(pane, Direction::Down, by),
+            Sizing::Taller => (rows, true),
+            Sizing::Shorter => (rows, false),
+            Sizing::Wider => (columns, true),
+            Sizing::Narrower => (columns, false),
+        };
+        for (to, side, back) in sides {
+            let beside = self.toward(pane, to, 1)?;
+            if beside != pane {
+                let (at, tab_at, _) = self.find_shown(pane)?;
+                let whole = around(&self.projects[at].tabs[tab_at].layout, pane, side);
+                let by = (f32::from(by.0) / whole.unwrap_or(1.0)).round();
+                let by = Percent(by.min(f32::from(WHOLE)) as u16);
+                return match is_larger {
+                    true => self.grow(pane, side, by),
+                    false => self.grow(beside, back, by),
+                };
+            }
+        }
+        refuse(Reason::NoRoom, "the pane has all of that space already")
+    }
+
+    fn grow(
         &mut self,
         pane: PaneId,
         direction: Direction,
@@ -1354,7 +1703,13 @@ impl Model {
     /// Gives the keys of its tab to a pane.
     pub fn focus(&mut self, pane: PaneId) -> Result<(), Refusal> {
         let (at, tab_at, _) = self.find_shown(pane)?;
-        Arc::make_mut(&mut self.projects[at]).tabs[tab_at].focus = Some(pane);
+        let tab = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at];
+        if let Some(before) = tab.focus.replace(pane).filter(|before| *before != pane) {
+            self.before.insert(tab.id, before);
+        }
+        if self.is_editor(pane) {
+            self.person.goes_to(pane);
+        }
         Ok(())
     }
 
@@ -1403,9 +1758,16 @@ impl Model {
                     );
                 }
             }
+            let mut labels = HashSet::new();
             let shown = project.tabs.iter().flat_map(|tab| panes(&tab.layout));
             for pane in shown.chain(project.hidden.iter().map(|hidden| &hidden.pane)) {
                 check_folder(&pane.folder)?;
+                if let Some(name) = &pane.name
+                    && !labels.insert(folded(name.as_str()))
+                {
+                    let why = "another pane of this project has this name";
+                    return refuse(Reason::NameTaken, why);
+                }
                 if let Content::Unknown(_) = pane.content {
                     return unknown_content();
                 }
@@ -1435,6 +1797,7 @@ pub enum GoesTo {
     /// The empty one that somebody is in.
     Empty,
     Editor(PaneId),
+    NewTab,
 }
 
 /// What closing a pane did.
@@ -1450,7 +1813,8 @@ pub enum Closed {
 fn has_status(state: Life) -> bool {
     match state {
         Life::Starting | Life::Running { .. } | Life::Ending => true,
-        Life::Ended(_) | Life::Lost => false,
+        // Only a Neovim restarts, and it has none.
+        Life::Ended(_) | Life::Lost | Life::Restarting { .. } | Life::StartingAgain => false,
     }
 }
 
@@ -1519,7 +1883,7 @@ pub fn panes(layout: &Layout) -> Vec<&Pane> {
 }
 
 /// Every pane of a project.
-fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
+fn all_mut(layout: &mut Layout) -> Vec<&mut Pane> {
     fn of<'a>(layout: &'a mut Layout, all: &mut Vec<&'a mut Pane>) {
         match layout {
             Layout::Pane(pane) => all.push(pane),
@@ -1529,9 +1893,13 @@ fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
         }
     }
     let mut all = Vec::new();
-    for tab in &mut project.tabs {
-        of(&mut tab.layout, &mut all);
-    }
+    of(layout, &mut all);
+    all
+}
+
+fn panes_mut(project: &mut Project) -> Vec<&mut Pane> {
+    let tabs = project.tabs.iter_mut();
+    let mut all: Vec<_> = tabs.flat_map(|tab| all_mut(&mut tab.layout)).collect();
     all.extend(project.hidden.iter_mut().map(|hidden| &mut hidden.pane));
     all
 }
@@ -1617,6 +1985,87 @@ fn split(layout: &mut Layout, old: PaneId, direction: Direction, new: Pane) -> R
             None => Ok(()),
         },
     }
+}
+
+type Rect = [f32; 4];
+
+/// Where each pane is in its tab, as parts of 1: left, top, right, and bottom.
+fn place_all(layout: &Layout, area: Rect, to: &mut Vec<(PaneId, Rect)>) {
+    let (axis, parts) = match layout {
+        Layout::Pane(pane) => return to.push((pane.id, area)),
+        Layout::Split { axis, parts } => (*axis as usize, parts),
+    };
+    let size = area[axis + 2] - area[axis];
+    let mut from = area[axis];
+    for part in parts {
+        let mut own = area;
+        own[axis] = from;
+        from += size * f32::from(part.share) / f32::from(WHOLE);
+        own[axis + 2] = from;
+        place_all(&part.layout, own, to);
+    }
+}
+
+/// The pane on this side: of those that touch it there, the one beside most of it, and then the first. The window has the
+/// same rule (`kea-app/src/layout.rs`).
+fn neighbour(places: &[(PaneId, Rect)], from: PaneId, side: Direction) -> Option<PaneId> {
+    let (_, here) = places.iter().find(|(id, _)| *id == from)?;
+    let axis = axis_of(side) as usize;
+    let across = 1 - axis;
+    let beside = places.iter().filter_map(|(id, there)| {
+        let [before, after] = in_order(side, here, there);
+        let both = here[across + 2].min(there[across + 2]) - here[across].max(there[across]);
+        let touches = (before[axis + 2] - after[axis]).abs() < 0.0001 && both > 0.0001;
+        (*id != from && touches).then_some((*id, both))
+    });
+    let most = beside.reduce(|most, next| if next.1 > most.1 { next } else { most });
+    most.map(|(id, _)| id)
+}
+
+/// How much of the tab the split has whose border is the nearest on that side of the pane.
+fn around(layout: &Layout, pane: PaneId, side: Direction) -> Option<f32> {
+    let Layout::Split { axis, parts } = layout else {
+        return None;
+    };
+    let at = parts.iter().position(|part| has(&part.layout, pane))?;
+    let is_along = *axis == axis_of(side);
+    if let Some(inner) = around(&parts[at].layout, pane, side) {
+        let own = f32::from(parts[at].share) / f32::from(WHOLE);
+        return Some(if is_along { inner * own } else { inner });
+    }
+    let last = in_order(side, parts.len() - 1, 0)[0];
+    (is_along && at != last).then_some(1.0)
+}
+
+/// Each part of a split gets space for the panes that it has along the axis of the split.
+fn even(layout: &mut Layout) {
+    fn count(layout: &Layout, along: Axis) -> usize {
+        match layout {
+            Layout::Pane(_) => 1,
+            Layout::Split { axis, parts } => {
+                let counts = parts.iter().map(|part| count(&part.layout, along));
+                match *axis == along {
+                    true => counts.sum(),
+                    false => counts.max().unwrap_or(1),
+                }
+            }
+        }
+    }
+    let Layout::Split { axis, parts } = layout else {
+        return;
+    };
+    let counts: Vec<_> = parts
+        .iter()
+        .map(|part| count(&part.layout, *axis))
+        .collect();
+    let all: usize = counts.iter().sum();
+    let mut left = WHOLE;
+    for (part, count) in parts.iter_mut().zip(counts) {
+        part.share = (usize::from(WHOLE) * count / all) as u16;
+        left -= part.share;
+        even(&mut part.layout);
+    }
+    parts[0].share += left;
 }
 
 /// Moves the nearest border on that side of the pane, and says by how much. The part behind the
@@ -1868,6 +2317,7 @@ mod tests {
     fn pane(id: u64) -> Layout {
         Layout::Pane(Pane {
             id: PaneId(id),
+            name: None,
             folder: Text::Utf8("/".to_owned()),
             content: Content::Empty,
         })
@@ -1905,6 +2355,8 @@ mod tests {
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),
+            before: BTreeMap::new(),
+            questions: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -1936,6 +2388,8 @@ mod tests {
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 person: Person::default(),
+                before: BTreeMap::new(),
+                questions: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs {

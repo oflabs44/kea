@@ -1,5 +1,6 @@
 //! The commands of the server itself.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::num::NonZeroU16;
@@ -14,7 +15,7 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Content, Direction, EditorView, Holds, Life, PaneId, Project, ProjectId,
+    Agent, Asked, Content, Direction, EditorView, Holds, Label, Life, PaneId, Project, ProjectId,
     ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
@@ -33,20 +34,25 @@ use crate::ending::{Outcome, Wish};
 use crate::launch::{self, Lingering, Way};
 use crate::link::Trouble;
 use crate::login::State;
-use crate::model::{Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, refuse};
+use crate::model::{
+    Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
+};
 use crate::nvim::Nvim;
+use crate::pick::given::{Given, What};
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
-    Answer, Argument, EditorPicture, Keys, Lines, Registry, Rows, Time, choices, fields,
+    Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Object, Registry, Rows, Time, choices,
+    fields, folded, is_key,
 };
+use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
-use crate::{editor, ending, engine, environment, file, servers, shell};
+use crate::{editor, ending, engine, environment, file, questions, servers, setup, shell};
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
     all.add("project.new", "Make a project", project_new);
-    all.add(
+    all.add_work(
         "project.open",
         "Go to the project that has a folder, or make one with the name of the folder. It has a tab then: \
          a new one has an empty pane",
@@ -77,8 +83,18 @@ pub fn all() -> Registry {
         "Close a tab. Panes where nothing runs end, and the others are hidden and go on",
         tab_close,
     );
+    all.add_work(
+        "tab.focus",
+        "Show a tab in the window where the person typed last. Without a tab or a word, the one of the pane",
+        tab_focus,
+    );
     all.add_work("pane.split", "Open a pane beside another one", pane_split);
     all.short("pane.split", "split");
+    all.add(
+        "pane.rename",
+        "Give a pane a name. Each command that takes a pane takes its name too. An empty name takes it away",
+        pane_rename,
+    );
     all.add_work(
         "pane.start",
         "Start a program in an empty pane. When it does not start, the pane stays empty",
@@ -116,12 +132,28 @@ pub fn all() -> Registry {
     );
     all.add(
         "pane.focus",
-        "Give a pane the keys that a person types into its tab, in every window that shows it",
+        "Give a pane the keys that a person types into its tab, in every window that shows it. With `to`, the one \
+         there gets them. At the edge of the tab nothing changes",
         pane_focus,
     );
     all.add(
+        "pane.swap",
+        "Let a pane change places with another one of its tab. The keys stay in the same pane",
+        pane_swap,
+    );
+    all.add(
+        "pane.move",
+        "Move a pane to the edge of its tab, over the whole side",
+        pane_move,
+    );
+    all.add(
+        "pane.even",
+        "Give all panes of the tab the same space, as far as its splits let them",
+        pane_even,
+    );
+    all.add(
         "pane.resize",
-        "Make a pane larger on one side. To make it smaller, enlarge the one beside it",
+        "Make a pane larger on one side, or larger or smaller on the side that has a border",
         pane_resize,
     );
     all.add_work(
@@ -154,6 +186,33 @@ pub fn all() -> Registry {
         pick_text,
     );
     all.add_wait(
+        "pick.diagnostics",
+        "Show the errors and warnings of a project, the worst first, for the files that its editors have open. It waits \
+         for the language servers. `says` is there when they did not look at all of these files",
+        pick_diagnostics,
+    );
+    all.add_wait(
+        "pick.symbols",
+        "Find functions, types, and the like of a project by a few letters of their names, with the language servers of \
+         its editors",
+        pick_symbols,
+    );
+    all.add_wait(
+        "pick.outline",
+        "Show the functions, types, and the like of the file that the person sees, in its order",
+        pick_outline,
+    );
+    all.add_wait(
+        "pick.changed",
+        "Show the files of a project that differ from the last commit of Git",
+        pick_changed,
+    );
+    all.add_wait(
+        "pick.list",
+        "Show the quickfix list of an editor, or its location list when it showed that one last",
+        pick_list,
+    );
+    all.add_wait(
         "pick.folders",
         "Show the folders in a folder, such as to open one as a project",
         pick_folders,
@@ -177,6 +236,7 @@ pub fn all() -> Registry {
     );
     servers::add(&mut all);
     claude::add(&mut all);
+    questions::add(&mut all);
     all.add_work(
         "editor.answer",
         "Answer the question that an editor asks. Questions are for the person, so do this only when they want it. \
@@ -187,6 +247,19 @@ pub fn all() -> Registry {
         "editor.messages",
         "Print what an editor said: the list of `:messages`, the newest at the end",
         editor_messages,
+    );
+    all.add_work(
+        "editor.setup",
+        "Open the setup of Kea's Neovim, its `init.lua`, in an editor: in one that the tab has for it, or else beside \
+         the pane. `editor restart` makes a change count",
+        editor_setup,
+    );
+    all.add_work(
+        "editor.restart",
+        "Restart the Neovim of a pane, or every one without a pane, so that a change of its setup counts. The panes, \
+         files, and cursors come back. With text that is not saved, or in the middle of a command or a question, it \
+         is refused and nothing restarts",
+        editor_restart,
     );
     all.add_work(
         "pane.send",
@@ -279,6 +352,14 @@ enum UnsavedText {
     Drop,
 }
 
+/// Another tab of the project.
+enum Beside {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
 /// The live link of Claude Code.
 enum ClaudeLink {
     On,
@@ -288,6 +369,15 @@ enum ClaudeLink {
 
 choices! {
     Direction { Right = "right", Left = "left", Up = "up", Down = "down" }
+    Toward {
+        Left = "left", Right = "right", Up = "up", Down = "down", Next = "next", Previous = "previous",
+        First = "first", Last = "last", Before = "before",
+    }
+    Sizing {
+        Right = "right", Left = "left", Up = "up", Down = "down",
+        Taller = "taller", Shorter = "shorter", Wider = "wider", Narrower = "narrower",
+    }
+    Beside { Next = "next", Previous = "previous", First = "first", Last = "last" }
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
@@ -372,6 +462,8 @@ fields! {
         project: ProjectRef,
         /// The name of the tab
         name: Option<String>,
+        /// The name of the pane in it. No other pane of the project has it
+        pane_name: Option<Label>,
         /// The folder of its pane. Without it: the first folder of the project, or else the home folder of the server
         folder: Option<Text>,
         /// What the pane has: a terminal with a program, or nothing yet. Without it: a terminal
@@ -401,6 +493,17 @@ fields! {
         tab: TabId,
     }
 
+    struct TabFocus {
+        /// The tab
+        tab: Option<TabId>,
+        /// Another tab of the project, seen from the one of `from`. After the last one comes the first
+        to: Option<Beside>,
+        /// So many tabs further. With `first`: which one, from 1
+        count: Option<u64>,
+        /// A pane of the tab where `to` begins. In a pane of Kea, it is that one
+        from: Option<PaneRef>,
+    }
+
     struct ClosedTab {
         /// The panes that ended
         ended: Vec<PaneId>,
@@ -411,6 +514,8 @@ fields! {
     struct PaneSplit {
         /// The pane that gives half of its space
         pane: PaneRef,
+        /// The name of the new pane. No other pane of the project has it
+        name: Option<Label>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
         /// The folder of the new pane. Without it: the one of the pane that is split
@@ -426,6 +531,13 @@ fields! {
     struct NewPane {
         /// The new pane
         pane: PaneId,
+    }
+
+    struct PaneRename {
+        /// The pane
+        pane: PaneRef,
+        /// Its new name, of at most 40 characters and not only digits. No other pane of the project has it
+        name: NewLabel,
     }
 
     struct PaneStart {
@@ -446,10 +558,14 @@ fields! {
         line: Option<u64>,
         /// The character of that line where the cursor goes, from 1
         column: Option<u64>,
+        /// The name of the new pane. No other pane of the project has it
+        name: Option<Label>,
         /// Where the new pane goes. Without it: right
         direction: Option<Direction>,
         /// Make no new pane when this tab has one for it: `pane` itself when it is empty, or else the editor pane of the same folder of the project that had the keys last. What that one showed stays open in its Neovim. A person can be typing there, so an agent does this only when they want it
         reuse: Option<bool>,
+        /// The row of `pick list` that this is. The list goes there, so `:cnext` goes on after it
+        row: Option<u64>,
     }
 
     struct PaneClose {
@@ -482,6 +598,29 @@ fields! {
     struct PaneFocus {
         /// The pane
         pane: PaneRef,
+        /// Another pane of its tab gets the keys: the one on this side, or in the order of the layout, or the one that had them before
+        to: Option<Toward>,
+        /// So many panes further. With `first`: which one, from 1
+        count: Option<u64>,
+    }
+
+    struct PaneSwap {
+        /// The pane
+        pane: PaneRef,
+        /// The other one, as for `pane focus`
+        to: Toward,
+    }
+
+    struct PaneMove {
+        /// The pane
+        pane: PaneRef,
+        /// The edge
+        to: Direction,
+    }
+
+    struct PaneEven {
+        /// A pane of the tab
+        pane: PaneRef,
     }
 
     struct PaneShow {
@@ -509,7 +648,7 @@ fields! {
     }
 
     struct Agents {
-        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane`, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
+        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane` and its `pane_name` when it has one, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
         agents: Vec<Agent>,
     }
 
@@ -560,9 +699,9 @@ fields! {
     struct PaneResize {
         /// The pane
         pane: PaneRef,
-        /// The side where it grows. The nearest border there moves
-        direction: Direction,
-        /// How far, in percent of the split that the border is in, such as 5 or 2.5. It stops when 1 percent is left behind the border
+        /// The side where it grows: the nearest border there moves. Or `taller`, `shorter`, `wider`, or `narrower`
+        direction: Sizing,
+        /// How far, in percent of the split that the border is in, such as 5 or 2.5, and with the four words, of the tab. It stops when 1 percent is left behind the border
         by: Percent,
     }
 
@@ -574,12 +713,14 @@ fields! {
 
 fields! {
     struct EditorShow {
-        /// The editor pane. Without it: the one with a file that had the keys of the person last, also while a terminal has them now
+        /// The editor pane. Without it: the one with a file that somebody opened or went to last
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
     }
 
     struct ShownEditor {
-        /// What the person sees. Not there when no editor pane with a file had their keys yet
+        /// What the person sees. Not there when no editor with a file is open
         editor: Option<EditorView>,
     }
 
@@ -598,6 +739,8 @@ fields! {
     struct EditorRead {
         /// The editor pane. Without it and without `file`: the one of `editor show`
         pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
         /// A file that an editor has open, also when no pane shows it now
         file: Option<Text>,
         /// The first line, from 1. Without it: 1
@@ -688,6 +831,28 @@ fields! {
         limit: Option<u64>,
     }
 
+    struct NamedIn {
+        /// A few letters of the name
+        query: String,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
+    struct KnownIn {
+        /// Only those with these letters
+        query: Option<String>,
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. Without a project, in a pane of Kea: that pane
+        pane: Option<PaneRef>,
+        /// The most rows, up to 1000. Without it: 50
+        limit: Option<u64>,
+    }
+
     struct PickedRows {
         /// The best first. `file`: the whole path. `text`: its name from the folder on, or the line without its indent, cut to 300 characters around the first match. `marks`: which characters of `text` matched, each from and to before, from 0. For a line also `line` and `column`, from 1, and `detail`: the name of the file
         rows: Vec<PickRow>,
@@ -695,6 +860,8 @@ fields! {
         total: u64,
         /// It stopped at a limit: 10 seconds, 500,000 files, or 5,000 lines. So there can be more
         cut: bool,
+        /// What is not known. When this is there, an empty list does not mean that all is well
+        says: Option<String>,
     }
 }
 
@@ -929,7 +1096,14 @@ async fn ended(core: &Core, pane: &PaneRef) -> Result<Exit, Refusal> {
     };
     let (_, waits_for) = core.look(look)?;
     let decided = |model: &Model| match look(model) {
-        Ok((Life::Starting | Life::Running { .. } | Life::Ending, _)) => None,
+        Ok((
+            Life::Starting
+            | Life::Running { .. }
+            | Life::Ending
+            | Life::Restarting { .. }
+            | Life::StartingAgain,
+            _,
+        )) => None,
         Ok((Life::Ended(exit), _)) => Some(Ok(exit)),
         Ok((Life::Lost, _)) => {
             let why = "the worker of this program is gone, so nobody knows how it ended";
@@ -973,7 +1147,10 @@ pub fn is_possible_room(room: EditorRoom) -> bool {
 fn is_starting(content: &Content) -> bool {
     match content {
         Content::Terminal(terminal) => terminal.state == Life::Starting,
-        Content::Editor(editor) => editor.state == Life::Starting,
+        Content::Editor(editor) => match editor.state {
+            Life::Starting | Life::Restarting { .. } | Life::StartingAgain => true,
+            Life::Running { .. } | Life::Ended(_) | Life::Ending | Life::Lost => false,
+        },
         Content::Empty | Content::Unknown(_) => false,
     }
 }
@@ -1011,7 +1188,7 @@ pub fn to_show(
     core.look(|model| {
         let id = model.resolve(&pane)?;
         // One of another Kea is not this pane.
-        let from = from.and_then(|from| named(&PaneName::Own(from.to_owned())).ok());
+        let from = from.and_then(|from| named(&PaneName::Text(from.to_owned())).ok());
         if from.is_some_and(|from| model.resolve(&from).is_ok_and(|from| from == id)) {
             let why = "a pane cannot show itself: its output would come again and again, for ever";
             return refuse(Reason::OwnPane, why);
@@ -1019,7 +1196,7 @@ pub fn to_show(
         let ended = match &model.look(id)?.0.content {
             Content::Terminal(terminal) => match terminal.state {
                 Life::Ended(exit) => Some(exit),
-                Life::Starting | Life::Running { .. } | Life::Ending | Life::Lost => None,
+                _ => None,
             },
             Content::Empty | Content::Editor(_) | Content::Unknown(_) => None,
         };
@@ -1040,7 +1217,7 @@ pub async fn editor_to_show(
 fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
     let read = match pane {
         PaneName::Id(id) => Some(PaneRef::Id(*id)),
-        PaneName::Own(own) => PaneRef::read(own.clone().into()),
+        PaneName::Text(own) => PaneRef::read(own.clone().into()),
     };
     match read {
         Some(pane) => Ok(pane),
@@ -1214,7 +1391,19 @@ fields! {
     }
 
     struct EditorMessages {
-        /// The pane of the editor. Without one, the editor that the person used last
+        /// The editor pane. Without it: the one of `editor show`
+        pane: Option<PaneRef>,
+        /// Your own pane: without `pane`, the editor is one of the same project
+        from: Option<PaneRef>,
+    }
+
+    struct EditorSetup {
+        /// The pane beside which it opens
+        pane: PaneRef,
+    }
+
+    struct EditorRestart {
+        /// The pane of the editor. Its Neovim can have others too. Without one: every editor of this server
         pane: Option<PaneRef>,
     }
 
@@ -1238,7 +1427,7 @@ async fn editor_messages(
     core: Arc<Core>,
     args: EditorMessages,
 ) -> Result<Answer<Messages>, Refusal> {
-    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
         return refuse(Reason::NoEditor, NONE_SEEN);
     };
     let (_, editor) = the_editor_of(&core, &pane).await?;
@@ -1246,10 +1435,73 @@ async fn editor_messages(
     Ok(Messages { text }.into())
 }
 
-/// Which editor pane an agent means that names none.
-fn seen(core: &Core) -> Option<PaneRef> {
-    core.look(|model| model.seen())
-        .map(|seen| PaneRef::Id(seen.pane))
+async fn editor_setup(core: Arc<Core>, args: EditorSetup) -> Result<Answer<NewPane>, Refusal> {
+    let (login, _) = core.login.get().await;
+    let env = environment::for_editor(&login, &core.starter);
+    let Some(file) = setup::file(&env).await else {
+        return refuse(Reason::System, "the folder of the setup does not answer");
+    };
+    let opens = PaneEdit {
+        pane: args.pane,
+        file: file.into_os_string().into(),
+        line: None,
+        column: None,
+        direction: None,
+        reuse: Some(true),
+        row: None,
+        name: None,
+    };
+    pane_edit(core, opens).await
+}
+
+async fn editor_restart(core: Arc<Core>, args: EditorRestart) -> Result<Answer<Nothing>, Refusal> {
+    let programs = match args.pane {
+        None => restart::running(&core),
+        Some(pane) => core.look(|model| {
+            let pane = model.resolve(&pane)?;
+            match &model.look(pane)?.0.content {
+                Content::Editor(editor) => Ok(vec![editor.program]),
+                _ => refuse(Reason::NoEditor, "the pane has no editor"),
+            }
+        })?,
+    };
+    match restart(&core, programs, &[]).await {
+        Ok(errors) if errors.is_empty() => Ok(Nothing {}.into()),
+        Ok(errors) => {
+            let errors = errors.into_iter().collect::<Vec<_>>().join("\n");
+            let why =
+                format!("the editor restarted, and its files are open, but it says: {errors}");
+            refuse(Reason::Setup, why)
+        }
+        Err(No::Refused(refusal)) => Err(refusal),
+        Err(No::Unsaved(texts)) => {
+            let files = texts.into_iter().map(|(_, _, file)| match &file[..] {
+                "" => "text without a file name".to_owned(),
+                _ => file,
+            });
+            let why = format!(
+                "nothing restarted, because this text is not saved: {}. It is the person's: ask them to save it",
+                files.collect::<Vec<_>>().join(", ")
+            );
+            refuse(Reason::Unsaved, why)
+        }
+    }
+}
+
+/// Which editor pane an agent means, also when it names none. `from`: its own pane.
+fn editor_meant(
+    core: &Core,
+    pane: Option<PaneRef>,
+    from: Option<PaneRef>,
+) -> Result<Option<PaneRef>, Refusal> {
+    if pane.is_some() {
+        return Ok(pane);
+    }
+    let seen = core.look(|model| match from {
+        Some(from) => Ok::<_, Refusal>(model.seen_from(model.resolve(&from)?)),
+        None => Ok(model.seen()),
+    })?;
+    Ok(seen.map(|seen| PaneRef::Id(seen.pane)))
 }
 
 async fn pick_files(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, Refusal> {
@@ -1261,6 +1513,69 @@ async fn pick_text(core: Arc<Core>, args: PickIn) -> Result<Answer<PickedRows>, 
         return refuse(Reason::InvalidParams, "`query` is empty");
     }
     pick(&core, pick::Source::Text, args).await
+}
+
+async fn pick_diagnostics(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Diagnostics)).await
+}
+
+async fn pick_symbols(core: Arc<Core>, args: NamedIn) -> Result<Answer<PickedRows>, Refusal> {
+    if args.query.trim().is_empty() {
+        return refuse(Reason::InvalidParams, "`query` is empty");
+    }
+    let args = KnownIn {
+        query: Some(args.query),
+        project: args.project,
+        pane: args.pane,
+        limit: args.limit,
+    };
+    known(&core, args, |_, _| Ok(What::Symbols)).await
+}
+
+async fn pick_outline(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, What::outline).await
+}
+
+async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    known(&core, args, |_, _| Ok(What::Changed)).await
+}
+
+async fn pick_list(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
+    let named = core.look(|model| {
+        let pane = args.pane.as_ref().and_then(|pane| model.resolve(pane).ok());
+        pane.filter(|pane| model.runs_editor(*pane))
+    });
+    let list = |model: &Model, project| {
+        let seen = || model.seen_in(project).map(|seen| seen.pane);
+        Ok(What::List(named.map_or_else(seen, Ok)?))
+    };
+    known(&core, args, list).await
+}
+
+/// The rows that Neovim or Git has.
+async fn known(
+    core: &Arc<Core>,
+    args: KnownIn,
+    what: impl FnOnce(&Model, usize) -> Result<What, Refusal>,
+) -> Result<Answer<PickedRows>, Refusal> {
+    let (project, what) = core.look(|model| {
+        let project = match (&args.project, &args.pane) {
+            (Some(project), None) => model.position(project)?,
+            (None, Some(pane)) => model.project_with(model.resolve(pane)?)?,
+            _ => return refuse(Reason::InvalidParams, "give one of `project` and `pane`"),
+        };
+        Ok((model.projects[project].id, what(model, project)?))
+    })?;
+    let given = Given::new(core.clone(), what, project)?;
+    let args = PickIn {
+        query: args.query.unwrap_or_default(),
+        project: Some(ProjectRef::Id(project)),
+        folder: None,
+        pane: None,
+        all: None,
+        limit: args.limit,
+    };
+    pick(core, pick::Source::Given(Arc::new(given)), args).await
 }
 
 async fn pick_folders(core: Arc<Core>, args: FoldersIn) -> Result<Answer<FoundFolders>, Refusal> {
@@ -1384,7 +1699,7 @@ async fn pick(
         names.join(", ")
     };
     let missing = names(&picked.missing);
-    if picked.missing.len() == count {
+    if count > 0 && picked.missing.len() == count {
         let why = format!("not there, or nobody may read it: {missing}");
         return refuse(Reason::Folder, why);
     }
@@ -1399,6 +1714,7 @@ async fn pick(
             "not searched, because it is not there or nobody may read it: {missing}"
         ));
     }
+    notices.extend(picked.says.clone());
     let shown = picked.rows.len() as u64;
     if cut {
         notices.push("the search stopped at a limit, so there can be more".to_owned());
@@ -1409,15 +1725,15 @@ async fn pick(
         rows: picked.rows,
         total: picked.total,
         cut,
+        says: picked.says,
     };
     Ok(Answer { result, notices })
 }
 
-const NONE_SEEN: &str = "no editor pane with a file had the keys of the person yet, so nobody knows which \
-                         one they mean. 'kea project show' has the panes";
+const NONE_SEEN: &str = "no editor with a file is open. 'kea edit <file>' opens one";
 
 async fn editor_show(core: Arc<Core>, args: EditorShow) -> Result<Answer<ShownEditor>, Refusal> {
-    let Some(pane) = args.pane.or_else(|| seen(&core)) else {
+    let Some(pane) = editor_meant(&core, args.pane, args.from)? else {
         return Ok(Answer {
             result: ShownEditor { editor: None },
             notices: vec![NONE_SEEN.to_owned()],
@@ -1438,15 +1754,15 @@ async fn editor_mention(
     core: Arc<Core>,
     args: EditorMention,
 ) -> Result<Answer<Mentioned>, Refusal> {
-    let Some(editor) = seen(&core) else {
-        return refuse(Reason::NoEditor, NONE_SEEN);
-    };
     let agent = match args.pane {
         Some(pane) => core.look(|model| model.resolve(&pane))?,
         None => core.look(Model::agent_meant).ok_or_else(|| {
             let why = "nobody knows which agent you mean. Type to it first, or name its pane: 'kea agents' has them";
             Refusal::new(Reason::NoSuchPane, why)
         })?,
+    };
+    let Some(editor) = editor_meant(&core, None, Some(PaneRef::Id(agent)))? else {
+        return refuse(Reason::NoEditor, NONE_SEEN);
     };
     let (pane, editor) = the_editor_of(&core, &editor).await?;
     let view = editor.see(pane).await?;
@@ -1508,7 +1824,7 @@ async fn editor_read(core: Arc<Core>, args: EditorRead) -> Result<Answer<ReadTex
             read
         }
         (pane, None) => {
-            let Some(pane) = pane.or_else(|| seen(&core)) else {
+            let Some(pane) = editor_meant(&core, pane, args.from)? else {
                 return refuse(Reason::NoEditor, NONE_SEEN);
             };
             let (pane, editor) = the_editor_of(&core, &pane).await?;
@@ -1596,7 +1912,10 @@ pub async fn not_open(file: &Text) -> Refusal {
     Refusal::new(Reason::NoEditor, why)
 }
 
-async fn the_editor_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, editor::Editor), Refusal> {
+pub async fn the_editor_of(
+    core: &Core,
+    pane: &PaneRef,
+) -> Result<(PaneId, editor::Editor), Refusal> {
     let editor = editor_of(core, pane).await?;
     editor.ok_or_else(|| Refusal::new(Reason::NoEditor, "the pane has no editor"))
 }
@@ -1641,9 +1960,14 @@ async fn editor_of(
             "the Neovim of this pane has ended. Text that was not saved is in its swap file: open \
              the file again to get it back",
         ),
-        (None, Life::Starting | Life::Running { .. } | Life::Ending) => {
-            refuse(Reason::Ended, "the Neovim of this pane is ending")
-        }
+        (
+            None,
+            Life::Starting
+            | Life::Running { .. }
+            | Life::Ending
+            | Life::Restarting { .. }
+            | Life::StartingAgain,
+        ) => refuse(Reason::Ended, "the Neovim of this pane is ending"),
     }
 }
 
@@ -1782,28 +2106,68 @@ fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusa
     Ok(NewProject { project })
 }
 
-fn project_open(draft: &mut Draft, args: ProjectOpen) -> Result<OpenedProject, Refusal> {
-    let path = |folder: &Text| PathBuf::from(OsString::from(folder.clone()));
+async fn project_open(
+    core: Arc<Core>,
+    args: ProjectOpen,
+) -> Result<Answer<OpenedProject>, Refusal> {
     // Without a `/` at its end.
-    let own: PathBuf = path(&args.folder).components().collect();
+    let own: PathBuf = path_of(&args.folder).components().collect();
     let folder = Text::from(own.clone().into_os_string());
-    let mut projects = draft.model.projects.iter();
-    let found = projects.find(|project| project.folders.iter().any(|folder| path(folder) == own));
-    let (project, tab) = match found {
-        Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
-        None => {
-            let name = draft.model.name_for(&own);
-            (draft.model.new_project(name, vec![folder.clone()]), None)
-        }
+    let has = |project: &Project, names: &[PathBuf]| {
+        let mut folders = project.folders.iter();
+        folders.any(|folder| names.contains(&path_of(folder)))
     };
-    let tab = match tab {
-        Some(tab) => tab,
-        None => {
-            let project = ProjectRef::Id(project);
-            draft.model.new_tab(&project, None, folder, None)?.0
-        }
+    let named = [own.clone()];
+    let is_named = core.look(|model| model.projects.iter().any(|project| has(project, &named)));
+    // The disk is asked only when no project has the folder by this name.
+    let linked = match is_named {
+        true => Vec::new(),
+        false => same_folders(&core, &own).await,
     };
-    Ok(OpenedProject { project, tab })
+    let opened = core.act(|draft| {
+        let model = &mut draft.model;
+        let find = |names: &[PathBuf]| model.projects.iter().find(|project| has(project, names));
+        let (project, tab) = match find(&named).or_else(|| find(&linked)) {
+            Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
+            None => {
+                let name = model.name_for(&own);
+                (model.new_project(name, vec![folder.clone()]), None)
+            }
+        };
+        let tab = match tab {
+            Some(tab) => tab,
+            None => {
+                let project = ProjectRef::Id(project);
+                model.new_tab(&project, None, folder, None)?.0
+            }
+        };
+        Ok(OpenedProject { project, tab })
+    })?;
+    Ok(opened.into())
+}
+
+/// The folders of all projects that are this one by another name. All are asked at once, so many on a disk that is
+/// gone take no longer than one.
+async fn same_folders(core: &Core, own: &Path) -> Vec<PathBuf> {
+    let Some(own) = real_path(own).await else {
+        return Vec::new();
+    };
+    let folders: HashSet<_> = core.look(|model| {
+        let folders = model.projects.iter().flat_map(|project| &project.folders);
+        folders.map(path_of).collect()
+    });
+    let mut asked = JoinSet::new();
+    for folder in folders {
+        asked.spawn(async move { (real_path(&folder).await, folder) });
+    }
+    let asked = asked.join_all().await.into_iter();
+    asked
+        .filter_map(|(real, folder)| (real.as_ref() == Some(&own)).then_some(folder))
+        .collect()
+}
+
+fn path_of(folder: &Text) -> PathBuf {
+    PathBuf::from(OsString::from(folder.clone()))
 }
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
@@ -2022,6 +2386,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
             }
         };
         let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, runs)?;
+        name(&mut draft.model, pane, args.pane_name)?;
         Ok((pane, NewTab { tab, pane }))
     })
     .await
@@ -2055,9 +2420,33 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         let old = draft.model.resolve(&args.pane)?;
         let direction = args.direction.unwrap_or(Direction::Right);
         let pane = (draft.model).split(old, direction, args.folder, runs)?;
+        name(&mut draft.model, pane, args.name)?;
         Ok((pane, NewPane { pane }))
     })
     .await
+}
+
+/// Not with a word that a command knows itself: in a pane, `kea pane close save` is about that pane.
+fn name(model: &mut Model, pane: PaneId, name: Option<Label>) -> Result<(), Refusal> {
+    if let Some(name) = &name {
+        let word = folded(name.as_str());
+        if let Some(command) = all()
+            .list()
+            .iter()
+            .find(|command| command.knows(&word, is_key))
+        {
+            let command = command.name.replace('.', " ");
+            let why = format!("'{word}' is a word of '{command}', so no pane can have this name");
+            return refuse(Reason::InvalidParams, why);
+        }
+    }
+    model.name(pane, name)
+}
+
+fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    name(&mut draft.model, pane, args.name.0)?;
+    Ok(Nothing {})
 }
 
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
@@ -2077,6 +2466,18 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
 /// Opens a file in the Neovim of its folder, which starts when there is none. As for a terminal, the
 /// pane is on disk first, and there is none when the file does not open.
 async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusal> {
+    let row = args.row;
+    let from = core.look(|model| model.resolve(&args.pane))?;
+    let answer = edit(core.clone(), args).await?;
+    if let Some(row) = row {
+        let (from, editor) = the_editor_of(&core, &PaneRef::Id(from)).await?;
+        let args = [from.0, row, answer.result.pane.0].map(Into::into);
+        editor.asks_only("at_row", args.to_vec()).await?;
+    }
+    Ok(answer)
+}
+
+async fn edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusal> {
     let file = PathBuf::from(OsString::from(args.file.clone()));
     if !file.is_absolute() {
         return refuse(Reason::InvalidParams, "`file` must be a whole path");
@@ -2086,6 +2487,10 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
     }
     if args.column == Some(0) || args.column.is_some() && args.line.is_none() {
         return refuse(Reason::InvalidParams, "`column` counts from 1, in `line`");
+    }
+    if args.name.is_some() && args.reuse == Some(true) {
+        let why = "`name` is for a new pane, and `reuse` can take one that is there";
+        return refuse(Reason::InvalidParams, why);
     }
     let at = args.line.map(|line| (line, args.column.unwrap_or(1)));
     let (beside, folders) = core.look(|model| {
@@ -2101,14 +2506,147 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         let (_, editor) = the_editor_of(&core, &PaneRef::Id(pane)).await?;
         let file = args.file;
         editor.types(pane, editor::Typed::File { file, at }).await?;
+        core.person_types_in(pane);
         return Ok(NewPane { pane }.into());
     }
-    let around = file.parent().unwrap_or(&file).as_os_str().to_owned();
-    let folder = root.clone().unwrap_or_else(|| around.into());
+    let opening = OpenEditor {
+        goes_to,
+        root,
+        file: args.file,
+        at,
+        name: args.name,
+        direction: args.direction.unwrap_or(Direction::Right),
+        shows: None,
+    };
+    open_editor(core, beside, opening).await
+}
+
+/// A new pane with an editor.
+struct OpenEditor {
+    goes_to: GoesTo,
+    /// The folder of the project that its Neovim is for.
+    root: Option<Text>,
+    /// Empty: text without a file.
+    file: Text,
+    at: Option<editor::At>,
+    name: Option<Label>,
+    direction: Direction,
+    /// What `editor.lua` kept for its window.
+    shows: Option<u64>,
+}
+
+/// Does `:split`, `:tabnew`, and the like, of the person in an editor. Gives the new pane, which has the keys.
+pub async fn open_for_person(core: Arc<Core>, opens: editor::Opens) -> Result<PaneId, Refusal> {
+    let beside = opens.beside;
+    if let Some(used) = opens.uses
+        && core.look(|model| model.beside(beside).contains(&used))
+    {
+        core.act(|draft| draft.model.focus(used))?;
+        return Ok(used);
+    }
+    let (folders, own) = core.look(|model| {
+        let own = match &model.look(beside)?.0.content {
+            Content::Editor(editor) => editor.root.clone(),
+            Content::Empty | Content::Terminal(_) | Content::Unknown(_) => None,
+        };
+        Ok::<_, Refusal>((model.folders_of(beside)?, own))
+    })?;
+    let root = match opens.shows {
+        // It is in this Neovim.
+        Some(_) => own,
+        None => root_of(folders, &path_of(&opens.file)).await,
+    };
+    let opening = OpenEditor {
+        goes_to: opens.side.map_or(GoesTo::NewTab, |_| GoesTo::NewPane),
+        root,
+        file: opens.file,
+        at: None,
+        name: None,
+        direction: opens.side.unwrap_or(Direction::Right),
+        shows: opens.shows,
+    };
+    let NewPane { pane } = open_editor(core.clone(), beside, opening).await?.result;
+    core.act(|draft| draft.model.focus(pane))?;
+    if opens.side.is_none() {
+        core.shows_tab(core.look(|model| model.tab_of(pane).map(|(p, at)| p.tabs[at].id))?);
+    }
+    Ok(pane)
+}
+
+/// Does what a key or a command of the person in an editor calls. A new pane gets the keys. Gives a pane of the tab where
+/// the person is then.
+pub async fn call_for_person(
+    core: Arc<Core>,
+    command: String,
+    args: Object,
+) -> Result<PaneId, Refusal> {
+    let pane = |of: &Object, name| of.get(name).and_then(serde_json::Value::as_u64).map(PaneId);
+    let from = pane(&args, "pane").or(pane(&args, "from"));
+    let result = core.call(&command, args).await?.result;
+    if let Some(new) = pane(&result, "pane") {
+        core.act(|draft| draft.model.focus(new))?;
+    }
+    let shown = result.get("tab").and_then(serde_json::Value::as_u64);
+    let there = shown.and_then(|tab| {
+        core.look(|model| model.panes_of(TabId(tab)))
+            .ok()?
+            .first()
+            .copied()
+    });
+    there
+        .or(from)
+        .ok_or_else(|| Refusal::new(Reason::NoSuchPane, "there is no such pane"))
+}
+
+/// Gives a pane what a person typed before their window knew that they are there.
+pub async fn types_there(
+    core: &Arc<Core>,
+    pane: PaneId,
+    typed: editor::Typed,
+    from: Arc<Stream>,
+    bytes: usize,
+) {
+    let to = PaneRef::Id(pane);
+    let done = match (editor_of(core, &to).await, typed) {
+        (Ok(Some((_, editor))), typed) => return editor.types_from(pane, typed, from, bytes),
+        (Ok(None), editor::Typed::Keys(names)) => {
+            let keys = names.iter().filter_map(|name| name.parse().ok()).collect();
+            type_into(core, &to, engine::Typed::Keys(keys))
+                .await
+                .map(drop)
+        }
+        (Ok(None), editor::Typed::Text { text, enter }) => {
+            type_into(core, &to, engine::Typed::Text { text, enter })
+                .await
+                .map(drop)
+        }
+        (Ok(None), _) => Ok(()),
+        (Err(refusal), _) => Err(refusal),
+    };
+    from.passed(bytes, done.err().map(|refusal| refusal.reason));
+}
+
+async fn open_editor(
+    core: Arc<Core>,
+    beside: PaneId,
+    opening: OpenEditor,
+) -> Result<Answer<NewPane>, Refusal> {
+    let OpenEditor {
+        goes_to,
+        root,
+        file,
+        at,
+        ..
+    } = opening;
+    let path = path_of(&file);
+    let around = path.parent().unwrap_or(&path).as_os_str().to_owned();
+    let folder = root.clone().unwrap_or_else(|| match around.is_empty() {
+        true => core.home.clone().into_os_string().into(),
+        false => around.into(),
+    });
     let (login, mut notices) = core.login.get().await;
     let command = editor::find(&login, &PathBuf::from(OsString::from(folder.clone()))).await?;
     let id = new_worker_id()?;
-    let direction = args.direction.unwrap_or(Direction::Right);
     let (pane, new_worker) = core.act(|draft| {
         let model = &mut draft.model;
         let like = model.neovim_for(beside, root.as_ref())?;
@@ -2116,11 +2654,18 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
         let pane = match goes_to {
             GoesTo::Empty => model.still_empty(beside, folder)?,
             GoesTo::NewPane | GoesTo::Editor(_) => {
-                model.split(beside, direction, Some(folder), None)?
+                model.split(beside, opening.direction, Some(folder), None)?
+            }
+            GoesTo::NewTab => {
+                let project = ProjectRef::Id(model.tab_of(beside)?.0.id);
+                model.new_tab(&project, None, folder, None)?.1
             }
         };
+        if opening.name.is_some() {
+            name(model, pane, opening.name)?;
+        }
         let new = (command.clone(), root.clone());
-        model.put_editor(pane, like, new, args.file.clone(), at)?;
+        model.put_editor(pane, like, new, file.clone(), at)?;
         // A Neovim that runs has its worker already.
         let new_worker = match starts {
             true => Some(model.worker_for(pane, id)?),
@@ -2140,7 +2685,9 @@ async fn pane_edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, R
                 "the pane was ended before its file was open",
             );
         };
-        Ok(editor.open(pane, args.file, at, root.is_none()).await)
+        Ok(editor
+            .open(pane, file, at, root.is_none(), opening.shows)
+            .await)
     };
     let opened = opened.await.unwrap_or_else(|why| Err(NotOpen::Ever(why)));
     match opened {
@@ -2205,6 +2752,14 @@ async fn real_path(path: &Path) -> Option<PathBuf> {
     timeout(REAL_PATH, asked).await.ok()?.ok()?.ok()
 }
 
+/// Starts the Neovim of a pane again, after the one before ended.
+pub async fn start_again(core: &Arc<Core>, pane: PaneId) -> Result<(), Refusal> {
+    let (login, _) = core.login.get().await;
+    let id = new_worker_id()?;
+    let worker = core.act(|draft| draft.model.worker_for(pane, id))?;
+    start_neovim(core, pane, worker, &login).await
+}
+
 async fn start_neovim(
     core: &Arc<Core>,
     pane: PaneId,
@@ -2224,6 +2779,8 @@ async fn start_neovim(
             "the pane was ended before Neovim started",
         );
     };
+    let env = environment::for_editor(login, &core.starter);
+    setup::file(&env).await;
     let mut tries = 1;
     loop {
         core.settled().await;
@@ -2232,6 +2789,8 @@ async fn start_neovim(
             let why = format!("the path is too long for a socket: {}", socket.display());
             return refuse(Reason::System, why);
         }
+        // One that was killed left it, when this one starts in its place.
+        let _ = std::fs::remove_file(&socket);
         let start = Start {
             program: shown.program,
             command: shown.command.clone(),
@@ -2240,7 +2799,7 @@ async fn start_neovim(
                 Some(_) => folder.clone(),
                 None => core.home.clone().into_os_string().into(),
             },
-            env: environment::for_editor(login, &core.starter),
+            env: env.clone(),
         };
         let started = match core.link(&worker) {
             Some(link) => link.start(start, None).await,
@@ -2355,7 +2914,7 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
         let keeps = matches!(unsaved, Unsaved::Keep);
         return Ok(match state {
             Life::Ended(_) | Life::Lost | Life::Ending => Closing::End(Wish::Always),
-            Life::Starting => Closing::Hide,
+            Life::Starting | Life::Restarting { .. } | Life::StartingAgain => Closing::Hide,
             Life::Running { .. } => match close_editor(core, pane, unsaved).await {
                 Ok(editor::Closing::Closed) => Closing::Gone,
                 // Also when Neovim does not answer: nobody knows then what it has.
@@ -2384,7 +2943,8 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
     };
     Ok(match (terminal.state, link) {
         (Life::Lost | Life::Ending, _) | (Life::Ended(_), None) => ends(true),
-        (Life::Starting, _) | (Life::Running { .. }, None) => ends(false),
+        (Life::Starting | Life::Restarting { .. } | Life::StartingAgain, _)
+        | (Life::Running { .. }, None) => ends(false),
         (Life::Running { .. }, Some(_)) if !terminal.interactive => ends(false),
         (Life::Running { pid }, Some(link)) => {
             match ending::inspect(&link, terminal.program).await {
@@ -2658,9 +3218,58 @@ fn pane_hide(draft: &mut Draft, args: PaneHide) -> Result<Nothing, Refusal> {
 }
 
 fn pane_focus(draft: &mut Draft, args: PaneFocus) -> Result<Nothing, Refusal> {
-    let pane = draft.model.resolve(&args.pane)?;
+    let mut pane = draft.model.resolve(&args.pane)?;
+    if let Some(to) = args.to {
+        pane = draft
+            .model
+            .toward(pane, to, args.count.unwrap_or(1) as usize)?;
+    }
     draft.model.focus(pane)?;
     Ok(Nothing {})
+}
+
+fn pane_swap(draft: &mut Draft, args: PaneSwap) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    let other = draft.model.toward(pane, args.to, 1)?;
+    draft.model.swap(pane, other)?;
+    Ok(Nothing {})
+}
+
+fn pane_move(draft: &mut Draft, args: PaneMove) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.move_to(pane, args.to)?;
+    Ok(Nothing {})
+}
+
+fn pane_even(draft: &mut Draft, args: PaneEven) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    draft.model.even(pane)?;
+    Ok(Nothing {})
+}
+
+async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>, Refusal> {
+    let tab = core.look(|model| {
+        if let Some(tab) = args.tab {
+            return model.panes_of(tab).map(|_| tab);
+        }
+        let Some(from) = &args.from else {
+            let why = "say which tab, because this is not a pane of Kea";
+            return refuse(Reason::InvalidParams, why);
+        };
+        let (project, here) = model.tab_of(model.resolve(from)?)?;
+        let len = project.tabs.len();
+        let count = args.count.unwrap_or(1).max(1) as usize;
+        let at = match args.to {
+            None => here,
+            Some(Beside::Next) => (here + count % len) % len,
+            Some(Beside::Previous) => (here + len - count % len) % len,
+            Some(Beside::First) => count.min(len) - 1,
+            Some(Beside::Last) => len - 1,
+        };
+        Ok(project.tabs[at].id)
+    })?;
+    core.shows_tab(tab);
+    Ok(ShownPane { tab }.into())
 }
 
 fn pane_show(draft: &mut Draft, args: PaneShow) -> Result<ShownPane, Refusal> {

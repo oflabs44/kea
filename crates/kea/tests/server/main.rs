@@ -5,23 +5,33 @@ mod agents;
 mod alone;
 mod arrange;
 mod attach;
+mod call;
+mod card;
 mod claude;
 mod client;
 mod command;
 mod crashes;
 mod editor;
 mod events;
+mod given;
 #[path = "../common/guard.rs"]
 mod guard;
+mod hints;
 mod knows;
+mod looks;
+mod menu;
+mod names;
 mod own;
 mod pick;
 mod pictures;
+mod questions;
 mod remote;
+mod restart;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;
 mod sees;
+mod split;
 mod strange;
 mod streams;
 mod talk;
@@ -35,6 +45,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kea_client::StateCopy;
@@ -202,6 +213,32 @@ fn a_folder_opens_as_one_project_with_a_tab() {
         opened.unwrap().result["tab"],
         json!(state.projects[5].tabs[0].id)
     );
+}
+
+#[test]
+fn a_link_to_a_folder_of_a_project_goes_to_that_project() {
+    let home = Home::new();
+    let shop = home.path.join("shop");
+    let link = home.path.join("link");
+    fs::create_dir(&shop).unwrap();
+    symlink(&shop, &link).unwrap();
+    let server = home.serve();
+    let mut client = server.client();
+    let mut open = |folder: &Path| {
+        let opened = client.call("project.open", json!({ "folder": folder }));
+        opened.unwrap().result
+    };
+    // The name stays as it was given first, whichever that is.
+    let first = open(&link);
+    assert_eq!(open(&shop), first);
+    assert_eq!(open(&link.join("../shop/")), first);
+    // Folders that are not there are only the same with the same name.
+    assert_ne!(open(&home.path.join("gone")), first);
+    let state = client.state();
+    assert_eq!(state.projects.len(), 2);
+    assert_eq!(state.projects[0].name, "link");
+    let given = Text::from(link.into_os_string());
+    assert_eq!(state.projects[0].folders, [given]);
 }
 
 #[test]
@@ -453,7 +490,7 @@ fn the_command_line_is_made_from_what_the_server_says() {
 fn a_wrong_use_is_told_before_anything_happens() {
     let home = Home::new();
     let server = home.serve();
-    let cases: [(&[&str], &str); 15] = [
+    let cases: [(&[&str], &str); 14] = [
         (&["nope"], "'nope'"),
         (&["."], "'.'"),
         (&["pane"], "kea pane split <pane>"),
@@ -468,7 +505,6 @@ fn a_wrong_use_is_told_before_anything_happens() {
         (&["project", "new", "a", "--folder"], "'--folder'"),
         (&["project", "new", "a", "--name", "b"], "'a'"),
         (&["project", "list", "--profile", "../x"], "profile"),
-        (&["pane", "close", "3x"], "not a number"),
     ];
     for (args, named) in cases {
         let out = home.kea(args);

@@ -63,7 +63,7 @@ pub enum Reason {
     UnknownCommand = 100,
     NoSuchProject = 101,
     NoSuchPane = 102,
-    /// Another project has this name.
+    /// Another project has this name, or another pane of the project.
     NameTaken = 103,
     /// The project still has panes.
     NotEmpty = 104,
@@ -95,6 +95,14 @@ pub enum Reason {
     Unsaved = 118,
     /// The pane has no editor.
     NoEditor = 119,
+    /// The Neovim of the pane restarts, and shows the pane again after that. Ask for it again.
+    Restarting = 120,
+    /// The editor restarted, and its setup has an error.
+    Setup = 121,
+    /// No window of Kea is open, so nobody can see a question.
+    NoWindow = 122,
+    /// It was answered or taken back, or its pane or the server ended.
+    NoSuchQuestion = 123,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -103,7 +111,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 38] = [
+    const ALL: [Reason; 42] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -142,6 +150,10 @@ impl Reason {
         Reason::TimeLimit,
         Reason::Unsaved,
         Reason::NoEditor,
+        Reason::Restarting,
+        Reason::Setup,
+        Reason::NoWindow,
+        Reason::NoSuchQuestion,
     ];
 
     fn from_code(code: i64) -> Reason {

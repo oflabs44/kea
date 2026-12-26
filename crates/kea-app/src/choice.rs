@@ -12,9 +12,10 @@ use crate::layout::TITLE;
 use crate::link::plain;
 use crate::machine::{At, On};
 use crate::order::Did;
+use crate::panel::{LINE_HEIGHT as ROW, PAD as INSIDE};
 use crate::shortcuts::Opens;
-use crate::theme::{ROUND_ROW, Theme};
-use crate::window::{Window, bar};
+use crate::theme::Theme;
+use crate::window::Window;
 
 /// Nobody has read what a pane says after so few seconds, so a key until then was meant for something else.
 pub const UNREAD: f64 = 0.5;
@@ -170,7 +171,7 @@ const MOST: usize = 40;
 
 /// Why this entry did not start. `elsewhere`: the name of its machine, when it is another one.
 pub fn why(entry: &Opens, refused: &Refused, elsewhere: Option<&str>) -> String {
-    match (refused.cause, entry.command.as_deref()) {
+    match (refused.cause, entry.program()) {
         (Some(Cause::NotFound), Some([program, ..])) => {
             let machine = elsewhere.unwrap_or("this machine");
             format!("'{program}' was not found on {machine}.")
@@ -201,18 +202,14 @@ pub struct Shown<'a> {
     pub pane: On<PaneId>,
     /// The pane has the keys, and a letter chooses. The others are quieter, as a terminal without the keys is.
     pub is_active: bool,
-    /// The button at the right end of the title.
-    pub close: El,
-    /// After the title.
-    pub zoomed: Option<El>,
+    /// The title bar.
+    pub bar: El,
     pub opens: &'a [Opens],
     /// The letter of the entry that starts now.
     pub chosen: Option<char>,
     pub says: Vec<Says>,
     /// Of all, with the title.
     pub size: (f32, f32),
-    /// As for the title of a pane.
-    pub buttons: (f32, f32),
 }
 
 /// Of an empty pane, wherever Kea names it.
@@ -227,9 +224,6 @@ const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
 const MARGIN: f32 = 20.0;
-const ROW: f32 = 34.0;
-/// From the edge of a row to its letter. The words above and below begin there too.
-const INSIDE: f32 = 10.0;
 /// Between the parts of a row.
 const GAP: f32 = 10.0;
 /// Under the question, and above what stands under the list.
@@ -238,36 +232,22 @@ const ABOVE: f32 = 14.0;
 /// From the dot to its text, as in the footer.
 const BESIDE: f32 = 8.0;
 
-/// The title with its plus, in the middle under it the question and the rows, and under them what is to say.
+/// The title, in the middle under it the question and the rows, and under them what is to say.
 pub fn show(shown: Shown, theme: &Theme) -> El {
     let Shown {
         pane,
         is_active,
-        close,
-        zoomed,
+        bar,
         opens,
         chosen,
         mut says,
         size: (w, h),
-        buttons,
     } = shown;
     // Nothing can be chosen, so nothing is asked.
     if opens.is_empty() && chosen.is_none() {
         let how = "Nothing can open here yet. Add it to keys.toml, under [[new_pane]].";
         says = vec![Says::Note(how.to_owned())];
     }
-    let (font, color) = match is_active {
-        true => (theme.strong, theme.ink),
-        false => (theme.font, theme.quiet),
-    };
-    let sign = Sign::Empty.view(None, is_active, theme);
-    let name = text(NAME).font(font).color(rgb(color));
-    let bar = bar(buttons, theme)
-        .child(sign)
-        .child(name.truncate().ml(8.0))
-        .children(zoomed)
-        .child(rune::spacer())
-        .child(close);
 
     let width = (w - 2.0 * MARGIN).clamp(0.0, WIDTH);
     let mut parts = Vec::new();
@@ -370,7 +350,6 @@ fn entry(key: El, sign: El, name: &str, theme: &Theme) -> El {
         .px(INSIDE)
         .gap(GAP)
         .items_center()
-        .radius(ROUND_ROW)
         .hover_fill(rgb(theme.selected))
         .child(el().w(16.0).child(key))
         .child(sign)
@@ -414,7 +393,7 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
     let written = text(key.to_string())
         .font(theme.key)
         .color(rgb(theme.active));
-    let sign = Sign::opens(opens.command.as_deref()).view(None, true, theme);
+    let sign = Sign::opens(&opens.runs).view(None, true, theme);
     let line = entry(written, sign, &opens.name, theme)
         .key(format!("opens-{key}"))
         .role("menuitem")
@@ -428,13 +407,16 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shortcuts::Runs;
 
     #[test]
     fn a_program_that_is_not_there_is_named_and_any_other_reason_is_said() {
         let entry = |command: Option<&str>| Opens {
             key: 'c',
             name: "Claude".to_owned(),
-            command: command.map(|command| vec![command.to_owned(), "--resume".to_owned()]),
+            runs: command.map_or(Runs::Shell, |command| {
+                Runs::Program(vec![command.to_owned(), "--resume".to_owned()])
+            }),
         };
         let refused = |cause| Refused {
             id: None,

@@ -796,23 +796,25 @@ function M.diagnose(question, names, most, last)
   return { can_change, files, rows, all }
 end
 
--- ---- Places: definition, references, symbols ----
+-- ---- Places: definition, references, symbols, and names in the whole project ----
 
 local methods = {
   definition = 'textDocument/definition',
   references = 'textDocument/references',
   symbols = 'textDocument/documentSymbol',
+  named = 'workspace/symbol',
 }
 
 -- What each question waits for, by its number.
 local questions = {}
 
+-- `buf`: nil for `named`, which every server can know, and then `line` is the name.
 local function begin(kind, buf, line, column)
-  local asked = { at = now(), version = api.nvim_buf_get_changedtick(buf), servers = {} }
+  local asked = { at = now(), version = buf and api.nvim_buf_get_changedtick(buf), servers = {} }
   local method = methods[kind]
-  local params = { textDocument = { uri = uri_of(api.nvim_buf_get_name(buf)) } }
+  local params = buf and { textDocument = { uri = uri_of(api.nvim_buf_get_name(buf)) } } or { query = line }
   local text, byte
-  if kind ~= 'symbols' then
+  if buf and kind ~= 'symbols' then
     text = api.nvim_buf_get_lines(buf, line - 1, line, false)[1]
     if not text then
       error(('the text has only %d lines'):format(api.nvim_buf_line_count(buf)), 0)
@@ -836,14 +838,15 @@ local function begin(kind, buf, line, column)
       if text then
         own.position = { line = line - 1, character = vim.str_utfindex(text, client.offset_encoding, byte, false) }
       end
-      local is_sent = client:request(method, own, function(err, result)
+      local is_sent, id = client:request(method, own, function(err, result)
         if err and AGAIN[err.code] then
-          asked.version = nil
+          asked.version = -1
           return
         end
         server.state = err and 'failed' or 'answered'
         server.result = type(result) == 'table' and result or {}
       end, buf)
+      server.request = id
       if not is_sent then
         server.state = 'failed'
       end
@@ -863,6 +866,9 @@ local function rows_of(server, kind, file, line_of, rows, most)
     end
     local function at(place)
       local text = line_of(name, place.line + 1)
+      if text == '' then
+        return { place.line + 1, place.character + 1, place.character + 1 }
+      end
       return spot_in(text, place.line + 1, vim.str_byteindex(text, server.encoding, place.character, false) + 1)
     end
     table.insert(rows, {
@@ -878,7 +884,10 @@ local function rows_of(server, kind, file, line_of, rows, most)
   local function walk(symbols, within)
     for _, symbol in ipairs(symbols) do
       if symbol.location then
-        add(file_of(symbol.location.uri), symbol.location.range, symbol, symbol.containerName)
+        -- Some say only the file.
+        local start = { line = 0, character = 0 }
+        local range = symbol.location.range or { start = start, ['end'] = start }
+        add(file_of(symbol.location.uri), range, symbol, symbol.containerName)
       else
         add(file, symbol.selectionRange, symbol, within)
         if type(symbol.children) == 'table' then
@@ -888,7 +897,7 @@ local function rows_of(server, kind, file, line_of, rows, most)
     end
   end
   local result = server.result
-  if kind == 'symbols' then
+  if kind == 'symbols' or kind == 'named' then
     walk(result)
   else
     -- One place, or a list of them.
@@ -902,10 +911,13 @@ end
 -- As `diagnose`, for one file: gives whether an answer can still come, the servers with their state, the rows, how
 -- many there are, and how the text stands to the disk. nil: the file is not loaded here.
 function M.places(question, kind, names, line, column, most, last)
-  local buf = vim.iter(api.nvim_list_bufs()):find(function(buf)
-    return api.nvim_buf_is_loaded(buf) and is_file(buf) and has_name(buf, names)
-  end)
-  if not buf then
+  local is_named = kind == 'named'
+  local buf = not is_named
+      and vim.iter(api.nvim_list_bufs()):find(function(buf)
+        return api.nvim_buf_is_loaded(buf) and is_file(buf) and has_name(buf, names)
+      end)
+    or nil
+  if not buf and not is_named then
     return vim.NIL
   end
   for id, old in pairs(questions) do
@@ -914,10 +926,10 @@ function M.places(question, kind, names, line, column, most, last)
       questions[id] = nil
     end
   end
-  tell(names)
-  local disk = M.read_again(buf)
+  tell(is_named and vim.NIL or names)
+  local disk = buf and M.read_again(buf) or 'same'
   local asked = questions[question]
-  local is_old = asked and asked.version ~= api.nvim_buf_get_changedtick(buf)
+  local is_old = asked and asked.version ~= (buf and api.nvim_buf_get_changedtick(buf))
   for _, server in ipairs(asked and asked.servers or {}) do
     local client = vim.lsp.get_client_by_id(server.id)
     if not client then
@@ -927,7 +939,7 @@ function M.places(question, kind, names, line, column, most, last)
     end
   end
   if not asked or is_old then
-    asked = begin(kind, buf, line, column)
+    asked = begin(kind, buf, is_named and names or line, column)
     questions[question] = asked
   end
   local can_change = vim.iter(asked.servers):any(function(server)
@@ -938,13 +950,35 @@ function M.places(question, kind, names, line, column, most, last)
   end
   questions[question] = nil
   local servers, rows, all, line_of = {}, {}, 0, lines_of_files()
+  if is_named then
+    -- They can be in thousands of files, and to read those would hold up Neovim.
+    line_of = function()
+      return ''
+    end
+  end
   for _, server in ipairs(asked.servers) do
     if server.state == 'answered' then
-      local ok, count = pcall(rows_of, server, kind, api.nvim_buf_get_name(buf), line_of, rows, most)
+      local ok, count = pcall(rows_of, server, kind, buf and api.nvim_buf_get_name(buf), line_of, rows, most)
       all = all + (ok and count or 0)
       server.state = ok and 'answered' or 'failed'
+      local client = is_named and vim.lsp.get_client_by_id(server.id)
+      if ok and client and next(client.progress.pending or {}) then
+        server.state = 'working'
+      end
     end
     table.insert(servers, { short(server.name, SHORT), server.state })
   end
   return { can_change, servers, rows, all, disk }
+end
+
+-- Nobody waits for the answer any more, because somebody typed on. A slow server would else do all of them in turn.
+function M.forget(question)
+  local asked = questions[question]
+  questions[question] = nil
+  for _, server in ipairs(asked and asked.servers or {}) do
+    local client = vim.lsp.get_client_by_id(server.id)
+    if client and server.request and server.state == 'silent' then
+      client:cancel_request(server.request)
+    end
+  end
 end

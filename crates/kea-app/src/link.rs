@@ -2,13 +2,14 @@
 //! It follows the state of the server, reads the terminals of the panes that the window shows, and calls
 //! commands. The way to another machine, and back to it, is that of `kea-client`.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Connection, Error, Machine, PaneId, PaneName, PaneStatus, Project, Refused, Role, StateCopy,
-    Status,
+    Command, Connection, Error, Look, Machine, PaneId, PaneName, PaneStatus, Project, Question,
+    Refused, Role, StateCopy, Status, TabId,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -72,6 +73,8 @@ pub enum End {
 pub struct Work {
     pub projects: Vec<Project>,
     pub statuses: Vec<PaneStatus>,
+    /// Those that wait for the person.
+    pub questions: Vec<Question>,
 }
 
 impl Server {
@@ -140,7 +143,7 @@ pub enum Want {
     Pick(Box<search::Reader>),
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
-        command: &'static str,
+        command: Cow<'static, str>,
         args: Map<String, Value>,
         failed: Box<dyn FnOnce(String) + Send>,
         /// Gets the result when the window has what the command did, or why the server refused it. Goes when the connection ends.
@@ -178,27 +181,42 @@ impl Answer {
 
 pub struct Link {
     pub server: watch::Receiver<Server>,
+    /// The commands of the server. `None`: it did not say them yet.
+    pub commands: watch::Receiver<Option<Arc<Vec<Command>>>>,
+    /// The tab that the server wants to be shown. It stays unseen until the state has it.
+    pub shows: watch::Receiver<Option<TabId>>,
     want: mpsc::UnboundedSender<Want>,
 }
 
 impl Link {
-    pub fn open(way: Way, wake: Wake) -> Result<Link, String> {
+    /// `look`: how the window looks, for the programs that ask.
+    pub fn open(way: Way, look: watch::Receiver<Look>, wake: Wake) -> Result<Link, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
         let (tell, server) = watch::channel(Server::Connecting);
+        let (list, commands) = watch::channel(None);
+        let (tab, shows) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
+            tab,
             wanted,
+            look,
             tell,
+            commands: list,
             line: watch::Sender::new(Line::Down("Connecting…".to_owned())),
             wake,
             copy: StateCopy::default(),
             readers: JoinSet::new(),
         };
         std::thread::spawn(move || runtime.block_on(follower.run(way)));
-        Ok(Link { server, want })
+        Ok(Link {
+            server,
+            commands,
+            shows,
+            want,
+        })
     }
 
     /// Without a server: the test says what the server has, and gets what the window wants.
@@ -206,7 +224,14 @@ impl Link {
     pub fn fake() -> (Link, watch::Sender<Server>, mpsc::UnboundedReceiver<Want>) {
         let (tell, server) = watch::channel(Server::Connecting);
         let (want, wanted) = mpsc::unbounded_channel();
-        (Link { server, want }, tell, wanted)
+        let commands = watch::channel(None).1;
+        let link = Link {
+            server,
+            commands,
+            shows: watch::channel(None).1,
+            want,
+        };
+        (link, tell, wanted)
     }
 
     /// False: the connection has ended, and none comes any more.
@@ -218,7 +243,10 @@ impl Link {
 /// The side of the thread.
 struct Follower {
     wanted: mpsc::UnboundedReceiver<Want>,
+    look: watch::Receiver<Look>,
     tell: watch::Sender<Server>,
+    commands: watch::Sender<Option<Arc<Vec<Command>>>>,
+    tab: watch::Sender<Option<TabId>>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -347,13 +375,22 @@ impl Follower {
 
     /// Until the connection ends, which is the error.
     async fn follow(&mut self, connection: &Connection) -> Result<Error, Closed> {
+        connection.looks(self.look.borrow_and_update().clone());
         let after = self.copy.position().cloned();
         let mut changes = match connection.subscribe(after).await {
             Ok(changes) => changes,
             Err(error) => return Ok(error),
         };
         self.line.send_replace(Line::Up(connection.clone()));
+        let (asks, commands, wake) = (connection.clone(), self.commands.clone(), self.wake.clone());
+        tokio::spawn(async move {
+            if let Ok(all) = asks.commands().await {
+                commands.send_replace(Some(Arc::new(all)));
+                wake();
+            }
+        });
         let mut silent = connection.silent();
+        let mut shows = connection.shows();
         // The revision that the window has. Of this connection only: after a new start of the server, the
         // numbers mean something else.
         let (has, _) = watch::channel(0);
@@ -371,8 +408,16 @@ impl Follower {
                     self.says(Server::Known(Arc::new(Work {
                         projects: self.copy.projects().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
+                        questions: self.copy.questions().to_vec(),
                     })));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));
+                }
+                Ok(()) = self.look.changed() => {
+                    connection.looks(self.look.borrow_and_update().clone());
+                }
+                Ok(()) = shows.changed() => {
+                    self.tab.send_replace(*shows.borrow_and_update());
+                    (self.wake)();
                 }
                 Ok(()) = silent.changed() => {
                     let is_silent = *silent.borrow_and_update();
@@ -393,7 +438,7 @@ impl Follower {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();
                         tokio::spawn(async move {
-                            match connection.call(command.to_owned(), args).await {
+                            match connection.call(command.into_owned(), args).await {
                                 Ok(called) => {
                                     let has = has.wait_for(|has| *has >= called.revision).await;
                                     if has.is_ok() {
@@ -469,12 +514,13 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Instant;
 
+    use kea_client::theme::Colours;
     use kea_term::{MouseAction, MouseButton, MouseEvent};
 
     use super::*;
     use crate::layout::{self, Rect};
     use crate::pane::{Contact, INPUT_DROPPED, Pane, Tell};
-    use crate::theme::Theme;
+    use crate::theme::{Theme, look};
 
     const LIMIT: Duration = Duration::from_secs(20);
 
@@ -497,7 +543,12 @@ mod tests {
         fn new(name: &str) -> Fake {
             let folder = std::env::temp_dir().join(format!("kea-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
-            let link = Link::open(Way::Here(folder.join("socket")), Arc::new(|| {})).unwrap();
+            let link = Link::open(
+                Way::Here(folder.join("socket")),
+                watch::channel(look(&Colours::of_kea())).1,
+                Arc::new(|| {}),
+            )
+            .unwrap();
             let fake = Fake { folder, link };
             fake.until(|server| matches!(server, Server::Away { .. }));
             fake
@@ -569,11 +620,18 @@ mod tests {
 
     const DONE: &str = r#""result":{}"#;
 
+    /// The window says how it looks, and follows the state.
+    fn follows(stream: &mut UnixStream) {
+        let look: Value = serde_json::from_slice(&hears(stream).unwrap()).unwrap();
+        assert_eq!(look["method"], "window.look");
+        answers(stream, "events.subscribe", DONE);
+    }
+
     #[test]
     fn the_window_comes_back_to_the_server_of_this_machine_but_not_to_another_kea() {
         let fake = Fake::new("back");
         for _ in 0..2 {
-            answers(&mut fake.starts('1'), "events.subscribe", DONE);
+            follows(&mut fake.starts('1'));
         }
         assert!(hears(&mut fake.starts('2')).is_err(), "it asks another Kea");
         let is_another = |server: &Server| {
@@ -602,14 +660,14 @@ mod tests {
         pane.resize(layout::size(at, (10.0, 20.0), 1.0));
         assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
         let mut server = fake.starts('1');
-        answers(&mut server, "events.subscribe", DONE);
+        follows(&mut server);
         answers(&mut server, "stream.attach", DONE);
         drop(server);
         eventually("it is lost", || {
             matches!(pane.shown().contact, Contact::Lost(_))
         });
         let mut server = fake.starts('1');
-        answers(&mut server, "events.subscribe", DONE);
+        follows(&mut server);
         let no = r#""error":{"code":109,"message":"not yet","data":{"reason":"no_answer"}}"#;
         answers(&mut server, "stream.attach", no);
         pane.tell(Tell::Input(Box::new(|_| Ok(b"late".to_vec()))));
@@ -634,7 +692,7 @@ mod tests {
         // The pane shows a program that asked for the mouse.
         let shows = || {
             let mut server = fake.starts('1');
-            answers(&mut server, "events.subscribe", DONE);
+            follows(&mut server);
             let asked = answers(&mut server, "stream.attach", DONE);
             let stream = asked["params"]["stream"].as_u64().unwrap();
             let asks = "\x1b[?1002h\x1b[?1006h";

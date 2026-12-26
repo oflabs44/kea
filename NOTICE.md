@@ -16,8 +16,12 @@ Code in this repository that comes from other projects.
 | `crates/kea-app/src/timing/press.rs`, `press/mac.rs` | Kea v1: `src/timing/keyboard.rs`, and Rune: `crates/rune/tests/macos_harness/menu_key_equivalent_macos.rs`, changed |
 | `crates/kea-nvim/src/feed.rs`, `crates/kea-nvim/src/screen.rs` | Kea v1: `Feed` in `src/nvim.rs`, and the grids of `src/cells.rs`, changed |
 | `crates/kea-app/src/editor.rs`, `crates/kea-app/src/editor/look.rs`, `crates/kea-app/src/editor/gutter.rs`, `crates/kea-app/src/glide.rs` | Kea v1: `src/cells.rs`, `src/glide.rs`, the groups of `src/theme.rs`, and the signs of `src/main.rs` and `src/popup.rs`, changed |
+| `crates/kea-app/src/kinds.rs` | Kea v1: the signs in `src/pane.rs`, changed |
+| `crates/kea-app/src/editor/card.rs` | Kea v1: how `src/popup.rs` lays out and measures a text, changed |
 | `buttons` in `crates/kea-nvim/src/talk.rs` | Kea v1: the choices of `src/overlays.rs`, changed |
 | `complete` in `crates/kea-server/src/editor.lua` | Kea v1: the completion as one types in `src/chrome.lua`, changed |
+| `name` and the order of the keys in `crates/kea-nvim/src/hints.rs` | Kea v1: `src/hints.rs`, changed |
+| `follow` in `crates/kea-app/src/editor/menu.rs` | Kea v1: the list in `src/overlays.rs`, changed |
 | `keep_names` in `crates/kea-server/src/editor.lua` | Kea v1: `keep_theme_groups` in `src/chrome.lua`, changed |
 | `crates/kea-server/src/editor.lua` | Kea v1: small pieces of `src/editor.lua`, changed |
 | `crates/kea-client/src/look.rs`, `docs/settings.md` | Kea v1: the names, ranges, and texts of `settings.example.toml`, `src/settings.rs`, and `src/theme.rs`, changed |
@@ -66,8 +70,9 @@ SOFTWARE.
 | [ripgrep's libraries](https://github.com/BurntSushi/ripgrep): `ignore`, `globset`, `grep-searcher`, `grep-regex`, `grep-matcher` | MIT or Unlicense, Copyright (c) 2015 Andrew Gallant |
 | [frizbee](https://github.com/saghen/frizbee) | MIT, Copyright (c) 2024 Liam Dyer |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs), in ripgrep's libraries | MIT or Apache 2.0, Copyright Mozilla Foundation, and for its data BSD 3-Clause, Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |
-| [Rune](https://github.com/anomalyco/rune), in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
+| [Rune](https://github.com/anomalyco/rune) and its `rune-markdown`, in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 | [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
+| The colours of [One Dark Pro](https://github.com/Binaryify/OneDark-Pro) in `crates/kea-client/themes/one-dark-pro.toml`, from its `themes/OneDark-Pro.json` at commit `c2f18e25bd971c25dbbdb15df153d5fefd62b5cf` | MIT, Copyright (c) 2013-2022 Binaryify |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
 | The file icons in `crates/kea-app/files/`, from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) | MIT: `docs/design/licences/MaterialIconTheme-LICENSE.txt` |
 
@@ -137,7 +142,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - One may use the name and the unmodified supplied logos "to accurately identify or discuss Pi", and not suggest that Earendil sponsors or endorses Kea.
 - No other colour, effect, crop, or proportion. So Kea puts no dot and no light on it, and never dims it.
-- The file for a dark or a light background, to match it. The one-colour files are for "a layout where all logos are monochrome", as the signs of Kea are.
+- The file for a dark or a light background, to match it. Kea has only the one for a dark background, so in a light theme Pi has the sign of any agent. The one-colour files are for "a layout where all logos are monochrome", as the signs of Kea are.
 - A quarter of its width stays free on each side.
 
 **Claude's** logo is not used. The [guidelines](https://www.anthropic.com/legal/trademark-guidelines) of Anthropic (read on 24 December 2026) allow it only in materials that they approved before. So Claude has Kea's own sign, as all other agents do.

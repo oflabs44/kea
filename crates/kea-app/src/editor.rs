@@ -3,9 +3,12 @@
 //!
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
+pub mod card;
 pub mod command;
-mod gutter;
+pub mod gutter;
 pub mod look;
+pub mod markdown;
+pub mod menu;
 pub mod stream;
 pub mod talk;
 
@@ -14,13 +17,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
+use kea_client::theme::mix;
 use kea_client::{EditorRoom, MOST_COPIED, PaneId};
 use kea_nvim::command::CommandLine;
 use kea_nvim::feed::Mouse;
+use kea_nvim::hints::{self, Hint};
 use kea_nvim::input::Input;
 use kea_nvim::screen::{self, Grid, KeysGoTo, Over, Placed, Screen};
+use kea_nvim::talk::Offer;
 use kea_nvim::{Value, field};
-use kea_term::{Cell, CursorShape, Width};
+use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
     Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, col, el, grid,
@@ -28,16 +34,18 @@ use rune::{
 };
 use tokio::sync::oneshot;
 
-use crate::draw::{self, Cursor, Look, rgb};
+use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, LINE, ROOM, Rect};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
+use crate::shortcuts::InList;
 use crate::terminal::{Shows, unfinished};
-use crate::theme::{ROUND, ROUND_ROW, Theme};
+use crate::theme::Theme;
 use crate::window::cell;
+use card::{Pointer, Shown};
 use gutter::{Change, Gutter, Line, Part};
 use look::{Look as Meaning, ThisLine};
 use stream::{Asks, Pane};
@@ -55,11 +63,13 @@ const ANSWERS: f64 = 0.03;
 
 /// The footer has the keys of a command only when they stay for so long, in seconds.
 const STAYS: f64 = 0.12;
+/// And what can follow them shows after this, so that it does not flash with a `gg`. As in Kea v1.
+const HINTS: f64 = 0.3;
 /// So many cells of a line fade before its cut.
 const FADE: usize = 12;
 
-/// The room around the text of a float that brings no border: at its sides, and above and below.
-const PAD: (f32, f32) = (8.0, 4.0);
+/// The room at the sides of a float that brings no border. Its first and last row meet its lines, as in a list of Kea.
+const PAD: f32 = 8.0;
 /// The room beside the words of a fold.
 const CHIP: f32 = 7.0;
 
@@ -83,6 +93,11 @@ pub struct Editor {
     pub asked: Option<Asked>,
     /// The notes of Neovim.
     said: RefCell<Said>,
+    /// What stands at a word. The window draws it.
+    card: Option<Shown>,
+    /// The menu of a completion. The window draws it too.
+    menu: Option<menu::Shown>,
+    pointer: Pointer,
 }
 
 /// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
@@ -91,8 +106,45 @@ struct Half {
     keys: String,
     /// On the clock of the window.
     since: f64,
-    /// For [`STAYS`].
-    shows: bool,
+    stage: Stage,
+}
+
+/// What shows a half-typed command.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+enum Stage {
+    #[default]
+    Nothing,
+    /// After [`STAYS`].
+    Footer,
+    /// After [`HINTS`], also what can follow.
+    Hints,
+}
+
+impl Half {
+    /// Whether it shows something else now, and when that is next.
+    fn look(&mut self, keys: &str, has_hints: bool, now: f64) -> (bool, Option<f64>) {
+        let before = self.stage;
+        if self.keys != keys {
+            // One more key of the same command goes on with what shows. The hints come when somebody waits after a key.
+            if self.keys.is_empty() || !keys.starts_with(&self.keys) {
+                self.stage = Stage::Nothing;
+            }
+            self.since = now;
+            keys.clone_into(&mut self.keys);
+        }
+        let stays = now - self.since;
+        let next;
+        (self.stage, next) = if keys.is_empty() {
+            (Stage::Nothing, None)
+        } else if has_hints && (stays >= HINTS || self.stage == Stage::Hints) {
+            (Stage::Hints, None)
+        } else if stays >= STAYS || self.stage >= Stage::Footer {
+            (Stage::Footer, (stays < HINTS).then_some(self.since + HINTS))
+        } else {
+            (Stage::Nothing, Some(self.since + STAYS))
+        };
+        (self.stage != before, next)
+    }
 }
 
 /// The picture as it was last taken.
@@ -109,6 +161,7 @@ struct Drawn {
     /// where it is, also when the preview of a command moves the text.
     row: Option<usize>,
     foot: Foot,
+    hints: Vec<Hint>,
     /// Neovim has a question here now.
     asks: bool,
     cursor: Option<At>,
@@ -299,6 +352,9 @@ impl Editor {
             half: Half::default(),
             asked: None,
             said: RefCell::default(),
+            card: None,
+            menu: None,
+            pointer: Pointer::default(),
         }
     }
 
@@ -308,16 +364,10 @@ impl Editor {
             changed: landed,
             next: moves,
         } = self.glide(now);
+        let points = self.points(now);
         let drawn = self.drawn.get_mut();
         let keys = &drawn.foot.keys;
-        let half = &mut self.half;
-        if half.keys != *keys {
-            // One more key of the same command shows at once.
-            if half.keys.is_empty() || !keys.starts_with(&half.keys) {
-                half.since = now;
-            }
-            half.keys.clone_from(keys);
-        }
+        let (changed, next) = self.half.look(keys, !drawn.hints.is_empty(), now);
         let covers = drawn.command.as_ref().is_some_and(command::is_in_panel);
         let is_covered = covers || self.asked.is_some();
         let (closed, closes) = self.said.get_mut().look(is_covered, now);
@@ -328,16 +378,13 @@ impl Editor {
             self.asked = None;
         }
         let ends = ends.filter(|_| !drawn.asks && !is_over);
-        let due = half.since + STAYS;
-        let shows = !half.keys.is_empty() && now >= due;
-        let changed = std::mem::replace(&mut half.shows, shows) != shows;
-        let next = (!half.keys.is_empty() && !shows).then_some(due);
         (
             changed || landed || closed || is_over,
             next.into_iter()
                 .chain(moves)
                 .chain(closes)
                 .chain(ends)
+                .chain(points)
                 .reduce(f64::min),
         )
     }
@@ -363,6 +410,19 @@ impl Editor {
             };
             self.asked = Asked::next(self.asked.take(), question, row, now);
             self.said.get_mut().take(screen.notes().clone(), now);
+            let card = screen.card();
+            if card.as_ref() != self.card.as_ref().map(|shown| &shown.card) {
+                let before = self.card.take();
+                self.card = card.map(|card| Shown::new(card, before));
+            }
+            let offers = screen.menu();
+            if offers.as_ref() != self.menu.as_ref().map(|shown| &shown.menu) {
+                let before = self.menu.take();
+                self.menu = offers.map(|offers| menu::Shown::new(offers, before));
+            }
+            if self.card.is_none() && self.pointer == Pointer::OnCard {
+                self.pointer = Pointer::Away;
+            }
         }
         Some((shown.contact.clone(), shown.trouble.clone()))
     }
@@ -427,11 +487,19 @@ impl Editor {
             said.progress().map(str::to_owned),
             records.map(|register| format!("Recording @{register}")),
             found.clone(),
-            self.half.shows.then(|| self.half.keys.clone()),
+            (self.half.stage >= Stage::Footer).then(|| self.half.keys.clone()),
             Some(drawn.mode.word().to_owned()),
             Some(place),
         ];
         Some(parts.into_iter().flatten().collect::<Vec<_>>().join("   "))
+    }
+
+    /// What can follow the keys of a command that is not whole, once somebody waits in it.
+    pub fn hints(&self) -> Vec<Hint> {
+        match self.half.stage {
+            Stage::Hints => self.drawn.borrow().hints.clone(),
+            Stage::Nothing | Stage::Footer => Vec::new(),
+        }
     }
 
     /// The keys go to something that is not in the picture.
@@ -451,7 +519,7 @@ impl Editor {
     pub fn copy(&mut self, now: f64) {
         let drawn = self.drawn.get_mut();
         if drawn.mode == Mode::Visual && drawn.keys != Keys::Other {
-            self.send(Did::Text("\"+y".to_owned()), now);
+            self.send(Did::Text("\"+y".to_owned()), None, now);
         }
     }
 
@@ -463,10 +531,10 @@ impl Editor {
         }
     }
 
-    /// Sends what somebody typed.
-    pub fn send(&mut self, did: Did, now: f64) {
+    /// Sends what somebody typed. `does`: what the key does in a list.
+    pub fn send(&mut self, did: Did, does: Option<InList>, now: f64) {
         if let Some(asked) = &mut self.asked {
-            let heard = asked.hears(&did, now);
+            let heard = asked.hears(&did, does, now);
             if heard != Heard::Passes {
                 return self.answer(heard);
             }
@@ -475,6 +543,10 @@ impl Editor {
         shown.is_new |= shown.trouble.take().is_some();
         drop(shown);
         self.stop();
+        // It says nothing before the mouse moves again.
+        if self.pointer != Pointer::OnCard {
+            self.pointer = Pointer::Away;
+        }
         match did {
             Did::Text(text) => {
                 let keys = text.chars().map(String::from);
@@ -500,6 +572,96 @@ impl Editor {
                 self.pane.resize(room);
             }
         }
+    }
+
+    /// What a key does in the card that somebody entered. `line`: how far one step scrolls.
+    pub fn in_card(&mut self, does: Option<InList>, line: f32) -> Option<(String, card::Heard)> {
+        let card = self.card.as_mut().filter(|_| self.asked.is_none())?;
+        Some((card.key(), card.hears(does, line)))
+    }
+
+    /// Does what the card with this number offers.
+    pub fn take_fix(&self, card: Option<u64>, fix: usize) {
+        if let Some(card) = card.or(self.card.as_ref().map(|shown| shown.card.number)) {
+            self.pane.send(Input::Fix { card, fix });
+        }
+    }
+
+    /// Takes a row of the menu, from 0.
+    pub fn choose(&self, nth: usize, text: String) {
+        self.pane.send(Input::Choose { nth, text });
+    }
+
+    pub fn turn_menu(&mut self, rows: f32) {
+        self.menu.iter_mut().for_each(|menu| menu.turn(rows));
+    }
+
+    /// The mouse is here over the text, or nowhere, or a button is down.
+    pub fn point(&mut self, at: Option<(Spot, (f32, f32))>, now: f64) -> Option<f64> {
+        let cell = at.and_then(|(spot, (x, y))| {
+            let (x, y) = (x - spot.from.0, y - spot.from.1);
+            let (col, row) = (x / spot.cell.0, y / spot.cell.1);
+            let (rows, cols) = spot.size;
+            let is_inside = col >= 0.0 && row >= 0.0 && col < cols.into() && row < rows.into();
+            is_inside.then_some((row as u16, col as u16))
+        });
+        let card = self.card.as_ref().map(|shown| &shown.card);
+        self.pointer = self.pointer.moves(cell, card, now);
+        self.pointer.next()
+    }
+
+    pub fn hover_card(&mut self, is_there: bool, now: f64) -> Option<f64> {
+        self.pointer = self.pointer.on_card(is_there, now);
+        self.pointer.next()
+    }
+
+    /// Tells Neovim when the mouse rests, and when it left the card.
+    fn points(&mut self, now: f64) -> Option<f64> {
+        let (tells, next) = self.pointer.look(now);
+        if let Some(tells) = tells {
+            self.pane.send(tells);
+        }
+        next
+    }
+
+    /// The menu of a completion, and the card at a word or a call. `own`: the place of the pane in the window.
+    pub fn cards(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Vec<El> {
+        let menu = self.menu.as_ref().map(|shown| {
+            let (top, bottom) = Self::band(own, shown.menu.row, shows.cell.1);
+            let x = own.x + ROOM[3] + shown.menu.col as f32 * shows.cell.0;
+            let word = Rect {
+                x,
+                y: top,
+                w: 0.0,
+                h: bottom - top,
+            };
+            shown.view(id, word, window, shows)
+        });
+        let (menu, views) = menu.map_or((None, Vec::new()), |(place, views)| (Some(place), views));
+        let card = self.card(id, own, menu, window, shows);
+        card.into_iter().chain(views).collect()
+    }
+
+    fn card(
+        &self,
+        id: On<PaneId>,
+        own: Rect,
+        menu: Option<Rect>,
+        window: (f32, f32),
+        shows: &Shows,
+    ) -> Option<El> {
+        let shown = self.card.as_ref()?;
+        let (from, to) = shown.card.cols;
+        let (first, last) = shown.card.rows;
+        let (top, _) = Self::band(own, first, shows.cell.1);
+        let (_, bottom) = Self::band(own, last, shows.cell.1);
+        let word = Rect {
+            x: own.x + ROOM[3] + from as f32 * shows.cell.0,
+            y: top,
+            w: (to + 1).saturating_sub(from) as f32 * shows.cell.0,
+            h: bottom - top,
+        };
+        Some(shown.view(id, word, menu, window, shows.theme))
     }
 
     /// Somebody clicked this choice of the question.
@@ -529,10 +691,13 @@ impl Editor {
         self.pane.send(Input::Messages);
     }
 
-    /// Shows the text of this buffer again, which no pane has.
-    pub fn show_hidden(&mut self, buffer: u64) {
+    /// Does what a note offers.
+    pub fn take_offer(&mut self, offer: Offer) {
         self.said.get_mut().close();
-        self.pane.send(Input::Show(buffer));
+        self.pane.send(match offer {
+            Offer::Show(buffer) => Input::Show(buffer),
+            Offer::Restart => Input::Restart,
+        });
     }
 
     /// The top and the bottom of a row of the pane, which is here.
@@ -550,14 +715,22 @@ impl Editor {
         Some(Self::band(own, row?, height))
     }
 
-    /// The notes of a pane that is here.
-    pub fn notes(&self, id: On<PaneId>, own: Rect, shows: &Shows) -> Option<El> {
+    /// The notes, inside a pane of this size. `below`: the height of what the pane says about itself.
+    pub fn notes(
+        &self,
+        id: On<PaneId>,
+        (w, h): (f32, f32),
+        below: f32,
+        shows: &Shows,
+    ) -> Option<El> {
         let drawn = self.drawn.borrow();
         if self.asked.is_some() || drawn.command.as_ref().is_some_and(command::is_in_panel) {
             return None;
         }
-        let line = drawn.row.map(|row| Self::band(own, row, shows.cell.1));
-        self.said.borrow_mut().view(id, own, line, shows.theme)
+        let here = Rect::default();
+        let line = drawn.row.map(|row| Self::band(here, row, shows.cell.1));
+        let mut said = self.said.borrow_mut();
+        said.view(id, (w, h - below), line, shows.theme)
     }
 
     /// The button goes down, and what moves will stop. The text can be between two rows, and then it goes to its place
@@ -758,7 +931,7 @@ impl Editor {
             below,
             kept: (!rests).then_some(kept),
         };
-        let layer = layer.children(sheet.view((left, 0.0), None, *cursor, shows, slid));
+        let layer = layer.children(sheet.view((left, 0.0), theme.surface, *cursor, shows, slid));
         let text = el()
             .absolute(0.0, top)
             .w_full()
@@ -788,19 +961,27 @@ impl Editor {
         let theme = shows.theme;
         let mut over = Vec::new();
         for float in floats {
-            let pad = if float.has_ring { (0.0, 0.0) } else { PAD };
+            let pad = (if float.has_ring { 0.0 } else { PAD }, 0.0);
             let size = (float.sheet.cols, float.sheet.rows.len() as u16);
             let Some(place) = place(float.placed, size, pad, own, area, shows.cell) else {
                 continue;
             };
-            let view = card(place, theme).children(float.sheet.view(
+            // The line is around it, so that a chosen row does not cover it.
+            let card = el()
+                .absolute(place.x - LINE, place.y - LINE)
+                .size(place.w + 2.0 * LINE, place.h + 2.0 * LINE)
+                .padding(LINE);
+            let sheet = el().w_full().h_full().clip_x().clip_y();
+            let sheet = sheet.children(float.sheet.view(
                 pad,
-                Some(4.0),
+                theme.floats,
                 *cursor,
                 shows,
                 Slid::default(),
             ));
-            over.push((view, float.sheet.grid, float.sheet.spot(pad, shows.cell)));
+            let view = floating(card.child(sheet), AROUND, theme);
+            let from = (pad.0 + LINE, pad.1 + LINE);
+            over.push((view, float.sheet.grid, float.sheet.spot(from, shows.cell)));
         }
         over
     }
@@ -828,17 +1009,6 @@ impl Editor {
             Body::Nothing | Body::Waits(_) => None,
         }
     }
-}
-
-/// What floats inside a pane: a border and no shadow, since several can be open at once.
-fn card(place: Rect, theme: &Theme) -> El {
-    el().absolute(place.x, place.y)
-        .size(place.w, place.h)
-        .radius(ROUND)
-        .clip_x()
-        .clip_y()
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line))
 }
 
 /// Where a float is in the window. It stays in the area where it fits, and else begins at its left upper corner.
@@ -1063,9 +1233,10 @@ impl Drawn {
             }),
             keys: match is_seen {
                 true => String::new(),
-                false => foot.keys.trim().to_owned(),
+                false => hints::as_shown(&foot.keys),
             },
         };
+        self.hints = screen.hints();
         self.floats = (floats.into_iter())
             .filter_map(|(id, placed, grid)| {
                 let has_ring = has_ring(grid, &self.looks);
@@ -1199,11 +1370,11 @@ impl Sheet {
         }
     }
 
-    /// `inset`: a row with a colour behind all of it is round, and so far from the edges.
+    /// `ground`: what the rows stand on.
     fn view(
         &mut self,
         (x, y): (f32, f32),
-        inset: Option<f32>,
+        ground: Rgb,
         cursor: Option<At>,
         shows: &Shows,
         slid: Slid,
@@ -1214,6 +1385,8 @@ impl Sheet {
             cell: shows.cell,
             behind: theme.surface,
             block: theme.block,
+            // Its colours are readable already.
+            on_named: None,
         };
         let (w, h) = look.cell;
         let Slid {
@@ -1256,14 +1429,8 @@ impl Sheet {
         });
         let bands = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
             let top = y + f32::from(at) * h;
-            let band = el()
-                .absolute(0.0, top)
-                .w_full()
-                .h(h)
-                .px(inset.unwrap_or(0.0));
-            let round = if inset.is_some() { ROUND_ROW } else { 0.0 };
-            let fill = el().w_full().h_full().radius(round).fill(rgb(row.band?));
-            Some(band.child(fill))
+            let band = el().absolute(0.0, top).w_full().h(h);
+            Some(band.fill(rgb(row.band?)))
         });
         let mut all: Vec<El> = bands.collect();
         let folds = (rows.iter().zip(0u16..)).filter_map(|(row, at)| {
@@ -1281,11 +1448,11 @@ impl Sheet {
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;
             let left = wanted.min(f32::from(self.cols) * w - width);
-            let behind = row.band.unwrap_or(theme.surface);
+            let behind = row.band.unwrap_or(ground);
             let says = text(says).font(font).color(rgb(theme.quiet));
             // The font has more room above its letters than below them.
-            let chip = el().center().pb(1.0).radius(ROUND_ROW);
-            let chip = chip.fill(rgb(look::mix(theme.ink, behind, 0.1)));
+            let chip = el().center().pb(1.0);
+            let chip = chip.fill(rgb(mix(theme.ink, behind, 0.1)));
             let chip = chip.child(says).size(width, h - 4.0).absolute(free, 2.0);
             let all = width + free;
             let place = el().absolute(x + left - free, y + f32::from(at) * h);
@@ -1442,11 +1609,9 @@ impl Row {
                         // The text goes away before the cut.
                         let left = (cut < from.len()).then(|| cut.saturating_sub(at));
                         match left.filter(|left| *left < FADE) {
-                            Some(left) => look::mix(
-                                color,
-                                theme.surface,
-                                (left + 1) as f32 / (FADE + 1) as f32,
-                            ),
+                            Some(left) => {
+                                mix(color, theme.surface, (left + 1) as f32 / (FADE + 1) as f32)
+                            }
                             None => color,
                         }
                     }
@@ -1487,6 +1652,24 @@ mod tests {
     use rune::{Key, KeyEvent};
 
     #[test]
+    fn hints_come_only_when_somebody_waits_after_a_key() {
+        let mut half = Half::default();
+        // `ci"` with a rest after the `c`, and each next key sooner than the hints.
+        let typed = [("c", false, 0.0), ("c", false, 1.0), ("ci", true, 1.0)];
+        for (keys, has_hints, now) in [&typed[..], &[("ci", true, 1.2), ("", false, 1.25)]].concat()
+        {
+            half.look(keys, has_hints, now);
+            assert!(half.stage != Stage::Hints, "{keys} at {now}");
+        }
+        assert_eq!(half.look("g", true, 2.0), (false, Some(2.0 + STAYS)));
+        assert_eq!(half.look("g", true, 2.31), (true, None));
+        // The next key of the command changes the list, and does not close it.
+        half.look("gr", true, 2.4);
+        assert!(half.stage == Stage::Hints);
+        assert_eq!(half.look("", false, 2.5), (true, None));
+    }
+
+    #[test]
     fn neovim_gets_the_keys_of_every_layout_in_its_notation() {
         let text = |text: &str| Key::Text(text.to_owned());
         let ctrl = Mods {
@@ -1521,7 +1704,7 @@ mod tests {
                 Some(Typed::Text(text)) => Did::Text(text),
                 other => panic!("{notation}: {other:?}"),
             };
-            Editor::new(pane).send(did, 0.0);
+            Editor::new(pane).send(did, None, 0.0);
             let heard = reader.heard();
             let [Input::Keys(names)] = &heard[..] else {
                 panic!("{heard:?}")

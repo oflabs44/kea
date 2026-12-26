@@ -9,6 +9,7 @@ use crate::editor::Editor;
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
+use crate::shortcuts::InList;
 use crate::terminal::Terminal;
 use crate::theme::Theme;
 
@@ -75,9 +76,9 @@ impl Running {
     }
 
     /// The look is another one.
-    pub fn renew(&mut self) {
+    pub fn renew(&mut self, theme: &Theme) {
         match &mut self.what {
-            What::Terminal(terminal) => terminal.renew(),
+            What::Terminal(terminal) => terminal.renew(theme),
             What::Editor(editor) => editor.renew(),
         }
     }
@@ -143,11 +144,11 @@ impl Running {
         }
     }
 
-    /// Sends what somebody typed.
-    pub fn send(&mut self, did: Did, now: f64) {
+    /// Sends what somebody typed. `does`: what the key does in a list.
+    pub fn send(&mut self, did: Did, does: Option<InList>, now: f64) {
         match &mut self.what {
             What::Terminal(terminal) => terminal.send(did, self.contact == Contact::Showing),
-            What::Editor(editor) => editor.send(did, now),
+            What::Editor(editor) => editor.send(did, does, now),
         }
     }
 

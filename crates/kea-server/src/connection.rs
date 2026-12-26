@@ -6,23 +6,24 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
-    FromClient, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId, Tell,
-    encode_answer,
+    FromClient, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId, StreamId,
+    Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, ProjectId};
+use kea_protocol::state::{PaneId, Position, ProjectId, TabId};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
@@ -30,8 +31,9 @@ use crate::commands;
 use crate::core::{Core, Phase, Takes};
 use crate::editor::Editor;
 use crate::engine::Terminal;
-use crate::model::{ProjectRef, Refusal};
+use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
+use crate::pick::given::{Given, What};
 use crate::pick::{self, Pick};
 use crate::streams::{Next, Source, Stream};
 
@@ -72,6 +74,8 @@ enum Stage {
 
 struct Connection {
     core: Arc<Core>,
+    /// Of this server only.
+    id: u64,
     reader: OwnedReadHalf,
     /// What came and is not read yet.
     buffer: Vec<u8>,
@@ -81,13 +85,18 @@ struct Connection {
     stage: Stage,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
+    /// The tabs that windows go to, each with its client.
+    tabs: broadcast::Receiver<(u64, TabId)>,
     slow: Slow,
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
     streams: Shows,
     /// The picker that is open. Its rows wake the connection as a stream does.
     pick: Option<Pick>,
+    /// As the client said it. A command line has none.
+    look: Option<Look>,
     alive: Alive,
+    is_window: bool,
 }
 
 /// Whether the client is still there. Only one that says so itself is asked for it: one on this
@@ -220,6 +229,8 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         },
         waits: JoinSet::new(),
         revisions: core.revisions(),
+        tabs: core.tabs_to_show(),
+        id: core.clients.fetch_add(1, Ordering::Relaxed),
         core,
         reader,
         buffer: Vec::new(),
@@ -230,14 +241,26 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         subscription: Subscription::None,
         streams: Shows::default(),
         pick: None,
+        look: None,
         alive: Alive::default(),
+        is_window: false,
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
     if matches!(greeted, Ok(Ok(()))) {
+        let windows = usize::from(connection.is_window);
+        connection
+            .core
+            .windows
+            .fetch_add(windows, Ordering::Relaxed);
         // An error says only that the client is gone or makes no sense. Both end here.
         let _ = connection.talk().await;
+        connection
+            .core
+            .windows
+            .fetch_sub(windows, Ordering::Relaxed);
     }
     connection.detach_all();
+    connection.core.forgets_look(connection.id);
 }
 
 /// Tells a client that the server has no place for it.
@@ -261,6 +284,7 @@ impl Connection {
             return Err(io::ErrorKind::InvalidData.into());
         };
         self.agreement = client::VERSIONS.agree(hello.versions);
+        self.is_window = hello.role == client::Role::App;
         let hello = Hello {
             versions: client::VERSIONS,
             role: Role::Server,
@@ -296,6 +320,8 @@ impl Connection {
             let is_subscribed = matches!(self.subscription, Subscription::From(_));
             let Connection {
                 core,
+                id: own,
+                tabs,
                 reader,
                 buffer,
                 writer,
@@ -331,6 +357,12 @@ impl Connection {
                 // Several changes while a client is slow come as one.
                 _ = revisions.changed(), if is_subscribed && waits == 0 => {
                     self.tell_changes()?;
+                    continue;
+                }
+                shown = tabs.recv() => {
+                    if let Ok((client, tab)) = shown && client == *own {
+                        self.write(Event::Shows { tab }.encode())?;
+                    }
                     continue;
                 }
                 () = streams.wake.notified() => continue,
@@ -483,6 +515,10 @@ impl Connection {
                 }
             }
             Tell::ClosePick {} => self.pick = None,
+            Tell::Look(look) => {
+                self.core.says_look(self.id, &look);
+                self.look = Some(look);
+            }
             Tell::Alive {} => self.alive.begin(),
             Tell::Unknown => {}
         }
@@ -496,6 +532,9 @@ impl Connection {
             return;
         }
         self.streams.typed = Some(stream.id);
+        if let Some(look) = &self.look {
+            self.core.types_with_look(self.id, look);
+        }
         let terminal = match &stream.source {
             Source::Terminal(terminal) => terminal,
             Source::Editor(shows) => return shows.types(&stream, &bytes),
@@ -571,10 +610,24 @@ impl Connection {
         Done {}
     }
 
+    fn given(
+        &self,
+        project: Option<ProjectId>,
+        what: impl FnOnce(&Model, usize) -> Result<What, Refusal>,
+    ) -> Result<pick::Source, Refusal> {
+        let Some(project) = project else {
+            return Err(Refusal::new(Reason::InvalidParams, "`project` is missing"));
+        };
+        let id = ProjectRef::Id(project);
+        let what = self.core.look(|model| what(model, model.position(&id)?))?;
+        let given = Given::new(self.core.clone(), what, project)?;
+        Ok(pick::Source::Given(Arc::new(given)))
+    }
+
     fn open_pick(
         &mut self,
         source: PickSource,
-        project: ProjectId,
+        project: Option<ProjectId>,
         all: bool,
     ) -> Result<Done, Refusal> {
         // First, because it takes one of the places.
@@ -582,13 +635,28 @@ impl Connection {
         let source = match source {
             PickSource::Files => pick::Source::Files,
             PickSource::Text => pick::Source::Text,
+            PickSource::Question(id) => {
+                pick::Source::Question(self.core.look(|model| model.asks(id))?)
+            }
+            PickSource::Symbols => self.given(project, |_, _| Ok(What::Symbols))?,
+            PickSource::Outline => self.given(project, What::outline)?,
+            PickSource::Diagnostics => self.given(project, |_, _| Ok(What::Diagnostics))?,
+            PickSource::Changed => self.given(project, |_, _| Ok(What::Changed))?,
+            PickSource::List(pane) => self.given(project, |_, _| Ok(What::List(pane)))?,
             PickSource::Unknown => {
                 let why = "this server has no such source";
                 return Err(Refusal::new(Reason::InvalidParams, why));
             }
         };
         let (folders, open_files) = self.core.look(|model| {
-            let folders = model.folders(&ProjectRef::Id(project))?;
+            let folders = match (&source, project) {
+                (pick::Source::Question(_) | pick::Source::Given(_), _) => Vec::new(),
+                (_, Some(project)) => model.folders(&ProjectRef::Id(project))?,
+                (_, None) => {
+                    let why = "`project` is missing";
+                    return Err(Refusal::new(Reason::InvalidParams, why));
+                }
+            };
             Ok::<_, Refusal>((folders, model.open_files()))
         })?;
         let wanted = pick::Wanted {
@@ -700,11 +768,12 @@ impl Connection {
                 size,
                 from,
             } => {
-                if let Err(refusal) =
-                    self.can_attach(stream, size.is_none_or(commands::is_possible))
+                let fits = size.is_none_or(commands::is_possible);
+                let pane = match (self.can_attach(stream, fits)).and_then(|()| core.numbered(pane))
                 {
-                    return self.done(id, Err::<Done, _>(refusal));
-                }
+                    Ok(pane) => pane,
+                    Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+                };
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
@@ -741,9 +810,11 @@ impl Connection {
                 draws,
             } => {
                 let fits = room.is_none_or(commands::is_possible_room);
-                if let Err(refusal) = self.can_attach(stream, fits) {
-                    return self.done(id, Err::<Done, _>(refusal));
-                }
+                let pane = match (self.can_attach(stream, fits)).and_then(|()| core.numbered(pane))
+                {
+                    Ok(pane) => pane,
+                    Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+                };
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {

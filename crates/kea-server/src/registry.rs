@@ -12,8 +12,8 @@ use std::time::Duration;
 use kea_protocol::client::{Colours, Command, Field, Kind, PickRow};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Diagnosis, EditorView, PaneId, Places, Project, ProjectId, TabId, Worker,
-    WorkerId,
+    Agent, Asked, Diagnosis, EditorView, Label, PaneId, Places, Project, ProjectId, TabId, Worker,
+    WorkerId, with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -21,6 +21,7 @@ use kea_term::Key;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::core::{Core, Draft};
 use crate::model::{PaneRef, Percent, ProjectRef, Refusal, refuse};
@@ -160,7 +161,8 @@ pub trait Fields: Sized {
 
 /// Makes structs that are [`Fields`]. The comment on a field is its description.
 macro_rules! fields {
-    ($(struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
+    ($($(#[derive($($Derive:ident),*)])? struct $Name:ident { $(#[doc = $about:literal] $field:ident: $Type:ty,)* })*) => {$(
+        $(#[derive($($Derive),*)])?
         struct $Name { $($field: $Type),* }
 
         impl $crate::registry::Fields for $Name {
@@ -292,8 +294,7 @@ impl Argument for PaneRef {
         let Value::String(own) = value else {
             return value.as_u64().map(|id| PaneRef::Id(PaneId(id)));
         };
-        let (id, worker) = own.split_once('@')?;
-        let worker = WorkerId::try_from(worker.to_owned()).ok()?;
+        let (id, worker) = with_worker(&own)?;
         Some(PaneRef::Own(PaneId(id.parse().ok()?), worker))
     }
 
@@ -308,6 +309,44 @@ impl Argument for PaneRef {
 /// What a program has in `KEA_PANE`.
 pub fn own_pane(pane: PaneId, worker: &WorkerId) -> String {
     format!("{}@{}", pane.0, worker.as_str())
+}
+
+impl Argument for Label {
+    const WRONG: &str = Label::RULE;
+
+    fn kind() -> Kind {
+        Kind::Text
+    }
+
+    fn read(value: Value) -> Option<Label> {
+        from_json(value)
+    }
+
+    fn write(self) -> Value {
+        json(self)
+    }
+}
+
+/// A name, or an empty text to take it away.
+pub struct NewLabel(pub Option<Label>);
+
+impl Argument for NewLabel {
+    const WRONG: &str = Label::RULE;
+
+    fn kind() -> Kind {
+        Kind::Text
+    }
+
+    fn read(value: Value) -> Option<NewLabel> {
+        match value.as_str() {
+            Some("") => Some(NewLabel(None)),
+            _ => Label::read(value).map(|name| NewLabel(Some(name))),
+        }
+    }
+
+    fn write(self) -> Value {
+        json(self.0.map_or(String::new(), String::from))
+    }
 }
 
 impl Argument for Percent {
@@ -352,6 +391,17 @@ impl Argument for Keys {
     fn write(self) -> Value {
         json(self.0)
     }
+}
+
+/// Whether this is the name of a key.
+pub fn is_key(word: &str) -> bool {
+    word.parse::<Key>().is_ok()
+}
+
+/// The same for two names that mean the same pane: in capital letters or not, and with an accent as a part of
+/// its letter or as a character of its own.
+pub fn folded(name: &str) -> String {
+    name.to_lowercase().nfc().collect()
 }
 
 /// A time that somebody types: `30s`, `5m`, `1h`, or a number of seconds.

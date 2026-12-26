@@ -2,10 +2,13 @@
 //! same picture, which it gets as a stream ([`view`]). Nothing in here reads or writes a socket, and nothing knows of colours
 //! or panes.
 
+pub mod card;
 pub mod command;
 pub mod feed;
+pub mod hints;
 pub mod input;
 pub mod keys;
+pub mod menu;
 pub mod rpc;
 pub mod screen;
 pub mod talk;

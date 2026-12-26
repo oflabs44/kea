@@ -94,12 +94,13 @@ It is the folder `pick` in `kea-server`, and no new crate, because only the serv
 - **The open files come first.** The server knows the files in the editor panes, and in which pane somebody typed last. It does not know files that were closed, so those have no place of their own.
 - **Memory goes back to the system** when a picker closes. Each search has new threads, and glibc keeps what a thread had.
 
-**A source, as data:** there are two, `files` and `text`, in the enum `Source`. The first has all rows at the start, and each query picks some. For the second, each query is a new search. A row is the same for both: a text, its marks, and a place to open. The trial's table for the next sources still holds:
+**A source, as data:** `files` and `text` in the enum `Source`, a question, and since 26 December 2026 those of the table below in `What` (`pick/given.rs`). The first has all rows at the start, and each query picks some. For the second, each query is a new search. A row is the same for both: a text, its marks, and a place to open. The trial's table for the next sources still holds:
 
 | Source | Rows | Enter |
 | --- | --- | --- |
 | a choice from Neovim | All at the start, from Neovim | Back to Neovim |
-| symbols, diagnostics, quickfix, location list | All at the start, from Neovim | Open |
+| diagnostics, symbols of a file, quickfix, location list | All at the start, from Neovim | Open |
+| symbols of the project | Anew for each query, from Neovim | Open |
 | changed files | All at the start, from Git | Open |
 | commands | All at the start, from the registry | The row's own command |
 | projects, tabs, panes | All at the start, from the server's state | `focus` |
@@ -152,15 +153,30 @@ Built on 25 December 2026. The panel of Kea has two more lists, `pick.files` and
 - **The name of the file itself counts more** than its folders: 6 points when folder and name together have all words, and the name has the last one letter for letter. Without that condition, `terminla` found `terminal-landscape.jpg`. With 30 queries in two trees, 27 instead of 26 have their file in the first three, and none got worse. `timline next` went from place 23 to the first.
 - **The field never moves.** The card keeps its width, and old rows stay until new ones come. Its height changes only when the first row comes or the last one goes: without a row there is no preview and no line beside it, and the card is as small as that of `:` with no match.
 - **The preview comes as plain text.** The server reads at most 80 lines, one file at a time, and the list never waits for it.
-- **Its colours come from the Neovim that runs for that folder,** by a second request that nothing waits for (`pick.colours`). It parses the text without a buffer, so nobody sees it there, and gives the names of its highlights. The window has the same look for them as in the editor (`look.rs`). There is no second highlighter and no second table.
+- **Its colours come from the Neovim that runs for that folder,** by a second request that nothing waits for (`pick.colours`). Nobody sees it there: a parser needs no buffer. It gives the names of its highlights. The window has the same look for them as in the editor (`look.rs`). There is no second highlighter and no second table.
   - It parses from the start of the file when that is at most 32 KB before the lines, because PHP and Svelte mean nothing without it. Else it begins at the first line of the preview, and can be wrong inside a long comment. 8 KB after the lines count too.
   - It has 25 ms for the parser and 25 for the query, and the server waits 0.5 seconds. The first text of a language has 250 ms for the parser, because Neovim loads it then. The parser looks at the clock only between two steps, and a text that is no code can be one step of seconds. So Neovim first parses it in pieces of 4 KB, and stops when one takes 15 ms twice, or all take 50 ms together. With 21 texts of nonsense, that held Neovim for 0.26 seconds at most, and without it for up to 11. One case is left: 1200 HTML tags inside each other hold it for 1.3 seconds, in one step that nothing can stop.
-  - More than 20,000 marks are none, so that the answer stays far below the largest one of the protocol (4 MB).
-  - The preview stays plain without a running Neovim (none is started for it), without a parser for the language, when Neovim is busy or asks something, and when the text is not UTF-8 or has more than 32 KB in these lines.
+  - **Without a parser for the language, it takes Neovim's older colours** (`syntax/<type>.vim`), as the editor does. Neovim itself brings only parsers for C, Lua, Markdown, Vim, its help, queries, and diffs. The older colours need a buffer. It is there for one step, with every autocommand off, and then gone. The syntax file runs while it is still empty: some, such as the one of XPM pictures, run commands that they make from the text, and nobody opened this file.
+    - The first line of the text and the last 200 before the preview count. With them, the names were those of the editor in 12 files of 11 languages at 3 places each, but for at most 75 characters of 2,000 to 4,000, and one place inside a JavaScript text of more than 200 lines. More lines take longer.
+    - Neovim goes from line to line, and Kea looks at the clock before each. All lines together have 0.1 seconds, as much as a parser has with its pieces and its query. A line of more than 400 bytes stays plain and counts as empty, because Neovim cannot stop inside one: a line of 1,000 bytes of nonsense took 2 seconds. With 468 texts of nonsense, that held Neovim for 0.18 seconds at most, and for 0.36 while the machine was very busy. PHP, the slowest one, can stay plain then.
+    - With `syntax off` there are none, as in the editor. A colour scheme of the person changes nothing: only the names count, and Kea has its own colours for them.
+  - More than 20,000 marks of a parser are none, so that the answer stays far below the largest one of the protocol (4 MB).
+  - The preview stays plain without a running Neovim (none is started for it), for a language with neither a parser nor older colours (such as Svelte), when Neovim is busy or asks something, and when the text is not UTF-8 or has more than 32 KB in these lines.
   - Letters that a search found have the mark of a search in the editor behind them, also in plain text. A colour of their own was too near to that of a string.
   - On this PC, the lines come in 0.3 ms as before, and the colours 3 to 5 ms after them (95 of 100 in 9 ms).
   - What a language server says of a word is not in these colours, so an editor can show a few more.
 - **After 2 seconds without an answer,** the panel says whether the disk or the line does not answer. One can type on, or close it.
+
+## Rows from any program
+
+Oladayo asked for it: "any plugin, or app or even the agent" can put rows and questions into the picker (`kea pick show`).
+
+- **One description of a row** (`PickRow`) serves the files, the lines, the folders, and the rows of a program. A plugin will give the same.
+- **It is a question, and the server keeps it,** because a command of an agent ends after some minutes and the person answers later. Rows stay in the order of the program. They are read to their end first.
+- **It never takes the keys.** It opens by itself only when the person typed its command, and its pane has the keys. The sign is in the terminal: the command is the one in front, and the terminal collects lines. Below an agent it does not, because its screen takes each key. Every other question waits, and the key for the next waiting agent opens it.
+- **Escape is a no, and leaving is not.** The field says "Esc says no". After a click beside it, the question waits again.
+- **Enter waits for the rows of the last letter,** because a wrong answer cannot be taken back. A file can be closed.
+- **Not built:** to choose several rows, and rows that come while the picker is open.
 
 ## What it costs
 

@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use kea_nvim::card::CARD;
 use kea_nvim::command::{FILES, HISTORY, MATCHES, TYPES};
+use kea_nvim::hints::KEYS;
+use kea_nvim::menu::ABOUT;
 use kea_nvim::rpc::{self, Message, Reader};
 use kea_nvim::screen::{FOLDS, Pane, Screen};
 use kea_nvim::talk::{Answer, PROGRESS, Question, REFUSES, SECRET};
@@ -16,15 +19,22 @@ use kea_nvim::{Value, field};
 use kea_protocol::client::{self, Cells, EditorRoom, Event, MOST_COPIED, Register};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Asked, PaneId};
-use kea_protocol::worker::{Place, Size};
+use kea_protocol::worker::{Place, ProgramId, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::editor::{self, Opens};
 use crate::model::Refusal;
+use crate::registry::Object;
 use crate::streams::Stream;
 
+/// How long the next key waits for the one before it: until Neovim did it, and then until Kea has the pane for it.
+const BUSY: Duration = Duration::from_millis(100);
+const MOVE: Duration = Duration::from_secs(5);
+/// After this time, Neovim has begun with a key, and says whether it waits for the rest of a command.
+const BEGUN: Duration = Duration::from_millis(20);
 /// How long Neovim may do something else, such as a long search, before a request gives up.
 const SILENT: Duration = Duration::from_secs(5);
 /// The same when it did not answer the request before either. It still gets this one.
@@ -83,6 +93,10 @@ struct Shared {
     drawn: Mutex<Drawn>,
     /// The panes that a person closes with a command of Neovim.
     quits: mpsc::UnboundedSender<Quit>,
+    /// How many of them can take the person to another pane, and are not done yet.
+    moves: watch::Sender<usize>,
+    /// Whether it ran the last key.
+    ran: watch::Sender<bool>,
     /// Some client does not have the last notes yet.
     late: Notify,
     /// The requests of Neovim for a clipboard that wait for this client.
@@ -94,6 +108,8 @@ struct Shared {
     asked: Mutex<(u16, u16)>,
     /// It did not answer a request in time, and none since then.
     is_silent: AtomicBool,
+    /// It has nothing to lose and ends now, and another one starts for its panes.
+    is_leaving: AtomicBool,
 }
 
 /// What `editor.lua` leaves to Kea of the commands that close panes.
@@ -101,8 +117,7 @@ pub enum Quit {
     /// A person typed one, such as `:q`.
     Typed {
         pane: PaneId,
-        /// It is for each pane of the tab that has this Neovim (`:qa`).
-        all: bool,
+        closes: Closes,
         /// Text that is not saved goes (`!`).
         drops: bool,
     },
@@ -114,6 +129,25 @@ pub enum Quit {
         /// Else it goes.
         saves: bool,
     },
+    /// The person split a pane, or opened a tab.
+    Opens(Opens),
+    /// A command of Kea, with its arguments.
+    Calls(String, Object),
+    /// All editors restart, after the text in these buffers is saved: those that the question named.
+    Restart(Vec<(ProgramId, u64)>),
+}
+
+/// The panes that such a command means.
+#[derive(Clone, Copy)]
+pub enum Closes {
+    /// `:q`, `:close`.
+    Pane,
+    /// Each pane of the tab that has this Neovim (`:qa`).
+    Editors,
+    /// Each editor of the tab but this one (`:only`).
+    Others,
+    /// `:tabclose`.
+    Tab,
 }
 
 /// What Neovim draws, and who sees it.
@@ -201,11 +235,14 @@ impl Nvim {
             }),
             drawn: Mutex::default(),
             quits,
+            moves: watch::Sender::new(0),
+            ran: watch::Sender::new(false),
             late: Notify::new(),
             pastes: Mutex::default(),
             look: Notify::new(),
             asked: Mutex::new((0, 0)),
             is_silent: AtomicBool::new(false),
+            is_leaving: AtomicBool::new(false),
         });
         let reads = Arc::downgrade(&shared);
         tokio::spawn(async move {
@@ -237,7 +274,7 @@ impl Nvim {
             if let Some(shared) = reads.upgrade() {
                 // Whoever waits hears it, because its reply is dropped.
                 *lock(&shared.open) = Open::Over;
-                shared.end_streams(Reason::Ended, ENDED);
+                shared.end();
             }
         });
         (Nvim { shared, said }, wanted)
@@ -262,6 +299,12 @@ impl Nvim {
         let question = drawn.screen.question()?;
         let is_choice = matches!(question.answer, Answer::Choice { .. });
         (!is_choice || question.number > drawn.answered).then_some(question)
+    }
+
+    /// The errors that it said, the oldest first.
+    pub fn errors(&self) -> Vec<String> {
+        let drawn = lock(&self.shared.drawn);
+        drawn.screen.errors().map(str::to_owned).collect()
     }
 
     /// For a person or an agent who has no window.
@@ -297,6 +340,16 @@ impl Nvim {
         drawn
             .client(stream)
             .is_some_and(|client| client.draws.messages)
+    }
+
+    /// Whether it said that it ends now, and that nothing is lost with it.
+    pub fn is_leaving(&self) -> bool {
+        self.shared.is_leaving.load(Ordering::Relaxed)
+    }
+
+    /// The same for one that shows no file yet, so it has nothing to lose.
+    pub fn leaves(&self) {
+        self.shared.is_leaving.store(true, Ordering::Relaxed);
     }
 
     /// Whether its whole screen must be asked for this size now.
@@ -502,6 +555,38 @@ impl Nvim {
         Ok(message || field(&mode, "blocking").and_then(Value::as_bool) == Some(true))
     }
 
+    /// A key of a person comes next, for [`Nvim::moved`].
+    pub fn begins_key(&self) {
+        self.shared.ran.send_replace(false);
+    }
+
+    /// Waits until it ran the last key, or waits for the rest of a command, and then until what that began with the panes
+    /// of Kea is done. A request would end a command that waits, so Neovim says it itself.
+    pub async fn moved(&self) {
+        let mut ran = self.shared.ran.subscribe();
+        let waits = async {
+            loop {
+                sleep(BEGUN).await;
+                if matches!(self.waits().await, Ok(true)) {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            _ = ran.wait_for(|ran| *ran) => {}
+            () = waits => {}
+            // It is busy, and the next key can be the one that ends that.
+            () = sleep(BUSY) => {}
+        }
+        let mut moves = self.shared.moves.subscribe();
+        let _ = timeout(MOVE, moves.wait_for(|moves| *moves == 0)).await;
+    }
+
+    /// One of [`Quit::Opens`] and [`Quit::Calls`] is done.
+    pub fn did_move(&self) {
+        self.shared.moves.send_modify(|moves| *moves -= 1);
+    }
+
     /// Whether it shows a message and waits for any key, to go on.
     pub async fn shows_message(&self) -> Result<bool, Trouble> {
         let mode = self.send_soon("nvim_get_mode", vec![]).await?;
@@ -571,6 +656,11 @@ pub fn lua(name: &str, args: Vec<Value>) -> Vec<Value> {
 }
 
 impl Shared {
+    fn moves(&self, quit: Quit) {
+        self.moves.send_modify(|moves| *moves += 1);
+        let _ = self.quits.send(quit);
+    }
+
     fn hear(self: &Arc<Self>, message: Message, tell: &watch::Sender<Said>) {
         match message {
             Message::Answer { id, result } => {
@@ -585,7 +675,9 @@ impl Shared {
                 let mut drawn = lock(&self.drawn);
                 let is_whole = drawn.screen.redraw(&args);
                 drawn.events.extend(args);
-                if is_whole {
+                // What it draws at its end is for nobody: the panes keep their picture until the next one draws. When it
+                // stays after all, this goes out with the next picture.
+                if is_whole && !self.is_leaving.load(Ordering::Relaxed) {
                     let events = std::mem::take(&mut drawn.events);
                     if drawn.publish(&tell.borrow(), &events) {
                         self.late.notify_one();
@@ -618,8 +710,10 @@ impl Shared {
                 drawn.events.push(event);
             }
             Message::Notice { name, args }
-                if [TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES]
-                    .contains(&&name[..]) =>
+                if [
+                    TYPES, HISTORY, MATCHES, FILES, PROGRESS, SECRET, REFUSES, CARD, ABOUT, KEYS,
+                ]
+                .contains(&&name[..]) =>
             {
                 let event = Value::Array(vec![name.into(), args.into()]);
                 let mut drawn = lock(&self.drawn);
@@ -642,12 +736,17 @@ impl Shared {
                 }
             }
             Message::Notice { name, args } if name == "kea_quit" => {
-                if let [pane, all, drops] = args.as_slice()
+                if let [pane, closes, drops] = args.as_slice()
                     && let Some(pane) = pane.as_u64()
                 {
                     let _ = self.quits.send(Quit::Typed {
                         pane: PaneId(pane),
-                        all: all.as_bool() == Some(true),
+                        closes: match closes.as_str() {
+                            Some("editors") => Closes::Editors,
+                            Some("others") => Closes::Others,
+                            Some("tab") => Closes::Tab,
+                            _ => Closes::Pane,
+                        },
                         drops: drops.as_bool() == Some(true),
                     });
                 }
@@ -664,7 +763,39 @@ impl Shared {
                     });
                 }
             }
+            Message::Notice { name, args } if name == "kea_opens" => {
+                if let Some(opens) = editor::opens(&args) {
+                    self.moves(Quit::Opens(opens));
+                }
+            }
+            Message::Notice { name, .. } if name == "kea_ran" => drop(self.ran.send_replace(true)),
+            Message::Notice { name, args } if name == "kea_calls" => {
+                let call = args.first().and_then(Value::as_str);
+                if let Some((command, args)) = call.and_then(|call| serde_json::from_str(call).ok())
+                {
+                    self.moves(Quit::Calls(command, args));
+                }
+            }
+            Message::Notice { name, args } if name == "kea_leaves" => {
+                let leaves = args.first().and_then(Value::as_bool) == Some(true);
+                self.is_leaving.store(leaves, Ordering::Relaxed);
+            }
+            Message::Notice { name, args } if name == "kea_restart" => {
+                let saves = args.iter().filter_map(|one| {
+                    let [program, buffer] = one.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    Some((ProgramId(program.as_u64()?), buffer.as_u64()?))
+                });
+                let _ = self.quits.send(Quit::Restart(saves.collect()));
+            }
             Message::Notice { name, args } if name == "kea_copy" => self.copied(&args),
+            Message::Notice { name, .. } if name == "kea_list" => {
+                if let Some(client) = self.person() {
+                    let stream = client.id;
+                    client.say(Event::WantsList { stream });
+                }
+            }
             Message::Request { id, name, args } if name == "kea_paste" => {
                 self.wants_paste(id, register(args.first()));
             }
@@ -743,6 +874,13 @@ impl Shared {
         });
     }
 
+    fn end(&self) {
+        match self.is_leaving.load(Ordering::Relaxed) {
+            true => self.end_streams(Reason::Restarting, "Neovim restarts"),
+            false => self.end_streams(Reason::Ended, ENDED),
+        }
+    }
+
     fn end_streams(&self, reason: Reason, why: &str) {
         let clients = std::mem::take(&mut lock(&self.drawn).clients);
         for client in clients {
@@ -753,7 +891,7 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        self.end_streams(Reason::Ended, ENDED);
+        self.end();
     }
 }
 

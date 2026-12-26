@@ -182,7 +182,7 @@ impl Claude {
     }
 }
 
-fn process(home: &Home, pane: u64) -> u64 {
+pub fn process(home: &Home, pane: u64) -> u64 {
     let state = home.client().state();
     let state = serde_json::to_value(state).unwrap();
     fn find(value: &Value, pane: u64) -> Option<u64> {
@@ -216,7 +216,8 @@ fn knock(port: u16, headers: &str) -> (String, String) {
             Err(e) => panic!("{e}"),
         }
     }
-    let said = String::from_utf8(said).unwrap();
+    // The first ping can come with the greeting, and is no text.
+    let said = String::from_utf8_lossy(&said);
     let (first, rest) = said.split_once("\r\n").unwrap_or_default();
     (first.to_owned(), rest.to_owned())
 }
@@ -363,9 +364,10 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
                 editors.edit("shop/a.txt", &[]),
                 editors.edit("shop/b.txt", &[]),
             );
-            // Only a person counts, and not an agent that presses keys.
+            // The one that opened last, before anybody goes to it. An agent that presses keys goes nowhere.
+            editors.press(&one, &["0"]);
             for claude in &mut claudes {
-                claude.sees(Path::new(""), None, "").await;
+                claude.sees(&b, None, "").await;
             }
             let connection = crate::streams::open(home).await;
             let room = || Some(crate::pictures::room((60, 20), (100, 30)));
@@ -406,6 +408,13 @@ fn a_claude_in_each_terminal_sees_what_the_person_selects() {
             let shown = home.run(&["editor", "show"]);
             assert_eq!(shown["editor"]["file"], json!(a));
             assert_eq!(shown["editor"]["selection"], Value::Null);
+
+            // The next Neovim tells what somebody selects there too.
+            first.does(&["escape"]).await;
+            home.run(&["editor", "restart"]);
+            let mut first = crate::pictures::Window::attach(&connection, &one, room()).await;
+            first.does(&["g", "g", "V"]).await;
+            late.sees(&a, Some((0, 1)), "line 1").await;
         });
     });
 }

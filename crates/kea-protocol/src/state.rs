@@ -22,6 +22,22 @@ pub struct TabId(pub u64);
 #[serde(transparent)]
 pub struct PaneId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct QuestionId(pub u64);
+
+/// A program asks the person something, and waits. What it asks is not here: everybody hears of each change of the
+/// state, and only who shows the question needs its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: QuestionId,
+    /// The one that asks.
+    pub pane: PaneId,
+    /// The person typed the command that asks, so a window can show it at once when this pane has the keys there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
+}
+
 /// One worker process: 8 hexadecimal digits, chosen at random, and never used for a second one. Its
 /// folder and its service have this name too.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -50,6 +66,49 @@ impl From<WorkerId> for String {
     }
 }
 
+/// Takes apart what a program has in `KEA_PANE`: the part before the last `@`, and the worker of its
+/// project. A command line writes the name of a pane in the same form, to say whose project is meant first.
+pub fn with_worker(text: &str) -> Option<(&str, WorkerId)> {
+    let (pane, worker) = text.rsplit_once('@')?;
+    Some((pane, WorkerId::try_from(worker.to_owned()).ok()?))
+}
+
+/// The name that somebody gave a pane. Nobody can take it for a number, or for what is in `KEA_PANE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Label(String);
+
+impl Label {
+    pub const RULE: &str = "is not a name for a pane: one is not only digits, and has 1 to 40 characters, \
+                            no '-' at its start, no space at its ends, and no control characters";
+    pub const LONGEST: usize = 40;
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Label {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Label, Self::Error> {
+        let fits = (1..=Label::LONGEST).contains(&name.chars().count())
+            && name.trim() == name
+            // A command line would take it for an option.
+            && !name.starts_with('-')
+            && !name.chars().any(char::is_control)
+            && !name.bytes().all(|b| b.is_ascii_digit())
+            && with_worker(&name).is_none();
+        fits.then_some(Label(name)).ok_or(Label::RULE)
+    }
+}
+
+impl From<Label> for String {
+    fn from(name: Label) -> String {
+        name.0
+    }
+}
+
 /// The whole state at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -66,6 +125,9 @@ pub struct State {
     /// The editor that agents see. `None`: the person used none yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+    /// The questions that wait for the person, always all of them, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose
@@ -168,6 +230,9 @@ pub struct Part {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pane {
     pub id: PaneId,
+    /// No other pane of the project has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
     pub folder: Text,
     pub content: Content,
 }
@@ -220,12 +285,15 @@ pub struct Editor {
     /// The file has text that is not saved. Not there: it has none, or an older server does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsaved: bool,
+    /// The file is a page of the help.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub help: bool,
     pub window: Window,
 }
 
 // ---- What agents see of an editor ----
 
-/// The editor pane with a file that had the keys of the person last, also while a terminal has them now.
+/// The editor pane with a file that somebody opened or went to last, also while a terminal has the keys now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub pane: PaneId,
@@ -503,6 +571,8 @@ pub enum Reply {
     /// It has no such ability.
     Cannot,
     Starting,
+    /// It answered, and still reads the project, so it can know more later.
+    Working,
     /// It did not answer in the time.
     Silent,
     Failed,
@@ -560,6 +630,13 @@ impl ScreenState {
 ///
 /// One way leads back, from `Ending` to `Running`: the pane of an idle shell was closed, and the
 /// shell got something to do before it was hung up.
+///
+/// A Neovim can start again for the same panes, with the same ID:
+///
+/// ```text
+/// Running -> Restarting -> StartingAgain -> Running
+///    |<----------|               |-> Lost
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Life {
@@ -573,6 +650,12 @@ pub enum Life {
     Ending,
     /// Its worker is gone, or does not have it. Nobody saw how it ended.
     Lost,
+    /// This Neovim is to end, and then another one starts. When it stays after all, it is `Running` again.
+    Restarting {
+        pid: u32,
+    },
+    /// It has ended, and the server starts the other one. So does a server that finds this in its file.
+    StartingAgain,
 }
 
 /// What the program of a pane says that it does. It is not in the [`Pane`], because it changes often
@@ -628,6 +711,9 @@ pub struct Agent {
     pub project: ProjectId,
     /// The name of the project.
     pub name: String,
+    /// The name of the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_name: Option<Label>,
     /// `None`: the pane is hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabId>,

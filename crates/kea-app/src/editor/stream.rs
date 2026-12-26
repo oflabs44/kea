@@ -53,9 +53,28 @@ pub enum Asks {
     Copy(Register, String),
     /// Without an answer, it pastes nothing.
     Paste(Register, oneshot::Sender<String>),
+    /// The list of Neovim goes into the picker.
+    List,
 }
 
 impl Shown {
+    /// A picture that no Neovim sends, for its grid 2.
+    pub fn show(&mut self, screen: &Screen, is_current: bool) {
+        let pane = kea_nvim::screen::Pane {
+            grid: screen.pane().grid,
+            is_current,
+            waits: false,
+            records: None,
+        };
+        let picture = kea_nvim::view::View::new(1, Default::default()).picture(screen, pane);
+        self.follower.begin();
+        if self.follower.push(&picture).unwrap_or(false) {
+            self.picture = Picture::Whole;
+        }
+        self.contact = Contact::Showing;
+        self.is_new = true;
+    }
+
     /// `None`: only a part of it is here, so what the window drew before stays.
     /// With it comes how far each grid scrolled since the last time.
     pub fn picture(&mut self) -> Option<(&Screen, BTreeMap<u64, i64>)> {
@@ -135,19 +154,7 @@ impl Reader {
 
     /// An empty picture. `is_current`: Neovim has its keys in this pane.
     pub fn draws(&self, is_current: bool) {
-        let pane = kea_nvim::screen::Pane {
-            grid: None,
-            is_current,
-            waits: false,
-            records: None,
-        };
-        let picture =
-            kea_nvim::view::View::new(1, Default::default()).picture(&Screen::default(), pane);
-        let mut shown = lock(&self.shown);
-        assert!(shown.follower.push(&picture).unwrap());
-        shown.picture = Picture::Whole;
-        shown.contact = Contact::Showing;
-        shown.is_new = true;
+        lock(&self.shown).show(&Screen::default(), is_current);
     }
 
     /// Neovim asks for the clipboard.
@@ -248,6 +255,7 @@ async fn read(all: &Mutex<Shown>, wake: &Wake, mut output: Output) -> Stop {
                     Reason::Stopped => Stop::Lost,
                     // The server lost its connection to this Neovim, which can still run.
                     Reason::NoAnswer => Stop::Again(why),
+                    Reason::Restarting => Stop::Restarts,
                     Reason::Ended => Stop::Over(format!("{why}.")),
                     _ => Stop::Over(format!("Not connected: {why}")),
                 };
@@ -316,6 +324,7 @@ async fn share(all: &Mutex<Shown>, wake: &Wake, mut clipboard: Clipboard) {
         };
         match wish {
             Wish::Copy { register, text } => ask(Asks::Copy(register, text)),
+            Wish::List => ask(Asks::List),
             Wish::Paste { paste, register } => {
                 let (answer, text) = oneshot::channel();
                 ask(Asks::Paste(register, answer));

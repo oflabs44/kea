@@ -6,6 +6,7 @@
 
 use kea_client::Highlight;
 use kea_client::look::CurrentLine;
+use kea_client::theme::{self, BLUE, Behind, CONTRAST, YELLOW, mix};
 use kea_nvim::screen::Screen;
 use kea_nvim::{Value, field};
 use kea_term::{Rgb, Underline};
@@ -30,6 +31,7 @@ pub enum Role {
     /// Text, with nothing behind it.
     Plain,
     Comment,
+    Variable,
     Keyword,
     Function,
     Type,
@@ -113,9 +115,6 @@ pub struct Look {
     pub part: Option<Part>,
     pub sign: Option<Sign>,
 }
-
-/// The least contrast of text on what is behind it, as in WCAG.
-pub const CONTRAST: f32 = 4.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lines {
@@ -296,7 +295,12 @@ fn neovim(attributes: &Value, default: Option<[i64; 3]>, theme: &Theme) -> Look 
         })
     };
     let has = |key| field(attributes, key).and_then(Value::as_bool);
-    let (ink, behind) = (color("foreground"), color("background"));
+    let behind = color("background");
+    // Alone, it is for a dark ground, as Neovim thinks that it has one.
+    let ink = color("foreground").map(|ink| match theme.is_light() && behind.is_none() {
+        true => readable(ink, theme.surface, theme.ink),
+        false => ink,
+    });
     let (ink, background) = match has("reverse") {
         Some(true) => (behind.or(Some(theme.surface)), ink.or(Some(theme.ink))),
         _ => (ink, behind),
@@ -312,38 +316,10 @@ fn neovim(attributes: &Value, default: Option<[i64; 3]>, theme: &Theme) -> Look 
     }
 }
 
-/// So much of a colour, on another one.
-pub fn mix(color: Rgb, on: Rgb, share: f32) -> Rgb {
-    std::array::from_fn(|n| {
-        (f32::from(color[n]) * share + f32::from(on[n]) * (1.0 - share)).round() as u8
-    })
-}
-
 /// The colour, or one nearer to `ink` that one can read there.
 pub fn readable(color: Rgb, behind: Rgb, ink: Rgb) -> Rgb {
-    let steps = (0u8..=10).map(|step| mix(ink, color, f32::from(step) / 10.0));
-    let is_clear = |color: &Rgb| contrast(*color, behind) >= CONTRAST;
-    match steps.clone().find(is_clear) {
-        Some(clear) => clear,
-        // On a light colour, such as that of a match, the ink is no better.
-        None => color,
-    }
-}
-
-/// As WCAG has it: from 1, for the same colour, to 21.
-pub fn contrast(one: Rgb, other: Rgb) -> f32 {
-    let light = |color: Rgb| {
-        let [r, g, b] = color.map(|part| {
-            let part = f32::from(part) / 255.0;
-            match part <= 0.04045 {
-                true => part / 12.92,
-                false => ((part + 0.055) / 1.055).powf(2.4),
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-    };
-    let (one, other) = (light(one), light(other));
-    one.max(other) / one.min(other)
+    // On a light colour, such as that of a match, the ink is no better.
+    theme::readable(color, ink, &[behind], CONTRAST).unwrap_or(color)
 }
 
 /// Of a part of Neovim's own screen.
@@ -375,15 +351,17 @@ impl Role {
             background: Some(color),
             ..Look::default()
         };
-        let tint = |color, share| behind(mix(color, theme.surface, share));
+        let tint = |what| behind(theme.behind(what));
+        let (yellow, blue) = (theme.terminal[YELLOW], theme.terminal[BLUE]);
         let band = |look| Look {
             is_band: true,
             ..look
         };
-        let quieter = mix(theme.quiet, theme.surface, 0.7);
+        let quieter = theme.faint();
         match self {
             Role::Plain => text(theme.ink),
-            Role::Comment => text(theme.quiet),
+            Role::Comment => text(code.comment),
+            Role::Variable => text(code.variable),
             Role::Keyword => text(code.keyword),
             Role::Function => text(code.function),
             Role::Type => text(code.kind),
@@ -408,17 +386,17 @@ impl Role {
                 is_band: true,
                 ..behind(theme.selected)
             },
-            Role::Same => tint(theme.ink, 0.12),
+            Role::Same => tint(Behind::Same),
             Role::Markup => Look::default(),
-            Role::Selection => tint(theme.active, 0.25),
-            Role::Match => tint(code.keyword, 0.22),
+            Role::Selection => tint(Behind::Selection),
+            Role::Match => tint(Behind::Found),
             Role::ThisMatch => Look {
-                background: Some(code.keyword),
+                background: Some(yellow),
                 ..text(theme.surface)
             },
             Role::Pair => Look {
                 bold: Some(true),
-                ..tint(theme.active, 0.35)
+                ..tint(Behind::Pair)
             },
             // Its chip and its chevron say it. With a band, many of them are one block of colour.
             Role::Fold => text(theme.quiet),
@@ -428,27 +406,27 @@ impl Role {
                 ..text(theme.quiet)
             },
             Role::Error => text(theme.failed),
-            Role::Warning => text(code.keyword),
-            Role::Information => text(theme.ansi[4]),
+            Role::Warning => text(yellow),
+            Role::Information => text(blue),
             Role::Hint => text(theme.quiet),
             Role::Good => text(theme.done),
             Role::Under(mark) => Look {
                 line_color: Some(match mark {
                     Mark::Error => theme.failed,
-                    Mark::Warning => code.keyword,
-                    Mark::Information => theme.ansi[4],
+                    Mark::Warning => yellow,
+                    Mark::Information => blue,
                     Mark::Hint => theme.quiet,
                     Mark::Good => theme.done,
                 }),
                 ..Look::default()
             },
             Role::Added => text(theme.done),
-            Role::Changed => text(code.keyword),
+            Role::Changed => text(yellow),
             Role::Removed => text(theme.failed),
-            Role::BehindAdded => band(tint(theme.done, 0.16)),
-            Role::BehindChanged => band(tint(code.keyword, 0.12)),
-            Role::BehindRemoved => band(tint(theme.failed, 0.1)),
-            Role::BehindChange => band(tint(code.keyword, 0.25)),
+            Role::BehindAdded => band(tint(Behind::Added)),
+            Role::BehindChanged => band(tint(Behind::Changed)),
+            Role::BehindRemoved => band(tint(Behind::Removed)),
+            Role::BehindChange => band(tint(Behind::Change)),
             Role::Frame => Look {
                 is_frame: true,
                 ..text(theme.quiet)
@@ -483,10 +461,9 @@ fn known(name: &str) -> Option<Role> {
     }
     Some(match name {
         "Normal" | "NormalNC" | "NormalFloat" | "MsgArea" | "SignColumn" | "Pmenu"
-        | "PmenuKind" | "PmenuExtra" | "PmenuSbar" | "Identifier" | "ModeMsg" | "WinBar"
-        | "StatusLine" | "TabLineSel" | "@variable" | "@property" | "@parameter" | "@none" => {
-            Role::Plain
-        }
+        | "PmenuKind" | "PmenuExtra" | "PmenuSbar" | "ModeMsg" | "WinBar" | "StatusLine"
+        | "TabLineSel" | "@none" => Role::Plain,
+        "Identifier" | "@variable" | "@property" | "@parameter" => Role::Variable,
         "Comment" | "SpecialComment" | "@comment" | "Conceal" | "WinBarNC" | "StatusLineNC"
         | "TabLine" | "TabLineFill" | "@markup.quote" => Role::Comment,
         "Statement" | "Conditional" | "Repeat" | "Label" | "Keyword" | "Exception" | "Include"
@@ -587,6 +564,8 @@ fn mark(rest: &str) -> Option<Role> {
 
 #[cfg(test)]
 mod tests {
+    use kea_client::theme::contrast;
+
     use super::*;
 
     /// A group with this name, as the highlight 1. `gives`: the look that Neovim gave it.
@@ -688,6 +667,26 @@ mod tests {
     }
 
     #[test]
+    fn a_light_theme_makes_a_colour_of_neovim_darker_but_not_on_a_ground_of_its_own() {
+        let (light, _) = kea_client::theme::read(std::path::Path::new("/none"), "kea-light");
+        let theme = Theme::new(&kea_client::Settings::default(), light.unwrap());
+        let gives = |keys: &[(&'static str, i64)]| -> Vec<_> {
+            keys.iter()
+                .map(|(key, color)| (*key, Value::from(*color)))
+                .collect()
+        };
+        let mine = [("kind", "ui"), ("hi_name", "Mine")];
+        let alone = look(&mine, &gives(&[("foreground", 0xffff00)]), &theme);
+        assert!(contrast(alone.color.unwrap(), theme.surface) >= CONTRAST);
+        let pair = gives(&[("foreground", 0xffffff), ("background", 0x005f87)]);
+        let own = look(&mine, &pair, &theme);
+        assert_eq!(
+            (own.color, own.background),
+            (Some([255; 3]), Some([0, 0x5f, 0x87]))
+        );
+    }
+
+    #[test]
     fn one_can_read_every_colour_of_code_on_every_background() {
         let theme = Theme::default();
         let words = [
@@ -725,6 +724,10 @@ mod tests {
                 let (color, on) = (look.color.unwrap(), look.background.unwrap());
                 assert!(contrast(color, on) >= CONTRAST, "{word} on {behind}");
             }
+        }
+        // Kea's own quiet words, also on a chosen row.
+        for behind in [theme.surface, theme.floats, theme.selected] {
+            assert!(contrast(theme.quiet, behind) >= CONTRAST);
         }
         let number = |name| look(&[("ui_name", name)], &[], &theme).color.unwrap();
         assert!(contrast(number("LineNr"), theme.surface) >= 3.0);

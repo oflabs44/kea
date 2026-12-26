@@ -4,15 +4,25 @@
 //! Adapted from Kea v1 (`src/term.rs` and the row drawing in `src/main.rs`, see `NOTICE.md`).
 
 use kea_client::look::CursorStyle;
+use kea_client::theme::{CONTRAST, LEAST, contrast};
 use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
-use rune::{Color, GridRow, Shape, Span, TextDecoration, TextStyle};
+use rune::{Color, El, GridRow, Shape, Span, TextDecoration, TextStyle};
 
-use crate::editor::look::{CONTRAST, contrast};
+use crate::theme::Theme;
 
 /// The width of the lines of boxes, and of the outline of a cursor, in points.
 const LINE: f32 = 1.0;
 /// The width of a cursor that is a line, in points.
 const CURSOR_LINE: f32 = 2.0;
+
+/// The sides with a line, of a card that stands free: the upper one, the right, the lower, and the left.
+pub const AROUND: [f32; 4] = [LINE; 4];
+
+/// The look of all that floats over the rest: a ground of its own, and thin lines at its sides. No side has a line where
+/// it meets a line that is there already.
+pub fn floating(card: El, lines: [f32; 4], theme: &Theme) -> El {
+    (card.fill(rgb(theme.floats))).border_sides(lines, rgb(theme.line))
+}
 
 /// What every row needs.
 #[derive(Clone, Copy)]
@@ -24,6 +34,9 @@ pub struct Look {
     pub behind: Rgb,
     /// How a cursor that is a block looks.
     pub block: CursorStyle,
+    /// In a light theme: the 16 colours, and the colour for text that one cannot read on one of them. They are dark
+    /// there, and so are "black" and "white", which programs write on them.
+    pub on_named: Option<([Rgb; 16], Rgb)>,
 }
 
 /// The cells of a row that are selected.
@@ -132,6 +145,15 @@ pub fn row(
         };
         let end = col + width;
         let mut style = Style::of(cell);
+        if let Some((named, ink)) = look.on_named
+            && !cell.invisible
+            && named.contains(&style.background)
+            // Not a sign that is a picture, such as the arrows of a prompt.
+            && cell.text.starts_with(|c: char| c.is_alphanumeric() || c.is_ascii_punctuation())
+            && contrast(style.color, style.background) < LEAST.min(contrast(ink, style.background))
+        {
+            style.color = ink;
+        }
         if let Some(selected) = selected.filter(|s| (s.cols.0..s.cols.1).contains(&(col as u16))) {
             style.background = selected.behind;
             if cell.invisible {
@@ -397,6 +419,14 @@ mod tests {
 
     /// The first row after this output.
     fn drawn(output: &str, cursor: Option<Cursor>) -> GridRow {
+        drawn_on(output, cursor, None)
+    }
+
+    fn drawn_on(
+        output: &str,
+        cursor: Option<Cursor>,
+        on_named: Option<([Rgb; 16], Rgb)>,
+    ) -> GridRow {
         let mut screen = Screen::new(8, 1).unwrap();
         let colors = Colors {
             text: TEXT,
@@ -412,6 +442,7 @@ mod tests {
             cell: (8.0, 20.0),
             behind: BEHIND,
             block: CursorStyle::Solid,
+            on_named,
         };
         let mut first = None;
         view.changed(|_, cells| first = Some(row(cells, cursor, None, &look, Shape::new())))
@@ -451,6 +482,23 @@ mod tests {
             [(0, 1, text), (1, 2, red), (2, 3, behind)]
         );
         assert_eq!(fills(&row), [(2, 3, rgb(RED))]);
+    }
+
+    #[test]
+    fn text_that_one_cannot_read_on_a_named_colour_gets_another_one_in_a_light_theme() {
+        const PAPER: Rgb = [255; 3];
+        let ink = |output: &str| {
+            let row = drawn_on(output, None, Some(([RED; 16], PAPER)));
+            colors(&row)[0].2.unwrap()
+        };
+        // Red on red.
+        assert_eq!(ink("\x1b[31;41ma"), rgb(PAPER));
+        // On the ground of the pane, on a colour of the program's own, hidden, and the arrow of a prompt.
+        assert_eq!(ink("\x1b[38;2;20;20;20ma"), rgb([20; 3]));
+        assert_eq!(ink("\x1b[38;2;20;20;20;48;2;30;30;30ma"), rgb([20; 3]));
+        assert_eq!(ink("\x1b[31;41;8ma"), rgb(RED));
+        let arrow = drawn_on("\x1b[31;41m\u{e0b0}", None, Some(([RED; 16], PAPER)));
+        assert_eq!(arrow.cells[0].color, rgb(RED));
     }
 
     #[test]

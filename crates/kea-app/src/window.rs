@@ -3,49 +3,60 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use kea_client::look::{Setting, word};
+use kea_client::theme::{self, Colours};
+use kea_client::words::{self, Caller};
 use kea_client::{
-    Cells, Content, Direction, EditorRoom, Layout, Life, PaneId, PickSource, Profile,
-    ProgramStatus, Project, Reason, Register, Reported, Settings, Size, Tab, TabId,
-    look::ReduceMotion,
+    Cells, Content, Direction, EditorRoom, Layout, Life, Look, PaneId, PickSource, Profile,
+    ProgramStatus, Project, Question, QuestionId, Reason, Register, Reported, Settings, Size, Tab,
+    TabId, Text, look::ReduceMotion,
 };
+use kea_nvim::hints::Hint;
+use kea_nvim::talk::Offer;
 use rune::text::{advance, measure};
 use rune::{
-    Anim, App, AppSpec, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, Key, KeyEvent, KeyboardDispatch,
-    Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx, WakeKey, WheelEvent,
-    col, el, icon, row, spacer, text,
+    Anim, App, AppSpec, CloseResponse, Cursor, Cx, Drag, El, HelpLook, Icon, Ime, KeyEvent,
+    KeyboardDispatch, Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx,
+    WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::agent::{self, Files, Sign};
+use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
 use crate::draw::rgb;
+use crate::editor::card::Heard;
 use crate::editor::command;
+use crate::editor::markdown;
 use crate::editor::stream::{self, Asks};
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders};
 use crate::follow::{self, Kept};
 use crate::footer;
-use crate::keys::{Typed, typed};
+use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, Move, Places, Rect, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
+use crate::naming::{self, Naming, Renamed};
 use crate::order::{Did, End, Order, Taken, To};
+use crate::page::{self, Page};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
-use crate::panel::{self, Choice, Edit, Home, Lists, Panel};
+use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
-use crate::shortcuts::{self, Keys, Read};
+use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
 use crate::terminal::{Mouse, Shows, Terminal};
-use crate::theme::{FONTS, ROUND_ROW, Theme};
+use crate::theme::{FONTS, Theme, look};
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -73,10 +84,11 @@ static CROSS: Icon = Icon::svg(
 /// Between the name of a pane and what says that it is zoomed.
 const ZOOMED: f32 = 14.0;
 
-/// The timer for the footer's next minute, and for the keys that wait.
+/// The timer for the footer's next minute, for the keys that wait, and below for a mouse that rests.
 const MINUTE: WakeKey = WakeKey::new(1);
 const ORDER: WakeKey = WakeKey::new(2);
 const SEARCH: WakeKey = WakeKey::new(3);
+const POINTS: WakeKey = WakeKey::new(4);
 
 pub struct Window {
     /// This one first.
@@ -93,10 +105,18 @@ pub struct Window {
     time: u64,
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
-    shortcuts: Kept<Keys>,
-    settings: Kept<Settings>,
-    changes: Changes,
-    hears: Hears,
+    pub shortcuts: Kept<Keys>,
+    /// A command in the keys file that the server does not have.
+    wrong_key: Option<String>,
+    pub settings: Kept<Settings>,
+    colours: Kept<Colours>,
+    pub changes: Changes,
+    pub paths: Paths,
+    /// The tab with the settings, while it is open. It stays when the person goes to another tab.
+    pub page: Option<Page>,
+    /// Why something that a key called did not work.
+    failed: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    pub hears: Hears,
     /// The last text that somebody looked for in files. It is there again, and the first letter replaces it.
     pub sought: String,
     clicked: Clicked,
@@ -104,18 +124,25 @@ pub struct Window {
     /// `None`: a pane with a program has the keys, or there is no pane.
     empty: Option<Empty>,
     moving: Moving,
+    pub renamed: Renamed,
     /// The panes of the tab that have a terminal or an editor.
     running: Vec<Running>,
     /// The size of the window, and the pixels of a point. `None` until the first layout.
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
     is_in_front: bool,
+    /// This question opens as soon as the keys are in its pane.
+    opens: Option<On<Question>>,
+    /// The person typed in this pane last, and did not end the line with Enter.
+    half_line: Option<On<PaneId>>,
+    /// The person went away from this one last, without an answer.
+    left: Option<On<QuestionId>>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
     /// Text that an input method has not finished. Empty: none.
-    composed: String,
+    pub composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
-    typed_at: f64,
+    pub typed_at: f64,
     /// The part of a row that the wheel moved over the list of a command line.
     turned: f32,
     is_lit: bool,
@@ -124,14 +151,26 @@ pub struct Window {
 }
 
 /// The files of the person, each time that one changed.
-struct Changes {
+pub struct Changes {
+    /// Whose files they are.
+    pub profile: Profile,
+    wake: Wake,
     keys: mpsc::Receiver<Read>,
-    settings: mpsc::Receiver<Result<Settings, String>>,
+    /// With the theme that they name.
+    settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
+    /// To the server of each machine, for the programs there.
+    look: watch::Sender<Look>,
+}
+
+/// Where these files are, on the machine of the window.
+pub struct Paths {
+    pub keys: PathBuf,
+    pub settings: PathBuf,
 }
 
 /// The tab that the window shows. This is of the window alone: another one can show another tab.
 /// `With` and `First` become `Tab` when there is such a tab. When it goes, `Tab` becomes the one that takes
-/// its place in the project, or `First`.
+/// its place in the project, or `First`. `Settings` stays until the person goes elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shown {
     /// The one that has this pane.
@@ -141,6 +180,21 @@ enum Shown {
     /// The first one of this machine, whose last tab went. Never one of another machine by itself.
     FirstOf(At),
     Tab(On<TabId>),
+    /// The page with the settings, which no server knows.
+    Settings(Before),
+}
+
+/// Where the person was before the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Before {
+    machine: At,
+    tab: Option<TabId>,
+}
+
+impl Before {
+    fn tab(self) -> Option<On<TabId>> {
+        self.tab.map(|tab| self.machine.on(tab))
+    }
 }
 
 impl Shown {
@@ -150,6 +204,7 @@ impl Shown {
             Shown::First => HERE,
             Shown::FirstOf(at) => at,
             Shown::Tab(tab) => tab.machine,
+            Shown::Settings(before) => before.machine,
         }
     }
 
@@ -162,6 +217,7 @@ impl Shown {
             Shown::With(pane) => tabs.find(|tab| has(&tab.layout, pane.id)),
             Shown::First => return first(machines).map_or(self, Shown::Tab),
             Shown::FirstOf(_) => tabs.next(),
+            Shown::Settings(_) => return self,
             Shown::Tab(shown) => {
                 // While its machine is away, the tab stays as it was.
                 let Some(now) = now else { return self };
@@ -236,9 +292,11 @@ impl Zoom {
 
 /// What hears a key before the program does. A command line of Neovim is not here: its keys go to the program. The leader opens the panel, and a choice there, Esc, or a
 /// click elsewhere leads back.
-enum Hears {
+pub enum Hears {
     Leader(Leader),
     Panel(Box<Panel>),
+    /// The field for the name of a pane, in its title.
+    Name(Box<Naming>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -288,15 +346,37 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     let (read, keys) = shortcuts::follow(&profile, wake.clone())?;
     let shortcuts = Kept::new(read, shortcuts::start);
     let of = profile.clone();
-    let read = move |path: &Path| read_settings(path, &of);
-    let (read, settings) = follow::follow(profile.settings()?, read, wake.clone());
-    let changes = Changes { keys, settings };
+    let themes = profile.themes()?;
+    let mut name = Settings::default().theme;
+    let read = move |path: &Path| {
+        let settings = read_settings(path, &of);
+        // With wrong settings, the theme from before is still followed.
+        if let Ok(settings) = &settings {
+            name.clone_from(&settings.theme);
+        }
+        let (colours, files) = theme::read(&themes, &name);
+        ((settings, colours), files)
+    };
+    let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
+    let paths = Paths {
+        keys: profile.keys()?,
+        settings: profile.settings()?,
+    };
+    let colours = Kept::new(colours, Colours::of_kea);
+    let (tell_look, looks) = watch::channel(look(&colours.now));
+    let changes = Changes {
+        wake: wake.clone(),
+        profile: profile.clone(),
+        keys,
+        settings,
+        look: tell_look,
+    };
     let settings = Kept::new(read, Settings::default);
     if machine.is_some() {
         // Else a file that is wrong would look like one without this machine.
         kea_client::Machine::all(&profile)?;
     }
-    let (machines, others) = machine::open(profile, &wake)?;
+    let (machines, others) = machine::open(profile, &looks, &wake)?;
     let at = match machine {
         None => HERE,
         Some(name) => {
@@ -310,8 +390,9 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
-        settings,
+        (settings, colours),
         changes,
+        paths,
     );
     #[cfg(not(feature = "timing"))]
     let app = app.on_frame_drawn(|_| crate::glide::drawn());
@@ -322,11 +403,18 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         .with_state(window)
         .on_key_capture(on_key)
         .on_ime(on_ime)
+        // The key that changes a setting can still be down.
+        .on_close_request(|s: &mut Window, _: &mut Tx| {
+            s.save_setting();
+            CloseResponse::Close
+        })
         // Else a key after the way back to the window would still be Kea's.
         .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
             s.is_in_front = has;
+            // The key can go up in another window.
+            s.save_setting();
             // Somebody can type in another window meanwhile.
             s.entered = None;
             s.enter();
@@ -362,8 +450,31 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.take_keys(read);
         is_new = true;
     }
-    while let Ok(read) = s.changes.settings.try_recv() {
-        s.take_settings(read);
+    let commands = &mut s.machines[HERE.0].link.commands;
+    if commands.has_changed().unwrap_or(false) {
+        commands.mark_unchanged();
+        s.check_keys();
+        is_new = true;
+    }
+    while let Ok(why) = s.failed.1.try_recv() {
+        s.complain(&clean(&why), now);
+        is_new = true;
+    }
+    while let Ok((settings, colours)) = s.changes.settings.try_recv() {
+        s.colours.take(colours);
+        s.take_settings(settings);
+        is_new = true;
+    }
+    // Not what the person only looks at in the panel, or each program would draw itself again at each arrow.
+    let look = look(&s.colours.now);
+    (s.changes.look).send_if_modified(|before| {
+        let is_new = *before != look;
+        *before = look;
+        is_new
+    });
+    if s.dress() {
+        // All of the window at once. A fade would show parts of it in the look of before.
+        tx.settle_keep_scroll();
         is_new = true;
     }
     for at in (0..s.machines.len()).map(At) {
@@ -382,9 +493,12 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.keep_zoom();
         s.keep_empty(now);
     }
+    is_new |= s.keep_naming();
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
+    is_new |= s.goes(tx);
+    is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
     is_new |= s.take_folders(now, tx);
     s.reveal(shown, tx);
@@ -412,7 +526,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     s.answer(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
-    let blinks = may_blink && s.focused().is_some_and(Running::blinks);
+    let blinks = s.page_blinks() || s.focused().is_some_and(Running::blinks);
+    let blinks = may_blink && blinks;
     let (is_lit, next) = blink(s.typed_at, now);
     if blinks {
         tx.wake_at(next);
@@ -515,7 +630,6 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .label(label)
         .size(24.0, 24.0)
         .center()
-        .radius(ROUND_ROW)
         .hover_group()
         .hover_fill(rgb(theme.selected))
         // Under the mouse, or when it is the active one.
@@ -540,7 +654,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .fill(rgb(theme.selected))
             .ink(rgb(theme.ink))
             .font(theme.font)
-            .radius(ROUND_ROW)
+            .radius(0.0)
             .padding(10.0, 7.0),
     );
     // Else a light desktop gives dark window buttons, on our dark surface.
@@ -554,6 +668,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
             sections: sidebar::sections(&s.machines, s.at(), &s.folded, s.is_slow, s.time),
+            page: (s.page.is_some()).then_some(matches!(s.shown, Shown::Settings(_))),
             has_top: buttons.height > 0.0,
             height: area.h,
             shimmer,
@@ -584,9 +699,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
-            Some(leader::hints(&s.shortcuts.now, before, (w, h), theme))
+            let hints = leader::after(&s.shortcuts.now, before);
+            Some(leader::hints(&hints, (w, area.h), theme))
         }
-        Hears::Leader(Leader::Off | Leader::Ended) => None,
+        Hears::Leader(Leader::Off | Leader::Ended) => {
+            let hints = s.editor_hints();
+            (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
+        }
+        Hears::Name(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
     };
     let window = el()
@@ -599,6 +719,11 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .fill(rgb(theme.surface))
         .on_layout_tx(fit)
+        // A setting that a held key changes is written when the key is up.
+        .on_key_up(|s: &mut Window, _, _| {
+            s.save_setting();
+            false
+        })
         .children(sidebar)
         .children((footer.h > 0.0).then(|| at(footer).child(s.footer().w_full().h_full())));
     // What the window's own buttons take of a title here.
@@ -621,6 +746,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .size(beside_buttons(buttons.leading), TITLE)
             .window_drag()
     });
+    if let (Shown::Settings(_), Some(page)) = (s.shown, &s.page) {
+        let page = s.page_view(page, area, taken(&area), &shows);
+        return window
+            .child(at(area).child(page))
+            .children(handle)
+            .children(over);
+    }
     let Some(layout) = s.layout() else {
         if let Some(machine) = s.has_nothing() {
             let several = s.machines.len() > 1;
@@ -696,24 +828,32 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.does(did, tx);
         return true;
     }
+    // One that types a character can be the letter of an answer.
+    let does = key(event).filter(|key| key.types().is_none());
+    let does = does.and_then(|key| s.shortcuts.now.in_list(&key));
     let leader = match &s.hears {
         Hears::Leader(leader) => leader.clone(),
         // The key that opened it is still held.
-        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key) => return true,
-        Hears::Panel(_) => Leader::Off,
+        Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
+        Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
+        Hears::Panel(_) | Hears::Name(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
-    // Only the keys of the window close the panel. The others are for its text field.
-    if matches!(s.hears, Hears::Panel(_)) && then == Then::Program {
+    // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
+    if matches!(s.hears, Hears::Panel(_) | Hears::Name(_)) && then == Then::Program {
         return false;
     }
-    s.hears = Hears::Leader(leader);
+    s.hear(Hears::Leader(leader));
     match then {
         Then::Program => {}
         // The system still gets its own, such as Cmd+Q.
         Then::Nothing => return !event.mods.logo,
-        Then::Act(action) => {
-            s.does(Did::Chose(Choice::Act(action)), tx);
+        Then::Does(call) => {
+            let choice = match call {
+                Call::Act(action) => Choice::Act(action),
+                call => Choice::Call(call),
+            };
+            s.does(Did::Chose(choice), tx);
             return true;
         }
     }
@@ -721,7 +861,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         None => return false,
         Some(Typed::Copy) => s.copy(tx),
         // Nobody holds a key to answer a question.
-        Some(Typed::Text(_) | Typed::Key(_)) if press.is_repeat && s.ignores(&event.key) => {}
+        Some(Typed::Text(_) | Typed::Key(_)) if press.is_repeat && s.ignores(does) => {}
         // A key that is still held from before chooses nothing.
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
@@ -761,15 +901,21 @@ impl Window {
         (machines, others): (Vec<Machine>, Others),
         shown: Shown,
         shortcuts: Kept<Keys>,
-        settings: Kept<Settings>,
+        (settings, colours): (Kept<Settings>, Kept<Colours>),
         changes: Changes,
+        paths: Paths,
     ) -> Window {
         Window {
             shortcuts,
+            wrong_key: None,
             changes,
+            paths,
+            page: None,
+            failed: mpsc::channel(),
             machines,
             others,
-            theme: Theme::new(&settings.now),
+            theme: Theme::new(&settings.now, colours.now.clone()),
+            colours,
             shown,
             folded: Folded::default(),
             has_sidebar: settings.now.sidebar.show,
@@ -782,10 +928,14 @@ impl Window {
             order: Order::Direct,
             empty: None,
             moving: Moving::No,
+            renamed: Renamed::No,
             running: Vec::new(),
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
+            opens: None,
+            half_line: None,
+            left: None,
             entered: None,
             composed: String::new(),
             typed_at: 0.0,
@@ -834,7 +984,7 @@ impl Window {
     }
 
     /// What the program of this pane says that it does.
-    fn agent(&self, pane: Option<On<PaneId>>) -> Option<&Reported> {
+    pub fn agent(&self, pane: Option<On<PaneId>>) -> Option<&Reported> {
         let work = self.machines[pane?.machine.0].server.now()?;
         // Without its screen, nobody knows what the agent does now: the state is of before.
         let terminal = self.running.iter().find(|t| Some(t.id) == pane)?;
@@ -866,6 +1016,7 @@ impl Window {
         });
         let cursor = terminal.and_then(Running::says);
         let says = footer::says(self.agent(focus), cursor, self.time);
+        let says = self.says_question().or(says);
         let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
         footer::view(other, folder, says, self.trouble(), &self.theme)
     }
@@ -891,7 +1042,7 @@ impl Window {
             Shown::With(pane) => format!("There is no pane {}.", pane.id.0),
             // The window has a row for it.
             _ if self.has_nothing().is_some() => return None,
-            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) => {
+            Shown::First | Shown::FirstOf(_) | Shown::Tab(_) | Shown::Settings(_) => {
                 match &self.shortcuts.now.ways(Action::NewTab)[..] {
                     "" => "There is no tab. Open one with 'kea tab new <project>'.".to_owned(),
                     keys => format!("There is no tab. Open one with {keys}."),
@@ -902,7 +1053,8 @@ impl Window {
 
     /// The machine that shows, when it has no project yet. Enter opens a folder there.
     fn has_nothing(&self) -> Option<At> {
-        let is_waiting = matches!(self.shown, Shown::With(_)) || self.order.says().is_some();
+        let is_elsewhere = matches!(self.shown, Shown::With(_) | Shown::Settings(_));
+        let is_waiting = is_elsewhere || self.order.says().is_some();
         let work = self.server().now().filter(|_| !is_waiting)?;
         work.projects.is_empty().then(|| self.shown.machine())
     }
@@ -930,7 +1082,11 @@ impl Window {
             let says: Vec<_> = wrong.into_iter().chain(missing).collect();
             (!says.is_empty()).then(|| says.join(" "))
         };
-        self.shortcuts.trouble("keys").or_else(settings)
+        let colours = || self.colours.trouble("colours");
+        let keys = || self.wrong_key.clone();
+        (self.shortcuts.trouble("keys").or_else(keys))
+            .or_else(settings)
+            .or_else(colours)
     }
 
     /// Without the status bar, nothing else would say what is wrong with a file.
@@ -944,28 +1100,149 @@ impl Window {
     /// The person changed the settings file.
     fn take_settings(&mut self, read: Result<Settings, String>) {
         let had_sidebar = self.settings.now.sidebar.show;
+        let held = self.held_setting();
         self.settings.take(read);
+        if let Some((setting, new)) = held {
+            let before = word(&setting.of(&self.settings.now));
+            if let Some(held) = self.page.as_mut().and_then(|page| page.held.as_mut()) {
+                held.before = before;
+            }
+            let _ = self.settings.now.change(setting, &new);
+        }
+        self.looks_new(had_sidebar);
+    }
+
+    /// After a change of the settings, here or in the file.
+    pub fn looks_new(&mut self, had_sidebar: bool) {
         let settings = &self.settings.now;
         // Else a sidebar that the person took away would come back with another change.
         if settings.sidebar.show != had_sidebar {
             self.has_sidebar = settings.sidebar.show;
         }
-        self.theme = Theme::new(settings);
-        self.running.iter_mut().for_each(Running::renew);
+        self.wear(self.theme.colours.clone());
+        self.resize();
+    }
+
+    /// The window has the theme that the person looks at in the panel, or else their own. `true`: it is another one.
+    fn dress(&mut self) -> bool {
+        let looks_at = match &self.hears {
+            Hears::Panel(panel) => panel.colours(),
+            Hears::Leader(_) | Hears::Name(_) => None,
+        };
+        let colours = looks_at.unwrap_or(&self.colours.now);
+        let is_new = *colours != self.theme.colours;
+        if is_new {
+            self.wear(colours.clone());
+        }
+        is_new
+    }
+
+    fn wear(&mut self, colours: Colours) {
+        self.theme = Theme::new(&self.settings.now, colours);
+        for running in &mut self.running {
+            running.renew(&self.theme);
+        }
+        if let Some(page) = &mut self.page {
+            page.renew(&self.theme);
+        }
+    }
+
+    /// Whether the card of the page has a cursor that a person sees blink.
+    fn page_blinks(&self) -> bool {
+        let area = self.area().map(|(area, _)| area.w);
+        matches!(self.shown, Shown::Settings(_))
+            && self.is_in_front
+            && matches!(self.hears, Hears::Leader(Leader::Off | Leader::Ended))
+            && area.is_some_and(|width| page::widths(width).1.is_some())
+    }
+
+    /// Goes to the page, from the tab that shows now.
+    pub fn show_page(&mut self, now: f64) {
+        if !matches!(self.shown, Shown::Settings(_)) {
+            let (machine, tab) = (self.shown.machine(), self.at().map(|tab| tab.id));
+            self.stop();
+            // A key that is still held is not for the page. A name that one types is whole.
+            self.hear(Hears::Leader(Leader::Ended));
+            self.show(Shown::Settings(Before { machine, tab }), now);
+            self.keep_empty(now);
+        }
+    }
+
+    /// Goes back to the tab from before the page, or to the first one of its machine.
+    pub fn leave_page(&mut self, tx: &mut Tx) {
+        let Shown::Settings(before) = self.shown else {
+            return;
+        };
+        let now = tx.clock();
+        let first = Shown::FirstOf(before.machine);
+        let shown = before.tab().map_or(first, Shown::Tab);
+        // The tab can be gone since then.
+        self.show(shown.next(None, &self.machines), now);
+        // Nor is the one that closed it for the program.
+        self.hear(Hears::Leader(Leader::Ended));
+        self.keep_empty(now);
+        self.went(now);
+    }
+
+    /// Opens the panel with the themes. One that is wrong is not among them.
+    pub fn find_theme(&mut self, tx: &mut Tx) {
+        let folder = self.changes.profile.themes().unwrap_or_default();
+        let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
+        let all = theme::names(&folder).into_iter().filter_map(colours);
+        let all = all.map(|(colours, name)| (name, colours)).collect();
+        self.composed.clear();
+        let panel = Panel::themes(all, &self.settings.now.theme);
+        self.hears = Hears::Panel(Box::new(panel));
+        self.panel().inspect(|panel| panel.reveal(tx));
+    }
+
+    /// Opens the panel with the fonts, for this setting.
+    pub fn find_font(&mut self, setting: &'static Setting, tx: &mut Tx) {
+        self.composed.clear();
+        let now = word(&setting.of(&self.settings.now));
+        self.hears = Hears::Panel(Box::new(Panel::fonts(setting, &now)));
+        self.panel().inspect(|panel| panel.reveal(tx));
+    }
+
+    /// What was read before this has the old value, and the file is read again now.
+    pub fn write_setting(&self, setting: &Setting, new: &str) -> Result<(), String> {
+        Settings::set(&self.changes.profile, setting, new)?;
+        while self.changes.settings.try_recv().is_ok() {}
+        Ok(())
+    }
+
+    /// The person chose this theme. The other windows read it from the file.
+    pub fn set_theme(&mut self, name: String, colours: Colours) {
+        let setting = Setting::named("theme").expect("it is in the list of the settings");
+        let wrote = self.write_setting(setting, &name);
+        if let Err(why) = &wrote {
+            self.fail_setting(why.clone());
+        }
+        self.colours.take(wrote.map(|()| {
+            self.settings.now.theme = name;
+            colours
+        }));
         self.resize();
     }
 
     /// The person changed the keys file.
     fn take_keys(&mut self, read: Read) {
         self.shortcuts.take(read);
-        // The footer can come or go.
-        self.resize();
+        self.check_keys();
         match &mut self.hears {
             Hears::Panel(panel) => panel.has_keys(&self.shortcuts.now),
             // The keys so far can mean something else now.
             Hears::Leader(leader @ Leader::Waits(_)) => *leader = Leader::Waits(Vec::new()),
-            Hears::Leader(Leader::Off | Leader::Ended) => {}
+            Hears::Leader(Leader::Off | Leader::Ended) | Hears::Name(_) => {}
         }
+    }
+
+    /// Whether the server of this machine has the commands in the keys file. Without one, it is looked at later.
+    fn check_keys(&mut self) {
+        let commands = self.machines[HERE.0].link.commands.borrow().clone();
+        self.wrong_key = commands.and_then(|all| self.shortcuts.now.check(&all));
+        // The footer can come or go.
+        self.resize();
     }
 
     /// Takes what the server of this machine says.
@@ -976,6 +1253,14 @@ impl Window {
             let tabs: Vec<_> = tabs(work).map(|tab| at.on(tab.id)).collect();
             self.zooms
                 .retain(|tab, _| tab.machine != at || tabs.contains(tab));
+        }
+        // The person typed a command that asks something. Who types already goes on.
+        if let (Some(before), Some(work)) = (before.now(), self.machines[at.0].server.now()) {
+            let mut asked = work.questions.iter().filter(|asked| asked.typed);
+            let new = asked.find(|asked| !before.questions.contains(asked));
+            let new = new.filter(|asked| self.half_line != Some(at.on(asked.pane)));
+            let new = new.filter(|_| self.composed.is_empty());
+            self.opens = new.map(|asked| at.on(*asked)).or(self.opens);
         }
         let before = before.last().filter(|_| self.shown.machine() == at);
         let begins = matches!(self.shown, Shown::First | Shown::With(_));
@@ -1024,12 +1309,17 @@ impl Window {
         }
     }
 
+    /// This pane, when the shown tab has it.
+    pub fn shown_pane(&self, pane: On<PaneId>) -> Option<&kea_client::Pane> {
+        let panes = place(&self.tab()?.layout, Rect::default()).panes;
+        let mut panes = panes.into_iter().map(|(pane, _)| pane);
+        panes.find(|there| self.on(there) == pane)
+    }
+
     /// What the server says of this pane of the shown tab.
     fn has_in(&self, pane: On<PaneId>) -> In {
-        let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
-        let mut panes = panes.into_iter().flat_map(|places| places.panes);
-        match panes.find(|(there, _)| self.on(there) == pane) {
-            Some((pane, _)) => match &pane.content {
+        match self.shown_pane(pane) {
+            Some(pane) => match &pane.content {
                 Content::Empty => In::Nothing,
                 Content::Terminal(terminal) if terminal.state == Life::Starting => In::Starting,
                 Content::Terminal(_) | Content::Editor(_) | Content::Unknown(_) => In::Program,
@@ -1039,7 +1329,7 @@ impl Window {
     }
 
     /// Whether the pane that has the keys shows its list, and a key can choose.
-    fn asks(&self) -> bool {
+    pub fn asks(&self) -> bool {
         self.empty.as_ref().is_some_and(|empty| match empty.does {
             Does::Unasked | Does::Asks(_) | Does::Typed { .. } => true,
             Does::Starts { .. } | Does::Taken { .. } => false,
@@ -1069,8 +1359,12 @@ impl Window {
         if !self.asks() || self.focus() != Some(pane) {
             return;
         }
+        // The pane is still empty, so the file comes into it, and Escape goes back to the list.
+        if entry.runs == Runs::File {
+            return self.search(PickSource::Files, tx);
+        }
         let mut args = about(pane.id);
-        if let Some(program) = &entry.command {
+        if let Some(program) = entry.program() {
             args.insert("program".to_owned(), json!(program));
         }
         let not_connected = format!("{} did not start: Not connected.", entry.name);
@@ -1134,7 +1428,7 @@ impl Window {
 
     /// Somebody clicked this tab, or a pane in it.
     pub fn click(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
-        self.hears = Hears::Leader(Leader::Off);
+        self.hear(Hears::Leader(Leader::Off));
         let focus = self.focus();
         if self.at() == Some(tab)
             && (pane.is_none() || pane == focus)
@@ -1155,13 +1449,16 @@ impl Window {
 
     /// All that a person types or chooses comes here. It happens now, or in its order when the keys
     /// wait for another pane.
-    fn does(&mut self, did: Did, tx: &mut Tx) {
+    pub fn does(&mut self, did: Did, tx: &mut Tx) {
         // The panel is of the window, and the next keys are for its field.
         if let Did::Chose(Choice::Act(
             action @ (Action::Find
             | Action::Files
             | Action::Text
+            | Action::Pick(_)
+            | Action::List
             | Action::Hidden
+            | Action::Theme
             | Action::OpenFolder),
         )) = did
         {
@@ -1170,6 +1467,16 @@ impl Window {
         if let Did::Chose(Choice::Folders(machine)) = did {
             return self.open_folder(machine, tx);
         }
+        let did = match did {
+            Did::Chose(Choice::Theme(name, colours)) => return self.set_theme(name, *colours),
+            Did::Chose(Choice::Font(name, font)) => {
+                if let Some(setting) = Setting::named(name) {
+                    self.set_setting(setting, &font);
+                }
+                return;
+            }
+            did => did,
+        };
         let is_early = self.order.awaits_empty();
         let did = match self.order.take(did) {
             Taken::Now(did) => did,
@@ -1200,6 +1507,13 @@ impl Window {
                 }
             }
         }
+        if matches!(self.shown, Shown::Settings(_)) && !matches!(did, Did::Chose(_)) {
+            let does = match &did {
+                Did::Key(key) => self.shortcuts.now.in_list(key),
+                Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+            };
+            return self.page_hears(&did, does, tx);
+        }
         if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
             return self.open_folder(machine, tx);
         }
@@ -1214,8 +1528,11 @@ impl Window {
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 // It changes only the panel.
                 Choice::Into(_) => {}
+                // They wait for nothing, so they are done above.
+                Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
                 Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
                 Choice::Act(action) => self.act(action, tx),
+                Choice::Call(call) => self.calls(call, tx),
             },
         }
     }
@@ -1290,6 +1607,13 @@ impl Window {
             }
             self.empty = None;
         }
+        // This window put it there, so what one typed since then is meant for it.
+        if let (End::Goes(.., Some(pane)), Some(empty)) = (&end, &self.empty)
+            && empty.pane == *pane
+            && matches!(empty.does, Does::Taken { .. })
+        {
+            self.empty = None;
+        }
         let is_there = match end {
             End::Refused(refused) => {
                 // A terminal says it already.
@@ -1323,7 +1647,7 @@ impl Window {
     }
 
     /// Says in the active pane what went wrong.
-    fn complain(&mut self, why: &str, now: f64) {
+    pub fn complain(&mut self, why: &str, now: f64) {
         if self.asks()
             && let Some(empty) = &mut self.empty
         {
@@ -1335,6 +1659,7 @@ impl Window {
 
     fn show(&mut self, shown: Shown, now: f64) {
         if self.shown != shown {
+            self.save_setting();
             // All of this belongs to the tab before.
             self.composed.clear();
             self.moving = Moving::No;
@@ -1404,11 +1729,11 @@ impl Window {
             self.resize();
             is_new = true;
         }
-        is_new
+        is_new | self.is_named()
     }
 
     /// The pane that gets the keys.
-    fn focus(&self) -> Option<On<PaneId>> {
+    pub fn focus(&self) -> Option<On<PaneId>> {
         let Tab { layout, focus, .. } = self.tab()?;
         let machine = self.shown.machine();
         // A pane of another machine can have the same number.
@@ -1488,7 +1813,7 @@ impl Window {
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
     /// terminal always does. Without a server, nobody knows.
     fn takes_text(&self, now: f64) -> bool {
-        if matches!(self.hears, Hears::Panel(_)) {
+        if matches!(self.hears, Hears::Panel(_) | Hears::Name(_)) {
             return true;
         }
         if self.order.waits() {
@@ -1496,6 +1821,7 @@ impl Window {
         }
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
+            None if matches!(self.shown, Shown::Settings(_)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -1506,7 +1832,7 @@ impl Window {
             // It belongs to the pane below.
             self.composed.clear();
             let panel = Panel::new(&self.machines, lists, &self.shortcuts.now);
-            self.hears = Hears::Panel(Box::new(panel));
+            self.hear(Hears::Panel(Box::new(panel)));
         }
     }
 
@@ -1519,15 +1845,94 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
         let text = match source {
             PickSource::Text => self.sought.clone(),
-            PickSource::Files | PickSource::Unknown => String::new(),
+            _ => String::new(),
         };
         let name = (&project.id.name[..], elsewhere);
-        let id = project.machine.on(project.id.id);
+        let id = project.machine.on(Some(project.id.id));
         let (search, reader) = Search::new(source, id, name, text.clone(), tx.clock());
+        self.show_search(search, reader, text);
+    }
+
+    fn show_search(&mut self, search: Search, reader: search::Reader, text: String) {
         // Without a connection, the search says so.
+        let machine = &self.machines[search.project.machine.0];
         machine.link.want(Want::Pick(Box::new(reader)));
         self.composed.clear();
-        self.hears = Hears::Panel(Box::new(Panel::search(search, text)));
+        self.hear(Hears::Panel(Box::new(Panel::search(search, text))));
+    }
+
+    /// Opens the question that the person wants, when its pane has the keys. Else it waits as the others do, so it
+    /// never takes a letter from another pane. Gives whether it opened.
+    fn open_question(&mut self, tx: &mut Tx) -> bool {
+        if self.opens.is_none() || self.order.waits() {
+            return false;
+        }
+        let Some(On { machine, id: asked }) = self.opens.take() else {
+            return false;
+        };
+        let is_free = matches!(self.hears, Hears::Leader(Leader::Off | Leader::Ended));
+        let is_free = is_free && self.is_in_front;
+        if !is_free || self.focus() != Some(machine.on(asked.pane)) {
+            return false;
+        }
+        let there = &self.machines[machine.0];
+        let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
+        let source = PickSource::Question(asked.id);
+        let (mut search, reader) = Search::new(
+            source,
+            machine.on(None),
+            ("", elsewhere),
+            String::new(),
+            tx.clock(),
+        );
+        if asked.typed {
+            search.enter_from = tx.clock() + choice::UNREAD;
+        }
+        self.show_search(search, reader, String::new());
+        true
+    }
+
+    /// Escape: the person does not want to answer. In every other list it only closes it.
+    pub fn say_no(&mut self) {
+        let question = self.searches().and_then(Search::question);
+        self.close_panel();
+        // One that is gone needs no answer.
+        if let Some(question) = question.filter(|question| self.waits_for(*question)) {
+            self.reply(question, Reply::No);
+        }
+    }
+
+    fn waits_for(&self, question: On<QuestionId>) -> bool {
+        let work = self.machines[question.machine.0].server.now();
+        work.is_some_and(|work| work.questions.iter().any(|asked| asked.id == question.id))
+    }
+
+    fn reply(&mut self, question: On<QuestionId>, reply: Reply) {
+        self.left = None;
+        let On { machine, id } = question;
+        let (name, reply) = match reply {
+            Reply::Row(row) => ("row", json!(row)),
+            Reply::Words(words) => ("words", json!(words)),
+            Reply::No => ("no", json!(true)),
+        };
+        let args = [("question", json!(id)), (name, reply)];
+        let args = args.map(|(name, value)| (name.to_owned(), value));
+        drop(self.call("pick.answer", machine, self.focus(), Map::from_iter(args)));
+    }
+
+    /// A question that waits for the person in the active pane. One that shows is no news.
+    fn says_question(&self) -> Option<String> {
+        sidebar::question(&self.machines, self.focus()?)?;
+        if self
+            .searches()
+            .is_some_and(|search| search.question().is_some())
+        {
+            return None;
+        }
+        Some(match &self.shortcuts.now.ways(Action::NextWaiting)[..] {
+            "" => "A question waits. Find “Next waiting agent” to open it.".to_owned(),
+            keys => format!("A question waits. {keys} opens it."),
+        })
     }
 
     /// Of the panel, when it searches.
@@ -1538,7 +1943,7 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) => None,
+            Hears::Leader(_) | Hears::Name(_) => None,
         }
     }
 
@@ -1550,14 +1955,26 @@ impl Window {
     fn take_search(&mut self, now: f64, tx: &mut Tx) -> bool {
         let has_preview = self.size.is_some_and(|(size, _)| search::has_preview(size));
         let gone = self.searches().is_some_and(|search| {
+            if let Some(question) = search.question() {
+                let is_known = self.machines[question.machine.0].server.now().is_some();
+                return is_known && !self.waits_for(question);
+            }
             let On { machine, id } = search.project;
             let work = self.machines[machine.0].server.now();
-            work.is_some_and(|work| !work.projects.iter().any(|project| project.id == id))
+            work.is_some_and(|work| !work.projects.iter().any(|project| Some(project.id) == id))
         });
         let is_silent = self.searches().is_some_and(|search| {
             let server = &self.machines[search.project.machine.0].server;
             server.trouble().is_some()
         });
+        // Somebody answered it elsewhere. Who types here now must not type into the pane below.
+        let is_question = self
+            .searches()
+            .is_some_and(|search| search.question().is_some());
+        if gone && is_question && !self.is_in_front {
+            self.close_panel();
+            return true;
+        }
         let Some(search) = self.search_mut() else {
             return false;
         };
@@ -1569,7 +1986,7 @@ impl Window {
             tx.wake_at_key(SEARCH, next);
         }
         if is_other {
-            tx.scroll_into_view("found-0");
+            tx.scroll_into_view(format!("found-{}", search.step(0)));
         }
         is_new
     }
@@ -1580,14 +1997,14 @@ impl Window {
         let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
         self.composed.clear();
         let folders = Folders::new(machine, elsewhere);
-        self.hears = Hears::Panel(Box::new(Panel::open_folder(folders)));
+        self.hear(Hears::Panel(Box::new(Panel::open_folder(folders))));
         self.list_folders(tx);
     }
 
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) => None,
+            Hears::Leader(_) | Hears::Name(_) => None,
         }
     }
 
@@ -1610,7 +2027,7 @@ impl Window {
         }
     }
 
-    /// Tab in the panel.
+    /// Goes on in the folder that is chosen in the panel.
     pub fn look_into_chosen(&mut self, tx: &mut Tx) {
         if let Some(folder) = self.folders().and_then(Folders::into) {
             self.pick(Choice::Into(folder), tx);
@@ -1659,6 +2076,8 @@ impl Window {
     }
 
     fn edit(&mut self, edit: Edit, tx: &mut Tx) {
+        // The page has no pane for a file.
+        self.leave_page(tx);
         let Some(pane) = self.focus().filter(|pane| pane.machine == edit.machine) else {
             return;
         };
@@ -1670,19 +2089,58 @@ impl Window {
             edit.column
                 .map(|column| ("column".to_owned(), json!(column))),
         );
+        args.extend(edit.row.map(|row| ("row".to_owned(), json!(row))));
         let answer = self.call("pane.edit", pane.machine, Some(pane), args);
         self.wait(To::NewPane, pane.machine, answer, tx);
+    }
+
+    /// Opens a file that this window reads, in the shown tab. Only this machine has it, so when the window shows
+    /// another one, or no tab, it goes to the first tab here. Without any, the folder of the file becomes a project.
+    pub fn edit_own(&mut self, file: PathBuf, line: Option<u64>, tx: &mut Tx) {
+        self.leave_page(tx);
+        let folder = file.parent().unwrap_or(&file).as_os_str().to_owned();
+        let edit = Edit {
+            machine: HERE,
+            file: file.into_os_string().into(),
+            line,
+            column: None,
+            row: None,
+            is_split: false,
+        };
+        if self.at().is_some_and(|tab| tab.machine == HERE) {
+            return self.edit(edit, tx);
+        }
+        let work = self.machines[HERE.0].server.now();
+        let Some(tab) = work.map(|work| tabs(work).next().map(|tab| tab.id)) else {
+            let why = "This file is on the machine of the window, and its Kea is not connected.";
+            return self.complain(why, tx.clock());
+        };
+        match tab {
+            Some(tab) => {
+                self.go(HERE.on(tab), None, tx);
+                self.edit(edit, tx);
+            }
+            None => {
+                let args = [("folder".to_owned(), json!(Text::from(folder)))];
+                let answer = self.call("project.open", HERE, None, Map::from_iter(args));
+                self.wait(To::NewTab, HERE, answer, tx);
+                // It is kept until the tab is there.
+                self.does(Did::Chose(Choice::Edit(edit)), tx);
+            }
+        }
     }
 
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) => None,
+            Hears::Leader(_) | Hears::Name(_) => None,
         }
     }
 
     /// The key that closes it can still be held, and its repeats are not for the program.
     pub fn close_panel(&mut self) {
+        // It waits again.
+        self.left = self.searches().and_then(Search::question).or(self.left);
         self.hears = Hears::Leader(Leader::Ended);
     }
 
@@ -1698,6 +2156,14 @@ impl Window {
             }
             // It closes when the project is there.
             Choice::Project(..) => {}
+            Choice::Answer(question, reply) => {
+                // Without a connection the words would be lost, and the panel says why nothing happens.
+                if self.waits_for(*question) {
+                    self.close_panel();
+                    self.reply(*question, reply.clone());
+                }
+                return;
+            }
             _ => self.close_panel(),
         }
         self.does(Did::Chose(choice), tx);
@@ -1729,10 +2195,16 @@ impl Window {
             };
             if let Some(asked) = &editor.asked {
                 cards.extend(panel::question(asked, id, &home, &shows));
+            } else if is_active
+                && matches!(self.hears, Hears::Leader(_))
+                && let own = editor.cards(id, *place, size, &shows)
+                && !own.is_empty()
+            {
+                cards.extend(own);
             } else if let Some(line) = editor.command()
                 && is_active
                 && command::is_in_panel(&line)
-                && matches!(self.hears, Hears::Leader(_))
+                && matches!(self.hears, Hears::Leader(_) | Hears::Name(_))
             {
                 cards.push(panel::command_line(&line, &home, &shows));
             }
@@ -1740,17 +2212,25 @@ impl Window {
         cards
     }
 
+    /// What can follow a half-typed command in the pane that has the keys.
+    fn editor_hints(&self) -> Vec<Hint> {
+        let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
+        match running.map(|running| (&running.what, running.contact())) {
+            Some((What::Editor(editor), Contact::Showing)) => editor.hints(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether a key that somebody still holds does nothing in the pane that has the keys.
-    fn ignores(&self, key: &Key) -> bool {
+    fn ignores(&self, does: Option<InList>) -> bool {
         let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
         let Some(What::Editor(editor)) = running.map(|running| &running.what) else {
             return false;
         };
         let asked = editor.asked.as_ref();
-        asked.is_some_and(|asked| match key {
-            Key::Up | Key::Down | Key::Tab => false,
-            Key::Enter | Key::Escape => true,
-            _ => asked.ignores_repeats(),
+        asked.is_some_and(|asked| match does {
+            Some(does) => does.steps().is_none(),
+            None => asked.ignores_repeats(),
         })
     }
 
@@ -1769,6 +2249,57 @@ impl Window {
         }
     }
 
+    /// The mouse is here over the text of an editor, or left it.
+    fn point(&mut self, pane: On<PaneId>, at: Option<(Spot, PointerEvent)>, tx: &mut Tx) {
+        // Nothing else is over the text or has the keys.
+        let is_calm = self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let at = at.filter(|(_, event)| is_calm && !event.pressing);
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            let next = editor.point(at.map(|(spot, event)| (spot, (event.x, event.y))), now);
+            next.into_iter()
+                .for_each(|next| tx.wake_at_key(POINTS, next));
+        }
+        tx.live_only();
+    }
+
+    pub fn hover_card(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
+        let now = tx.clock();
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            let next = editor.hover_card(is_there, now);
+            next.into_iter()
+                .for_each(|next| tx.wake_at_key(POINTS, next));
+        }
+    }
+
+    pub fn take_fix(&mut self, pane: On<PaneId>, card: u64, fix: usize, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.take_fix(Some(card), fix);
+        }
+    }
+
+    /// Takes a row of the menu of a completion.
+    pub fn choose_row(&mut self, pane: On<PaneId>, nth: usize, text: String, tx: &mut Tx) {
+        self.click_pane(pane, tx);
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.choose(nth, text);
+        }
+    }
+
+    pub fn turn_menu(&mut self, pane: On<PaneId>, rows: f32) {
+        if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.turn_menu(rows);
+        }
+    }
+
+    /// A link in a text that a language server wrote.
+    pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if markdown::is_link(url) && tx.open_url(url).is_err() {
+            self.complain("This link is not whole.", tx.clock());
+        }
+    }
+
     pub fn hover_notes(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
         let now = tx.clock();
         if let Some(What::Editor(editor)) = self.what(pane) {
@@ -1784,10 +2315,11 @@ impl Window {
         }
     }
 
-    pub fn show_hidden(&mut self, pane: On<PaneId>, buffer: u64, tx: &mut Tx) {
+    /// What a note of this pane offers.
+    pub fn take_offer(&mut self, pane: On<PaneId>, offer: Offer, tx: &mut Tx) {
         self.click_pane(pane, tx);
         if let Some(What::Editor(editor)) = self.what(pane) {
-            editor.show_hidden(buffer);
+            editor.take_offer(offer);
         }
     }
 
@@ -1795,7 +2327,7 @@ impl Window {
     pub fn leave_command(&mut self) {
         let now = self.typed_at;
         if let Some(What::Editor(editor)) = self.focus().and_then(|pane| self.what(pane)) {
-            editor.send(Did::Key(kea_term::Key::ESCAPE), now);
+            editor.send(Did::Key(kea_term::Key::ESCAPE), None, now);
         }
     }
 
@@ -1823,7 +2355,7 @@ impl Window {
 
     /// The cross. While a program starts in the pane, the close comes after it, as with the leader.
     fn cross(&mut self, pane: On<PaneId>, tx: &mut Tx) {
-        self.hears = Hears::Leader(Leader::Off);
+        self.hear(Hears::Leader(Leader::Off));
         match self.starts_in(pane) {
             true => self.does(Did::Chose(Choice::Close(pane)), tx),
             false => self.close(pane, tx),
@@ -1846,6 +2378,77 @@ impl Window {
                 tx.wake_at_key(ORDER, next);
             }
         }
+    }
+
+    /// Does what a key of the person calls. The pane with the keys is "this pane".
+    fn calls(&mut self, call: Call, tx: &mut Tx) {
+        let focus = self.focus();
+        match call {
+            Call::Act(action) => self.act(action, tx),
+            Call::Program(program, side) => {
+                if let Some(pane) = focus {
+                    let mut args = about(pane.id);
+                    args.insert("direction".to_owned(), json!(side));
+                    args.insert("program".to_owned(), json!(program));
+                    let answer = self.call("pane.split", pane.machine, focus, args);
+                    self.wait(To::NewPane, pane.machine, answer, tx);
+                }
+            }
+            Call::Server(words) => {
+                if let Err(why) = self.ask_server(&words, tx) {
+                    self.complain(&clean(&why), tx.clock());
+                }
+            }
+            Call::Kea(words) => {
+                let (profile, wake) = (self.changes.profile.clone(), self.changes.wake.clone());
+                let failed = self.failed.0.clone();
+                std::thread::spawn(move || {
+                    if let Err(why) = call::run(&profile, &words) {
+                        let _ = failed.send(why);
+                        wake();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Nobody waits for the result, but the keys wait when they go to another pane. An error is for the person.
+    fn ask_server(&mut self, words: &[OsString], tx: &mut Tx) -> Result<(), String> {
+        let focus = self.focus();
+        let machine = focus.map_or(self.shown.machine(), |pane| pane.machine);
+        let link = &self.machines[machine.0].link;
+        let not_connected = || "Not connected.".to_owned();
+        let commands = link.commands.borrow().clone().ok_or_else(not_connected)?;
+        let caller = Caller {
+            // As in `KEA_PANE`: the worker says in which project a name of a pane is meant.
+            pane: focus.map(|pane| {
+                let worker = self
+                    .project()
+                    .and_then(|(project, _)| project.id.worker.clone());
+                let worker = worker.map(|worker| format!("@{}", worker.as_str()));
+                format!("{}{}", pane.id.0, worker.unwrap_or_default()).into()
+            }),
+            folder: (focus.and_then(|pane| self.shown_pane(pane)))
+                .map(|pane| OsString::from(pane.folder.clone()).into()),
+            is_far: machine != HERE,
+            is_key: call::is_key,
+        };
+        let (command, args) = call::asks(words, &commands, &caller)?;
+        let own = caller.pane.as_ref().and_then(|own| own.to_str());
+        let own = own.map(|own| json!(words::pane(own, None)));
+        let moves_keys = match &command[..] {
+            "pane.focus" => true,
+            "pane.close" | "pane.end" | "pane.hide" => args.get("pane") == own.as_ref(),
+            _ => false,
+        };
+        let failed = self.failed.0.clone();
+        let failed = Box::new(move |why| drop(failed.send(why)));
+        let answer = self.want(command.into(), machine, args, failed);
+        let answer = answer.ok_or_else(not_connected)?;
+        if moves_keys {
+            self.wait(To::Next, machine, Some(answer), tx);
+        }
+        Ok(())
     }
 
     fn act(&mut self, action: Action, tx: &mut Tx) {
@@ -1875,6 +2478,7 @@ impl Window {
                     self.went(tx.clock());
                 }
             }
+            Action::Close if matches!(self.shown, Shown::Settings(_)) => self.close_page(tx),
             Action::Close => {
                 if let Some(pane) = focus {
                     self.close(pane, tx);
@@ -1899,16 +2503,29 @@ impl Window {
             Action::Find => self.find(Lists::Everything),
             Action::Files => self.search(PickSource::Files, tx),
             Action::Text => self.search(PickSource::Text, tx),
+            Action::Pick(source) => self.search(source, tx),
+            Action::List => {
+                if let Some(pane) = self.focus() {
+                    self.search(PickSource::List(pane.id), tx);
+                }
+            }
             Action::Hidden => {
                 if let Some((project, _)) = self.project() {
                     self.find(Lists::Hidden(project.machine.on(project.id.id)));
                 }
             }
-            Action::NextWaiting => match sidebar::next_waiting(&self.machines, focus) {
-                Some(Waiting::Shown(tab, pane)) => self.go(tab, Some(pane), tx),
-                Some(Waiting::Hidden(pane)) => self.bring_back(pane, tx),
-                None => {}
-            },
+            Action::NextWaiting => {
+                let next = sidebar::next_waiting(&self.machines, focus, self.left);
+                let Some((to, asks)) = next else {
+                    return;
+                };
+                match to {
+                    Waiting::Shown(tab, pane) => self.go(tab, Some(pane), tx),
+                    Waiting::Hidden(pane) => self.bring_back(pane, tx),
+                }
+                self.opens = asks;
+                self.open_question(tx);
+            }
             // The server knows what is selected and which agent is meant.
             Action::Mention => {
                 if let Some(pane) = focus {
@@ -1921,6 +2538,26 @@ impl Window {
                     self.show_messages(pane, tx);
                 }
             }
+            Action::Name => {
+                if let Some(pane) = focus {
+                    self.name_pane(pane);
+                }
+            }
+            Action::Setup => {
+                if let Some(pane) = focus {
+                    let answer = self.call("editor.setup", pane.machine, focus, about(pane.id));
+                    self.wait(To::NewPane, pane.machine, answer, tx);
+                }
+            }
+            // An editor asks about text that is not saved. Without one here, the pane says what is in the way.
+            Action::Restart => match focus.map(|pane| (pane, self.what(pane))) {
+                Some((pane, Some(What::Editor(_)))) => self.take_offer(pane, Offer::Restart, tx),
+                Some((pane, _)) => {
+                    drop(self.call("editor.restart", pane.machine, focus, Map::new()));
+                }
+                None => {}
+            },
+            Action::Theme => self.find_theme(tx),
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
@@ -1932,6 +2569,9 @@ impl Window {
                     self.folded.turn(project);
                 }
             }
+            Action::Settings => self.open_page(tx),
+            Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
+            Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
         }
     }
 
@@ -1939,7 +2579,10 @@ impl Window {
     /// machine that shows.
     fn project(&self) -> Option<(On<&Project>, usize)> {
         let machine = self.shown.machine();
-        let shown = self.tab().map(|tab| tab.id);
+        let shown = match self.shown {
+            Shown::Settings(before) => before.tab,
+            _ => self.tab().map(|tab| tab.id),
+        };
         let mut projects = (self.server().last().into_iter()).flat_map(|work| &work.projects);
         let found = projects.find_map(|project| {
             let at = (project.tabs.iter()).position(|tab| Some(tab.id) == shown)?;
@@ -1953,6 +2596,10 @@ impl Window {
 
     /// Goes to a tab of the same project. After the last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
+        // The page is beside the tab from before.
+        if matches!(self.shown, Shown::Settings(_)) {
+            return self.leave_page(tx);
+        }
         let next = self.project().and_then(|(project, at)| {
             let count = project.id.tabs.len() as isize;
             let next = (at as isize + by).checked_rem_euclid(count)?;
@@ -1984,6 +2631,31 @@ impl Window {
         if self.at() == Some(tab) && pane.is_none_or(|pane| self.focus() == Some(pane)) {
             self.went(tx.clock());
         }
+    }
+
+    /// Goes to the tab that a command wants to be shown, such as `:tabnew` in an editor, when it is there. Only the
+    /// machine of the shown tab may ask for it: another one would take the keys away from what the person does.
+    fn goes(&mut self, tx: &mut Tx) -> bool {
+        for at in (0..self.machines.len()).map(At) {
+            let is_own = matches!(self.shown, Shown::Tab(tab) if tab.machine == at);
+            let Machine { link, server, .. } = &mut self.machines[at.0];
+            if !link.shows.has_changed().unwrap_or(false) {
+                continue;
+            }
+            let wanted = *link.shows.borrow();
+            let is_there = |tab| server.last().is_some_and(|w| tabs(w).any(|t| t.id == tab));
+            match wanted {
+                // The state with it comes later.
+                Some(tab) if is_own && !is_there(tab) => {}
+                Some(tab) if is_own => {
+                    link.shows.mark_unchanged();
+                    self.go(at.on(tab), None, tx);
+                    return true;
+                }
+                _ => link.shows.mark_unchanged(),
+            }
+        }
+        false
     }
 
     /// Scrolls the sidebar to the shown tab, when it is another one than before.
@@ -2051,11 +2723,30 @@ impl Window {
     }
 
     /// Sends what somebody typed.
-    fn send(&mut self, did: Did, tx: &mut Tx) {
+    fn send(&mut self, mut did: Did, tx: &mut Tx) {
         self.stop();
+        let does = match &did {
+            Did::Key(key) => self.shortcuts.now.in_list(key),
+            Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
+        };
+        let line = 3.0 * self.theme.font.line_height;
+        if let Some(What::Editor(editor)) = self.focused().map(|running| &mut running.what)
+            && let Some((key, heard)) = editor.in_card(does, line)
+        {
+            match heard {
+                Heard::Passes => {}
+                Heard::Scrolls(by) => return tx.scroll_by_f64(key, None, Some(by.into())),
+                Heard::Pages(pages) => return tx.scroll_page(key, pages),
+                Heard::Chooses(at) => return tx.scroll_into_view(format!("fix-{at}")),
+                Heard::Closes => did = Did::Key(kea_term::Key::ESCAPE),
+                Heard::Fixes(fix) => return editor.take_fix(None, fix),
+            }
+        }
+        let is_whole = matches!(did, Did::Key(kea_term::Key::ENTER));
+        self.half_line = self.focus().filter(|_| !is_whole);
         if let Some(terminal) = self.focused() {
             let now = tx.clock();
-            terminal.send(did, now);
+            terminal.send(did, does, now);
             if let What::Editor(editor) = &terminal.what
                 && let Some(asked) = &editor.asked
             {
@@ -2110,6 +2801,13 @@ impl Window {
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
                 }
+                // Who went on meanwhile types somewhere else.
+                Asks::List if self.is_in_front && self.focus() == Some(pane) => {
+                    if matches!(self.hears, Hears::Leader(_)) {
+                        self.search(PickSource::List(pane.id), tx);
+                    }
+                }
+                Asks::List => {}
                 // It hears that the answer went, and pastes nothing.
                 Asks::Paste(..) if !self.pastes(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
@@ -2194,6 +2892,11 @@ impl Window {
 
     /// Copies what is selected in the pane that has the keys.
     fn copy(&mut self, tx: &mut Tx) {
+        // Of a card. Nothing else in the window is a text that one can select.
+        if let Some(selected) = tx.text_selection() {
+            let text = selected.text().to_owned();
+            return tx.copy(text);
+        }
         match self.focused().map(|running| &mut running.what) {
             Some(What::Editor(editor)) => editor.copy(tx.clock()),
             Some(What::Terminal(terminal)) => {
@@ -2304,7 +3007,7 @@ impl Window {
 
     /// `machine`: whose server does it. `pane`: it says what went wrong. `None`: there is no connection any
     /// more.
-    fn call(
+    pub fn call(
         &self,
         command: &'static str,
         machine: At,
@@ -2316,6 +3019,16 @@ impl Window {
             Some(terminal) => Box::new(terminal.trouble()),
             None => Box::new(|_| {}),
         };
+        self.want(command.into(), machine, args, failed)
+    }
+
+    fn want(
+        &self,
+        command: Cow<'static, str>,
+        machine: At,
+        args: Map<String, Value>,
+        failed: Box<dyn FnOnce(String) + Send>,
+    ) -> Option<Answer> {
         let (done, answer) = oneshot::channel();
         let sent = self.machines[machine.0].link.want(Want::Call {
             command,
@@ -2338,7 +3051,17 @@ impl Window {
         let (theme, id) = (&self.theme, self.on(pane));
         let is_active = Some(id) == self.focus();
         let agent = self.agent(Some(id));
-        let title = agent::title(&pane.content, agent);
+        let empty = self.empty.as_ref().filter(|empty| empty.pane == id);
+        let does = empty.map(|empty| &empty.does);
+        let has_list = matches!(pane.content, Content::Empty)
+            || does.is_some_and(|does| !matches!(does, Does::Taken { .. }));
+        // One that starts shows its list until it runs.
+        let content = match has_list {
+            true => &Content::Empty,
+            false => &pane.content,
+        };
+        let runs = agent::runs(content, agent);
+        let title = self.name_of(id, pane).unwrap_or_else(|| runs.clone());
         let close = cross(format!("Close {title}"), is_active, theme);
         let close = close.on_press(move |s: &mut Window, tx: &mut Tx| {
             s.cross(id, tx);
@@ -2363,47 +3086,37 @@ impl Window {
                     s.click(tab, Some(id), tx);
                 }
             });
-        let empty = self.empty.as_ref().filter(|empty| empty.pane == id);
-        let does = empty.map(|empty| &empty.does);
-        let has_list = does.is_some_and(|does| !matches!(does, Does::Taken { .. }));
-        if has_list || matches!(pane.content, Content::Empty) {
-            return frame.child(choice::show(
-                choice::Shown {
-                    pane: id,
-                    is_active: does.is_some_and(|does| !matches!(does, Does::Unasked)),
-                    close,
-                    zoomed: zoomed.map(|(_, says)| says_zoomed(says)),
-                    opens: &self.shortcuts.now.opens,
-                    chosen: match does {
-                        Some(Does::Starts { key }) => Some(*key),
-                        _ => None,
-                    },
-                    says: does.map_or(Vec::new(), |does| does.says(self.order.says())),
-                    size,
-                    buttons,
-                },
-                theme,
-            ));
-        }
+        // An empty one that asks nobody yet is quiet.
+        let is_awake = match has_list {
+            true => does.is_some_and(|does| !matches!(does, Does::Unasked)),
+            false => is_active,
+        };
         let status = agent.map(|agent| agent.status);
-        let sign = Sign::of(&pane.content, agent).view(status, is_active, theme);
+        let sign = Sign::of(content, agent).view(status, is_awake, theme);
         let sign = match status {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
         };
-        let (font, color) = match is_active {
+        let (font, color) = match is_awake {
             true => (theme.strong, theme.ink),
             false => (theme.font, theme.quiet),
         };
         let left = title_left(buttons);
-        let files = Files::of([&pane.content]);
-        let name = match status {
-            Some(ProgramStatus::Working) => {
-                // Between the sign and what is right of the name.
-                let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-                let room = size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1);
-                shows.shimmer.over(&title, font, theme.ink, room)
+        let files = Files::of([content]);
+        // Between the sign and what is right of the name.
+        let room = {
+            let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
+            size.0 - (left + 20.0 + 8.0) - zoomed - (24.0 + 8.0 + buttons.1)
+        };
+        let room_for_field = room - files.width();
+        let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
+        // The field has the place of the cross then.
+        let close = (!is_named || room_for_field >= naming::NARROWEST).then_some(close);
+        let name = match (&self.hears, status) {
+            (Hears::Name(naming), _) if naming.pane == id => {
+                naming.field(runs, font, room_for_field, theme)
             }
+            (_, Some(ProgramStatus::Working)) => shows.shimmer.over(&title, font, theme.ink, room),
             _ => text(title).font(font).color(rgb(color)).truncate(),
         };
         let bar = bar(buttons, theme)
@@ -2412,7 +3125,28 @@ impl Window {
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
             .child(spacer())
-            .child(close);
+            .children(close)
+            // Without this, the first press of the two would not reach the pane.
+            .press_on_down()
+            .on_background_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
+            .on_double_press(move |s: &mut Window, _: &mut Tx| s.name_pane(id));
+        if has_list {
+            return frame.child(choice::show(
+                choice::Shown {
+                    pane: id,
+                    is_active: is_awake,
+                    bar,
+                    opens: &self.shortcuts.now.opens,
+                    chosen: match does {
+                        Some(Does::Starts { key }) => Some(*key),
+                        _ => None,
+                    },
+                    says: does.map_or(Vec::new(), |does| does.says(self.order.says())),
+                    size,
+                },
+                theme,
+            ));
+        }
         let terminal = self.running.iter().find(|terminal| terminal.id == id);
         let body = terminal.map(|running| {
             let shows = self.shows(running, is_active, shows);
@@ -2446,9 +3180,17 @@ impl Window {
                     let (view, spot) = editor.view(&shows);
                     let body = body.child(view.opacity(opacity));
                     match spot {
-                        Some(spot) => {
-                            hears(body.key("text"), id, spot, shows.is_calm).cursor(Cursor::Text)
-                        }
+                        Some(spot) => hears(body.key("text"), id, spot, shows.is_calm)
+                            .cursor(Cursor::Text)
+                            .on_pointer_move_local(move |s: &mut Window, event, tx| {
+                                s.point(id, Some((spot, event)), tx)
+                            })
+                            // A fast mouse has no last move in here.
+                            .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
+                                if !is_there {
+                                    s.point(id, None, tx);
+                                }
+                            }),
                         None => body,
                     }
                 }
@@ -2468,6 +3210,18 @@ impl Window {
                         .truncate(),
                 )
         });
+        // Above what the pane says about itself, and never over it.
+        let below = match notice {
+            Some(_) => theme.font.line_height + 2.0 * NOTICE + layout::LINE,
+            None => 0.0,
+        };
+        let notes = terminal.and_then(|running| {
+            let What::Editor(editor) = &running.what else {
+                return None;
+            };
+            let shows = self.shows(running, is_active, shows);
+            editor.notes(id, size, below, &shows)
+        });
         // Else the panel has it.
         let command = terminal.and_then(|running| {
             let What::Editor(editor) = &running.what else {
@@ -2485,6 +3239,7 @@ impl Window {
             .child(bar)
             .children(body)
             .children(notice)
+            .children(notes)
             .children(command)
     }
 
@@ -2519,24 +3274,9 @@ impl Window {
             let is_active = Some(id) == self.focus();
             let shows = self.shows(running, is_active, shows);
             let over = editor.over(own.map(|(_, place)| *place), area, &shows);
-            // A note never covers what the pane says about itself.
-            let below = match self.notice(Some(running), is_active) {
-                Some(_) => shows.theme.font.line_height + 2.0 * NOTICE + layout::LINE,
-                None => 0.0,
-            };
-            let notes = own.and_then(|(_, own)| {
-                let own = Rect {
-                    x: own.x - area.x,
-                    y: own.y - area.y,
-                    h: own.h - below,
-                    ..*own
-                };
-                editor.notes(id, own, &shows)
-            });
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))
             }));
-            floats.extend(notes);
         }
         floats
     }
@@ -2640,6 +3380,13 @@ pub mod tests {
         machine
     }
 
+    fn name(command: Cow<'static, str>) -> &'static str {
+        match command {
+            Cow::Borrowed(name) => name,
+            Cow::Owned(name) => name.leak(),
+        }
+    }
+
     /// Without a screen and without a server. The panes have 1000 by 660 points.
     struct Fake {
         window: rune::Runtime<Window>,
@@ -2699,10 +3446,21 @@ pub mod tests {
                 (machines, Others::Open),
                 Shown::First,
                 Kept::new(Ok(shortcuts::start()), shortcuts::start),
-                Kept::new(Ok(Settings::default()), Settings::default),
+                (
+                    Kept::new(Ok(Settings::default()), Settings::default),
+                    Kept::new(Ok(Colours::of_kea()), Colours::of_kea),
+                ),
                 Changes {
+                    // Nobody has files for it.
+                    profile: Profile::choose(Some("no-such-window".into())).unwrap(),
+                    wake: Arc::new(|| {}),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
+                    look: watch::channel(look(&Colours::of_kea())).0,
+                },
+                Paths {
+                    keys: "/me/.config/kea-dev/keys.toml".into(),
+                    settings: "/me/.config/kea-dev/settings.toml".into(),
                 },
             );
             let env = rune::Env::new(true, 1.0);
@@ -2726,7 +3484,11 @@ pub mod tests {
 
         fn has(&mut self, projects: Vec<Project>) {
             let statuses = Vec::new();
-            let work = Work { projects, statuses };
+            let work = Work {
+                projects,
+                statuses,
+                questions: Vec::new(),
+            };
             self.server.send_replace(Server::Known(Arc::new(work)));
             self.frame();
         }
@@ -2851,7 +3613,7 @@ pub mod tests {
                         ..
                     } => {
                         self.waits.push(done);
-                        called.push((command, args.into()));
+                        called.push((name(command), args.into()));
                     }
                 }
             }
@@ -2877,16 +3639,20 @@ pub mod tests {
 
         /// The system says again that this key is down.
         fn holds(&mut self, key: &str) {
+            self.gets(rune::Key::Text(key.to_owned()), true);
+        }
+
+        /// A key as the system gives it, also to a field.
+        fn gets(&mut self, key: rune::Key, repeat: bool) {
             let mods = rune::Mods::NONE;
             let input = rune::PhysicalInput::Key {
                 key: rune::PhysicalKeyCode::KeyY,
                 mods,
                 pressed: true,
-                repeat: true,
+                repeat,
                 text: None,
                 consumed_mods: mods,
             };
-            let key = rune::Key::Text(key.to_owned());
             self.window.on_key = Some(on_key);
             self.window
                 .physical_key_input(input, KeyEvent { key, mods }, None);
@@ -3034,6 +3800,191 @@ pub mod tests {
     }
 
     #[test]
+    fn the_page_with_the_settings_is_a_tab_that_no_server_hears_of() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.window.verify_memos(rune::memo::MemoVerifyMode::STRICT);
+        let shown = fake.window.state.shown;
+        let act = |fake: &mut Fake, action| {
+            fake.window
+                .update(|s, tx| s.does(Did::Chose(Choice::Act(action)), tx));
+            fake.frame();
+        };
+        fake.called();
+        act(&mut fake, Action::Settings);
+        assert_eq!(fake.window.state.focus(), None);
+        // What one types there reaches no program.
+        fake.writes("ls");
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        assert!(fake.window.state.panel().is_some());
+        fake.window.state.close_panel();
+        // Another tab leaves it open, and it comes back as it was.
+        act(&mut fake, Action::NextTab);
+        assert_eq!(fake.window.state.shown, shown);
+        assert!(fake.window.state.page.is_some());
+        act(&mut fake, Action::Settings);
+        assert!(matches!(fake.window.state.shown, Shown::Settings(_)));
+        // The tab behind it goes meanwhile.
+        fake.has(vec![project(1000, "shop", vec![tab(101, &[2])])]);
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(fake.window.state.at(), Some(HERE.on(TabId(101))));
+        assert!(fake.window.state.page.is_none());
+        assert_eq!(fake.called(), []);
+    }
+
+    /// Nothing here is written: each held change goes back before its key is up.
+    #[test]
+    fn a_held_setting_shows_at_once_and_no_news_of_the_file_takes_it_back() {
+        use rune::Key::{Down, Left, Right};
+        let mut fake = Fake::new(1, pane(1));
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
+        fake.system_key(Right);
+        fake.system_key(Right);
+        let size = |fake: &Fake| fake.window.state.theme.mono.size;
+        assert_eq!(size(&fake), 16.0);
+        let read = |text: &str| Settings::read(text, &Profile::choose(None).unwrap());
+        fake.window.state.take_settings(read("line_height = 2"));
+        assert_eq!(size(&fake), 16.0);
+        assert_eq!(fake.window.state.settings.now.line_height, 2.0);
+        fake.system_key(Left);
+        fake.system_key(Left);
+        fake.window.state.save_setting();
+        assert!(fake.window.state.held_setting().is_none());
+        // The file changes while the key is down, and then the first value is a new one.
+        fake.system_key(Right);
+        fake.window.state.take_settings(read("font.size = 20"));
+        fake.system_key(Left);
+        assert_eq!(size(&fake), 14.0);
+        let held = fake.window.state.page.as_ref().unwrap().held.as_ref();
+        assert_eq!(held.unwrap().before, "20");
+        fake.window.state.page = None;
+        fake.window.state.take_settings(read(""));
+        fake.window.update(|s, tx| s.leave_page(tx));
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
+        // A wrong file takes no change.
+        fake.window.state.take_settings(read("font.size = 5"));
+        fake.system_key(Right);
+        assert_eq!(size(&fake), 14.0);
+    }
+
+    #[test]
+    fn a_key_that_is_still_held_goes_neither_into_the_page_nor_out_of_it() {
+        use rune::Key::{Down, Escape, Right};
+        let mut fake = Fake::new(1, pane(1));
+        let size = |fake: &Fake| fake.window.state.theme.mono.size;
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.system_key(Down);
+        fake.window.update(|s, tx| s.leave_page(tx));
+        fake.gets(Right, false);
+        fake.typed_into();
+        fake.window.update(|s, tx| s.open_page(tx));
+        fake.gets(Right, true);
+        assert_eq!(size(&fake), 14.0);
+        fake.gets(Escape, false);
+        assert!(fake.window.state.page.is_none());
+        fake.gets(Escape, true);
+        assert!(fake.typed_into().is_empty());
+        fake.gets(Escape, false);
+        assert_eq!(fake.typed_into(), [1]);
+    }
+
+    #[test]
+    fn the_page_blinks_only_where_one_sees_its_cursor() {
+        let mut fake = Fake::new(1, pane(1));
+        assert!(!fake.window.state.page_blinks());
+        fake.window.update(|s, tx| s.open_page(tx));
+        assert!(fake.window.state.page_blinks());
+        fake.window.update(|s, tx| s.find_theme(tx));
+        assert!(!fake.window.state.page_blinks());
+        fake.window.state.close_panel();
+        fake.window.state.size = Some(((700.0, 500.0), 1.0));
+        assert!(!fake.window.state.page_blinks());
+    }
+
+    #[test]
+    fn a_double_click_on_a_title_names_the_pane() {
+        let mut fake = Fake::new(1, nested());
+        let title = (700.0, 18.0);
+        let opens = |fake: &mut Fake| {
+            // Two clicks that follow each other, and not the last ones.
+            fake.waits_for(1.0);
+            fake.mouse(title, title);
+            fake.mouse(title, title);
+            assert!(matches!(fake.window.state.hears, Hears::Name(_)));
+            fake.called();
+        };
+        let types = |fake: &mut Fake, text: &str| {
+            for key in text.chars() {
+                fake.gets(rune::Key::Text(key.to_string()), false);
+            }
+        };
+        let named = |fake: &Fake| {
+            let state = &fake.window.state;
+            let pane = state.shown_pane(HERE.on(PaneId(2))).unwrap();
+            state.name_of(HERE.on(PaneId(2)), pane)
+        };
+        let calls = |name: &str| vec![("pane.rename", json!({ "pane": 2, "name": name }))];
+        opens(&mut fake);
+        // The first letter takes the place of all of the title. A Space is no leader here.
+        types(&mut fake, "my server");
+        fake.gets(rune::Key::Enter, true);
+        assert_eq!(fake.called(), []);
+        fake.gets(rune::Key::Enter, false);
+        assert_eq!(fake.called(), calls("my server"));
+        assert_eq!(named(&fake).as_deref(), Some("my server"));
+        fake.refuses();
+        assert_eq!(named(&fake), None);
+        assert!(fake.typed_into().is_empty());
+        // The next keys are for a program again: the first one, because the focus was refused too.
+        fake.types("a");
+        assert_eq!(fake.typed_into(), [1]);
+
+        // Escape, and a title that nobody changed.
+        opens(&mut fake);
+        types(&mut fake, "x");
+        fake.gets(rune::Key::Escape, false);
+        opens(&mut fake);
+        fake.gets(rune::Key::Enter, false);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+        assert_eq!(fake.called(), []);
+
+        // A click elsewhere: in another pane, and in the footer.
+        for elsewhere in [(100.0, 400.0), (500.0, 660.0 + footer::HEIGHT / 2.0)] {
+            opens(&mut fake);
+            types(&mut fake, "logs");
+            fake.mouse(elsewhere, elsewhere);
+            let called = fake.called();
+            assert!(called.contains(&calls("logs")[0]), "{called:?}");
+            fake.refuses();
+        }
+
+        // The pane goes while somebody writes.
+        opens(&mut fake);
+        types(&mut fake, "x");
+        fake.shows(1, pane(1));
+        fake.types("b");
+        assert_eq!(fake.typed_into(), [1]);
+    }
+
+    /// A field without a width would get no keys, and they would go to the program.
+    #[test]
+    fn a_pane_without_room_for_its_title_gets_a_name_too() {
+        let mut fake = Fake::new(2, split(Axis::Row, [(700, pane(1)), (9300, pane(2))]));
+        fake.waits_for(1.0);
+        fake.mouse((35.0, 18.0), (35.0, 18.0));
+        fake.mouse((35.0, 18.0), (35.0, 18.0));
+        fake.called();
+        for key in "logs".chars() {
+            fake.gets(rune::Key::Text(key.to_string()), false);
+        }
+        fake.gets(rune::Key::Enter, false);
+        let named = [("pane.rename", json!({ "pane": 1, "name": "logs" }))];
+        assert_eq!(fake.called(), named);
+    }
+
+    #[test]
     fn a_click_in_the_sidebar_shows_that_tab_and_gives_it_the_keys() {
         let mut fake = Fake::empty();
         let projects = || {
@@ -3129,6 +4080,44 @@ pub mod tests {
     }
 
     #[test]
+    fn the_window_has_the_theme_that_one_looks_at_in_the_panel_and_then_its_own_again() {
+        let mut fake = Fake::new(1, pane(1));
+        // It fails when a part that is kept, such as the sidebar, is not what it would be now.
+        fake.window.verify_memos(rune::memo::MemoVerifyMode::STRICT);
+        let own = Colours::of_kea();
+        let shows = |fake: &mut Fake| {
+            fake.frame();
+            fake.window.state.theme.colours.clone()
+        };
+        let mut told = fake.window.state.changes.look.subscribe();
+        fake.window.update(|s, tx| s.act(Action::Theme, tx));
+        assert!(shows(&mut fake) == own);
+        fake.window.update(|s, tx| s.panel().unwrap().step(1, tx));
+        assert!(shows(&mut fake).is_light());
+        fake.window.state.close_panel();
+        assert!(shows(&mut fake) == own);
+        // The programs hear only of the one that the person took.
+        assert!(!told.has_changed().unwrap());
+
+        // One that was saved, and then a wrong one.
+        let new = Colours {
+            ink: [255; 3],
+            ..own
+        };
+        fake.window.state.colours.take(Ok(new.clone()));
+        assert!(shows(&mut fake) == new);
+        assert_eq!(*told.borrow_and_update(), look(&new));
+        let wrong = Err("themes/a.toml, line 2".to_owned());
+        fake.window.state.colours.take(wrong);
+        assert!(shows(&mut fake) == new);
+        let says = fake.window.state.trouble().unwrap();
+        assert!(
+            says.contains("line 2. The colours from before still work"),
+            "{says}"
+        );
+    }
+
+    #[test]
     fn new_settings_reach_every_pane_and_a_wrong_file_changes_nothing() {
         let mut fake = Fake::new(1, split(Axis::Row, [(5000, pane(1)), (5000, pane(2))]));
         let sizes = |fake: &mut Fake| {
@@ -3179,7 +4168,7 @@ pub mod tests {
         fake.shows(3, nested());
         fake.refuses();
         // Not known, and then the leader for the program itself.
-        fake.presses("^qc^^");
+        fake.presses("^uc^^");
         assert_eq!(fake.called(), []);
         let typed: Vec<_> = fake
             .heard()
@@ -3190,7 +4179,7 @@ pub mod tests {
         // A click chooses, so the next key is text. On the hints, it does nothing.
         fake.presses("^");
         fake.frame();
-        fake.mouse((100.0, 600.0), (100.0, 600.0));
+        fake.mouse((900.0, 600.0), (900.0, 600.0));
         assert_eq!(fake.called(), []);
         assert!(matches!(
             fake.window.state.hears,
@@ -3611,7 +4600,7 @@ pub mod tests {
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) => None,
+                Hears::Leader(_) | Hears::Name(_) => None,
             }
         }
     }
@@ -3652,6 +4641,68 @@ pub mod tests {
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         let (command, args) = fake.called().remove(0);
         assert_eq!((command, &args["pane"]), ("pane.start", &json!(1)));
+    }
+
+    #[test]
+    fn a_list_hears_the_keys_of_the_file_and_enter_and_the_arrows_always() {
+        use rune::Key::{Command, Down, Enter, Escape, Tab, Up};
+        let table =
+            "'ctrl+j' = 'next'\n'ctrl+k' = 'previous'\n'ctrl+d' = 'page-down'\n'ctrl+u' = 'page-up'
+            'ctrl+o' = 'look-into'\n'ctrl+y' = 'take'\n'ctrl+q' = 'close'\n'j' = 'close'";
+        let file = format!("leader_anywhere = 'ctrl+b'\n[list_keys]\n{table}");
+        // Which folder opens after these keys.
+        let after = |keys: &[(rune::Key, bool)]| {
+            let mut fake = Fake::empty();
+            fake.window.state.take_keys(Ok(Keys::read(&file).unwrap()));
+            fake.has(vec![]);
+            fake.system_key(Enter);
+            fake.lists("/me", &["a", "b", "c"]);
+            fake.called();
+            for (key, ctrl) in keys {
+                let mods = rune::Mods {
+                    ctrl: *ctrl,
+                    ..rune::Mods::NONE
+                };
+                fake.window.key(KeyEvent {
+                    key: key.clone(),
+                    mods,
+                });
+                fake.frame();
+            }
+            let folder = |(_, args): &(&str, Value)| args["folder"].as_str().unwrap().to_owned();
+            (fake.called().first().map(folder), fake.in_field())
+        };
+        let ctrl = |c| (Command(c), true);
+        let enter = (Enter, false);
+        let opens = |keys: &[(rune::Key, bool)]| after(keys).0.unwrap();
+        assert_eq!(opens(&[ctrl('j'), ctrl('j'), enter.clone()]), "/me/b");
+        assert_eq!(
+            opens(&[ctrl('j'), ctrl('j'), ctrl('k'), ctrl('y')]),
+            "/me/a"
+        );
+        assert_eq!(opens(&[ctrl('d'), enter.clone()]), "/me/c");
+        assert_eq!(opens(&[ctrl('d'), ctrl('u'), enter.clone()]), "/me");
+        assert_eq!(after(&[ctrl('j'), ctrl('o')]).1.unwrap(), "~/a/");
+        assert_eq!(after(&[ctrl('q')]).1, None);
+        // The field takes a letter, and the keys from before do nothing.
+        assert_eq!(
+            after(&[(rune::Key::Text("j".into()), false)]).1.unwrap(),
+            "~/j"
+        );
+        assert_eq!(
+            opens(&[
+                ctrl('n'),
+                (Tab, false),
+                (rune::Key::PageDown, false),
+                enter.clone()
+            ]),
+            "/me"
+        );
+        assert_eq!(
+            opens(&[(Down, false), (Down, false), (Up, false), enter]),
+            "/me/a"
+        );
+        assert_eq!(after(&[(Escape, false)]).1, None);
     }
 
     #[test]
@@ -3696,12 +4747,15 @@ pub mod tests {
         let rows = json!([{ "text": "web", "marks": [], "file": "/far/web" }]);
         fake.did(json!({ "folder": "/far", "rows": rows, "cut": false }));
         // The second row looks into the folder, and the first one opens it.
-        let x = 500.0 - SIDE / 2.0;
-        fake.mouse((x, 82.0 + 46.0 + 6.0 + 54.0), (x, 82.0 + 46.0 + 6.0 + 54.0));
+        let row = |nth: f32| {
+            let y = 82.0 + panel::FIELD + (nth + 0.5) * panel::LINE_HEIGHT;
+            (500.0 - SIDE / 2.0, y)
+        };
+        fake.mouse(row(1.0), row(1.0));
         assert_eq!(fake.in_field().unwrap(), "~/web/");
         assert_eq!(fake.other_called().1, ["pick.folders"]);
         fake.did(json!({ "folder": "/far/web", "rows": [], "cut": false }));
-        fake.mouse((x, 82.0 + 46.0 + 6.0 + 18.0), (x, 82.0 + 46.0 + 6.0 + 18.0));
+        fake.mouse(row(0.0), row(0.0));
         assert_eq!(fake.other_called().1, ["project.open"]);
         assert_eq!(fake.called(), []);
     }
@@ -3793,6 +4847,138 @@ pub mod tests {
         assert_eq!(fake.called(), [("pane.close", json!({ "pane": 1 }))]);
     }
 
+    /// As a server says them.
+    fn some_commands() -> Vec<kea_client::Command> {
+        let field = |name, kind: Value, optional| json!({ "name": name, "about": "", "type": kind, "optional": optional });
+        let command =
+            |name, args: Value| json!({ "name": name, "about": "", "args": args, "result": [] });
+        let pane = || field("pane", json!("pane"), false);
+        serde_json::from_value(json!([
+            command(
+                "pane.rename",
+                json!([pane(), field("name", json!("text"), false)])
+            ),
+            command("pane.focus", json!([pane()])),
+            command("pane.close", json!([pane()])),
+            command(
+                "pane.edit",
+                json!([
+                    field("file", json!("path"), false),
+                    field("beside", json!("pane"), true)
+                ])
+            ),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_key_calls_a_command_of_the_server_or_a_program_for_the_pane_with_the_keys() {
+        let mut fake = Fake::two();
+        fake.called();
+        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'r' = 'pane rename \"my server\"'\n'e' = 'pane edit src/a.rs'\n'u' = 'pane edit ../a.rs'
+            't' = { program = ['npm', 'test'] }\n'd' = { program = ['a b'], side = 'down' }\n'w' = 'pane renam x'\n'z' = 'pane.zoom'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        // Nobody knows the commands yet.
+        assert_eq!(fake.window.state.trouble(), None);
+        let (tell, commands) = watch::channel(None);
+        fake.window.state.machines[0].link.commands = commands.clone();
+        fake.window.state.machines[1].link.commands = commands;
+        tell.send_replace(Some(Arc::new(some_commands())));
+        fake.frame();
+        let says = fake.window.state.trouble().unwrap();
+        assert!(
+            says.contains("line 8: Kea has no command 'pane renam x'"),
+            "{says}"
+        );
+        let pane = fake.window.state.focus().unwrap();
+        fake.presses("^r");
+        let args = json!({ "pane": pane.id.0, "name": "my server" });
+        assert_eq!(fake.called(), [("pane.rename", args)]);
+        let folder = fake.window.state.shown_pane(pane).unwrap().folder.clone();
+        fake.presses("^e");
+        let folder = PathBuf::from(OsString::from(folder)).join("src/a.rs");
+        assert_eq!(fake.called(), [("pane.edit", json!({ "file": folder }))]);
+        fake.presses("^t");
+        let split = |side, program: Value| json!({ "pane": pane.id.0, "direction": side, "program": program });
+        assert_eq!(
+            fake.called(),
+            [("pane.split", split("right", json!(["npm", "test"])))]
+        );
+        fake.refuses();
+        // On another machine, its own server does it.
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        fake.other_called();
+        fake.presses("^r^d");
+        assert_eq!(fake.other_called().1, ["pane.rename", "pane.split"]);
+        assert!(
+            fake.called()
+                .iter()
+                .all(|(name, _)| !name.starts_with("pane.re"))
+        );
+    }
+
+    #[test]
+    fn what_comes_after_a_command_that_moves_the_keys_is_for_the_next_pane() {
+        let mut fake = fake_shop();
+        let file =
+            "leader_anywhere = 'ctrl+b'\n[leader_map]\n'f' = 'pane focus 2'\n'x' = 'pane close'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let commands = watch::channel(Some(Arc::new(some_commands()))).1;
+        fake.window.state.machines[0].link.commands = commands;
+        fake.called();
+        fake.presses("^fa^x");
+        assert_eq!(fake.called(), [("pane.focus", json!({ "pane": 2 }))]);
+        let mut shop = shop(&[], &[]);
+        shop[0].tabs[0].focus = Some(PaneId(2));
+        fake.has(shop);
+        fake.did(json!({}));
+        assert_eq!(fake.called(), [("pane.close", json!({ "pane": 2 }))]);
+        assert_eq!(typed(&mut fake), [(2, "a".to_owned())]);
+        fake.presses("b");
+        assert_eq!(typed(&mut fake), []);
+        fake.did(json!({ "closed": "hidden" }));
+        assert_eq!(typed(&mut fake), [(2, "b".to_owned())]);
+    }
+
+    #[test]
+    fn a_letter_that_is_still_held_answers_no_question() {
+        use crate::editor::talk::Asked;
+        use kea_nvim::input::Input;
+        use kea_nvim::talk::{Answer, Choice, Question};
+        let mut fake = fake_shop();
+        fake.has_editor(shop(&[], &[]), 1);
+        let file = "leader_anywhere = 'ctrl+b'\n[list_keys]\n'y' = 'next'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let question = Question {
+            number: 7,
+            says: String::new(),
+            answer: Answer::Choice {
+                choices: vec![Choice {
+                    label: "Yes".to_owned(),
+                    key: "y".to_owned(),
+                }],
+                first: 0,
+                is_replace: false,
+                none: "escape",
+            },
+        };
+        let Some(What::Editor(editor)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no editor");
+        };
+        editor.asked = Asked::next(None, Some(question), None, 0.0);
+        fake.waits_for(1.0);
+        fake.editors[0].1.heard();
+        let y = || rune::Key::Text("y".to_owned());
+        fake.gets(y(), true);
+        assert_eq!(fake.editors[0].1.heard(), []);
+        fake.gets(y(), false);
+        let answer = Input::Answer {
+            question: 7,
+            choice: Some(0),
+        };
+        assert_eq!(fake.editors[0].1.heard(), [answer]);
+    }
+
     #[test]
     fn a_space_is_the_leader_only_where_no_program_is() {
         let mut fake = Fake::new(1, nested());
@@ -3845,7 +5031,7 @@ pub mod tests {
             let projects = vec![project(1, "bar", vec![tab(10, &[1, 2])])];
             fake.other_is(Server::Known(Arc::new(Work {
                 projects,
-                statuses: Vec::new(),
+                ..Work::default()
             })));
             fake
         }
@@ -3873,7 +5059,7 @@ pub mod tests {
                     Want::Edit(..) | Want::Pick(_) => {}
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
-                        called.push(command);
+                        called.push(name(command));
                     }
                 }
             }
@@ -3885,6 +5071,46 @@ pub mod tests {
         machine: At(1),
         id: TabId(10),
     };
+
+    /// The state with a new tab can come after the word to show it.
+    #[test]
+    fn the_window_goes_to_the_tab_that_a_command_shows_when_it_is_there() {
+        let mut fake = Fake::two();
+        fake.frame();
+        let (tell, shows) = watch::channel(None);
+        fake.window.state.machines[1].link.shows = shows;
+        // A machine cannot take the window away from another one, also not later.
+        tell.send_replace(Some(TabId(10)));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        tell.send_replace(Some(TabId(77)));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(PC));
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![project(1000, "shop", vec![tab(10, &[1]), tab(77, &[5])])],
+            statuses: Vec::new(),
+            questions: Vec::new(),
+        })));
+        let there = On {
+            machine: At(1),
+            id: TabId(77),
+        };
+        assert_eq!(fake.window.state.shown, Shown::Tab(there));
+        // The page with the settings stays: no server knows it, and none takes the person away from it.
+        fake.window.update(|s, tx| s.open_page(tx));
+        tell.send_replace(Some(TabId(10)));
+        fake.frame();
+        assert!(matches!(fake.window.state.shown, Shown::Settings(_)));
+        fake.window.update(|s, tx| s.leave_page(tx));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(there));
+        // Once: the person can go away from it.
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(10)), None, tx));
+        fake.frame();
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+    }
 
     #[test]
     fn two_panes_with_one_number_are_not_mixed_and_each_action_goes_to_its_machine() {
@@ -3946,7 +5172,7 @@ pub mod tests {
         let projects = vec![project(1, "bar", vec![tab(10, &[1])])];
         let work = Arc::new(Work {
             projects,
-            statuses: Vec::new(),
+            ..Work::default()
         });
         // Not before it is known what is here.
         fake.other_is(Server::Known(work));
@@ -3970,7 +5196,11 @@ pub mod tests {
 
     fn pc_work(projects: Vec<Project>) -> Server {
         let statuses = Vec::new();
-        Server::Known(Arc::new(Work { projects, statuses }))
+        Server::Known(Arc::new(Work {
+            projects,
+            statuses,
+            questions: Vec::new(),
+        }))
     }
 
     /// The other machine shows its only tab, with one pane.
@@ -4060,7 +5290,7 @@ pub mod tests {
     const ESC: kea_term::Key = kea_term::Key::ESCAPE;
 
     /// The panes 1 and 2 have programs. The pane 3 is empty, and the person went there by a split.
-    /// The list is the one of the starting file: `c`, `p`, and `t`.
+    /// The list is the one of the starting file: `c`, `p`, `t`, and `o`.
     fn asking() -> Fake {
         let mut fake = fake_shop();
         fake.presses("^v");
@@ -4098,8 +5328,8 @@ pub mod tests {
         let mut args = json!({ "pane": 3 });
         if let Some(program) = program {
             let opens = Keys::read(START).unwrap().opens;
-            let mut commands = opens.into_iter().filter_map(|entry| entry.command);
-            args["program"] = json!(commands.find(|command| command[0] == program));
+            let mut programs = opens.iter().filter_map(|entry| entry.program());
+            args["program"] = json!(programs.find(|command| command[0] == program));
         }
         ("pane.start", args)
     }
@@ -4457,9 +5687,192 @@ pub mod tests {
             let mut fake = asking();
             focus_is(&mut fake, focus);
             // The third line. The pane is from 200 to 1000.
-            fake.mouse((600.0, 398.0), (600.0, 398.0));
+            fake.mouse((600.0, 381.0), (600.0, 381.0));
             assert_eq!(fake.called().last(), Some(&starts(None)), "{focus}");
         }
+    }
+
+    /// A window with the panes 1 and 2, where 2 has the keys, and these questions.
+    fn with_questions(fake: &mut Fake, questions: &[(u64, u64, bool)]) {
+        let mut projects = shop(&[], &[]);
+        projects[0].tabs[0].focus = Some(PaneId(2));
+        let blocked = |pane: u64| {
+            let status = json!({ "pane": pane, "state": "blocked", "kind": "question" });
+            serde_json::from_value(status).unwrap()
+        };
+        let panes = questions.iter().map(|(_, pane, _)| *pane);
+        let questions = questions.iter().map(|(id, pane, typed)| Question {
+            id: QuestionId(*id),
+            pane: PaneId(*pane),
+            typed: *typed,
+        });
+        fake.server.send_replace(Server::Known(Arc::new(Work {
+            projects,
+            statuses: panes.map(blocked).collect(),
+            questions: questions.collect(),
+        })));
+        fake.frame();
+    }
+
+    /// The question that the panel has.
+    fn asked(fake: &Fake) -> Option<u64> {
+        let search = fake.window.state.searches()?;
+        search.question().map(|question| question.id.0)
+    }
+
+    #[test]
+    fn a_question_opens_by_itself_only_for_who_typed_its_command() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[]);
+        // An agent asks in the pane that has the keys, and somebody typed a command in another one.
+        with_questions(&mut fake, &[(5, 2, false), (6, 1, true)]);
+        assert_eq!(asked(&fake), None);
+        // One that waited does not come up when the focus comes to its pane.
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(1))));
+        fake.frame();
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.window.update(|s, _| s.choose(HERE.on(PaneId(2))));
+        fake.window.state.is_in_front = false;
+        with_questions(&mut fake, &[(7, 2, true)]);
+        assert_eq!(asked(&fake), None);
+        fake.window.state.is_in_front = true;
+        with_questions(&mut fake, &[]);
+        with_questions(&mut fake, &[(8, 2, true)]);
+        assert_eq!(asked(&fake), Some(8));
+        // The next one waits behind it.
+        with_questions(&mut fake, &[(8, 2, true), (9, 2, true)]);
+        assert_eq!(asked(&fake), Some(8));
+    }
+
+    #[test]
+    fn a_question_takes_no_key_from_who_types_in_its_pane() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[]);
+        fake.window
+            .update(|s, tx| s.does(Did::Text("l".to_owned()), tx));
+        with_questions(&mut fake, &[(5, 2, true)]);
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.key(kea_term::Key::ENTER);
+        // The next key is for the leader.
+        fake.window.state.hears = Hears::Leader(Leader::Waits(Vec::new()));
+        with_questions(&mut fake, &[(6, 2, true)]);
+        assert_eq!(asked(&fake), None);
+        with_questions(&mut fake, &[]);
+        fake.window.state.hears = Hears::Leader(Leader::Off);
+        with_questions(&mut fake, &[(7, 2, true)]);
+        assert_eq!(asked(&fake), Some(7));
+    }
+
+    #[test]
+    fn escape_says_no_and_a_click_beside_a_question_lets_it_wait() {
+        let mut fake = Fake::empty();
+        with_questions(&mut fake, &[(5, 2, false), (6, 1, false)]);
+        fake.called();
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        // Nothing shows before the question is here, but what one types meanwhile is for it.
+        fake.frame();
+        fake.writes("ab");
+        let panel = fake.window.state.panel().unwrap();
+        assert_eq!(panel.field_text(), "ab");
+        fake.mouse((5.0, 5.0), (5.0, 5.0));
+        assert_eq!(asked(&fake), None);
+        assert!(fake.called().iter().all(|(name, _)| *name != "pick.answer"));
+        // The next key goes on to the other one, and then comes back.
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(6));
+        fake.window.state.close_panel();
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        fake.called();
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(asked(&fake), None);
+        let no = json!({ "question": 5, "no": true });
+        assert_eq!(fake.called(), [("pick.answer", no)]);
+        // Somebody answered it elsewhere. Who types here now does not type into the pane.
+        fake.presses("^a");
+        assert_eq!(asked(&fake), Some(5));
+        with_questions(&mut fake, &[]);
+        assert_eq!(asked(&fake), Some(5));
+        fake.called();
+        fake.system_key(rune::Key::Escape);
+        assert_eq!((asked(&fake), fake.called()), (None, vec![]));
+    }
+
+    fn picks(file: &str, machine: At) -> Choice {
+        Choice::Edit(Edit {
+            machine,
+            file: Text::Utf8(file.to_owned()),
+            line: None,
+            column: None,
+            row: None,
+            is_split: false,
+        })
+    }
+
+    fn edits(pane: u64, file: &str) -> (&'static str, Value) {
+        let args = json!({ "pane": pane, "file": file, "reuse": true });
+        ("pane.edit", args)
+    }
+
+    #[test]
+    fn a_file_comes_into_the_empty_pane_that_asked_for_it() {
+        let mut fake = asking();
+        fake.presses("o");
+        assert!(fake.window.state.searches().is_some());
+        // Esc goes back to the list, where a letter chooses again.
+        fake.system_key(rune::Key::Escape);
+        assert!(fake.window.state.searches().is_none());
+        assert!(fake.window.state.asks());
+        assert_eq!(fake.called(), []);
+        // The last line does the same, also in a pane without the keys.
+        focus_is(&mut fake, 1);
+        fake.mouse((600.0, 415.0), (600.0, 415.0));
+        assert!(fake.window.state.searches().is_some());
+        fake.called();
+        fake.window
+            .update(|s, tx| s.pick(picks("/shop/a.rs", HERE), tx));
+        assert_eq!(fake.called(), [edits(3, "/shop/a.rs")]);
+        // What one types before the file is there is for the editor, and chooses nothing.
+        fake.types("c");
+        fake.has_editor(shop(&[3], &[]), 3);
+        fake.did(json!({ "pane": 3 }));
+        assert_eq!(fake.called(), []);
+        assert!(fake.window.state.empty.is_none());
+        assert!(!fake.window.state.order.waits());
+    }
+
+    #[test]
+    fn the_files_of_the_window_open_on_its_own_machine() {
+        let settings = "/me/.config/kea-dev/settings.toml";
+        let keys = "/me/.config/kea-dev/keys.toml";
+        let act = |fake: &mut Fake, action| {
+            fake.window.update(|s, tx| s.pick(Choice::Act(action), tx));
+        };
+        let mut fake = fake_shop();
+        fake.called();
+        act(&mut fake, Action::SettingsFile);
+        assert_eq!(fake.called(), [edits(1, settings)]);
+
+        // From a pane of another machine, whose file would not count.
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.called();
+        fake.other_called();
+        act(&mut fake, Action::Keys);
+        assert!(fake.other_called().1.is_empty());
+        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
+        assert_eq!(fake.called().last(), Some(&edits(1, keys)));
+
+        // Without a project here, their folder becomes one.
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        act(&mut fake, Action::SettingsFile);
+        assert_eq!(fake.called(), opens("/me/.config/kea-dev"));
+        fake.has_empty(vec![project(1, "kea-dev", vec![tab(10, &[7])])], &[7]);
+        fake.did(json!({ "project": 1, "tab": 10 }));
+        assert_eq!(fake.called(), [edits(7, settings)]);
     }
 
     #[test]

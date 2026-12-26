@@ -45,6 +45,7 @@ libc = "0.2.192"
 libghostty-vt-sys = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", default-features = false, features = ["vendored"] }
 # The window of `kea-app`, and only of it. The revision that Kea v1 uses.
 rune = { git = "https://github.com/anomalyco/rune", rev = "f8b0f946fa0c491f3bfc8fb157b4a9689f386430" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "f8b0f946fa0c491f3bfc8fb157b4a9689f386430" }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "f8b0f946fa0c491f3bfc8fb157b4a9689f386430" }
 # MessagePack, which Neovim speaks. The one that Kea v1 uses.
 rmpv = "1.3.1"
@@ -54,4 +55,6 @@ serde_json = "1.0.157"
 tokio = "1.55.0"
 # The WebSocket of `kea-claude`, without a client and without TLS.
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# Names of panes: `é` is one character or two, and nobody sees which.
+unicode-normalization = "0.1.26"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

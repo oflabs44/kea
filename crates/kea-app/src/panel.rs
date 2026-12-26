@@ -1,10 +1,14 @@
 //! The cards with a list. The [`Panel`] is over the window: it finds a pane, also a hidden one, or an action by a few
 //! letters of its name, and goes to it or does it. The [`command_line`] and the [`question`] of an editor are over its
-//! pane, and their keys go to Neovim. Sizes and spaces are those of `docs/design/app.css`.
+//! pane, and their keys go to Neovim. Their rows go from edge to edge, and thin lines divide what is not a row.
 
 use std::cmp::Reverse;
 
-use kea_client::{Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, TabId, Text};
+use kea_client::look::Setting;
+use kea_client::theme::Colours;
+use kea_client::{
+    Pane, PaneId, PickSource, ProgramStatus, Project, ProjectId, QuestionId, TabId, Text,
+};
 use kea_nvim::command::{CommandLine, Kind, List, Source};
 use kea_nvim::talk::Answer;
 use rune::text::measure;
@@ -13,20 +17,22 @@ use rune::{
 };
 
 use crate::agent::{self, Sign, word};
+use crate::call::Call;
 use crate::command::{Action, COMMANDS, Command};
-use crate::draw::rgb;
+use crate::draw::{AROUND, floating, rgb};
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
 use crate::folders::{Folders, HOME};
-use crate::keys::{Typed, typed};
+use crate::keys::{Typed, key, typed};
 use crate::layout::{LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
-use crate::search::{self, Search};
-use crate::shortcuts::Keys;
+use crate::page;
+use crate::search::Search;
+use crate::shortcuts::{InList, Keys};
 use crate::terminal::Shows;
-use crate::theme::{ROUND, ROUND_ROW, SHADOW, Theme};
+use crate::theme::Theme;
 use crate::window::Window;
 
 /// The panel of Kea.
@@ -59,6 +65,9 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
+    Themes,
+    /// The fonts of this machine.
+    Fonts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,13 +95,21 @@ pub enum Choice {
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Edit(Edit),
+    /// To the program that asked.
+    Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
     Folders(At),
     /// Looks into this folder: the panel stays, with this in its field.
     Into(String),
     /// Opens this folder, by its whole path, as a project of the machine.
     Project(At, String),
+    /// Changes to the theme with this name. The window has its colours as long as it is the chosen line.
+    Theme(String, Box<Colours>),
+    /// Gives the setting with this name this font.
+    Font(&'static str, String),
     Act(Action),
+    /// What else a key can call.
+    Call(Call),
 }
 
 /// A file to open where the person works.
@@ -102,8 +119,18 @@ pub struct Edit {
     pub file: Text,
     pub line: Option<u64>,
     pub column: Option<u64>,
+    /// Of the list of Neovim, which goes there too.
+    pub row: Option<u64>,
     /// In a new pane, also when the tab has an editor.
     pub is_split: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// Its number, from 1.
+    Row(u64),
+    Words(String),
+    No,
 }
 
 fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
@@ -196,11 +223,20 @@ fn places<'a>(
 fn line(work: &Work, pane: &Pane, place: String, finds: &str, does: Choice) -> Line {
     let agent = work.statuses.iter().find(|agent| agent.pane == pane.id);
     let agent = agent.map(|agent| &agent.reported);
-    let name = agent::title(&pane.content, agent);
+    let name = agent::title(pane, agent);
+    // What runs in it finds it too.
+    let runs = pane
+        .name
+        .as_ref()
+        .map(|_| agent::runs(&pane.content, agent));
     let status = agent.map(|agent| agent.status);
     Line {
         sign: Some(Sign::of(&pane.content, agent)),
-        finds: format!("{} {finds}", said(&name, status)),
+        finds: format!(
+            "{} {} {finds}",
+            said(&name, status),
+            runs.unwrap_or_default()
+        ),
         name,
         status,
         place,
@@ -254,11 +290,11 @@ fn said(name: &str, status: Option<ProgramStatus>) -> String {
 pub const WIDTH: f32 = 600.0;
 /// Its top edge, in the height of the window.
 const TOP: f32 = 0.12;
-pub const ROOM: f32 = 6.0;
-pub const FIELD: f32 = 46.0;
-/// Beside the words of the field and of a line.
+/// With the line under it.
+pub const FIELD: f32 = 38.0;
+/// From the edge of what floats to its words.
 pub const PAD: f32 = 12.0;
-pub const LINE_HEIGHT: f32 = 36.0;
+pub const LINE_HEIGHT: f32 = 32.0;
 /// So many lines have a place. The others come with the arrow keys or the wheel.
 pub const MOST: usize = 9;
 
@@ -279,13 +315,16 @@ impl Lines {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
                 Lists::Hidden(_) => "Nothing has this name.",
+                Lists::Themes => "No theme has this name.",
+                Lists::Fonts => "No font here has this name.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
-            return el().w_full().px(12.0).pt(8.0).pb(12.0).child(says);
+            let line = row().w_full().h(LINE_HEIGHT).px(PAD).items_center();
+            return line.child(says.min_w(0.0).truncate());
         }
         let all = found.len() as f32 * LINE_HEIGHT;
         let most = MOST as f32 * LINE_HEIGHT;
-        let room = room - 2.0 * ROOM - FIELD;
+        let room = room - FIELD;
         let height = all.min(most).min(room.max(LINE_HEIGHT));
         let lines = found.iter().enumerate();
         let has_signs = self.all.iter().any(|line| line.sign.is_some());
@@ -301,9 +340,15 @@ impl Lines {
 
 impl Panel {
     /// The key that opened it is still held, and does nothing in it.
-    pub fn is_held(&self, key: &Key) -> bool {
-        // Enter opened it, and would open the first folder too.
-        if matches!((key, &self.has), (Key::Enter, Has::Folders(_))) {
+    pub fn is_held(&self, key: &Key, does: Option<InList>) -> bool {
+        // It chose the row that opened this list, and would open the first folder too. And nobody holds a key to answer
+        // a question.
+        let takes_once = match &self.has {
+            Has::Folders(_) => true,
+            Has::Search(search) => search.question().is_some(),
+            Has::Lines(_) => false,
+        };
+        if takes_once && matches!(does, Some(InList::Take | InList::TakeBeside)) {
             return true;
         }
         let is_new = self.typed.range() == (0, self.typed.text.len());
@@ -313,6 +358,71 @@ impl Panel {
     pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
         let all = lines(machines, &lists, keys);
         Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
+    }
+
+    /// `in_use`: where one starts, so that the window looks as before.
+    pub fn themes(themes: Vec<(String, Colours)>, in_use: &str) -> Panel {
+        let line = |(name, colours): (String, Colours)| Line {
+            sign: None,
+            status: None,
+            place: match (colours.is_light(), name == in_use) {
+                (true, true) => "light, in use",
+                (true, false) => "light",
+                (false, true) => "dark, in use",
+                (false, false) => "dark",
+            }
+            .to_owned(),
+            finds: name.clone(),
+            name: name.clone(),
+            does: Choice::Theme(name, Box::new(colours)),
+        };
+        let at = themes.iter().position(|(name, _)| name == in_use);
+        let all = themes.into_iter().map(line).collect();
+        let (lists, at) = (Lists::Themes, at.unwrap_or(0));
+        Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// It starts at the one in use. For code, those with characters of one width come first.
+    pub fn fonts(setting: &Setting, in_use: &str) -> Panel {
+        let usual = page::usual(setting);
+        let is_for_code = setting.name == "font.family";
+        let mut fonts = page::fonts();
+        if is_for_code {
+            fonts.sort_by_key(|(_, is_mono)| !is_mono);
+        }
+        let line = |&(name, is_mono): &(&str, bool)| {
+            let says = [
+                (is_for_code && !is_mono, "not for code"),
+                (name == usual, "default"),
+                (name == in_use, "in use"),
+            ];
+            let says: Vec<_> = (says.into_iter())
+                .filter_map(|(is_so, says)| is_so.then_some(says))
+                .collect();
+            Line {
+                sign: None,
+                status: None,
+                place: says.join(", "),
+                finds: name.to_owned(),
+                name: name.to_owned(),
+                does: Choice::Font(setting.name, name.to_owned()),
+            }
+        };
+        let at = fonts.iter().position(|(name, _)| *name == in_use);
+        let all = fonts.iter().map(line).collect();
+        let (lists, at) = (Lists::Fonts, at.unwrap_or(0));
+        Panel::with(Has::Lines(Lines { lists, all, at }), String::new())
+    }
+
+    /// The theme that the person looks at.
+    pub fn colours(&self) -> Option<&Colours> {
+        let Has::Lines(lines) = &self.has else {
+            return None;
+        };
+        match &found(&lines.all, &self.typed.text).get(lines.at)?.does {
+            Choice::Theme(_, colours) => Some(colours),
+            _ => None,
+        }
     }
 
     /// `text`: in the field, where the first letter replaces it.
@@ -399,10 +509,7 @@ impl Panel {
                 let folder = folders.enter()?;
                 Some(Choice::Project(folders.machine, folder))
             }
-            Has::Search(search) => {
-                let row = search.chosen(now)?;
-                Some(Choice::Edit(search.edit(row, is_split)))
-            }
+            Has::Search(search) => search.enter(is_split, now),
         }
     }
 
@@ -419,8 +526,15 @@ impl Panel {
         }
     }
 
+    /// Scrolls to the chosen line.
+    pub fn reveal(&self, tx: &mut Tx) {
+        if let Has::Lines(lines) = &self.has {
+            tx.scroll_into_view(format!("found-{}", lines.at));
+        }
+    }
+
     /// After the last line comes the first.
-    fn step(&mut self, by: isize, tx: &mut Tx) {
+    pub fn step(&mut self, by: isize, tx: &mut Tx) {
         let at = match &mut self.has {
             Has::Lines(lines) => {
                 let last = found(&lines.all, &self.typed.text).len().saturating_sub(1);
@@ -435,28 +549,35 @@ impl Panel {
 
     /// Over the window, which has this size.
     pub fn view(&self, size: (f32, f32), theme: &Theme) -> El {
-        let place = search::Place::of(size);
         let stand = match &self.has {
             Has::Lines(_) | Has::Folders(_) => in_window(size, WIDTH.min(size.0 * 0.8)),
-            Has::Search(_) => in_window(size, place.width),
+            Has::Search(search) => in_window(size, search.place(size).width),
         };
+        let title =
+            (self.searches()).and_then(|search| search.title(stand.width, stand.room, theme));
+        let (title, above) = title.map_or((None, 0.0), |(title, height)| (Some(title), height));
+        let is_ready = self.searches().is_none_or(Search::is_ready);
         let (list, count) = match &self.has {
             Has::Lines(lines) => {
                 let list = lines.view(&self.typed.text, stand.width, stand.room, theme);
-                (list, None)
+                (Some(list), None)
             }
             Has::Search(search) => {
-                let list = search.view(&place, stand.room, theme);
+                let list = search.view(&search.place(size), stand.room - above, theme);
                 (list, Some(search.count()))
             }
             Has::Folders(folders) => (folders.view(stand.room, theme), folders.elsewhere.clone()),
         };
         card(&stand, self.asks(), theme)
             .key("panel")
-            // Esc, and a click beside it.
+            // A click beside it. Esc is another word, also when the field does not have the keys.
             .modal(true, Window::close_panel)
+            .on_escape(|s: &mut Window, _: &mut Tx| s.say_no())
+            // Nobody sees it, but at 0 its field would not get the keys.
+            .opacity(if is_ready { 1.0 } else { 0.002 })
+            .children(title)
             .child(self.field(count, theme))
-            .child(list)
+            .children(list.map(|list| below(list, theme)))
     }
 
     fn asks(&self) -> String {
@@ -466,6 +587,8 @@ impl Panel {
             Has::Lines(lines) => match &lines.lists {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
+                Lists::Themes => "Change the theme".to_owned(),
+                Lists::Fonts => "Change the font".to_owned(),
             },
         }
     }
@@ -504,18 +627,22 @@ impl Panel {
                     });
                     return true;
                 }
-                if event.key == Key::Enter && event.mods.ctrl && s.searches().is_some() {
-                    s.pick_found(true, tx);
-                    return true;
-                }
-                if event.key == Key::Tab && s.folders().is_some() {
-                    s.look_into_chosen(tx);
-                    return true;
-                }
-                let (Some(by), Some(panel)) = (steps(event), s.panel()) else {
+                let Some(key) = key(event).filter(|key| key.types().is_none()) else {
                     return false;
                 };
-                panel.step(by, tx);
+                let Some(does) = s.shortcuts.now.in_list(&key) else {
+                    return false;
+                };
+                match (does, does.steps()) {
+                    (InList::Into, _) if s.folders().is_some() => s.look_into_chosen(tx),
+                    (_, Some(by)) => {
+                        if let Some(panel) = s.panel() {
+                            panel.step(by, tx);
+                        }
+                    }
+                    (InList::Close, _) => s.say_no(),
+                    (does, None) => s.pick_found(does == InList::TakeBeside, tx),
+                }
                 true
             })
             .on_submit(|s: &mut Window, tx| s.pick_found(false, tx));
@@ -525,11 +652,9 @@ impl Panel {
         });
         row()
             .w_full()
-            .h(FIELD)
-            .px(12.0)
-            .pt(10.0)
-            .pb(12.0)
-            .gap(12.0)
+            .h(FIELD - LINE)
+            .px(PAD)
+            .gap(PAD)
             .items_center()
             .child(el().grow(1.0).min_w(0.0).child(field))
             .children(count)
@@ -582,7 +707,7 @@ struct Stand {
     over: Over,
 }
 
-/// Only what lies over the whole window has a shadow.
+/// Where a card has its room.
 #[derive(Clone, Copy, PartialEq)]
 enum Over {
     Window,
@@ -607,13 +732,15 @@ const BESIDE: f32 = 6.0;
 const NARROW: f32 = 300.0;
 /// A question has fewer words than the panel.
 const QUESTION: f32 = 460.0;
+/// Above and below its words.
+pub const ABOVE: f32 = 10.0;
 
 /// A command line, with the field and as many lines as the panel of Kea has.
 const COMMAND: Needs = Needs {
     width: WIDTH,
-    height: FIELD + MOST as f32 * LINE_HEIGHT + 2.0 * ROOM,
-    least: FIELD + 4.0 * LINE_HEIGHT + 2.0 * ROOM,
-    free: FIELD + 2.0 * ROOM,
+    height: FIELD + MOST as f32 * LINE_HEIGHT,
+    least: FIELD + 4.0 * LINE_HEIGHT,
+    free: FIELD,
     is_low: false,
 };
 
@@ -690,17 +817,17 @@ fn card(stand: &Stand, label: String, theme: &Theme) -> El {
     let card = col()
         .role("dialog")
         .label(label)
-        // The line is around it, as in the design.
+        // The line is around it.
         .absolute(stand.x - LINE, stand.top - LINE)
         .w(stand.width + 2.0 * LINE)
-        .padding(ROOM + LINE)
-        .radius(ROUND)
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line));
-    match stand.over {
-        Over::Window => card.shadow(SHADOW.0, SHADOW.1, rgb(theme.shadow).alpha(SHADOW.2)),
-        Over::Pane => card,
-    }
+        .padding(LINE);
+    floating(card, AROUND, theme)
+}
+
+/// What stands under the field or the question of a card, with the line between them.
+fn below(list: El, theme: &Theme) -> El {
+    let part = col().w_full().pt(LINE).child(list);
+    part.border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
 }
 
 /// A line of the list.
@@ -711,7 +838,6 @@ pub fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
         .px(PAD)
         .gap(10.0)
         .items_center()
-        .radius(ROUND_ROW)
         .focusable(false);
     match is_chosen {
         true => line.fill(rgb(theme.selected)),
@@ -727,13 +853,12 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let all = list.map_or(0, |list| list.all);
     // It has its place from the start, so that the text does not move for it.
     let count = width_of("999 of 999", theme) + 8.0;
-    let cols = ((stand.width - 2.0 * (ROOM + PAD) - count) / shows.cell.0) as usize;
-    let room = stand.room - 2.0 * ROOM;
-    let rows = (((room - FIELD) / 2.0 / shows.cell.1) as usize).max(2);
+    let cols = ((stand.width - 2.0 * PAD - count) / shows.cell.0) as usize;
+    let rows = (((stand.room - FIELD) / 2.0 / shows.cell.1) as usize).max(2);
     let (typed, height) = command::text_of(line, cols.max(1), rows, shows);
     // One row is as high as the field of Kea.
     let field = FIELD + height - shows.cell.1;
-    let most = (((room - field) / LINE_HEIGHT) as usize).clamp(1, MOST);
+    let most = (((stand.room - field) / LINE_HEIGHT) as usize).clamp(1, MOST);
     let says = (all > most).then(|| {
         let says = match list.and_then(|list| list.chosen) {
             Some(at) => format!("{} of {all}", at + 1),
@@ -744,10 +869,8 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
     let says = says.map(|says| row().h(shows.cell.1).items_center().child(says));
     let field = row()
         .w_full()
-        .h(field)
+        .h(field - LINE)
         .px(PAD)
-        // The words are as high as in the field of Kea.
-        .pb(2.0)
         .items_center()
         .child(typed)
         .child(el().grow(1.0))
@@ -765,7 +888,7 @@ pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
         .key("command-line")
         .modal(true, Window::leave_command)
         .child(field)
-        .children(list)
+        .children(list.map(|list| below(list, theme)))
 }
 
 /// The question of Neovim in this pane. `None`: there is no room for it, and the keys are elsewhere.
@@ -775,7 +898,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
     // What comes after the first line only explains it.
     let (says, more) = says.split_once('\n').unwrap_or((says, ""));
     let width = QUESTION.min(home.place.w - 2.0 * EDGE).max(NARROW);
-    let room = width - 2.0 * (ROOM + PAD);
+    let room = width - 2.0 * PAD;
     let height = |says: &str, font, most: usize| match says.is_empty() {
         true => 0.0,
         false => {
@@ -783,7 +906,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
             height.min(most as f32 * measure("M", &[], font, None).1)
         }
     };
-    let mut head = height(says, theme.question, 4) + 20.0;
+    let mut head = height(says, theme.question, 4) + 2.0 * ABOVE;
     if !more.is_empty() {
         head += height(more, theme.font, 8) + 4.0;
     }
@@ -794,7 +917,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         ),
         Answer::Text { .. } => (LINE_HEIGHT, LINE_HEIGHT),
     };
-    let height = head + least + 2.0 * ROOM;
+    let height = head + LINE + least;
     let stand = home.stand(&Needs {
         width,
         height,
@@ -820,7 +943,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
                     .child(label.grow(1.0).min_w(0.0).truncate())
                     .child(key.color(rgb(theme.active)))
             });
-            let height = least.min(stand.room - head - 2.0 * ROOM).max(LINE_HEIGHT);
+            let height = least.min(stand.room - head - LINE).max(LINE_HEIGHT);
             let list = col().key("choices").role("listbox").label("Answers");
             let list = list.w_full().h(height).children(lines);
             match height < all {
@@ -848,15 +971,13 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
                 list: None,
                 matches: None,
             };
-            let cols = ((stand.width - 2.0 * (ROOM + PAD)) / shows.cell.0) as usize;
+            let cols = ((stand.width - 2.0 * PAD) / shows.cell.0) as usize;
             let (typed, _) = command::text_of(&line, cols.max(1), 1, shows);
             row()
                 .w_full()
                 .h(LINE_HEIGHT)
                 .px(PAD)
                 .items_center()
-                .radius(ROUND_ROW)
-                .fill(rgb(theme.selected).alpha(0.5))
                 .child(typed)
         }
     };
@@ -864,7 +985,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         .w_full()
         .h(head)
         .px(PAD)
-        .pt(8.0)
+        .pt(ABOVE)
         .gap(4.0)
         .child(
             text(says.to_owned())
@@ -885,7 +1006,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         // A click here gives the pane the keys, and is not for the text below.
         .on_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
         .child(head)
-        .child(list);
+        .child(below(list, theme));
     Some(card)
 }
 
@@ -919,22 +1040,6 @@ fn offer(list: &List, at: usize, says: &str, shows: &Shows) -> El {
     let line = one_of(line, list.chosen == Some(at), theme);
     let line = line.children(sign.map(|sign| el().size(20.0, 20.0).center().child(sign)));
     line.child(says.grow(1.0).min_w(0.0).truncate())
-}
-
-/// The arrow keys, Page Up and Page Down, and Ctrl+N and Ctrl+P. A Mac gives the last two as text.
-fn steps(event: &KeyEvent) -> Option<isize> {
-    let has_ctrl = event.mods.ctrl;
-    match &event.key {
-        Key::Down => Some(1),
-        Key::Up => Some(-1),
-        Key::PageDown => Some(MOST as isize),
-        Key::PageUp => Some(-(MOST as isize)),
-        Key::Command('n') if has_ctrl => Some(1),
-        Key::Command('p') if has_ctrl => Some(-1),
-        Key::Text(text) if has_ctrl && text == "n" => Some(1),
-        Key::Text(text) if has_ctrl && text == "p" => Some(-1),
-        _ => None,
-    }
 }
 
 impl Line {
@@ -994,6 +1099,7 @@ mod tests {
                 status(3, "working"),
                 status(2, "done"),
             ],
+            questions: Vec::new(),
         }
     }
 

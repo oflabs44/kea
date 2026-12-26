@@ -15,6 +15,8 @@ mod settings;
 mod ssh;
 mod stream;
 mod task;
+pub mod theme;
+pub mod words;
 
 use std::fmt;
 use std::io;
@@ -24,10 +26,10 @@ use std::time::Duration;
 
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
-    EditorRoom, Field, Highlight, Kind, MOST_COPIED, PaneName, PickRow, PickSource, PickState,
-    Picked, Register, Role,
+    EditorRoom, Field, Highlight, Kind, Look, MOST_COPIED, PaneName, PickRow, PickSource,
+    PickState, Picked, Register, Role,
 };
-use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, VERSIONS};
+use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
@@ -35,9 +37,9 @@ use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
     Agent, Asked, Axis, Content, Diagnosis, Direction, Doubt, Editor, EditorView, HiddenPane,
-    Holds, Layout, Life, Need, Pane, PaneId, PaneStatus, Part, Places, Position, Project,
-    ProjectId, Reported, ScreenState, Seen, Selected, Selection, Severity, Spot,
-    Status as ProgramStatus, Tab, TabId, Terminal, Truth, Worker, WorkerState,
+    Holds, Label, Layout, Life, Need, Pane, PaneId, PaneStatus, Part, Places, Position, Project,
+    ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Severity,
+    Spot, Status as ProgramStatus, Tab, TabId, Terminal, Truth, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -47,7 +49,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
-pub use keys::{KeysFile, NewPane, Placed, Wrong};
+pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
@@ -229,6 +231,11 @@ impl Connection {
         self.shared.silent.subscribe()
     }
 
+    /// The tab that a command wants the window to show.
+    pub fn shows(&self) -> watch::Receiver<Option<TabId>> {
+        self.shared.shows.subscribe()
+    }
+
     /// Every command of the server.
     pub async fn commands(&self) -> Result<Vec<Command>, Error> {
         let commands: Commands = self.ask(Ask::ListCommands {}).await?;
@@ -242,6 +249,12 @@ impl Connection {
         args: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Called, Error> {
         self.ask(Ask::CallCommand { command, args }).await
+    }
+
+    /// Says how the window looks, for the programs that ask.
+    pub fn looks(&self, look: Look) {
+        // When the connection ended, the next one says it.
+        let _ = self.jobs.send(Job::Tell(Tell::Look(look)));
     }
 
     /// From now on, the [`Changes`] give each change after this position, and first one that says

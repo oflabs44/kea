@@ -30,8 +30,11 @@ mod model;
 mod nvim;
 mod person;
 mod pick;
+mod questions;
 mod registry;
+mod restart;
 mod servers;
+mod setup;
 mod shell;
 mod start;
 mod streams;
@@ -57,7 +60,7 @@ use kea_protocol::text::Environment;
 pub use background::{Outcome, start};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
-pub use registry::time;
+pub use registry::{folded, is_key, time};
 
 use crate::core::{Core, Phase};
 use crate::login::Login;
@@ -174,6 +177,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         core.find_workers()?;
+        restart::go_on(&core);
         core.start_claude(claude);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.

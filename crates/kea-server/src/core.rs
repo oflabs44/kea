@@ -3,15 +3,19 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use kea_protocol::client::{Called, Changed, Command};
+use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, Position, Project, ProjectId, State, WorkerId};
+use kea_protocol::state::{
+    PaneId, Position, Project, ProjectId, State, TabId, WorkerId, with_worker,
+};
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, ProgramId};
+use kea_term::Colors;
+use serde_json::Value;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::Begun;
@@ -55,6 +59,16 @@ pub struct Core {
     pub engine: Engine,
     /// What the clients get of them.
     pub streams: Streams,
+    /// How many clients there were.
+    pub clients: AtomicU64,
+    /// The client whose look the programs have. `None`: it is gone, and its look stays until another one says its own.
+    look_of: Mutex<Option<u64>>,
+    /// The client that goes to a tab, and the tab.
+    tabs: broadcast::Sender<(u64, TabId)>,
+    /// Whether that look is a light one. `None`: no window said it yet.
+    is_light: watch::Sender<Option<bool>>,
+    /// How many windows are open. Only they show a question.
+    pub windows: AtomicUsize,
     /// The places for open pickers.
     pub picks: Arc<Semaphore>,
     /// Whether somebody was told what a logout does to the programs.
@@ -86,6 +100,8 @@ struct Current {
     links: BTreeMap<WorkerId, Link>,
     /// One for each Neovim that runs.
     editors: BTreeMap<(WorkerId, ProgramId), editor::Kept>,
+    /// What the next one goes on with, for each Neovim that restarts.
+    left: BTreeMap<ProgramId, editor::Left>,
 }
 
 /// How long a command can take.
@@ -142,6 +158,11 @@ impl Core {
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
+            clients: AtomicU64::new(0),
+            look_of: Mutex::new(None),
+            tabs: broadcast::Sender::new(16),
+            is_light: watch::Sender::new(None),
+            windows: AtomicUsize::new(0),
             picks: Arc::new(Semaphore::new(pick::MOST_OPEN)),
             starter,
             told_lingering: AtomicBool::new(false),
@@ -156,6 +177,7 @@ impl Core {
                 to_save: revision,
                 links: BTreeMap::new(),
                 editors: BTreeMap::new(),
+                left: BTreeMap::new(),
             }),
         })
     }
@@ -189,9 +211,40 @@ impl Core {
         }
     }
 
+    /// A name becomes the number of its pane here, once: so a command has the same pane to its end, also when
+    /// somebody renames it meanwhile.
+    pub fn numbered(&self, pane: PaneName) -> Result<PaneName, Refusal> {
+        let PaneName::Text(text) = &pane else {
+            return Ok(pane);
+        };
+        let (name, from) = match with_worker(text) {
+            Some((name, worker)) => (name, Some(worker)),
+            None => (&text[..], None),
+        };
+        // What is in `KEA_PANE`.
+        if name.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(pane);
+        }
+        (self.look(|model| model.named(name, from.as_ref()))).map(PaneName::Id)
+    }
+
+    fn with_numbers(&self, command: &str, mut args: Object) -> Result<Object, Refusal> {
+        for field in &self.describe(command)?.args {
+            if field.kind == Kind::Pane
+                && let Some(value) = args.get_mut(&field.name)
+                && let Value::String(text) = value
+                && let PaneName::Id(PaneId(id)) = self.numbered(PaneName::Text(text.clone()))?
+            {
+                *value = id.into();
+            }
+        }
+        Ok(args)
+    }
+
     /// Runs a command, and waits until its change is on disk or cannot be written. One that changed
     /// nothing waits for nothing. Do not drop it halfway when the command is slow.
     pub async fn call(self: &Arc<Self>, command: &str, args: Object) -> Result<Called, Refusal> {
+        let args = self.with_numbers(command, args)?;
         let (revision, effect, Answer { result, notices }) = match self.registry.handler(command)? {
             Handler::Change(run) => {
                 let (revision, effect, result) = self.change(|draft| run(draft, args))?;
@@ -304,14 +357,20 @@ impl Core {
         let result = change(&mut draft)?;
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
+        // A number is used only once, also after a new start.
+        let is_saved = same_projects
+            && model.next_id == current.model.next_id
+            && model.person.is_saved_as(&current.model.person);
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
+            model.forget_questions();
         }
         if same_projects
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.person == current.model.person
+            && model.questions == current.model.questions
         {
             return Ok((current.revision, Effect::Nothing, result));
         }
@@ -320,7 +379,7 @@ impl Core {
             return refuse(Reason::NoRoom, "the server has no new revisions left");
         }
         let revision = current.revision + 1;
-        if !same_projects {
+        if !is_saved {
             let mut bytes = file::encode(revision, &model);
             if bytes.len() > MAX_STATE {
                 // They are only hints, and hiding a pane must not be refused for one.
@@ -374,10 +433,35 @@ impl Core {
     /// The same for each Neovim that runs. It finds one that ran before this server.
     fn link_editors(self: &Arc<Self>, current: &mut Current) {
         let running = current.model.neovims();
-        current.editors.retain(|id, _| running.contains(id));
+        let left = &current.left;
+        current.editors.retain(|id, kept| {
+            let runs = running.contains(id);
+            if !runs && !left.contains_key(&id.1) {
+                kept.editor.takes_no_more();
+            }
+            runs
+        });
         for (worker, program) in running {
-            (current.editors.entry((worker.clone(), program)))
-                .or_insert_with(|| editor::connect(self.clone(), worker, program));
+            (current.editors.entry((worker.clone(), program))).or_insert_with(|| {
+                let left = current.left.remove(&program).unwrap_or_default();
+                editor::connect(self.clone(), worker, program, left)
+            });
+        }
+    }
+
+    /// Keeps it for the Neovim that starts in place of this one.
+    pub fn leaves(&self, program: ProgramId, left: editor::Left) {
+        self.current().left.insert(program, left);
+    }
+
+    /// No other one starts after all.
+    pub fn leaves_nothing(&self, program: ProgramId) {
+        let mut current = self.current();
+        let is_there = current.editors.keys().any(|(_, known)| *known == program);
+        if let Some(left) = current.left.remove(&program)
+            && !is_there
+        {
+            left.takes_no_more();
         }
     }
 
@@ -394,10 +478,62 @@ impl Core {
         kept.map(|kept| kept.editor.clone()).collect()
     }
 
+    /// A client says how it looks. That counts unless the programs have the look of another one.
+    pub fn says_look(&self, client: u64, look: &Look) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        if of.is_none_or(|of| of == client) {
+            *of = Some(client);
+            self.wear(look);
+        }
+    }
+
+    /// Somebody types there, so its look counts from now on. It is asked at each key, and mostly nothing is new.
+    pub fn types_with_look(&self, client: u64, look: &Look) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        if *of != Some(client) {
+            *of = Some(client);
+            self.wear(look);
+        }
+    }
+
+    /// The window where the person typed last goes to this tab. Without a window, nothing happens.
+    pub fn shows_tab(&self, tab: TabId) {
+        let of = *(self.look_of.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = of {
+            // An error: no client is there.
+            let _ = self.tabs.send((client, tab));
+        }
+    }
+
+    pub fn tabs_to_show(&self) -> broadcast::Receiver<(u64, TabId)> {
+        self.tabs.subscribe()
+    }
+
+    pub fn forgets_look(&self, client: u64) {
+        let mut of = self.look_of.lock().unwrap_or_else(PoisonError::into_inner);
+        of.take_if(|of| *of == client);
+    }
+
+    fn wear(&self, look: &Look) {
+        self.engine.look(kea_term::Look {
+            colors: Colors::new(look.text, look.background, &look.palette),
+            cursor: look.cursor,
+            is_light: look.light,
+        });
+        self.is_light.send_if_modified(|is_light| {
+            let before = is_light.replace(look.light);
+            before != *is_light
+        });
+    }
+
+    pub fn is_light(&self) -> watch::Receiver<Option<bool>> {
+        self.is_light.subscribe()
+    }
+
     /// The person has the keys in an editor pane. It is asked at each key, and mostly nothing is new.
     pub fn person_types_in(self: &Arc<Self>, pane: PaneId) {
         if !self.look(|model| model.person.is_in(pane)) {
-            self.learn(|model| model.person.types_in(pane));
+            self.learn(|model| model.person.goes_to(pane));
         }
     }
 
@@ -475,8 +611,9 @@ impl Core {
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
             workers: current.model.workers.clone(),
-            statuses: current.model.statuses.clone(),
+            statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
+            questions: current.model.open_questions(),
         }
     }
 
@@ -499,8 +636,9 @@ impl Core {
             projects: projects.iter().map(|project| project.id).collect(),
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
-            statuses: current.model.statuses.clone(),
+            statuses: current.model.shown_statuses(),
             seen: current.model.seen().map(Box::new),
+            questions: current.model.open_questions(),
         }
     }
 }

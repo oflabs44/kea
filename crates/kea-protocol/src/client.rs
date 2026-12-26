@@ -14,7 +14,9 @@ use serde_json::{Map, Value};
 use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
-use crate::state::{PaneId, PaneStatus, Position, Project, ProjectId, Seen, Worker};
+use crate::state::{
+    PaneId, PaneStatus, Position, Project, ProjectId, Question, QuestionId, Seen, TabId, Worker,
+};
 use crate::text::Text;
 use crate::worker::{Exit, Size};
 
@@ -84,6 +86,19 @@ pub enum PickSource {
     Files,
     /// The lines of these files that have a text.
     Text,
+    /// The rows that a program gave with its question.
+    Question(QuestionId),
+    /// The errors and warnings of the files that the editors of a project have open, and what the language servers told
+    /// of others.
+    Diagnostics,
+    /// The files that differ from the last commit of Git.
+    Changed,
+    /// The functions, types, and the like of a project, by its language servers.
+    Symbols,
+    /// Those of the file that the person sees, in its order.
+    Outline,
+    /// The quickfix list of the editor in this pane, or its location list when it showed that one last.
+    List(PaneId),
     /// From a newer client.
     #[serde(other)]
     Unknown,
@@ -116,8 +131,8 @@ pub const MOST_COPIED: usize = 1 << 20;
 #[serde(untagged)]
 pub enum PaneName {
     Id(PaneId),
-    /// What a program has in `KEA_PANE`.
-    Own(String),
+    /// What a program has in `KEA_PANE`, or the name of a pane.
+    Text(String),
 }
 
 /// The ID of a request, chosen by the client. The answer repeats it.
@@ -254,7 +269,9 @@ pub enum Ask {
     #[serde(rename = "pick.open")]
     OpenPick {
         source: PickSource,
-        project: ProjectId,
+        /// Not for a question, which has its rows itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
         /// Also hidden files, and those that `.gitignore` and its like name.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
@@ -283,6 +300,21 @@ pub struct Earlier {
     /// The line of the last one goes on in the row below it. An older server never says it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes_on: bool,
+}
+
+/// A colour: red, green, and blue.
+pub type Rgb = [u8; 3];
+
+/// The look of a window, for the programs that ask their terminal for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub text: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    /// The 16 colours that programs name, in their order.
+    pub palette: [Rgb; 16],
+    /// Dark text on a light ground.
+    pub light: bool,
 }
 
 /// What a client says without an answer. One for a stream that is over means nothing: the two can
@@ -321,6 +353,9 @@ pub enum Tell {
     /// The picker is closed, and its search ends.
     #[serde(rename = "pick.close")]
     ClosePick {},
+    /// The window looks like this, from now on. An older server skips it.
+    #[serde(rename = "window.look")]
+    Look(Look),
     /// The client is still there. From the first one on, the server says the same, and expects more.
     #[serde(rename = "connection.alive")]
     Alive {},
@@ -414,6 +449,9 @@ pub enum Event {
         paste: u64,
         register: Register,
     },
+    /// The person asked Neovim for its quickfix or location list: open a picker with [`PickSource::List`].
+    #[serde(rename = "editor.list")]
+    WantsList { stream: StreamId },
     /// Nothing comes on this stream any more.
     #[serde(rename = "stream.over")]
     Over {
@@ -422,6 +460,9 @@ pub enum Event {
         /// For a person.
         why: String,
     },
+    /// The window of this client goes to this tab. The state with the tab can come later.
+    #[serde(rename = "window.shows")]
+    Shows { tab: TabId },
     /// The rows of a picker, in the place of those before. While a search runs, more can come.
     #[serde(rename = "pick.rows")]
     Picked(Picked),
@@ -446,6 +487,10 @@ pub struct Picked {
     /// Folders of the project that are not there, or that nobody may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<Text>,
+    /// One sentence for the person: what is not known, such as that no language server runs. So an empty list does not
+    /// say that all is well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,23 +507,52 @@ pub enum PickState {
 }
 
 /// Something to pick.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickRow {
     /// To show: the name of a file from its folder on, or a line without its indent. It is cut when it
     /// is long. A character that would move or hide others is `\u{fffd}`.
     pub text: String,
     /// The letters of `text` that matched: from the first to before the second, in characters, from 0.
+    #[serde(default)]
     pub marks: Vec<(u32, u32)>,
-    /// To show beside it: the file of a line.
+    /// To show beside it: the file of a line, or what a program says about its row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// To open: a whole path.
-    pub file: Text,
+    /// To open, or to show beside the list: a whole path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<Text>,
     /// Where in the file. Both count from 1, the column in characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<u64>,
+    /// What it is: `error`, `warning`, `info`, or `hint`; `new`, `changed`, `deleted`, or `conflict`; or the kind of a
+    /// symbol, such as `Function`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The symbol of the same list that has this one, such as the class of a method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
+    // The rest is only in the rows that a program gives with a question, and in the lists of Neovim.
+    /// Its place among them, from 1. The answer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u64>,
+    /// The one that the program would take, or where the list of Neovim is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+    /// What the program gets for it, in place of `text`. A picker leaves this and `preview` out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// A text to show beside the list, when there is no file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// What the letters of a query are looked for in.
+impl AsRef<str> for PickRow {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
 }
 
 /// The colours of a preview, by the names that Neovim has for them. A client has its own look for each.
@@ -526,6 +600,9 @@ pub struct Changed {
     /// The editor that agents see, always whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Box<Seen>>,
+    /// The questions that wait for the person, always all of them, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +639,17 @@ pub struct Command {
     pub result: Vec<Field>,
 }
 
+impl Command {
+    /// Whether it knows this word itself: as a choice, or as a key.
+    pub fn knows(&self, word: &str, is_key: impl Fn(&str) -> bool) -> bool {
+        self.args.iter().any(|field| match &field.kind {
+            Kind::Choice(values) => values.iter().any(|value| value == word),
+            Kind::Keys => is_key(word),
+            _ => false,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
@@ -582,7 +670,7 @@ pub enum Kind {
     Project,
     /// The ID of a tab.
     Tab,
-    /// The ID of a pane, or in an argument also what a program has in `KEA_PANE`.
+    /// The ID of a pane, or in an argument also its name, or what a program has in `KEA_PANE`.
     Pane,
     /// A number above 0 and up to 100, in steps of 0.01.
     Percent,

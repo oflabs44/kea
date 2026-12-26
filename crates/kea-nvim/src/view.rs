@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
+use crate::card::CARD;
 use crate::command::{CommandLine, Kind};
+use crate::hints::HINTS;
+use crate::menu::MENU;
 use crate::rpc::{self, Message, Reader};
 use crate::screen::{Pane, Rows, Screen, WHOLE, event};
 use crate::talk::{Foot, Notes, Question};
@@ -46,6 +49,9 @@ struct Has {
     question: Option<Question>,
     notes: Notes,
     foot: Foot,
+    card: Vec<Value>,
+    menu: Vec<Value>,
+    hints: Vec<Value>,
     rows: Rows,
 }
 
@@ -73,6 +79,15 @@ impl Has {
         if draws.messages {
             has.question = question.and_then(|_| screen.question());
             has.foot = screen.foot().clone();
+            has.card = screen.card_args().to_vec();
+            has.hints = screen.hint_args();
+            let offers = screen.offers();
+            if offers
+                .place()
+                .is_some_and(|[_, _, grid]| pane.grid == Some(grid))
+            {
+                has.menu = offers.args();
+            }
         } else {
             has.rows = screen.rows_of_messages(question.or(other));
         }
@@ -93,6 +108,15 @@ impl Has {
         }
         if self.foot != before.foot {
             events.push(self.foot.event());
+        }
+        if self.card != before.card {
+            events.push(event(CARD, self.card.clone()));
+        }
+        if self.menu != before.menu {
+            events.push(event(MENU, self.menu.clone()));
+        }
+        if self.hints != before.hints {
+            events.push(event(HINTS, self.hints.clone()));
         }
         if self.rows != before.rows || draws && !self.rows.is_empty() {
             events.extend(screen.rows_events(&self.rows));
@@ -198,7 +222,7 @@ fn passes(event: &Value, has: impl Fn(u64) -> bool) -> Option<Value> {
         && ["grid_", "win_"]
             .iter()
             .any(|begin| kind.starts_with(begin));
-    let is_data = ["cmdline_", "wildmenu_", "msg_"]
+    let is_data = ["cmdline_", "wildmenu_", "popupmenu_", "msg_"]
         .iter()
         .any(|begin| kind.starts_with(begin));
     if kind == "flush" || is_data {

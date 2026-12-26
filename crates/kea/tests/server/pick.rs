@@ -18,7 +18,7 @@ use crate::editor::{Editors, SETUP, setup_folder};
 use crate::eventually;
 use crate::turns::on_each;
 
-fn write(folder: &Path, files: &[(&str, &str)]) {
+pub fn write(folder: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let file = folder.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -27,7 +27,7 @@ fn write(folder: &Path, files: &[(&str, &str)]) {
 }
 
 /// A home with the project 1, `shop`, and its files.
-fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
+pub fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
     let home = Home::new();
     let folder = home.path.join("shop");
     fs::create_dir(&folder).unwrap();
@@ -35,7 +35,7 @@ fn shop(files: &[(&str, &str)]) -> (Home, PathBuf) {
     (home, folder)
 }
 
-fn pick(home: &Home, args: &[&str]) -> Value {
+pub fn pick(home: &Home, args: &[&str]) -> Value {
     let out = home.kea(&[&["pick"], args, &["--json"]].concat());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{args:?}: {error}");
@@ -438,7 +438,7 @@ fn painted(home: &Home, file: &Path, line: &str, name: &str) -> Vec<String> {
     marks.map(word).collect()
 }
 
-/// Lua has its parser from Neovim itself.
+/// Lua has its parser from Neovim itself. TOML has none there, so it has the colours of `syntax/toml.vim`.
 #[test]
 fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
     on_each(|folder| {
@@ -455,6 +455,11 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
                 ("long.lua", &comment),
                 ("slow.lua", &"x".repeat(100 << 10)),
                 ("what.unknown", "local a = 1\n"),
+                ("a.toml", &"a = 'é' # note\n".repeat(300)),
+                // The first line is too long for colours, and those after it have theirs.
+                ("wide.toml", &format!("# {}\n# note\n", "x".repeat(500))),
+                // Nonsense that takes Neovim's older colours seconds.
+                ("slow.ts", &format!("{}\n", "\"a\\".repeat(130)).repeat(80)),
             ],
         );
         fs::write(shop.join("latin.lua"), b"local a = '\xe9'\n").unwrap();
@@ -471,9 +476,12 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
         };
 
         let init = setup_folder(home).join("init.vim");
-        let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax * \
-                      call add(g:events, expand('<amatch>'))\n";
+        let events = "let g:events = []\nautocmd BufAdd,BufNew,BufEnter,BufReadPost,FileType,Syntax,OptionSet,\
+                      WinNew,WinEnter,BufWipeout,BufDelete * call add(g:events, expand('<amatch>'))\n";
         fs::write(init, format!("{SETUP}{events}")).unwrap();
+        // Some syntax files run commands that they make from the text, so none may see a text that nobody opened.
+        let sees = "if getline(1) != ''\n call add(g:events, 'it sees the text')\nendif\n";
+        write(&setup_folder(home), &[("syntax/toml.vim", sees)]);
         let pane = editors.edit("shop/a.txt", &[]);
         let state = "vim.json.encode({vim.fn.execute('ls!'), vim.fn.execute('messages'), vim.fn.getjumplist(), \
                      vim.fn.undotree().seq_last, vim.b.changedtick, vim.fn.getreg('#'), vim.g.events})";
@@ -485,7 +493,15 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
             (inside.len(), &inside[0][..]),
             (80, "    print('é', 1) -- note")
         );
-        for plain in ["latin.lua", "slow.lua", "what.unknown", "gone.lua"] {
+        assert_eq!(some("a.toml", "250"), vec!["# note"; 80]);
+        assert_eq!(some("wide.toml", "1"), ["# note"]);
+        for plain in [
+            "latin.lua",
+            "slow.lua",
+            "slow.ts",
+            "what.unknown",
+            "gone.lua",
+        ] {
             let file = shop.join(plain);
             let found = home.call(&["pick", "colours", file.to_str().unwrap()]);
             assert_eq!(found["colours"]["marks"], json!([]), "{plain}");
@@ -595,15 +611,15 @@ fn a_file_of_a_gigabyte_holds_nothing_up() {
 
 // ---- As a window ----
 
-fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
+pub fn open(client: &mut Client, source: PickSource) -> Result<Value, Reason> {
     client.ask(&Ask::OpenPick {
         source,
-        project: ProjectId(1),
+        project: Some(ProjectId(1)),
         all: false,
     })
 }
 
-fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
+pub fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
     let query = Query {
         number,
         text: text.to_owned(),
@@ -614,7 +630,7 @@ fn query(client: &mut Client, number: u64, text: &str, first: u64, rows: u64) {
 }
 
 /// The next rows, and it checks that none is of an older query than one before.
-fn picked(client: &mut Client) -> Picked {
+pub fn picked(client: &mut Client) -> Picked {
     match client.next() {
         Some(FromServer::Event(Event::Picked(picked))) => picked,
         other => panic!("no rows: {other:?}"),
@@ -622,7 +638,7 @@ fn picked(client: &mut Client) -> Picked {
 }
 
 /// The last rows of a query.
-fn result(client: &mut Client, number: u64) -> Picked {
+pub fn result(client: &mut Client, number: u64) -> Picked {
     let mut last = 0;
     loop {
         let picked = picked(client);
@@ -675,7 +691,7 @@ fn a_window_gets_the_rows_that_it_shows() {
     // The next thing that comes is the answer.
     let nobody = client.ask(&Ask::OpenPick {
         source: PickSource::Files,
-        project: ProjectId(9),
+        project: Some(ProjectId(9)),
         all: false,
     });
     assert_eq!(nobody, Err(Reason::NoSuchProject));

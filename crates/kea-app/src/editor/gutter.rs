@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 
 use kea_nvim::screen::Cell;
 use kea_term::Rgb;
-use rune::{Color, LineCap, Shape};
+use rune::{Color, El, LineCap, Shape, canvas};
 
 use super::look::{Look, Mark};
 use crate::draw::rgb;
@@ -241,6 +241,13 @@ impl Drawn {
             }
         }
     }
+}
+
+/// The one for a note, as large as beside a line.
+pub fn sign(mark: Mark, color: Rgb) -> El {
+    const SIZE: f32 = 12.0;
+    let shape = diagnostic(Shape::new(), mark, [0.0; 2], SIZE, rgb(color));
+    canvas(shape).size(SIZE, SIZE)
 }
 
 /// A circle with a cross for an error, a triangle with a mark for a warning, a circle with an "i" for

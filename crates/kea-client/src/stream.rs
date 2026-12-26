@@ -29,13 +29,15 @@ pub struct EditorStream {
     pub clipboard: Clipboard,
 }
 
-/// What Neovim wants of the clipboard of the person.
+/// What Neovim wants of the person: mostly of their clipboard.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wish {
     /// Put this there.
     Copy { register: Register, text: String },
     /// Say what is there, with [`Clipboard::give`]. Neovim waits for it, for 2 seconds at most.
     Paste { paste: u64, register: Register },
+    /// Show its quickfix or location list, with [`crate::PickSource::List`].
+    List,
 }
 
 pub struct Clipboard {

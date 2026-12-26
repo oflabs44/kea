@@ -4,7 +4,9 @@
 //! answers the last query. A new text stops the search before it, and dropping the [`Pick`] stops all.
 //! `docs/decisions/11-the-picker.md` says why it is so.
 
+mod changed;
 pub mod folders;
+pub mod given;
 mod names;
 pub mod preview;
 mod text;
@@ -19,10 +21,14 @@ use std::time::{Duration, Instant};
 use kea_protocol::client::{PICK_TEXT, PickRow, PickState, Picked, Query};
 use kea_protocol::rpc::Reason;
 use kea_protocol::text::Text;
+use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::model::{Refusal, refuse};
+use crate::questions::Asks;
 use crate::sys;
+use given::{Given, Loaded};
 use names::{File, Folder};
 
 /// So many pickers can be open at once in one server. Each has a list of files, and its threads.
@@ -43,12 +49,15 @@ fn threads(places: &Semaphore) -> usize {
 }
 
 /// Where rows come from. A new source is a new line here, and what makes its rows.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// All rows are there at the start, and each query picks some by their letters.
     Files,
     /// Each query is a new search in the files.
     Text,
+    /// The rows that a program gave with its question. They stay in its order.
+    Question(Arc<Asks>),
+    /// Neovim or Git has them, and gives them after a moment.
+    Given(Arc<Given>),
 }
 
 pub struct Wanted {
@@ -86,6 +95,9 @@ const CLOSED: u64 = u64::MAX;
 struct Now {
     asked: Asked,
     listing: Listing,
+    /// Counts what [`Given`] was asked for. The rows of an older one are of no use.
+    load: u64,
+    given: Option<Loaded>,
 }
 
 enum Asked {
@@ -96,7 +108,7 @@ enum Asked {
 
 /// How far the list of files is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Listing {
+pub enum Listing {
     Runs,
     Done,
     /// It stopped at a limit.
@@ -131,7 +143,7 @@ impl Pick {
         places: &Arc<Semaphore>,
         wake: Arc<Notify>,
     ) -> Result<Pick, Refusal> {
-        if wanted.folders.is_empty() {
+        if wanted.folders.is_empty() && matches!(wanted.source, Source::Files | Source::Text) {
             return refuse(Reason::Folder, "the project has no folder to search in");
         }
         let Ok(place) = places.clone().try_acquire_owned() else {
@@ -142,6 +154,8 @@ impl Pick {
             now: Mutex::new(Now {
                 asked: Asked::Nothing,
                 listing: Listing::Runs,
+                load: 0,
+                given: None,
             }),
             changed: Condvar::new(),
             turn: AtomicU64::new(0),
@@ -149,9 +163,9 @@ impl Pick {
             wake,
             places: places.clone(),
         });
-        let own = desk.clone();
+        let (own, runtime) = (desk.clone(), Handle::current());
         let thread = thread::Builder::new().name("pick".to_owned());
-        let started = thread.spawn(move || work(&own, &wanted, place));
+        let started = thread.spawn(move || work(&own, &wanted, &runtime, place));
         match started {
             Ok(_) => Ok(Pick(desk)),
             Err(e) => refuse(Reason::System, format!("cannot start a search: {e}")),
@@ -190,9 +204,18 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The thread of a picker. `_place` is given back when really nothing of it runs any more.
-fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
+fn work(desk: &Arc<Desk>, wanted: &Wanted, runtime: &Handle, _place: OwnedSemaphorePermit) {
     sys::be_nice();
-    if catch_unwind(AssertUnwindSafe(|| search(desk, wanted))).is_err() {
+    if catch_unwind(AssertUnwindSafe(|| match &wanted.source {
+        Source::Question(asks) => {
+            lock(&desk.now).listing = Listing::Done;
+            search_rows(desk, wanted, &asks.rows, None);
+        }
+        Source::Given(given) => search_rows(desk, wanted, &[], Some((given, runtime))),
+        Source::Files | Source::Text => search(desk, wanted),
+    }))
+    .is_err()
+    {
         let number = match &lock(&desk.now).asked {
             Asked::Query(query) => query.number,
             Asked::Nothing | Asked::Closed => return,
@@ -203,6 +226,7 @@ fn work(desk: &Desk, wanted: &Wanted, _place: OwnedSemaphorePermit) {
             total: 0,
             rows: Vec::new(),
             missing: Vec::new(),
+            says: None,
         });
     }
     sys::give_memory_back();
@@ -214,6 +238,7 @@ fn search(desk: &Desk, wanted: &Wanted) {
         desk,
         wanted,
         missing,
+        says: None,
     };
     let found = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -242,11 +267,8 @@ fn search(desk: &Desk, wanted: &Wanted) {
                 turn,
                 until: Instant::now() + TIME,
             };
-            let made = match (same, wanted.source) {
+            let made = match (same, &wanted.source) {
                 (Some((_, found)), _) => Some(found),
-                (None, Source::Files) => {
-                    names::search(&list.files, &query.text, &stop).map(Found::Names)
-                }
                 // It needs the order of the whole list.
                 (None, Source::Text) if listing == Listing::Runs => {
                     Some(Found::Lines(text::Lines::default()))
@@ -255,6 +277,10 @@ fn search(desk: &Desk, wanted: &Wanted) {
                     show.lines(turn, PickState::Runs, &list.files, lines);
                 })
                 .map(Found::Lines),
+                (None, _) => {
+                    let own = names::Own::of(&query.text);
+                    names::search(&list.files, &query.text, own, &stop).map(Found::Names)
+                }
             };
             // Without it, a newer query waits already.
             if let Some(made) = made {
@@ -271,12 +297,87 @@ fn search(desk: &Desk, wanted: &Wanted) {
                     }
                 }
                 // An empty answer from before the list was there is no result.
-                let is_early = wanted.source == Source::Text && listing == Listing::Runs;
+                let is_early = matches!(wanted.source, Source::Text) && listing == Listing::Runs;
                 last = (!is_early).then_some((turn, made));
             }
             answered = Some((query, listing));
         }
     });
+}
+
+/// The same for rows that come all at once. `given`: who has them, when they are not `here`.
+fn search_rows(
+    desk: &Arc<Desk>,
+    wanted: &Wanted,
+    here: &[PickRow],
+    given: Option<(&Arc<Given>, &Handle)>,
+) {
+    let mut show = Show {
+        desk,
+        wanted,
+        missing: Vec::new(),
+        says: None,
+    };
+    let mut loaded = Loaded::default();
+    // What is matched of each row.
+    let mut names: Vec<_> = here.iter().map(|row| row.text.clone()).collect();
+    // What was asked for. Without it, nobody waits for the answer any more.
+    let mut asked: Option<(String, JoinSet<()>)> = None;
+    let mut answered = None;
+    let mut look = FIRST_LOOK;
+    let mut last: Option<(u64, Vec<frizbee::Match>)> = None;
+    while let Some((query, turn, mut listing)) = desk.next(answered.as_ref(), look) {
+        if let Some((given, runtime)) = given {
+            let is_old = |(text, _): &(String, _)| given.asks_each() && *text != query.text;
+            if asked.as_ref().is_none_or(is_old) {
+                let mut task = JoinSet::new();
+                let rows = given.clone().rows(query.text.clone(), desk.loads());
+                task.spawn_on(rows, runtime);
+                asked = Some((query.text.clone(), task));
+                (loaded, last, look) = (Loaded::default(), None, FIRST_LOOK);
+                names.clear();
+                listing = Listing::Runs;
+            }
+            if let Some(new) = lock(&desk.now).given.take() {
+                names = new.rows.iter().map(|row| given.matched(row)).collect();
+                (loaded, last) = (new, None);
+            }
+            show.says = loaded.says.clone();
+        }
+        if listing == Listing::Runs && answered.is_some() {
+            look *= 2;
+        }
+        let rows = if given.is_some() { &loaded.rows } else { here };
+        let stop = Stop {
+            desk,
+            turn,
+            until: Instant::now() + TIME,
+        };
+        let same = last.take().filter(|(before, _)| *before == turn);
+        let found = match same {
+            Some((_, found)) => Some(found),
+            None => names::search(&names, &query.text, None, &stop),
+        };
+        if let Some(found) = found {
+            let mut marks = names::Marks::of(&query.text);
+            show.rows(turn, state(listing), found.len(), &found, |found| {
+                let at = found.index as usize;
+                let row = &rows[at];
+                let mut marks = marks.in_name(&names[at]);
+                // Those in its file are not in its text.
+                let end = row.text.chars().count() as u32;
+                marks.retain(|(_, to)| *to <= end);
+                PickRow {
+                    marks,
+                    value: None,
+                    preview: None,
+                    ..row.clone()
+                }
+            });
+            last = Some((turn, found));
+        }
+        answered = Some((query, listing));
+    }
 }
 
 enum Found {
@@ -327,6 +428,22 @@ impl Desk {
         }
     }
 
+    /// Where the rows go that somebody is asked for now. Those that were asked for before are too late.
+    fn loads(self: &Arc<Self>) -> impl Fn(Loaded, Listing) + Send + Sync + 'static {
+        let mut now = lock(&self.now);
+        now.load += 1;
+        now.listing = Listing::Runs;
+        now.given = None;
+        let (desk, number) = (self.clone(), now.load);
+        move |loaded, listing| {
+            let mut now = lock(&desk.now);
+            if now.load == number {
+                (now.given, now.listing) = (Some(loaded), listing);
+                desk.changed.notify_all();
+            }
+        }
+    }
+
     fn answer(&self, picked: Picked) {
         *lock(&self.answer) = Some(picked);
         self.wake.notify_one();
@@ -338,6 +455,7 @@ struct Show<'a> {
     desk: &'a Desk,
     wanted: &'a Wanted,
     missing: Vec<Text>,
+    says: Option<String>,
 }
 
 impl Show<'_> {
@@ -355,10 +473,8 @@ impl Show<'_> {
             PickRow {
                 text: file.name.clone(),
                 marks: marks.in_name(&file.name),
-                detail: None,
-                file: file.path(),
-                line: None,
-                column: None,
+                file: Some(file.path()),
+                ..PickRow::default()
             }
         });
     }
@@ -370,9 +486,10 @@ impl Show<'_> {
                 text: line.text.clone(),
                 marks: line.marks.clone(),
                 detail: Some(file.name.clone()),
-                file: file.path(),
+                file: Some(file.path()),
                 line: Some(line.line),
                 column: Some(line.column),
+                ..PickRow::default()
             }
         });
     }
@@ -408,6 +525,7 @@ impl Show<'_> {
             total: total as u64,
             rows,
             missing: self.missing.clone(),
+            says: self.says.clone(),
         });
     }
 }
@@ -415,9 +533,10 @@ impl Show<'_> {
 /// About the most bytes that a row takes in a message.
 fn size(row: &PickRow) -> usize {
     let file = match &row.file {
-        Text::Utf8(file) => file.len() * 2,
+        None => 0,
+        Some(Text::Utf8(file)) => file.len() * 2,
         // Numbers.
-        Text::Bytes(file) => file.len() * 4,
+        Some(Text::Bytes(file)) => file.len() * 4,
     };
     let detail = row.detail.as_ref().map_or(0, String::len);
     150 + file + (row.text.len() + detail) * 2 + row.marks.len() * 12
@@ -425,7 +544,7 @@ fn size(row: &PickRow) -> usize {
 
 /// A text that is safe to show, with as many characters as before. One that a terminal would obey, or that
 /// turns or hides others, becomes a sign for something unknown.
-fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     let safe = |c: char| match c {
         '\t' => ' ',
         c if c.is_control() || turns_or_hides(c) => char::REPLACEMENT_CHARACTER,

@@ -119,6 +119,11 @@ impl Earlier {
         }
     }
 
+    pub fn recolour(&mut self, colors: &Colors) -> Result<(), Error> {
+        let mut parts = self.parts.iter_mut();
+        parts.try_for_each(|part| part.screen.set_colors(colors))
+    }
+
     /// How many parts came.
     pub fn count(&self) -> usize {
         self.parts.len()

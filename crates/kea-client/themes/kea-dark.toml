@@ -1,0 +1,30 @@
+# Kea's own look: calm, warm, and few colours.
+surface = "#1b1f18"
+ink = "#e8e9e0"
+active = "#a1b473"
+selected = "#33392c"
+line = "#393e33"
+floats = "#151812"
+quiet = "#9ca193"
+needs_you = "#fd9149"
+
+[code]
+kind = "#98be84"
+string = "#98be84"
+
+[terminal]
+red = "#f47b74"
+green = "#9cc685"
+yellow = "#d6c480"
+blue = "#7fafe2"
+magenta = "#cf9ed1"
+cyan = "#7cced2"
+white = "#d1d2c9"
+bright_black = "#72776a"
+bright_red = "#ff9e96"
+bright_green = "#b5e09e"
+bright_yellow = "#ead793"
+bright_blue = "#9dc9f7"
+bright_magenta = "#e6b9e8"
+bright_cyan = "#9de3e6"
+bright_white = "#f5f6f0"

@@ -32,15 +32,40 @@ leader = "space"
 "f" = "panel.open"
 "e" = "pick.files"
 "t" = "pick.text"
+"y" = "pick.symbols"
+"i" = "pick.outline"
+"d" = "pick.diagnostics"
+"g" = "pick.changed"
+"q" = "pick.list"
 "b" = "sidebar.toggle"
 "o" = "project.fold"
 
 # Keys that work at once, without the leader. Programs do not get them any more. Such as:
 # "ctrl+shift+t" = "tab.new"
 [shortcuts]
+"cmd+," = "settings.show"
+"ctrl+," = "settings.show"
+
+# The keys in each list: the panel, the pickers, the folders, and a question of the editor. Enter takes a row, Esc
+# closes, and the arrow keys move, always. An action that has no line here keeps its key from this first file.
+# A key that types a character works only where no field takes it: in a question, and there a letter of an answer wins.
+# The names: next previous page-down page-up take take-beside close look-into
+# take-beside opens a file in a pane of its own. look-into opens the chosen folder in the list of folders, and is
+# next in the other lists.
+[list_keys]
+"ctrl+n" = "next"
+"ctrl+p" = "previous"
+"shift+tab" = "previous"
+"pagedown" = "page-down"
+"pageup" = "page-up"
+"tab" = "look-into"
+"ctrl+enter" = "take-beside"
+"ctrl+c" = "close"
+"ctrl+[" = "close"
 
 # What a new pane can open: a letter, a name, and the program with its arguments. Without a command, it is
-# your shell. A new pane or tab is empty and shows this list. Nothing starts before you press a letter.
+# your shell. With action = "pick.files", you pick a file of the project, and it opens in the pane.
+# A new pane or tab is empty and shows this list. Nothing starts before you press a letter.
 # Pi gets a sentence that tells it where it runs. For Claude Code, run once: kea guide claude
 # A letter starts at once. If you type a command right after a new tab, use digits: almost no command begins with one.
 [[new_pane]]
@@ -56,3 +81,8 @@ command = ["pi", "--append-system-prompt", 'You run in a pane of Kea, a developm
 [[new_pane]]
 key = "t"
 name = "Terminal"
+
+[[new_pane]]
+key = "o"
+name = "Open a file"
+action = "pick.files"

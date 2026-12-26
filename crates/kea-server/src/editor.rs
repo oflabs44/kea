@@ -20,13 +20,13 @@ use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    self, Asked, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText, Selection, Spot,
-    Window, WorkerId,
+    self, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText,
+    Selection, Spot, Window, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
 use tokio::net::UnixStream;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -34,14 +34,18 @@ use crate::commands;
 use crate::core::Core;
 use crate::layers;
 use crate::model::{Refusal, refuse};
-use crate::nvim::{self, Nvim, Quit, Rows, Trouble, Viewed};
+use crate::nvim::{self, Closes, Nvim, Quit, Rows, Trouble, Viewed};
 use crate::person;
 use crate::pick::preview::{self, Code};
+use crate::registry::Argument;
+use crate::restart;
 use crate::streams::Stream;
 
 const LUA: &str = include_str!("editor.lua");
 /// What it gets after that.
 const SERVERS: &str = include_str!("servers.lua");
+/// Whether the window is light.
+const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
 const DEFAULTS: &str = concat!("lua ", include_str!("setup.lua"));
 
@@ -92,16 +96,7 @@ const MOST_PAUSE: Duration = Duration::from_millis(500);
 /// `folder`: some tools choose the version by the folder.
 pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
     let needed = format!("Kea needs Neovim {}.{} or newer", OLDEST.0, OLDEST.1);
-    let variable = |name: &str| {
-        let mut all = env.0.iter().rev();
-        let found = all.find(|(key, _)| matches!(key, Text::Utf8(key) if key == name));
-        found.map(|(_, value)| OsString::from(value.clone()))
-    };
-    let path = variable("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
-        .map(|folder| folder.join("nvim"))
-        .find(|file| is_program(file));
-    let Some(found) = found else {
+    let Some(found) = on_path(env, "nvim") else {
         let why = format!("there is no 'nvim' on the PATH of your login shell. {needed}");
         return refuse(Reason::Command, why);
     };
@@ -135,6 +130,15 @@ pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
             refuse(Reason::Command, why)
         }
     }
+}
+
+/// The program with this name on the PATH of an environment.
+pub fn on_path(env: &Environment, name: &str) -> Option<PathBuf> {
+    let mut all = env.0.iter().rev();
+    let path = all.find(|(key, _)| matches!(key, Text::Utf8(key) if key == "PATH"));
+    let path = OsString::from(path?.1.clone());
+    let mut files = std::env::split_paths(&path).map(|folder| folder.join(name));
+    files.find(|file| is_program(file))
 }
 
 fn is_program(file: &Path) -> bool {
@@ -246,6 +250,20 @@ pub enum Typed {
     Messages,
     /// Show the text of this buffer in the pane.
     Show(u64),
+    /// The mouse rests on this cell, or left the word and its card.
+    Hover(Option<(u16, u16)>),
+    /// Do what the card with this number offers.
+    Fix {
+        card: u64,
+        fix: usize,
+    },
+    /// Take this row of the menu, from 0, when it still has this text.
+    Choose {
+        nth: usize,
+        text: String,
+    },
+    /// Restart all editors.
+    Restart,
     /// Show this file in the pane, in Normal mode. What was there stays open in this Neovim, also with text that is
     /// not saved.
     File {
@@ -329,9 +347,30 @@ impl Typed {
             | Typed::Answer { .. }
             | Typed::Messages
             | Typed::Show(_)
+            | Typed::Fix { .. }
+            | Typed::Choose { .. }
+            | Typed::Restart
             | Typed::File { .. } => true,
             Typed::Mouse(mouse) => mouse.action == "press",
-            Typed::Room(_) => false,
+            Typed::Hover(_) | Typed::Room(_) => false,
+        }
+    }
+
+    /// Whether it can run a command that takes the person to another pane.
+    fn can_move(&self) -> bool {
+        match self {
+            Typed::Keys(names) => !names.is_empty(),
+            Typed::Text { enter, .. } => *enter,
+            Typed::Mouse(mouse) => mouse.action == "press",
+            Typed::Answer { .. } => true,
+            Typed::Messages
+            | Typed::Show(_)
+            | Typed::Hover(_)
+            | Typed::Fix { .. }
+            | Typed::Choose { .. }
+            | Typed::Restart
+            | Typed::File { .. }
+            | Typed::Room(_) => false,
         }
     }
 }
@@ -527,8 +566,90 @@ pub struct Editor {
     sizes: Arc<Mutex<BTreeMap<PaneId, (u16, u16)>>>,
     /// The size that Neovim's own screen must have.
     hidden: Arc<Mutex<(u16, u16)>>,
+    /// Until its panes are open: where the one before it was.
+    places: Arc<Mutex<Places>>,
+    /// Whoever has it gives Neovim input, or lets it end. So no input goes to one that ends.
+    turn: Arc<tokio::sync::Mutex<()>>,
     /// Neovim has one request for colours at a time, also after nobody waits for its answer any more.
     colours: Arc<tokio::sync::Mutex<()>>,
+    /// A pane of the tab where the last command of a person about panes left them, until their next key.
+    went: Arc<Mutex<Option<PaneId>>>,
+}
+
+/// A new pane that a person wants, with a window of an editor.
+pub struct Opens {
+    pub beside: PaneId,
+    /// `None`: in a new tab.
+    pub side: Option<Direction>,
+    /// Empty: text without a file.
+    pub file: Text,
+    /// What `editor.lua` kept for the window, such as the text of the one that was split.
+    pub shows: Option<u64>,
+    /// When this pane is in the tab, it gets the keys, and none is opened: it shows the page of the help already.
+    pub uses: Option<PaneId>,
+}
+
+pub fn opens(args: &[Value]) -> Option<Opens> {
+    let [beside, side, file, shows, uses] = args else {
+        return None;
+    };
+    Some(Opens {
+        beside: PaneId(beside.as_u64()?),
+        side: side.as_str().and_then(|side| Direction::read(side.into())),
+        file: match file {
+            Value::String(file) => OsString::from_vec(file.as_bytes().to_vec()).into(),
+            _ => return None,
+        },
+        shows: shows.as_u64(),
+        uses: uses.as_u64().map(PaneId),
+    })
+}
+
+/// Where a Neovim was when it left, for the next one.
+#[derive(Default)]
+pub struct Places {
+    /// What `winsaveview()` gave in each pane.
+    views: Vec<(PaneId, Value)>,
+    /// The pane that had the keys.
+    current: Option<PaneId>,
+}
+
+/// What a Neovim leaves for the one that starts in its place.
+pub struct Left {
+    sizes: BTreeMap<PaneId, (u16, u16)>,
+    hidden: (u16, u16),
+    places: Places,
+    /// What somebody types meanwhile is in it.
+    queue: Arc<Queue>,
+}
+
+impl Default for Left {
+    fn default() -> Left {
+        let queue = Queue {
+            waiting: Mutex::new(Waiting::Open(VecDeque::new())),
+            more: Notify::new(),
+        };
+        Left {
+            sizes: BTreeMap::new(),
+            hidden: HIDDEN,
+            places: Places::default(),
+            queue: Arc::new(queue),
+        }
+    }
+}
+
+impl Left {
+    pub fn takes_no_more(&self) {
+        *lock(&self.queue.waiting) = Waiting::Over;
+    }
+}
+
+/// Whether a Neovim can restart.
+pub enum Restarts {
+    /// Its panes open at these places again.
+    Can(BTreeMap<PaneId, At>, Left),
+    /// These buffers have text that would be lost, each with its file.
+    Unsaved(Vec<(u64, String)>),
 }
 
 /// It ends its tasks when it is dropped, and never the Neovim.
@@ -540,25 +661,36 @@ pub struct Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);
-        *lock(&self.editor.queue.waiting) = Waiting::Over;
         // Whoever waits for it looks again, and finds what became of it.
         self.editor.stage.send_replace(Stage::Connecting);
     }
 }
 
-pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId) -> Kept {
-    let queue = Queue {
-        waiting: Mutex::new(Waiting::Open(VecDeque::new())),
-        more: Notify::new(),
-    };
+/// Nothing when no window said it yet.
+async fn tell_background(
+    nvim: &Nvim,
+    is_light: &mut watch::Receiver<Option<bool>>,
+) -> Result<(), Trouble> {
+    let is_light = *is_light.borrow_and_update();
+    if let Some(is_light) = is_light {
+        let code = vec![BACKGROUND.into(), Value::Array(vec![is_light.into()])];
+        nvim.send("nvim_exec_lua", code).await?;
+    }
+    Ok(())
+}
+
+pub fn connect(core: Arc<Core>, worker: WorkerId, program: ProgramId, left: Left) -> Kept {
     let editor = Editor {
         core,
         worker,
         program,
         stage: Arc::new(watch::Sender::new(Stage::Connecting)),
-        queue: Arc::new(queue),
-        sizes: Arc::default(),
-        hidden: Arc::new(Mutex::new(HIDDEN)),
+        queue: left.queue,
+        sizes: Arc::new(Mutex::new(left.sizes)),
+        hidden: Arc::new(Mutex::new(left.hidden)),
+        places: Arc::new(Mutex::new(left.places)),
+        turn: Arc::default(),
+        went: Arc::default(),
         colours: Arc::default(),
     };
     let tasks = [
@@ -603,8 +735,8 @@ impl Editor {
         let info = nvim.send("nvim_get_api_info", vec![]).await?;
         let channel = (info.as_array().and_then(|info| info.first()?.as_u64())).unwrap_or(0);
         // `ext_hlstate`: with the meaning of each highlight, by which a theme colours it.
-        // `ext_cmdline`, `ext_wildmenu`, `ext_messages`: the command line, its completion, and all that Neovim says
-        // and asks, as data.
+        // `ext_cmdline`, `ext_wildmenu`, `ext_messages`, `ext_popupmenu`: the command line, its completion, all that
+        // Neovim says and asks, and the completion of a text, as data.
         let options = [
             "rgb",
             "ext_linegrid",
@@ -613,12 +745,16 @@ impl Editor {
             "ext_cmdline",
             "ext_wildmenu",
             "ext_messages",
+            "ext_popupmenu",
         ]
         .map(|name| (Value::from(name), Value::from(true)))
         .to_vec();
         let hidden = *lock(&self.hidden);
         nvim.asks_size(hidden);
         let screen = vec![hidden.0.into(), hidden.1.into(), Value::Map(options)];
+        // Before the setup of the person, which waits for the screen.
+        let mut is_light = self.core.is_light();
+        tell_background(&nvim, &mut is_light).await?;
         // These wait as long as the setup of the person takes, or a question in it.
         nvim.send("nvim_ui_attach", screen).await?;
         let code = vec![LUA.into(), Value::Array(vec![channel.into()])];
@@ -641,24 +777,46 @@ impl Editor {
         }
         nvim.has_rows(Rows::Sent);
         for (pane, editor) in self.panes() {
-            // Only a server that died in the middle leaves one.
+            // After a restart, or from a server that died in the middle.
             if let Window::Opening { line, column } = editor.window {
                 let own_folder = editor.root.is_none();
                 let at = line.map(|line| (line, column.unwrap_or(1)));
-                let _ = (self.show(&nvim, pane, editor.file, at, own_folder)).await;
+                let _ = (self.show(&nvim, pane, editor.file, at, own_folder, None)).await;
             }
         }
+        self.go_back(&nvim).await;
         self.learn(&nvim);
         self.stage.send_replace(Stage::Ready(nvim.clone()));
         // Somebody can have said it meanwhile.
         let _ = self.arrange(&nvim).await;
-        while said.changed().await.is_ok() {
-            self.learn(&nvim);
-            for shown in shown(&nvim) {
-                let _ = self.fit(&nvim, &shown).await;
+        loop {
+            tokio::select! {
+                changed = said.changed() => {
+                    if changed.is_err() {
+                        return Err(Trouble::Gone);
+                    }
+                    self.learn(&nvim);
+                    for shown in shown(&nvim) {
+                        let _ = self.fit(&nvim, &shown).await;
+                    }
+                }
+                Ok(()) = is_light.changed() => {
+                    let _ = tell_background(&nvim, &mut is_light).await;
+                }
             }
         }
-        Err(Trouble::Gone)
+    }
+
+    /// The panes are open again after a restart. Each scrolls to where it was, and the same one gets the keys. What
+    /// fails, such as in a file that is shorter now, leaves the pane at its line.
+    async fn go_back(&self, nvim: &Nvim) {
+        let Places { views, current } = std::mem::take(&mut *lock(&self.places));
+        for (pane, view) in views {
+            let _ = nvim.lua("go_back", vec![pane.0.into(), view]).await;
+        }
+        if let Some(pane) = current {
+            let _ = nvim.lua("focus", vec![pane.0.into()]).await;
+        }
     }
 
     /// A Neovim that had a server before sends this one all rows again.
@@ -741,6 +899,7 @@ impl Editor {
                 let file = Some(shown.file).filter(|file| *file != Text::Utf8(String::new()));
                 let person = person::Shown {
                     file,
+                    is_help: shown.is_help,
                     cursor: shown.cursor,
                     selection: shown.selection,
                 };
@@ -773,11 +932,9 @@ impl Editor {
                     }
                     Stage::Connecting | Stage::SettingUp(_) => {}
                 }
-                if self
-                    .panes()
-                    .iter()
-                    .all(|(_, pane)| !matches!(pane.state, Life::Running { .. }))
-                {
+                if self.panes().iter().all(|(_, pane)| {
+                    !matches!(pane.state, Life::Running { .. } | Life::Restarting { .. })
+                }) {
                     return refused(Trouble::Gone);
                 }
                 let _ = timeout(RETRY, stage.changed()).await;
@@ -796,20 +953,22 @@ impl Editor {
         file: Text,
         at: Option<At>,
         own_folder: bool,
+        shows: Option<u64>,
     ) -> Result<Vec<String>, NotOpen> {
         let nvim = self.ready().await.map_err(|refusal| match refusal.reason {
             Reason::NoAnswer => NotOpen::Yet(refusal),
             _ => NotOpen::Ever(refusal),
         })?;
         (nvim.is_free().await.or_else(refused)).map_err(NotOpen::Ever)?;
-        let swap = (self.show(&nvim, pane, file, at, own_folder).await).map_err(|trouble| {
-            let can_still = matches!(trouble, Trouble::Waits | Trouble::Silent);
-            let refusal = refusal(trouble);
-            match can_still {
-                true => NotOpen::Yet(refusal),
-                false => NotOpen::Ever(refusal),
-            }
-        })?;
+        let swap =
+            (self.show(&nvim, pane, file, at, own_folder, shows).await).map_err(|trouble| {
+                let can_still = matches!(trouble, Trouble::Waits | Trouble::Silent);
+                let refusal = refusal(trouble);
+                match can_still {
+                    true => NotOpen::Yet(refusal),
+                    false => NotOpen::Ever(refusal),
+                }
+            })?;
         self.learn(&nvim);
         Ok(swap
             .map(|swap| {
@@ -831,6 +990,7 @@ impl Editor {
         file: Text,
         at: Option<At>,
         own_folder: bool,
+        shows: Option<u64>,
     ) -> Result<Option<String>, Trouble> {
         let args = vec![
             pane.0.into(),
@@ -838,6 +998,7 @@ impl Editor {
             line_of(at),
             own_folder.into(),
             column_of(at),
+            shows.map_or(Value::Nil, Value::from),
         ];
         let open = nvim::lua("open", args);
         let swap = match nvim.ask_now("nvim_exec_lua", open.clone()).await {
@@ -1054,6 +1215,13 @@ impl Editor {
         }
     }
 
+    /// Something that needs no answer, when Neovim is there.
+    pub fn tells(&self, name: &str, args: Vec<Value>) {
+        if let Some(nvim) = self.connected() {
+            nvim.tell("nvim_exec_lua", nvim::lua(name, args));
+        }
+    }
+
     /// The colours of some lines that no window has. `None`: there are none now. A person looks at the lines without
     /// them meanwhile, so nothing here waits for a Neovim that does something else.
     pub async fn colours(&self, file: Text, code: Code) -> Option<Colours> {
@@ -1123,38 +1291,149 @@ impl Editor {
         let ids = panes.iter().map(|pane| pane.0.into()).collect();
         let said = nvim.lua("unsaved", vec![Value::Array(ids)]).await;
         let said = said.or_else(refused)?;
-        let texts = said.as_array().and_then(|texts| {
-            let texts = texts.iter().map(|one| {
-                let [buffer, file] = one.as_array()?.as_slice() else {
-                    return None;
+        texts_of(&said).map_or_else(makes_no_sense, Ok)
+    }
+
+    // ---- Restarting ----
+
+    /// Whether it can restart now, and where its panes are.
+    pub async fn restarts(&self) -> Result<Restarts, Refusal> {
+        let nvim = self.free().await?;
+        let said = nvim.lua("restarts", vec![]).await.or_else(refused)?;
+        match said.as_array().map(Vec::as_slice) {
+            Some([kind, texts]) if kind.as_str() == Some("unsaved") => {
+                texts_of(texts).map_or_else(makes_no_sense, |texts| Ok(Restarts::Unsaved(texts)))
+            }
+            Some([kind, panes, current]) if kind.as_str() == Some("can") => {
+                let mut at = BTreeMap::new();
+                let mut views = Vec::new();
+                for pane in panes.as_array().into_iter().flatten() {
+                    if let Some([pane, line, column, view]) = pane.as_array().map(Vec::as_slice)
+                        && let (Some(pane), Some(line), Some(column)) =
+                            (pane.as_u64(), line.as_u64(), column.as_u64())
+                    {
+                        at.insert(PaneId(pane), (line, column));
+                        views.push((PaneId(pane), view.clone()));
+                    }
+                }
+                let left = Left {
+                    sizes: sizes(self).clone(),
+                    hidden: *lock(&self.hidden),
+                    places: Places {
+                        views,
+                        current: current.as_u64().map(PaneId),
+                    },
+                    queue: self.queue.clone(),
                 };
-                Some((buffer.as_u64()?, text(file)?))
-            });
-            texts.collect()
-        });
-        texts.map_or_else(makes_no_sense, Ok)
+                Ok(Restarts::Can(at, left))
+            }
+            _ => makes_no_sense(),
+        }
+    }
+
+    /// Nobody is in the middle of a command or a question.
+    async fn free(&self) -> Result<Nvim, Refusal> {
+        let nvim = self.ready().await?;
+        nvim.is_free().await.or_else(refused)?;
+        Ok(nvim)
+    }
+
+    /// Writes the text in these buffers.
+    pub async fn save(&self, buffers: Vec<u64>) -> Result<(), Refusal> {
+        let nvim = self.free().await?;
+        let buffers = buffers.into_iter().map(Value::from).collect();
+        let saved = nvim.lua("save", vec![Value::Array(buffers)]).await;
+        saved.map(drop).or_else(refused)
+    }
+
+    /// Lets it end by itself. It looks once more, and nothing comes between that and its end. After an error it stays. One
+    /// that has begun to end and hangs is for the caller to kill: nothing is lost with it. While the caller keeps what
+    /// this gives, input waits for the next one.
+    pub async fn leave(&self) -> Result<OwnedMutexGuard<()>, Refusal> {
+        let turn = self.turn.clone().lock_owned().await;
+        let nvim = self.free().await?;
+        match nvim
+            .ask_now("nvim_exec_lua", nvim::lua("end_for_next", vec![]))
+            .await
+        {
+            Err(Trouble::Gone | Trouble::Waits | Trouble::Silent) if nvim.is_leaving() => Ok(turn),
+            Err(trouble) => refused(trouble),
+            Ok(_) => makes_no_sense(),
+        }
+    }
+
+    /// It stays after all. What it said meanwhile did not count.
+    pub fn stays(&self) {
+        let stage = self.stage.borrow().clone();
+        if let Stage::Ready(nvim) = stage {
+            self.learn(&nvim);
+        }
+    }
+
+    /// No Neovim takes its input any more.
+    pub fn takes_no_more(&self) {
+        *lock(&self.queue.waiting) = Waiting::Over;
+    }
+
+    /// It has never shown a file, such as when its setup hangs. So it ends without a word.
+    pub fn leaves_unasked(&self) {
+        if let Some(nvim) = self.connected() {
+            nvim.leaves();
+        }
+    }
+
+    /// Somebody at a window wants all editors to restart. The task goes on when this Neovim ends.
+    fn restart_for_person(&self, nvim: &Nvim, saves: Vec<(ProgramId, u64)>) {
+        tokio::spawn(restart::for_person(self.core.clone(), nvim.clone(), saves));
     }
 
     /// Does what `editor.lua` leaves to Kea of `:q` and its relatives. It never ends.
     async fn close_for_person(&self, nvim: &Nvim, mut quits: mpsc::UnboundedReceiver<Quit>) {
         while let Some(quit) = quits.recv().await {
-            let mut panes: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
+            let own: Vec<_> = self.panes().into_iter().map(|(pane, _)| pane).collect();
+            let panes;
             let (unsaved, named) = match quit {
+                Quit::Restart(saves) => {
+                    self.restart_for_person(nvim, saves);
+                    continue;
+                }
+                Quit::Opens(opens) => {
+                    let opened = commands::open_for_person(self.core.clone(), opens);
+                    self.does(nvim, opened).await;
+                    continue;
+                }
+                Quit::Calls(command, args) => {
+                    let called = commands::call_for_person(self.core.clone(), command, args);
+                    self.does(nvim, called).await;
+                    continue;
+                }
                 Quit::Answered {
-                    panes: own,
+                    panes: named,
                     buffers,
                     saves,
                 } => {
-                    panes.retain(|pane| own.contains(pane));
+                    panes = named;
                     let about = About::Named(buffers.clone());
                     match saves {
                         true => (Unsaved::Save(about), Some(buffers)),
                         false => (Unsaved::Drop(about), Some(buffers)),
                     }
                 }
-                Quit::Typed { pane, all, drops } => {
-                    let beside = self.core.look(|model| model.beside(pane));
-                    panes.retain(|one| *one == pane || all && beside.contains(one));
+                Quit::Typed {
+                    pane,
+                    closes,
+                    drops,
+                } => {
+                    panes = self.core.look(|model| {
+                        let mut beside = model.beside(pane);
+                        beside.retain(|one| match closes {
+                            Closes::Pane => *one == pane,
+                            Closes::Editors => own.contains(one),
+                            Closes::Others => *one != pane && model.runs_editor(*one),
+                            Closes::Tab => true,
+                        });
+                        beside
+                    });
                     match drops {
                         true => (Unsaved::Drop(About::All), None),
                         false => (Unsaved::Keep, None),
@@ -1189,8 +1468,14 @@ impl Editor {
             // Apart, because this ends with Neovim, and the panes must still go then.
             let core = self.core.clone();
             let nvim = nvim.clone();
+            // The answer is about the text of this Neovim. What else is in the tab closes by the rule for it.
+            let (mine, rest): (Vec<_>, Vec<_>) = panes.into_iter().partition(|p| own.contains(p));
             tokio::spawn(async move {
-                if let Err(refusal) = commands::close(&core, panes, unsaved).await {
+                let closed = async {
+                    commands::close(&core, mine, unsaved).await?;
+                    commands::close(&core, rest, Unsaved::Keep).await
+                };
+                if let Err(refusal) = closed.await {
                     nvim.tell(
                         "nvim_exec_lua",
                         nvim::lua("not_closed", vec![refusal.why.into()]),
@@ -1199,6 +1484,23 @@ impl Editor {
             });
         }
         std::future::pending().await
+    }
+
+    /// Waits for it, so that the next one of the person comes after it. It goes on when this Neovim ends.
+    async fn does(
+        &self,
+        nvim: &Nvim,
+        work: impl Future<Output = Result<PaneId, Refusal>> + Send + 'static,
+    ) {
+        match tokio::spawn(work).await {
+            Ok(Ok(there)) => *lock(&self.went) = Some(there),
+            Ok(Err(refusal)) => {
+                let says = nvim::lua("not_done", vec![refusal.why.into()]);
+                nvim.tell("nvim_exec_lua", says);
+            }
+            Err(_) => {}
+        }
+        nvim.did_move();
     }
 
     // ---- Typing ----
@@ -1219,16 +1521,71 @@ impl Editor {
         });
     }
 
+    /// The same for a client that typed it in a pane of another Neovim.
+    pub fn types_from(&self, pane: PaneId, typed: Typed, from: Arc<Stream>, bytes: usize) {
+        self.queue(pane, typed, Reply::Stream(from, bytes));
+    }
+
+    /// Where the keys of a person go who went to another pane with a key, such as with `Ctrl+W`: their window sends them
+    /// to the pane before until it hears of that. `None`: they are not for this Neovim, and have gone there.
+    async fn follow(&self, went: &mut Option<Last>, mut typing: Typing) -> Option<Typing> {
+        let is_same = |went: &Last| {
+            let both = went.typist.as_ref().zip(typing.typist());
+            both.is_some_and(|(went, typist)| went.is_same_client(typist))
+        };
+        let Some(there) = went.as_ref().filter(|went| is_same(went)) else {
+            return Some(typing);
+        };
+        let has_keys = |pane| self.core.look(|model| model.has_keys(pane));
+        let Some(to) = has_keys(there.pane) else {
+            // That pane is gone.
+            *went = None;
+            return Some(typing);
+        };
+        match &typing.typed {
+            // The window went to this pane, so it knows.
+            Typed::Keys(names)
+                if names.is_empty() && has_keys(typing.pane) == Some(typing.pane) =>
+            {
+                *went = None;
+                return Some(typing);
+            }
+            Typed::Keys(_) | Typed::Text { .. } if to != typing.pane => {}
+            _ => return Some(typing),
+        }
+        if self.panes().iter().any(|(pane, _)| *pane == to) {
+            typing.pane = to;
+            return Some(typing);
+        }
+        if let Reply::Stream(from, bytes) = typing.reply {
+            commands::types_there(&self.core, to, typing.typed, from, bytes).await;
+        }
+        None
+    }
+
     async fn type_all(self) {
         let mut feed = Feed::default();
         let mut last = None;
+        // Where a person went with a key.
+        let mut went = None;
         loop {
             let typing = self.next(last.as_ref()).await;
+            let Some(typing) = self.follow(&mut went, typing).await else {
+                continue;
+            };
+            let Ok(turn) = self.turn.try_lock() else {
+                self.queue.put_back(typing);
+                drop(self.turn.lock().await);
+                continue;
+            };
             let typist = typing.typist().cloned();
             let needs_focus = typing.needs_focus();
+            let can_move = typing.typed.can_move();
             let Typing {
                 pane, typed, reply, ..
             } = typing;
+            // What came too late for the input before is not from this one.
+            lock(&self.went).take();
             let done = match typed {
                 Typed::Room(room) => {
                     self.make_room(pane, room).await;
@@ -1237,16 +1594,22 @@ impl Editor {
                 typed => {
                     self.changes_hands(typist.as_ref()).await;
                     let from = last.as_ref().map(|last| last.pane);
+                    // One who typed it to the Neovim before this one saw no question of this one.
                     let sees_questions = typist.as_ref().is_some_and(|typist| {
-                        self.connected()
-                            .is_some_and(|nvim| nvim.draws_questions(typist))
+                        self.connected().is_some_and(|nvim| {
+                            nvim.draws_questions(typist) || !nvim.has_client(typist)
+                        })
                     });
                     self.type_one(&mut feed, pane, typed, from, sees_questions)
                         .await
                 }
             };
-            if needs_focus && done.is_ok() {
-                last = Some(Last { pane, typist });
+            let is_done = done.is_ok();
+            if needs_focus && is_done {
+                last = Some(Last {
+                    pane,
+                    typist: typist.clone(),
+                });
             }
             // The next input must not begin with the rest of this one.
             feed.clear();
@@ -1257,8 +1620,17 @@ impl Editor {
                 }
                 Reply::Nobody => {}
             }
+            drop(turn);
             if let Some(nvim) = self.connected() {
                 nvim.look_again();
+                if can_move && is_done {
+                    nvim.moved().await;
+                    let there = lock(&self.went).take();
+                    // An agent says for each key where it goes.
+                    if let Some(pane) = there.filter(|_| typist.is_some()) {
+                        went = Some(Last { pane, typist });
+                    }
+                }
             }
         }
     }
@@ -1390,6 +1762,8 @@ impl Editor {
                 let why = "the editor asks something. Answer it first, and then open the file";
                 return refuse(Reason::NoAnswer, why);
             }
+            // The question is there to see, so nobody needs to hear why.
+            (Typed::Restart, Some(_)) => return Ok(()),
             (Typed::Answer { number, .. }, open)
                 if open.as_ref().is_none_or(|open| open.number != *number) =>
             {
@@ -1434,6 +1808,7 @@ impl Editor {
         if !matches!(&typed, Typed::Keys(names) if names.is_empty()) {
             nvim.forget();
         }
+        nvim.begins_key();
         match typed {
             Typed::Answer { answer, .. } => {
                 let Some(question) = question else {
@@ -1445,11 +1820,30 @@ impl Editor {
                 feed.keys(&keys);
             }
             Typed::Messages => nvim.tell("nvim_exec_lua", nvim::lua("messages", vec![])),
+            Typed::Hover(cell) => {
+                let cell = cell.into_iter().flat_map(|(row, col)| [row, col]);
+                let args = [Value::from(pane.0)].into_iter();
+                let args = args.chain(cell.map(Value::from)).collect();
+                nvim.tell("nvim_exec_lua", nvim::lua("hover", args));
+            }
+            Typed::Fix { card, fix } => {
+                let args = vec![card.into(), (fix as u64).into()];
+                nvim.tell("nvim_exec_lua", nvim::lua("fix", args));
+            }
+            Typed::Choose { nth, text } => {
+                let args = vec![(nth as u64).into(), text.into()];
+                nvim.tell("nvim_exec_lua", nvim::lua("choose", args));
+            }
             Typed::Show(buffer) => {
                 nvim.tell(
                     "nvim_exec_lua",
                     nvim::lua("show_buffer", vec![buffer.into()]),
                 );
+            }
+            Typed::Restart => {
+                feed.keys("<C-\\><C-n><C-\\><C-n>");
+                empty(&nvim, feed).await?;
+                self.restart_for_person(&nvim, Vec::new());
             }
             Typed::File { file, at } => {
                 // As a key, because only a key ends Insert mode or a selection. Twice, because a command that waits
@@ -1620,8 +2014,12 @@ impl Shows {
                 number: question,
                 answer: Said::Choice(choice),
             },
+            Some(Input::Hover(cell)) => Typed::Hover(cell),
+            Some(Input::Fix { card, fix }) => Typed::Fix { card, fix },
+            Some(Input::Choose { nth, text }) => Typed::Choose { nth, text },
             Some(Input::Messages) => Typed::Messages,
             Some(Input::Show(buffer)) => Typed::Show(buffer),
+            Some(Input::Restart) => Typed::Restart,
             Some(Input::Paste { text, is_last }) => {
                 let mut pasting = lock(&self.pasting);
                 match &mut *pasting {
@@ -1776,6 +2174,17 @@ async fn resize_screen(nvim: &Nvim, (cols, rows): (u16, u16)) -> Result<(), Trou
     nvim.send_soon("nvim_ui_try_resize", size).await.map(drop)
 }
 
+/// Buffers with text that is not saved, each with its file.
+fn texts_of(said: &Value) -> Option<Vec<(u64, String)>> {
+    let texts = said.as_array()?.iter().map(|one| {
+        let [buffer, file] = one.as_array()?.as_slice() else {
+            return None;
+        };
+        Some((buffer.as_u64()?, text(file)?))
+    });
+    texts.collect()
+}
+
 /// The window that a pane shows, as `editor.lua` tells it.
 struct Shown {
     pane: PaneId,
@@ -1786,6 +2195,7 @@ struct Shown {
     unsaved: bool,
     selection: Option<Selection>,
     cursor: Option<Spot>,
+    is_help: bool,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -1807,6 +2217,7 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             unsaved: entry.get(5).and_then(Value::as_bool) == Some(true),
             selection: entry.get(6).and_then(selection),
             cursor: entry.get(7).and_then(spot),
+            is_help: entry.get(8).and_then(Value::as_bool) == Some(true),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()
@@ -1844,6 +2255,15 @@ fn selection(value: &Value) -> Option<Selection> {
 pub fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(String::from_utf8_lossy(text.as_bytes()).into_owned()),
+        _ => None,
+    }
+}
+
+/// A path of Neovim.
+pub fn file(value: &Value) -> Option<Text> {
+    use std::os::unix::ffi::OsStringExt;
+    match value {
+        Value::String(name) => Some(OsString::from_vec(name.as_bytes().to_vec()).into()),
         _ => None,
     }
 }

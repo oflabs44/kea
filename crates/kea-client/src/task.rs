@@ -13,6 +13,7 @@ use kea_protocol::client::{
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::rpc::Refused;
+use kea_protocol::state::TabId;
 use kea_protocol::worker::Size;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,6 +92,8 @@ pub struct Shared {
     pub changes: Changes,
     /// Nothing has come from the other machine for [`SILENT`] seconds, and it is not given up yet.
     pub silent: watch::Sender<bool>,
+    /// The tab that the server wants to be shown.
+    pub shows: watch::Sender<Option<TabId>>,
     /// Why the connection ended.
     end: OnceLock<End>,
 }
@@ -491,6 +494,8 @@ impl Task {
                 paste,
                 register,
             } => self.wish(stream, Wish::Paste { paste, register }),
+            Event::WantsList { stream } => self.wish(stream, Wish::List),
+            Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(tab))),
             Event::Over {
                 stream,
                 reason,

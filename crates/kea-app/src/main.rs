@@ -1,6 +1,7 @@
 //! The window of Kea: a sidebar with the machines, their projects and their tabs, and the panes of one tab.
 
 mod agent;
+mod call;
 mod choice;
 mod command;
 mod draw;
@@ -12,11 +13,14 @@ mod follow;
 mod footer;
 mod glide;
 mod keys;
+mod kinds;
 mod layout;
 mod leader;
 mod link;
 mod machine;
+mod naming;
 mod order;
+mod page;
 mod pane;
 mod panel;
 mod running;

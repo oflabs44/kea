@@ -13,7 +13,8 @@ use crate::draw::rgb;
 use crate::files::FOLDER;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::At;
-use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, ROOM, one_of, score, step};
+use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, one_of, score, step};
+use crate::shortcuts::InList;
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -228,7 +229,7 @@ impl Folders {
         self.found.get(self.at).map(|row| self.listed.path(row))
     }
 
-    /// Tab: what the field has then, to look into the chosen folder.
+    /// What the field has then, to look into the chosen folder.
     pub fn into(&self) -> Option<String> {
         match (&self.far, self.found.get(self.at)?) {
             (Far::Here, Row::Below(name)) => Some(self.listed.inside(name)),
@@ -275,8 +276,8 @@ impl Folders {
         }
     }
 
-    /// All below the field. `room`: from the top edge of the card on.
-    pub fn view(&self, room: f32, theme: &Theme) -> El {
+    /// All below the field, when there is something. `room`: from the top edge of the card on.
+    pub fn view(&self, room: f32, theme: &Theme) -> Option<El> {
         let says = self.says();
         let has_rows = match &self.far {
             Far::Here | Far::Opens => true,
@@ -287,7 +288,7 @@ impl Folders {
         let count = if has_rows { self.found.len() } else { 0 };
         let note = if says.is_some() { LINE_HEIGHT } else { 0.0 };
         let all = count as f32 * LINE_HEIGHT;
-        let most = (room - 2.0 * ROOM - FIELD - note).max(LINE_HEIGHT);
+        let most = (room - FIELD - note).max(LINE_HEIGHT);
         let height = all.min(MOST as f32 * LINE_HEIGHT).min(most);
         let rows = col()
             .w_full()
@@ -320,10 +321,8 @@ impl Folders {
                 .items_center()
                 .child(says.min_w(0.0).truncate())
         });
-        col()
-            .w_full()
-            .children((count > 0).then_some(found))
-            .children(says)
+        let all = col().w_full().children((count > 0).then_some(found));
+        (count > 0 || says.is_some()).then(|| all.children(says))
     }
 
     fn line(&self, at: usize, s: &Window) -> Option<El> {
@@ -345,7 +344,10 @@ impl Folders {
                 let name = Path::new(&path).file_name();
                 name.map_or(path.clone(), |name| name.to_string_lossy().into_owned())
             }
-            (None, Row::Below(_)) if is_chosen => "Enter opens it, Tab looks into it".to_owned(),
+            (None, Row::Below(_)) if is_chosen => match s.shortcuts.now.list_key(InList::Into) {
+                Some(key) => format!("Enter opens it, {key} looks into it"),
+                None => "Enter opens it".to_owned(),
+            },
             (None, Row::Below(_)) => String::new(),
         };
         let line = self::row()
@@ -391,7 +393,7 @@ fn listed(typed: String, mut result: Map<String, Value>) -> Listed {
     let folder = take("folder").as_str().unwrap_or_default().to_owned();
     let rows: Vec<PickRow> = serde_json::from_value(take("rows")).unwrap_or_default();
     // Nobody can type a name with other characters than the ones that show.
-    let is_right = |row: &PickRow| matches!(&row.file, Text::Utf8(file) if Path::new(file).file_name() == Some(row.text.as_ref()));
+    let is_right = |row: &PickRow| matches!(&row.file, Some(Text::Utf8(file)) if Path::new(file).file_name() == Some(row.text.as_ref()));
     let rows = rows.into_iter().filter(is_right);
     Listed {
         typed,

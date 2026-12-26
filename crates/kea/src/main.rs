@@ -7,12 +7,14 @@ mod events;
 mod guide;
 mod machines;
 mod settings;
+mod theme;
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kea_client::words::is_help;
 use kea_client::{Profile, Settings, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
@@ -28,6 +30,7 @@ Usage: kea <command> [arguments]
        kea serve
        kea server start
        kea settings list
+       kea theme list
        kea worker <options>
 
 A command is something that the server does, such as 'kea project new shop'.
@@ -51,6 +54,8 @@ Built in:
                  in 'server.log' in the folder that 'kea server show' names
   settings list  Shows how the window of this machine looks and moves. 'get' and
                  'set' are for one of these: see 'kea settings --help'
+  theme list     Shows the colours that the window can have. 'set', 'print', and
+                 'check' are for one of these: see 'kea theme --help'
   worker         Holds the programs of one project. The server starts it: see
                  'kea worker --help'
 
@@ -66,8 +71,9 @@ Options:
   -V, --version     Show the version
 
 Exit codes: 0 done, 1 not done, 2 wrong usage, 3 no server runs, or none could
-start, or the other machine cannot be reached. 'kea attach' and 'kea wait' end as the program of the pane does: see
-their help.
+start, or the other machine cannot be reached. 'kea attach' and 'kea wait' end as
+the program of the pane does, and 'kea pick show' says how the person answered:
+see their help.
 ";
 
 const EVENTS_HELP: &str = "\
@@ -84,9 +90,10 @@ Options:
   --json            Print one JSON object on each line: 'run' and 'revision',
                     'projects' (the ID of every project), 'changed' (each project
                     that is new or different, whole), 'workers' (all),
-                    'statuses' (all), and 'seen' (the editor pane that agents
-                    see: its file and folder, and the cursor and what is selected
-                    there when they rest).
+                    'statuses' (all), 'questions' (all that wait for the person),
+                    and 'seen' (the editor pane that agents see: its file and
+                    folder, and the cursor and what is selected there when they
+                    rest).
                     The first line has every project. See 'events.changed' in
                     docs/protocol.md
   --on <machine>    Those of another machine: see 'kea --help'
@@ -182,9 +189,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         None => Ok(()),
         Some(extra) => Err(unknown(extra)),
     };
-    let wants_help = words.get(1).is_some_and(cli::is_help);
+    let wants_help = words.get(1).is_some_and(is_help);
     if options.on.is_some()
-        && ["serve", "connect", "machine", "settings"]
+        && ["serve", "connect", "machine", "settings", "theme"]
             .iter()
             .any(|own| first == own)
     {
@@ -206,22 +213,29 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 start,
             ))
         }
-        Some("machine") if words[1..].iter().any(cli::is_help) => {
+        Some("machine") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(machines::HELP.to_owned()))
         }
         Some("machine") => Ok(Invocation::Command(cli::Invocation::machines(
             options,
             machines::Wanted::read(&words[1..])?,
         )?)),
-        Some("settings") if words[1..].iter().any(cli::is_help) => {
+        Some("settings") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(settings::HELP.to_owned()))
         }
         Some("settings") => Ok(Invocation::Command(cli::Invocation::settings(
             options,
             settings::Wanted::read(&words[1..])?,
         )?)),
+        Some("theme") if words[1..].iter().any(is_help) => {
+            Ok(Invocation::Say(theme::HELP.to_owned()))
+        }
+        Some("theme") => Ok(Invocation::Command(cli::Invocation::theme(
+            options,
+            theme::Wanted::read(&words[1..])?,
+        )?)),
         Some("events") if wants_help => Ok(Invocation::Say(EVENTS_HELP.to_owned())),
-        Some("attach") if words[1..].iter().any(cli::is_help) => {
+        Some("attach") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(attach::HELP.to_owned()))
         }
         Some("attach") => {

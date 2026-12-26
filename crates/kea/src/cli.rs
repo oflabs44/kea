@@ -2,17 +2,17 @@
 //! makes the arguments, the help, and the output from them. When no server runs, it has those of the
 //! server that it would start, which is this same program. So a wrong word starts none.
 
-use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::ffi::OsString;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kea_client::words::{Caller, Found, Parsed, arguments, find, is_help, option_name, usage};
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
-    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PickRow,
-    Places, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected,
+    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneName,
+    PickRow, Places, Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected,
     Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
@@ -73,6 +73,7 @@ enum Wanted {
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
     Settings(crate::settings::Wanted),
+    Theme(crate::theme::Wanted),
 }
 
 pub struct Invocation {
@@ -122,6 +123,10 @@ impl Invocation {
         Invocation::new(options, Wanted::Settings(wanted))
     }
 
+    pub fn theme(options: Options, wanted: crate::theme::Wanted) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Theme(wanted))
+    }
+
     fn new(options: Options, wanted: Wanted) -> Result<Invocation, String> {
         Ok(Invocation {
             profile: Profile::choose(options.profile)?,
@@ -160,6 +165,14 @@ pub fn exit_code(exit: Exit) -> u8 {
         Exit::Signal(signal) => 128_u8.saturating_add(signal as u8),
         Exit::Unknown => COULD_NOT,
     }
+}
+
+/// The person said no to a question.
+const SAID_NO: u8 = 4;
+
+/// Whether the command gives the answer to a question.
+fn gives_answer(command: &Command) -> bool {
+    ["pick.show", "pick.wait"].contains(&&*command.name)
 }
 
 /// Why nothing was done.
@@ -256,19 +269,24 @@ impl From<Error> for Failure {
 pub fn run(invocation: Invocation) -> ExitCode {
     let json = invocation.json;
     let until = limit(&invocation);
+    let commands = kea_server::commands();
+    let is_command = |so: fn(&Command) -> bool| match &invocation.wanted {
+        Wanted::Call(words) => {
+            matches!(find(&commands, words), Ok(Found::Command(command, _)) if so(command))
+        }
+        _ => false,
+    };
+    let asks = is_command(gives_answer);
     let ends_as_program = match &invocation.wanted {
         Wanted::Attach(_) => true,
-        Wanted::Call(words) => {
-            let commands = kea_server::commands();
-            let found = find(&commands, words);
-            matches!(found, Ok(Found::Command(command, _)) if tells_exit(command).is_some())
-        }
+        Wanted::Call(_) => is_command(|command| tells_exit(command).is_some()),
         Wanted::Help(_)
         | Wanted::Events
         | Wanted::Guide
         | Wanted::GuideClaude
         | Wanted::Machines(_)
-        | Wanted::Settings(_) => false,
+        | Wanted::Settings(_)
+        | Wanted::Theme(_) => false,
     };
     let done = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -288,6 +306,11 @@ pub fn run(invocation: Invocation) -> ExitCode {
         _ => COULD_NOT,
     };
     let (code, reason, why) = match failure {
+        Failure::Refused(reason @ Reason::TimeLimit, why) if asks => {
+            (TIME_OVER, json!(reason), why)
+        }
+        // As without a server: nobody is there to answer.
+        Failure::Refused(reason @ Reason::NoWindow, why) => (3, json!(reason), why),
         Failure::Refused(reason, why) => (1, json!(reason), why),
         Failure::Other(why) => (1, json!("failed"), why),
         // Not 3, which says that nothing was done.
@@ -324,7 +347,7 @@ fn limit(invocation: &Invocation) -> Option<Instant> {
     };
     tells_exit(command)?;
     // What is wrong here is an error later.
-    match arguments(command, words, invocation.on.is_some()) {
+    match arguments(command, words, &caller(invocation.on.is_some())) {
         Ok(Parsed::Args(args)) => Some(now + kea_server::time(args.get(LIMIT)?)?),
         _ => None,
     }
@@ -367,6 +390,10 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         }
         Wanted::Settings(wanted) => {
             return crate::settings::run(&profile, wanted, json).map(Done::said);
+        }
+        Wanted::Theme(wanted) => {
+            let (text, code) = crate::theme::run(&profile, wanted, json)?;
+            return Ok(Done { text, code });
         }
         Wanted::GuideClaude => {
             let server = settings_of_server(&profile).await?;
@@ -443,7 +470,11 @@ fn without_server(
             let guide = crate::guide::text(&kea_server::commands(), None);
             return Ok(Alone::Says(says_guide(guide, json)));
         }
-        Wanted::Events | Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) => {
+        Wanted::Events
+        | Wanted::GuideClaude
+        | Wanted::Machines(_)
+        | Wanted::Settings(_)
+        | Wanted::Theme(_) => {
             return Err(Failure::NoServer(why));
         }
         // Its program can go on without a server, and the next server finds it.
@@ -456,7 +487,9 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name) =>
+            if ["server.show", "server.stop", "claude.sees"].contains(&&*command.name)
+                // A server that starts now has no window and no question.
+                || gives_answer(command) =>
         {
             Err(Failure::NoServer(why))
         }
@@ -534,7 +567,7 @@ async fn once(
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
-        Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) => {
+        Wanted::GuideClaude | Wanted::Machines(_) | Wanted::Settings(_) | Wanted::Theme(_) => {
             return Ok(Done::said(""));
         }
         Wanted::Attach(words) => {
@@ -563,6 +596,9 @@ async fn once(
         None => line.connection().call(command.name.clone(), args).await,
     };
     let called = called.map_err(|error| match error {
+        Error::Ended(_) | Error::Lost(_) if gives_answer(command) => {
+            Failure::Lost(format!("{error}. Nothing was answered"))
+        }
         // One that only waits did nothing.
         Error::Ended(_) | Error::Lost(_) if tells_exit(command).is_none() => {
             let what = "Nobody knows if this was done. Look before you do it again";
@@ -582,9 +618,20 @@ async fn once(
         // One that this program does not know is as good as unknown.
         exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
     });
+    let value = called.result.get("value").and_then(Value::as_str);
+    let (code, value) = match gives_answer(command) {
+        true if called.result.get("answer") == Some(&json!("no")) => (SAID_NO, Some(String::new())),
+        // A script goes on with it as it was given. A terminal would obey what is hidden in it.
+        true if io::stdout().is_terminal() => {
+            (0, value.map(|value| format!("{}\n", clean_lines(value))))
+        }
+        true => (0, value.map(|value| format!("{value}\n"))),
+        false => (code, None),
+    };
     let mut text = String::new();
     match json {
         true => text = format!("{}\n", Value::Object(called.result)),
+        false if let Some(value) = value => text = value,
         false => show_result(&mut text, command, called.result),
     }
     Ok(Done { text, code })
@@ -603,13 +650,49 @@ async fn wait(
             let left = until.saturating_duration_since(Instant::now());
             args.insert(LIMIT.to_owned(), json!(left.as_millis() as f64 / 1000.0));
         }
-        let call = line.connection().call(command.name.clone(), args.clone());
+        let call = async {
+            for field in command.args.iter().filter(|field| field.kind == Kind::Pane) {
+                if let Some(value) = args.get_mut(&field.name)
+                    && let Value::String(name) = value
+                {
+                    *value = json!(numbered(&line, PaneName::Text(name.clone())).await?);
+                }
+            }
+            line.connection()
+                .call(command.name.clone(), args.clone())
+                .await
+        };
         let called = call.await;
         let (link, lost) = match (called, line) {
             (Err(error), Line::There(link)) if error.is_lost() => (link, error),
             (called, _) => return called,
         };
         line = Line::There(in_time(until, again(link, lost)).await?);
+    }
+}
+
+/// The number of the only pane with this name on another machine: when the connection comes back, the name can
+/// be that of another pane. A name that this does not find goes to the server, which says what is wrong.
+pub async fn numbered(line: &Line, pane: PaneName) -> Result<PaneName, Error> {
+    let (Line::There(_), PaneName::Text(name)) = (line, &pane) else {
+        return Ok(pane);
+    };
+    let list = line
+        .connection()
+        .call("project.list".to_owned(), Map::new());
+    let all = list.await?.result.remove("projects").unwrap_or_default();
+    // What this program cannot read, the server can.
+    let all: Vec<Project> = serde_json::from_value(all).unwrap_or_default();
+    let name = kea_server::folded(name);
+    let has_it = |pane: &&Pane| {
+        let own = pane.name.as_ref();
+        own.is_some_and(|own| kea_server::folded(own.as_str()) == name)
+    };
+    let panes = all.iter().flat_map(crate::events::places);
+    let mut found = panes.map(|(_, (_, pane))| pane).filter(has_it);
+    match (found.next(), found.next()) {
+        (Some(only), None) => Ok(PaneName::Id(only.id)),
+        _ => Ok(pane),
     }
 }
 
@@ -625,7 +708,8 @@ async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec
         | Wanted::Attach(_)
         | Wanted::GuideClaude
         | Wanted::Machines(_)
-        | Wanted::Settings(_) => Vec::new(),
+        | Wanted::Settings(_)
+        | Wanted::Theme(_) => Vec::new(),
         Wanted::Help(_) | Wanted::Guide | Wanted::Call(_) => {
             match (line.connection().commands().await, place) {
                 (Err(Error::Ended(_)), Place::Here(_)) => return Err(Error::NoServer),
@@ -683,6 +767,16 @@ pub async fn start_server(profile: &Profile) -> Result<Outcome, Failure> {
         .map_err(|why| Failure::NoServer(format!("the server did not start: {why}")))
 }
 
+/// `is_far`: for a server of another machine, which does not have the pane that this runs in.
+pub fn caller(is_far: bool) -> Caller {
+    Caller {
+        pane: std::env::var_os("KEA_PANE").filter(|_| !is_far),
+        folder: None,
+        is_far,
+        is_key: kea_server::is_key,
+    }
+}
+
 /// What somebody typed.
 enum Asked<'a> {
     Call(&'a Command, Map<String, Value>),
@@ -697,7 +791,7 @@ fn read<'a>(
     json: bool,
     is_far: bool,
 ) -> Result<Asked<'a>, Failure> {
-    let (command, words) = match find(commands, words)? {
+    let (command, words) = match find(commands, words).map_err(Failure::Usage)? {
         Found::Command(command, words) => (command, words),
         Found::Group(commands) if json => {
             let text = format!("{}\n", json!({ "commands": commands }));
@@ -707,7 +801,38 @@ fn read<'a>(
             return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
         }
     };
-    match arguments(command, words, is_far) {
+    let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
+        // The system limits the length of an argument, on Linux to 128 KiB.
+        if command.name == "pane.send"
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
+        {
+            *text = json!(piped("text", 1 << 20)?);
+        }
+        if command.name == "pick.show"
+            && let Parsed::Args(args) = &mut parsed
+        {
+            if !args.contains_key("rows") && !io::stdin().is_terminal() {
+                let rows = json!(piped("rows", 4 << 20)?);
+                // A message has at most 4 MiB, and the rest of it is small.
+                if rows.to_string().len() > (4 << 20) - (64 << 10) {
+                    return Err("the rows are too long: about 4 MiB is the most".to_owned());
+                }
+                args.insert("rows".to_owned(), rows);
+            }
+            if !is_far {
+                if let Ok(folder) = std::env::current_dir() {
+                    let folder = Text::from(folder.into_os_string());
+                    args.entry("base").or_insert(json!(folder));
+                }
+                if crate::attach::is_typed() {
+                    args.insert("typed".to_owned(), json!(std::process::id()));
+                }
+            }
+        }
+        Ok(parsed)
+    });
+    match parsed {
         Ok(Parsed::Args(args)) => Ok(Asked::Call(command, args)),
         Ok(Parsed::Help) if json => Ok(Asked::Help(format!("{}\n", json!(command)))),
         Ok(Parsed::Help) => Ok(Asked::Help(command_help(command))),
@@ -718,377 +843,26 @@ fn read<'a>(
     }
 }
 
-pub enum Found<'a, 'w> {
-    /// With the words after its name.
-    Command(&'a Command, &'w [OsString]),
-    /// The help of a group, such as `pane --help`.
-    Group(Vec<&'a Command>),
-}
-
-/// What the first words name. `pane split` and `pane.split` are the same.
-pub fn find<'a, 'w>(
-    commands: &'a [Command],
-    words: &'w [OsString],
-) -> Result<Found<'a, 'w>, Failure> {
-    let texts: Vec<&str> = words.iter().map_while(|word| word.to_str()).collect();
-    for len in (1..=texts.len()).rev() {
-        let name = texts[..len].join(".");
-        let is_it = |command: &&Command| {
-            command.name == name || command.short.as_ref().is_some_and(|short| *short == name)
-        };
-        if let Some(command) = commands.iter().find(is_it) {
-            return Ok(Found::Command(command, &words[len..]));
-        }
-    }
-    let first = words.first().map(|word| word.display().to_string());
-    let first = first.unwrap_or_default();
-    let group = format!("{first}.");
-    let near: Vec<_> = (commands.iter())
-        .filter(|command| command.name.starts_with(&group))
-        .collect();
-    if near.is_empty() {
-        let why = "no command starts with it. See 'kea --help'";
-        return Err(Failure::Usage(format!("unknown argument '{first}': {why}")));
-    }
-    if words.get(1).is_some_and(is_help) {
-        return Ok(Found::Group(near));
-    }
-    let near = near.iter().map(|c| format!("\n  {}", usage(c)));
-    let near: String = near.collect();
-    Err(Failure::Usage(format!("'{first}' needs one of:{near}")))
-}
-
-pub fn is_help(word: &OsString) -> bool {
-    word == "--help" || word == "-h"
-}
-
-pub enum Parsed {
-    Args(Map<String, Value>),
-    Help,
-}
-
-/// Arguments that must be there can come by position, and each can come as `--name value`. A choice
-/// that need not be there can also come by position, after them.
-///
-/// One thing comes from the command line itself: the pane that it runs in, when none is given. Not for
-/// another machine, which does not have that pane.
-pub fn arguments(command: &Command, words: &[OsString], is_far: bool) -> Result<Parsed, String> {
-    let mut args = Map::new();
-    let mut positions = Vec::new();
-    let program = command
-        .args
-        .iter()
-        .find(|field| field.kind == Kind::Program);
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        let text = word.to_str().unwrap_or_default();
-        if text == "--" {
-            match program {
-                Some(field) => {
-                    let program: Vec<_> = words.map(|word| Text::from(word.clone())).collect();
-                    if program.is_empty() {
-                        return Err("a program is missing after '--'".to_owned());
-                    }
-                    args.insert(field.name.clone(), json!(program));
-                }
-                None => positions.extend(words),
-            }
-            break;
-        }
-        if is_help(word) {
-            return Ok(Parsed::Help);
-        }
-        let Some(option) = word.as_bytes().strip_prefix(b"--") else {
-            positions.push(word);
-            continue;
-        };
-        let mut parts = option.splitn(2, |byte| *byte == b'=');
-        let name = String::from_utf8_lossy(parts.next().unwrap_or_default());
-        let joined = parts
-            .next()
-            .map(|value| OsStr::from_bytes(value).to_owned());
-        let field = (command
-            .args
-            .iter()
-            .find(|field| field.name == name && is_typed(field)))
-        .ok_or_else(|| format!("unknown option '--{name}'"))?;
-        if field.kind == Kind::Flag {
-            if joined.is_some() {
-                return Err(format!("'--{name}' takes no value"));
-            }
-            if args.insert(field.name.clone(), json!(true)).is_some() {
-                return Err(format!("'{name}' is there twice"));
-            }
-            continue;
-        }
-        let value = joined.as_ref().or_else(|| words.next());
-        let value = value.ok_or_else(|| format!("'--{name}' needs a value"))?;
-        set(&mut args, field, value, is_far)?;
-    }
-    let mut positions = positions.into_iter().peekable();
-    let needed = |args: &Map<String, Value>| {
-        let fields = command.args.iter().filter(|field| !field.optional);
-        fields
-            .filter(|field| !args.contains_key(&field.name))
-            .count()
-    };
-    for field in command.args.iter().filter(|field| !field.optional) {
-        if args.contains_key(&field.name) {
-            continue;
-        }
-        let is_own = field.kind == Kind::Pane && !positions.peek().is_some_and(|w| is_pane(w));
-        if is_own && is_far && positions.len() < needed(&args) {
-            return Err("<pane> is missing: with '--on' it is one of the other machine".to_owned());
-        }
-        if is_own
-            && !is_far
-            && let Some(own) = std::env::var_os("KEA_PANE")
-        {
-            set(&mut args, field, &own, is_far)?;
-            continue;
-        }
-        // A wrong pane is not a missing one: then there are words enough.
-        if is_own && positions.len() < needed(&args) {
-            return Err("<pane> is missing, and this is not a pane of Kea".to_owned());
-        }
-        if field.kind == Kind::Keys && positions.peek().is_some() {
-            let keys: Option<Vec<&str>> = positions.by_ref().map(|word| word.to_str()).collect();
-            let keys = keys.ok_or_else(|| format!("'{}' is not UTF-8", field.name))?;
-            args.insert(field.name.clone(), json!(keys));
-            continue;
-        }
-        let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
-        set(&mut args, field, word, is_far)?;
-    }
-    // `kea pick files main` in a pane looks in the project of that pane.
-    let is_somewhere = ["project", "folder", "pane"]
-        .iter()
-        .any(|name| args.contains_key(*name));
-    if command.name.starts_with("pick.")
-        && !is_somewhere
-        && !is_far
-        && let Some(own) = std::env::var_os("KEA_PANE")
-        && let Some(field) = command.args.iter().find(|field| field.name == "pane")
-    {
-        set(&mut args, field, &own, is_far)?;
-    }
-    // The system limits the length of an argument, on Linux to 128 KiB.
-    if command.name == "pane.send"
-        && let Some(text) = args.get_mut("text").filter(|text| *text == "-")
-    {
-        *text = json!(piped()?);
-    }
-    for word in positions {
-        let text = word.to_str().unwrap_or_default();
-        let choice = command.args.iter().find(|field| {
-            let has = |values: &[String]| values.iter().any(|value| value == text);
-            match &field.kind {
-                Kind::Choice(values) => field.optional && has(values),
-                // `kea editor show 5`. Beside another pane, a second one needs its name.
-                Kind::Pane => is_pane(word) && command.args.iter().all(|field| field.optional),
-                _ => false,
-            }
-        });
-        match choice {
-            Some(field) => set(&mut args, field, word, is_far)?,
-            None => return Err(unknown_word(command, program, word)),
-        }
-    }
-    Ok(Parsed::Args(args))
-}
-
 /// The text on the standard input, without the end of its last line, as a shell gives the output of a
 /// command. The server says how long it can be.
-fn piped() -> Result<String, String> {
-    const MOST: u64 = 1 << 20;
+fn piped(name: &str, most: u64) -> Result<String, String> {
     let mut text = Vec::new();
-    let read = io::stdin().lock().take(MOST).read_to_end(&mut text);
-    read.map_err(|e| format!("cannot read the text from the standard input: {e}"))?;
-    let mut text = String::from_utf8(text).map_err(|_| "'text' is not UTF-8")?;
+    let read = io::stdin().lock().take(most).read_to_end(&mut text);
+    read.map_err(|e| format!("cannot read '{name}' from the standard input: {e}"))?;
+    let mut text = String::from_utf8(text).map_err(|e| {
+        let line = 1 + e.as_bytes()[..e.utf8_error().valid_up_to()]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        format!("'{name}' is not UTF-8 in line {line}")
+    })?;
     if text.ends_with('\n') {
         text.pop();
     }
     Ok(text)
 }
 
-fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> String {
-    let choices = command.args.iter().filter_map(|field| match &field.kind {
-        Kind::Choice(values) if field.optional => {
-            Some(format!("; '{}' is {}", field.name, values.join("|")))
-        }
-        _ => None,
-    });
-    let program = program.map_or("", |_| "; a program comes after '--'");
-    format!(
-        "unknown argument '{}'{}{program}",
-        word.display(),
-        choices.collect::<String>()
-    )
-}
-
-/// Whether somebody types it as an option.
-fn is_typed(field: &Field) -> bool {
-    field.kind != Kind::Program
-}
-
-/// Whether a word is meant as a pane, and not as the next argument: `5`, or `5@3fa9c1d2`.
-fn is_pane(word: &OsString) -> bool {
-    let id = word.to_str().and_then(|word| word.split('@').next());
-    id.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-/// `NAME=VALUE`, or `NAME` for the value that this process has. No error repeats a value.
-fn variable(word: &OsStr) -> Result<(Text, Text), String> {
-    let mut parts = word.as_bytes().splitn(2, |byte| *byte == b'=');
-    let mut part = || parts.next().map(|part| OsStr::from_bytes(part).to_owned());
-    let name = part().unwrap_or_default();
-    if name.is_empty() {
-        return Err("needs a name".to_owned());
-    }
-    match part().or_else(|| std::env::var_os(&name)) {
-        Some(value) => Ok((name.into(), value.into())),
-        None => Err(format!("has '{}', which is not set here", name.display())),
-    }
-}
-
-fn set(
-    args: &mut Map<String, Value>,
-    field: &Field,
-    word: &OsString,
-    is_far: bool,
-) -> Result<(), String> {
-    if field.kind == Kind::Environment {
-        let pair = variable(word).map_err(|why| format!("'{}' {why}", field.name))?;
-        let all = args.entry(&field.name).or_insert_with(|| json!([]));
-        all.as_array_mut()
-            .expect("only this fills it")
-            .push(json!(pair));
-        return Ok(());
-    }
-    if field.kind == Kind::Path && is_far && !is_whole(Path::new(word)) {
-        let why = "must be a whole path of the other machine, such as '/srv/shop', without '..'";
-        return Err(format!("'{}' {why}", field.name));
-    }
-    let value = value(&field.kind, word).map_err(|why| format!("'{}' {why}", field.name))?;
-    match args.insert(field.name.clone(), value) {
-        None => Ok(()),
-        Some(_) => Err(format!("'{}' is there twice", field.name)),
-    }
-}
-
-/// A word as the value that the server wants. The server checks it again.
-fn value(kind: &Kind, word: &OsString) -> Result<Value, &'static str> {
-    match kind {
-        Kind::Path => {
-            let path = absolute(Path::new(word))?.into_os_string();
-            return Ok(json!(Text::from(path)));
-        }
-        Kind::Unknown(_) => return Err("has a type that this 'kea' does not know: update it"),
-        _ => {}
-    }
-    let text = word.to_str().ok_or("is not UTF-8")?;
-    // Rust also reads `+1` as a number, but that can be the name of a project.
-    let digits = text.bytes().all(|b| b.is_ascii_digit());
-    let number = || text.parse::<u64>().ok().filter(|_| digits).map(Value::from);
-    match kind {
-        Kind::Project => Ok(number().unwrap_or_else(|| json!(text))),
-        Kind::Percent => (text.parse::<f64>().ok())
-            .filter(|number| number.is_finite())
-            .map(Value::from)
-            .ok_or("is not a number"),
-        // What a program has in `KEA_PANE`. Only the server knows if it is right.
-        Kind::Pane if text.contains('@') => Ok(json!(text)),
-        Kind::Tab | Kind::Pane | Kind::Number => number().ok_or("is not a number"),
-        Kind::Choice(values) if !values.iter().any(|value| value == text) => {
-            Err("is not one of the choices")
-        }
-        Kind::Keys => Ok(json!([text])),
-        Kind::WholeProject
-        | Kind::WholeWorker
-        | Kind::WholeAgent
-        | Kind::PickRow
-        | Kind::Process
-        | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
-        _ => Ok(json!(text)),
-    }
-}
-
-/// Nobody here knows what a part of a path means on another machine.
-fn is_whole(path: &Path) -> bool {
-    path.is_absolute() && path.components().all(|part| part != Component::ParentDir)
-}
-
-/// Only the command line knows the folder that a relative path starts from.
-fn absolute(path: &Path) -> Result<PathBuf, &'static str> {
-    let path = std::path::absolute(path).map_err(|_| "is not a path")?;
-    // `a/link/..` is not `a` when `link` leads elsewhere, so only the system can say what it is.
-    if path.components().any(|part| part == Component::ParentDir) {
-        return path
-            .canonicalize()
-            .map_err(|_| "is a path that does not exist");
-    }
-    // Without a `/` at the end.
-    Ok(path.components().collect())
-}
-
 // ---- Text for a person ----
-
-fn usage(command: &Command) -> String {
-    let mut usage = format!("kea {}", command.name.replace('.', " "));
-    let typed = command.args.iter().filter(|field| is_typed(field));
-    let (optional, needed): (Vec<_>, Vec<_>) = typed.partition(|f| f.optional);
-    for field in needed {
-        match &field.kind {
-            Kind::Keys => usage += &format!(" <{}>...", field.name),
-            Kind::Choice(values) => usage += &format!(" <{}>", values.join("|")),
-            _ => usage += &format!(" <{}>", field.name),
-        }
-    }
-    for Field { name, kind, .. } in optional {
-        if *kind == Kind::Flag {
-            usage += &format!(" [--{name}]");
-            continue;
-        }
-        usage += &format!(" [--{name} <{}>]", kind_name(kind));
-    }
-    if command.args.iter().any(|field| field.kind == Kind::Program) {
-        usage += " [-- <program> <arguments>]";
-    }
-    usage
-}
-
-fn kind_name(kind: &Kind) -> String {
-    match kind {
-        Kind::Text => "text".to_owned(),
-        Kind::Path => "path".to_owned(),
-        Kind::Project => "project".to_owned(),
-        Kind::Tab => "tab".to_owned(),
-        Kind::Pane => "pane".to_owned(),
-        Kind::Percent => "percent".to_owned(),
-        Kind::Number => "number".to_owned(),
-        Kind::Flag => "true|false".to_owned(),
-        Kind::Rows => "rows".to_owned(),
-        Kind::EditorPicture => "layers".to_owned(),
-        Kind::EditorView => "editor".to_owned(),
-        Kind::Asked => "question".to_owned(),
-        Kind::Diagnosis => "diagnosis".to_owned(),
-        Kind::Places => "places".to_owned(),
-        Kind::Colours => "colours".to_owned(),
-        Kind::Lines => "lines".to_owned(),
-        Kind::Choice(values) => values.join("|"),
-        Kind::WholeProject => "whole project".to_owned(),
-        Kind::WholeWorker => "worker".to_owned(),
-        Kind::WholeAgent => "agent".to_owned(),
-        Kind::PickRow => "row".to_owned(),
-        Kind::Program => "program".to_owned(),
-        Kind::Environment => "NAME[=VALUE]".to_owned(),
-        Kind::Process => "process".to_owned(),
-        Kind::Keys => "keys".to_owned(),
-        Kind::Exit => "exit".to_owned(),
-        Kind::List(kind) => format!("list of {}", kind_name(kind)),
-        Kind::Unknown(_) => "unknown type".to_owned(),
-    }
-}
 
 fn command_help(command: &Command) -> String {
     let mut help = format!("{}.\n\nUsage: {}\n", command.about, usage(command));
@@ -1100,8 +874,13 @@ fn command_help(command: &Command) -> String {
             help += &format!("\n{title}:\n");
         }
         for field in fields {
-            let Field { name, about, .. } = field;
-            let own = match field.kind == Kind::Pane && title == "Arguments" && !field.optional {
+            let about = &field.about;
+            let is_argument = title == "Arguments";
+            let name = match is_argument {
+                true => option_name(field),
+                false => field.name.clone(),
+            };
+            let own = match field.kind == Kind::Pane && is_argument && !field.optional {
                 true => ". Without it, in a pane of Kea: that pane",
                 false => "",
             };
@@ -1175,7 +954,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeAgent => {
                 serde_json::from_value(value.clone()).ok().map(agents)
             }
-            (Kind::List(kind), Some(value)) if **kind == Kind::PickRow => {
+            (Kind::List(kind), Some(value))
+                if **kind == Kind::PickRow && command.name != "pick.question" =>
+            {
                 // The rows are the whole result, for another program. A notice says what is missing.
                 if let Ok(rows) = serde_json::from_value(value.clone()) {
                     *text += &picked(rows);
@@ -1215,13 +996,11 @@ fn layers(picture: &Value) -> String {
         word(&cursor["shape"])
     );
     for layer in picture["layers"].as_array().into_iter().flatten() {
-        text += &format!(
-            "-- {} grid {}: {}x{}",
-            word(&layer["kind"]),
-            layer["grid"],
-            layer["cols"],
-            layer["rows"]
-        );
+        text += &format!("-- {}", word(&layer["kind"]));
+        // The card of a word has only its text.
+        if let Some(grid) = layer["grid"].as_u64() {
+            text += &format!(" grid {grid}: {}x{}", layer["cols"], layer["rows"]);
+        }
         if let Some(over) = layer["over"].as_str() {
             text += &format!(", over the {over} from row {}", layer["row"]);
         }
@@ -1499,7 +1278,7 @@ fn agents(agents: Vec<Agent>) -> String {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
-    let head = ["PROJECT", "TAB", "PANE", "AGENT", "STATUS", "SINCE"];
+    let head = ["PROJECT", "TAB", "PANE", "NAME", "AGENT", "STATUS", "SINCE"];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
         let reported = agent.status.reported;
@@ -1509,6 +1288,7 @@ fn agents(agents: Vec<Agent>) -> String {
                 .tab
                 .map_or("hidden".to_owned(), |tab| tab.0.to_string()),
             agent.status.pane.0.to_string(),
+            (agent.pane_name).map_or("-".to_owned(), |name| clean(name.as_str())),
             (reported.app).map_or("-".to_owned(), |app| clean(&app)),
             status(reported.status),
             // The clock of another machine can be ahead of this one.
@@ -1516,17 +1296,21 @@ fn agents(agents: Vec<Agent>) -> String {
         ]);
     }
     use Side::{Left, Right};
-    columns(&rows, [Left, Right, Right, Left, Left, Left])
+    columns(&rows, [Left, Right, Right, Left, Left, Left, Left])
 }
 
 /// One line for each: the path of a file, or `path:line:column: text`.
 fn picked(rows: Vec<PickRow>) -> String {
     let line = |row: PickRow| {
-        let file = folder(row.file);
-        match (row.line, row.column) {
-            (Some(line), Some(column)) => {
-                format!("{file}:{line}:{column}: {}\n", clean(&row.text))
+        let text = clean(&row.text);
+        // A deleted file, and a line of a list that names none.
+        let file = row.file.map_or(text.clone(), folder);
+        match (row.line, row.column, row.kind) {
+            (Some(line), Some(column), None) => format!("{file}:{line}:{column}: {text}\n"),
+            (Some(line), Some(column), Some(kind)) => {
+                format!("{file}:{line}:{column}: {}: {text}\n", clean(&kind))
             }
+            (_, _, Some(kind)) => format!("{} {file}\n", clean(&kind)),
             _ => format!("{file}\n"),
         }
     };
@@ -1626,6 +1410,7 @@ fn life(state: Life) -> String {
         Life::Ended(exit) => how_it_ended(exit),
         Life::Ending => "ending".to_owned(),
         Life::Lost => "lost".to_owned(),
+        Life::Restarting { .. } | Life::StartingAgain => "restarting".to_owned(),
     }
 }
 
@@ -1658,6 +1443,7 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
     match layout {
         Layout::Pane(Pane {
             id,
+            name,
             folder: path,
             content,
         }) => {
@@ -1667,7 +1453,8 @@ fn show_layout(text: &mut String, indent: usize, share: &str, layout: Layout) {
                 Content::Editor(shown) => format!("  {}", editor(&shown)),
                 Content::Unknown(_) => " (this 'kea' does not know what is in it)".to_owned(),
             };
-            *text += &format!("pane {}{content}  {}\n", id.0, folder(path));
+            let name = name.map_or(String::new(), |name| format!(": {}", clean(name.as_str())));
+            *text += &format!("pane {}{name}{content}  {}\n", id.0, folder(path));
         }
         Layout::Split { axis, parts } => {
             *text += match axis {

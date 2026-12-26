@@ -199,7 +199,7 @@ fn a_program_in_a_terminal_of_neovim_gets_the_text_after_somebody_else_typed() {
         let out = editors.home.path.join("out.txt");
         block_on(async {
             let mut one = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
-            one.command(&format!("terminal cat > {}", out.display()))
+            one.command(&format!("execute 'terminal cat > {}'", out.display()))
                 .await;
             one.press(&["i", "a"]).await;
             one.until("the terminal", |screen| screen.mode() == "terminal")
@@ -304,7 +304,8 @@ fn what_an_agent_starts_never_reaches_the_clipboard_of_a_person() {
                 (&["i", "ctrl+o"], &["escape", "escape"]),
                 (
                     &[
-                        "escape", ":", "t", "e", "r", "m", "space", "c", "a", "t", "enter", "i",
+                        "escape", ":", "e", "x", "e", "space", "'", "t", "e", "r", "m", "space",
+                        "c", "a", "t", "'", "enter", "i",
                     ],
                     &["ctrl+\\", "ctrl+n"],
                 ),

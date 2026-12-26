@@ -1,12 +1,16 @@
 //! The colours of a preview, by the same table of the theme as in the editor.
 
 use kea_client::Colours;
-use kea_term::Underline;
+use kea_client::theme::{YELLOW, mix};
+use kea_term::{Rgb, Underline};
 use rune::Span;
 
 use crate::draw::rgb;
 use crate::editor::look::{Look, readable};
 use crate::theme::Theme;
+
+/// A part of a line, in bytes, with a colour behind it.
+pub type Mark = (usize, usize, Rgb);
 
 pub struct Painted<'a> {
     colours: Option<&'a Colours>,
@@ -25,14 +29,15 @@ impl<'a> Painted<'a> {
         }
     }
 
-    /// Those of a line. `found`: the letters that matched, in characters. They have a mark behind them.
+    /// Those of a line, and what is behind its words, because Rune would make that round. `found`: the letters that
+    /// matched, in characters. They have a mark behind them.
     pub fn spans(
         &self,
         row: usize,
         line: &str,
         is_chosen: bool,
         found: &[(usize, usize)],
-    ) -> Vec<Span> {
+    ) -> (Vec<Span>, Vec<Mark>) {
         let theme = self.theme;
         let mut looks = vec![Look::default(); line.chars().count()];
         let marks = self.colours.map_or(&[][..], |colours| &colours.marks);
@@ -46,7 +51,11 @@ impl<'a> Painted<'a> {
             }
         }
         // As a search in the editor. A colour of their own would be one more among those of the code.
-        let search = Look::of_group("Search", theme);
+        let mut search = Look::of_group("Search", theme);
+        if is_chosen {
+            // On the ground of the row, else one hardly sees it there.
+            search.background = Some(mix(theme.terminal[YELLOW], theme.selected, 0.22));
+        }
         for (from, to) in found {
             for look in &mut looks[*from..*to] {
                 *look = search.over(*look);
@@ -55,12 +64,13 @@ impl<'a> Painted<'a> {
         for look in &mut looks {
             let behind = match is_chosen {
                 true => theme.selected,
-                false => theme.surface,
+                false => theme.floats,
             };
             let behind = look.background.unwrap_or(behind);
             look.color = look.color.map(|color| readable(color, behind, theme.ink));
         }
         let mut spans = Vec::new();
+        let mut behind = Vec::new();
         let mut at = 0;
         let mut chars = line.chars();
         for same in looks.chunk_by(|one, next| one == next) {
@@ -84,13 +94,11 @@ impl<'a> Painted<'a> {
                     Underline::None => span,
                     _ => span.underline(color),
                 };
-                spans.push(match look.background {
-                    Some(behind) => span.bg(rgb(behind), 0.0),
-                    None => span,
-                });
+                spans.push(span);
+                behind.extend(look.background.map(|color| (at, end, color)));
             }
             at = end;
         }
-        spans
+        (spans, behind)
     }
 }

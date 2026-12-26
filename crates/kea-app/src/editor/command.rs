@@ -6,15 +6,15 @@ use kea_term::{Cell, CursorShape, Underline, Width};
 use rune::text::advance;
 use rune::{El, Shape, el, grid, row, text};
 
-use crate::draw::{self, Cursor, Look, rgb};
+use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
 use crate::layout::{LINE, TITLE};
+use crate::panel::PAD;
 use crate::terminal::{Shows, unfinished};
-use crate::theme::{ROUND_ROW, Theme};
+use crate::theme::Theme;
 
-/// The small field: its height, its width at most, and the room at its sides.
+/// The small field: its height, and its width at most.
 const HEIGHT: f32 = 28.0;
 const WIDTH: f32 = 320.0;
-const PAD: f32 = 10.0;
 
 /// Whether the panel shows it. The small field is for what one looks for in the text, which the panel would cover.
 pub fn is_in_panel(line: &CommandLine) -> bool {
@@ -46,8 +46,9 @@ pub fn text_of(line: &CommandLine, cols: usize, most: usize, shows: &Shows) -> (
     let look = Look {
         font: theme.text,
         cell: shows.cell,
-        behind: theme.surface,
+        behind: theme.floats,
         block: theme.block,
+        on_named: None,
     };
     let (w, h) = look.cell;
     let is_lit = shows.is_lit || !shows.has_keys;
@@ -64,7 +65,7 @@ pub fn text_of(line: &CommandLine, cols: usize, most: usize, shows: &Shows) -> (
                     true => theme.quiet,
                     false => theme.ink,
                 },
-                background: theme.surface,
+                background: theme.floats,
                 line_color: None,
                 bold: false,
                 italic: false,
@@ -139,7 +140,7 @@ pub fn small(line: &CommandLine, width: f32, right: f32, shows: &Shows) -> El {
     let room = if has_count { room - widest } else { room };
     let cols = (room / shows.cell.0).floor().max(1.0) as usize;
     let (typed, _) = text_of(line, cols, 1, shows);
-    row()
+    let field = row()
         .key("command")
         .role("search")
         .label(line.whole())
@@ -147,11 +148,9 @@ pub fn small(line: &CommandLine, width: f32, right: f32, shows: &Shows) -> El {
         .size(width, HEIGHT)
         .px(PAD)
         .items_center()
-        .radius(ROUND_ROW)
-        .fill(rgb(theme.surface))
-        .border(LINE, rgb(theme.line))
         .clip_x()
         .child(typed)
         .child(el().grow(1.0))
-        .children(says.filter(|_| has_count))
+        .children(says.filter(|_| has_count));
+    floating(field, AROUND, theme)
 }
