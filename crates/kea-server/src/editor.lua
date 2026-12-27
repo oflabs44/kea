@@ -3904,8 +3904,8 @@ local function begin()
   end
   by_rows()
   api.nvim_create_autocmd('OptionSet', { group = group, pattern = { 'mousescroll', 'smoothscroll' }, callback = by_rows })
-  -- What one sees anyway: that a search began again at the other end (`s`), and that a file was written (`W`).
-  vim.opt.shortmess:append('qsW')
+  -- What one sees anyway: that a search began again at the other end (`s`), and that a file was written (`W`). And no start text (`I`).
+  vim.opt.shortmess:append('qsWI')
   keep_names()
   no_text()
   tell()
