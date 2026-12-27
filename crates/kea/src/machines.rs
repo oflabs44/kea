@@ -19,7 +19,7 @@ $XDG_CONFIG_HOME:
   [machines.pc]
   addresses = [\"pc\", \"ssh://me@pc.example.org:2222\"]
   kea = \"/home/me/bin/kea\"
-  profile = \"dev\"
+  profile = \"main\"
 
   addresses   What 'ssh' takes, the best one first. Each next one is tried when
               the one before failed, or did not answer within a second. Keys, and

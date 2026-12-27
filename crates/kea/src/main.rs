@@ -68,7 +68,7 @@ Options:
                     given. A path must be a whole one of that machine. See
                     'kea machine --help'
   --profile <name>  Which Kea: each has its own server and state. Without it:
-                    KEA_PROFILE, or else 'dev'
+                    KEA_PROFILE, or else 'main'
   --json            Print the result, or the error, as JSON
   -h, --help        Show this help. After a command: the help of that command
   -V, --version     Show the version

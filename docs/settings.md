@@ -1,6 +1,6 @@
 # The settings of the window
 
-They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `dev` until Kea is ready for daily work. The file is yours: Kea never writes it by itself, only when you change a setting. Without it, everything has its default.
+They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `main`, unless you start Kea with another one. The file is yours: Kea never writes it by itself, only when you change a setting. Without it, everything has its default.
 
 - **A change applies about a second after you save the file**, in the whole window.
 - **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.

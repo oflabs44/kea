@@ -8,7 +8,7 @@ Read `docs/architecture.md` first, then the current milestone in `docs/milestone
 - **A feature without a command is not finished.**
 - **Only the app may depend on Rune.** The worker stays small.
 - **`kea-v1` and the research clones are read only.** Copy from them, never edit them.
-- **Use the `dev` profile** for sockets, settings, and state, so `kea-v1` keeps working.
+- **`main` is the profile of Oladayo's daily Kea: never touch it.** A debug build uses `dev`. Give a release build `KEA_PROFILE` yourself.
 - States are one explicit type. Check input at the edges.
 - **Run `just check` before each commit.** CI runs the same: format, Clippy, tests, and which crate may depend on which. `mise.toml` pins the tools, and the `justfile` has the tasks.
 - A new crate, or a new dependency between Kea crates, must fit the table in the architecture, section 4. `crates/kea/tests/dependency_rules.rs` mirrors it.
