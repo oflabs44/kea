@@ -1084,6 +1084,12 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 - The whole sequence can have 1 MiB, which is about 780 KB of text. That is what tmux takes by default. A longer one is dropped, and the clipboard stays as it was.
 - A copy is output, not a part of the screen. A client that is too slow gets a new picture in the place of the output that it missed, and a copy in there is lost. The same is true for one from before the attach.
 
+**In the window, the same copy arrives,** also from a pane on another machine, because it comes with the output. Three things differ:
+
+- Only the pane that has the keys can set the clipboard, and only while its window is in front. What another one copies is dropped, and does not come later.
+- Empty base64 changes nothing, so no program clears the clipboard.
+- `p` and `s` set what the middle button pastes on Linux, and not the clipboard.
+
 **What a person loses in `kea attach`:**
 
 - **Reading the clipboard.** A program in the pane never gets what is in it, in no spelling of the question.

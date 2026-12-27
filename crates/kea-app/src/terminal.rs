@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kea_client::{PaneId, Size};
-use kea_term::{Cell, CursorShape, MouseAction, MouseButton, MouseEvent, Rgb, WheelTo};
+use kea_term::{Cell, Copied, CursorShape, MouseAction, MouseButton, MouseEvent, Rgb, WheelTo};
 use rune::{
     Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, el,
     grid, text,
@@ -323,6 +323,11 @@ impl Terminal {
     /// What is selected.
     pub fn selected(&self) -> Option<String> {
         self.pane.shown().selected().ok().flatten()
+    }
+
+    /// Takes what the program copied since the last time.
+    pub fn copied(&self) -> Copied {
+        self.pane.shown().screen.copied()
     }
 
     /// The mouse is for the program, which asked for it. Not with Shift, and not while one reads earlier rows, which

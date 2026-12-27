@@ -2955,7 +2955,7 @@ impl Window {
     /// The mouse is here over the text of an editor, or left it.
     fn point(&mut self, pane: On<PaneId>, at: Option<(Spot, PointerEvent)>, tx: &mut Tx) {
         // Nothing else is over the text or has the keys.
-        let is_calm = self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let is_calm = self.has_clipboard(pane) && matches!(self.hears, Hears::Leader(_));
         let at = at.filter(|(_, event)| is_calm && !event.pressing);
         let now = tx.clock();
         if let Some(What::Editor(editor)) = self.what(pane) {
@@ -3599,14 +3599,14 @@ impl Window {
         }
     }
 
-    /// Whether Neovim gets the clipboard: only while its pane has the keys, because a plugin can ask for it at any
-    /// time.
-    fn pastes(&self, pane: On<PaneId>) -> bool {
+    /// Whether what runs in a pane reaches the clipboard: only while the pane has the keys, because a plugin of Neovim
+    /// can ask for it at any time, and any output can set it.
+    fn has_clipboard(&self, pane: On<PaneId>) -> bool {
         self.is_in_front && self.focus() == Some(pane)
     }
 
     fn give(&mut self, pane: On<PaneId>, answer: oneshot::Sender<String>, text: String) {
-        if self.pastes(pane)
+        if self.has_clipboard(pane)
             && let Some(What::Editor(editor)) = self.what(pane)
         {
             editor.give(answer, text);
@@ -3614,10 +3614,23 @@ impl Window {
     }
 
     fn answer(&mut self, tx: &mut Tx) {
-        let mut asks = Vec::new();
+        let (mut asks, mut copies) = (Vec::new(), Vec::new());
         for running in &mut self.running {
-            if let What::Editor(editor) = &mut running.what {
-                asks.extend(editor.asks.drain(..).map(|asks| (running.id, asks)));
+            match &mut running.what {
+                What::Editor(editor) => {
+                    asks.extend(editor.asks.drain(..).map(|asks| (running.id, asks)));
+                }
+                What::Terminal(terminal) => copies.push((running.id, terminal.copied())),
+            }
+        }
+        // What the others copied is gone, so that it does not come later.
+        copies.retain(|(pane, _)| self.has_clipboard(*pane));
+        for (_, copied) in copies {
+            if let Some(text) = copied.clipboard {
+                tx.copy(text);
+            }
+            if let Some(text) = copied.selection {
+                tx.offer_primary_selection(move |_: &Window| text.clone());
             }
         }
         for (pane, asks) in asks {
@@ -3637,7 +3650,7 @@ impl Window {
                 }
                 Asks::List | Asks::Link(_) => {}
                 // It hears that the answer went, and pastes nothing.
-                Asks::Paste(..) if !self.pastes(pane) => {}
+                Asks::Paste(..) if !self.has_clipboard(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
                 Asks::Paste(Register::Clipboard, answer) => {
                     tx.read_clipboard(move |s: &mut Window, content, _| {
@@ -3696,6 +3709,7 @@ impl Window {
         };
         let (step, text) = terminal.drag(&mouse, cell, now);
         if let Some(text) = text {
+            tx.copy(text.clone());
             // Where the system has such a clipboard, as on Linux. The middle button pastes it.
             tx.offer_primary_selection(move |_: &Window| text.clone());
         }
@@ -6320,6 +6334,54 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         }
         fake.frame();
         assert!(text.try_recv().is_err());
+    }
+
+    #[test]
+    fn what_the_mouse_selects_in_a_terminal_is_in_the_clipboard() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.frame();
+        let pane = fake.window.state.focus().unwrap();
+        let Some(What::Terminal(terminal)) = fake.window.state.what(pane) else {
+            panic!("no terminal");
+        };
+        terminal.writes("kea\r\n");
+        fake.frame();
+        let copied = |fake: &mut Fake| {
+            let copy = fake.window.take_copy_request();
+            copy.map(|copy| copy.content().text().to_owned())
+        };
+        // In the first row. A click, and a drag over blanks, select nothing.
+        fake.mouse((60.0, 48.0), (60.0, 48.0));
+        fake.mouse((300.0, 48.0), (500.0, 48.0));
+        assert_eq!(copied(&mut fake), None);
+        fake.mouse((300.0, 48.0), (1.0, 48.0));
+        assert_eq!(copied(&mut fake).as_deref(), Some("kea"));
+    }
+
+    #[test]
+    fn a_program_sets_the_clipboard_only_while_its_pane_has_the_keys() {
+        for (focus, is_in_front, sets) in [(1, true, true), (2, true, false), (1, false, false)] {
+            let mut fake = fake_shop();
+            fake.window.update(|s, _| {
+                s.is_in_front = is_in_front;
+                s.choose(HERE.on(PaneId(focus)));
+            });
+            let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+                panic!("no terminal");
+            };
+            terminal.writes("\x1b]52;c;a2Vh\x07");
+            fake.frame();
+            // Not later either.
+            fake.window.update(|s, _| {
+                s.is_in_front = true;
+                s.choose(HERE.on(PaneId(1)));
+            });
+            let before = fake.window.take_copy_request();
+            fake.frame();
+            assert!(fake.window.take_copy_request().is_none());
+            let text = before.map(|copy| copy.content().text().to_owned());
+            assert_eq!(text.as_deref(), sets.then_some("kea"));
+        }
     }
 
     #[test]
