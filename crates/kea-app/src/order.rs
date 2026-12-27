@@ -205,7 +205,7 @@ impl Order {
 
 impl To {
     /// `result`: of the command.
-    fn goes(self, machine: At, result: &Map<String, Value>) -> End {
+    pub fn goes(self, machine: At, result: &Map<String, Value>) -> End {
         let id = |name| result.get(name).and_then(Value::as_u64);
         let tab = id("tab").map(|tab| machine.on(TabId(tab)));
         match self {

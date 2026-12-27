@@ -13,6 +13,7 @@
 //! `crates/kea/tests/dependency_rules.rs` checks this. The bytes on the wire must also make sense
 //! without Rust, so that a client in another language stays possible.
 
+pub mod agent;
 pub mod client;
 pub mod frame;
 pub mod handover;

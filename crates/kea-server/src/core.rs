@@ -410,6 +410,7 @@ impl Core {
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
+            model.forget_orchestrators();
             model.forget_questions();
             model.forget_words();
         }

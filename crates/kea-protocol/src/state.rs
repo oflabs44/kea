@@ -1,6 +1,8 @@
 //! The model: what a server keeps and every client can read. `docs/architecture.md`, section 2,
 //! says what each word means. The rules are in `kea-server`, which makes every change.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -136,6 +138,9 @@ pub struct Message {
     /// It is from Kea itself, about this task: what it waited for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// It is from Kea itself, about who is the orchestrator.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub about_role: bool,
     /// Who sent it from another machine. `from` and `name` are not there then: their panes are of this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub there: Option<There>,
@@ -144,6 +149,12 @@ pub struct Message {
     #[serde(flatten)]
     pub state: MessageState,
     pub text: String,
+}
+
+impl Message {
+    pub fn is_of_kea(&self) -> bool {
+        self.task.is_some() || self.about_role
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +335,72 @@ impl Giver {
     }
 }
 
+/// What the agent in a pane is to the other agents. Who types to it changes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    /// It leads the work of its project.
+    Orchestrator {
+        /// It also has an open task of another agent, such as one of another project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helps: Option<Helps>,
+    },
+    /// It has a task of another agent, or had one last.
+    Helper(Helps),
+    #[default]
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Helps {
+    pub task: u64,
+    /// The pane that gave it. `None`: one of another machine, which the task names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PaneId>,
+}
+
+impl AgentRole {
+    /// The only place that decides it. `tasks`: all of them, the oldest first.
+    pub fn of<'a>(
+        pane: PaneId,
+        projects: impl IntoIterator<Item = &'a Project>,
+        tasks: &[Task],
+    ) -> AgentRole {
+        let (mut leads, mut there) = (false, HashSet::new());
+        for project in projects {
+            leads |= project.orchestrator == Some(pane);
+            there.extend(project.panes().map(|pane| pane.id));
+        }
+        let helps = |task: &Task| {
+            let from = match task.giver {
+                // Nobody can hear of it any more.
+                Giver::Pane { from } if from == pane || !there.contains(&from) => return None,
+                Giver::Pane { from } => Some(from),
+                Giver::There { .. } => None,
+                Giver::Nobody {} => return None,
+            };
+            let helps = Helps {
+                task: task.id,
+                from,
+            };
+            (task.by() == Some(pane)).then_some((!task.is_done(), helps))
+        };
+        // An open one counts more than a newer one that is done, as in the sidebar.
+        let newest = (tasks.iter().filter_map(helps)).max_by_key(|(open, _)| *open);
+        match (leads, newest) {
+            (true, newest) => AgentRole::Orchestrator {
+                helps: newest.filter(|(open, _)| *open).map(|(_, helps)| helps),
+            },
+            (false, Some((_, helps))) => AgentRole::Helper(helps),
+            (false, None) => AgentRole::None,
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        *self == AgentRole::None
+    }
+}
+
 /// It only goes forward, and each new [`TaskState`] begins with `Nothing`. So nobody hears a thing twice, also not
 /// after a new start of the server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +429,18 @@ impl Task {
             TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
             TaskState::Next | TaskState::Done { .. } => None,
         }
+    }
+
+    /// The pane that does it, or that did it.
+    pub fn by(&self) -> Option<PaneId> {
+        match self.state {
+            TaskState::Done { pane, .. } => pane,
+            _ => self.pane(),
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.state, TaskState::Done { .. })
     }
 
     pub fn watch(&self) -> Option<&Watch> {
@@ -595,11 +684,29 @@ pub struct Project {
     /// `None`: a project from before, or one that was made of a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_folder: Option<Text>,
+    /// The pane whose agent leads the work here. It goes with the pane, and not with the program in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<PaneId>,
     #[serde(flatten)]
     pub owner: Owner,
 }
 
 impl Project {
+    /// Those in the tabs, and then the hidden ones.
+    pub fn panes(&self) -> impl Iterator<Item = &Pane> {
+        fn all<'a>(layout: &'a Layout, to: &mut Vec<&'a Pane>) {
+            match layout {
+                Layout::Pane(pane) => to.push(pane),
+                Layout::Split { parts, .. } => parts.iter().for_each(|part| all(&part.layout, to)),
+            }
+        }
+        let mut shown = Vec::new();
+        self.tabs
+            .iter()
+            .for_each(|tab| all(&tab.layout, &mut shown));
+        (shown.into_iter()).chain(self.hidden.iter().map(|hidden| &hidden.pane))
+    }
+
     /// A place for guests without a pane. It is there only for its tasks.
     pub fn is_empty_guest_place(&self) -> bool {
         self.owner != Owner::Here {} && self.tabs.is_empty() && self.hidden.is_empty()
@@ -1212,6 +1319,8 @@ pub struct Agent {
     /// `None`: the pane is hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabId>,
+    #[serde(default, skip_serializing_if = "AgentRole::is_none")]
+    pub role: AgentRole,
     #[serde(flatten)]
     pub status: PaneStatus,
 }

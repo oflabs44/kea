@@ -26,6 +26,7 @@ mod menu;
 mod messages;
 mod names;
 mod notify;
+mod orchestrator;
 mod own;
 mod page;
 mod pick;

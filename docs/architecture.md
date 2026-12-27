@@ -50,13 +50,15 @@ Machine: pc
 
 ### Rules
 
-- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
+- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list, or that a new project starts, goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
 - **A new project gets a small folder** for what is not code: `~/kea/<name>/README.md`, with the headings Goal, Decisions, and Notes. `project_folder` in the settings of its machine says where. Kea never changes a folder that is there: the next one gets a number. It stays when the project is renamed or removed. It is not in the folder list, so the file picker and the search do not look in it. The README is the only place of the goal, so a person or an agent changes it there. A project that was made of a folder, or before this, has none until `kea project notes <project>`. A place for guests never has one: the README is with the owner.
 - **A project has one owner:** the machine that it was made on. Its name, folders, tabs, and tasks are there. What it starts on another machine is in a place for guests there (section 9, [decision 18](decisions/18-one-owner-and-helpers.md)).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
+- **A project has one orchestrator or none:** the pane whose agent leads the work. It is a field of the project, so there are never two. `kea pane orchestrator 7` says it, for a person and for an agent, and who types to an agent changes nothing (Oladayo, 27 December 2026: "i really think we should "mark" the orcheestrator agents"). The pane has the role, and not the program in it: it stays after a restart, and when its agent ends and starts again there. It goes with the pane. A place for guests has none, because the orchestrator is with the owner.
+- **A helper is a pane that got a task from another agent.** The tasks say it, so it is stored nowhere else. One function gives the role of a pane: `AgentRole::of` in `kea-protocol`. [What an agent hears of it](agents.md#who-leads-the-work).
 - **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. An editor counts as running work while it has text that is not saved, and ending it is then refused. The app always shows how many hidden panes a project has.
 
 ## 3. The processes
@@ -213,6 +215,7 @@ profile = "main"
 | `kea edit src/main.rs --line 20` | Opens a file in an editor, in a new pane. `edit` is short for `pane edit`. With `--reuse`, in the editor of the tab |
 | `kea pane close 3`, `kea pane end 3` | Closes a pane and keeps what runs, or ends all of it |
 | `kea pane rename 3 server`, `kea capture server` | Gives pane 3 a name. Each command that takes a pane takes its name too. `--name` names a new one (`--pane-name` for `kea tab new`, whose `--name` is that of the tab) |
+| `kea pane orchestrator 3` | Makes pane 3 the orchestrator of its project, in the place of the one before. `--off` takes that away |
 | `kea pane focus 3` | Gives pane 3 the keys that you type into its tab |
 | `kea pane focus 3 left`, `kea pane swap 3 next`, `kea pane move 3 left`, `kea pane even 3` | Goes to the pane beside it, exchanges two, moves one to an edge of the tab, or gives all the same size |
 | `kea tab focus --to next` | Shows another tab in the window where you typed last |
@@ -234,7 +237,7 @@ profile = "main"
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
-| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects" |
+| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |

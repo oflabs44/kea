@@ -494,7 +494,7 @@ impl Window {
     /// Where the pane is that does the chosen task, or did it.
     fn place_of(&self, (id, task): Item) -> Option<Waiting> {
         self.machines[id.machine.0].server.now()?;
-        let pane = id.machine.on(crate::team::by(task)?);
+        let pane = id.machine.on(task.by()?);
         Some(sidebar::find(&self.machines, pane)?.0)
     }
 
@@ -843,7 +843,7 @@ impl Window {
         let line = row().h(button::HEIGHT).mt(EDGE).gap(STEP).items_center();
         let machine = &self.machines[item.0.machine.0];
         if machine.server.now().is_none() {
-            let pane = crate::team::by(item.1).map(|pane| item.0.machine.on(pane));
+            let pane = item.1.by().map(|pane| item.0.machine.on(pane));
             let had_some = group != Group::Done
                 || pane.is_some_and(|pane| sidebar::find(&self.machines, pane).is_some());
             // In their place, so that nothing moves.
@@ -967,7 +967,7 @@ fn called(teams: Option<&Teams>, pane: kea_client::PaneId) -> String {
 
 /// Who does it, or did it. `None`: nobody yet.
 fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
-    Some(match crate::team::by(task) {
+    Some(match task.by() {
         Some(pane) if task.no_agent => format!("{}, no agent", called(teams, pane)),
         Some(pane) => called(teams, pane),
         None if Group::of(task) == Group::Done => "a closed pane".to_owned(),

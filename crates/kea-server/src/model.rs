@@ -13,9 +13,9 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout,
-    Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported,
-    ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
+    After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
+    Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
+    Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
     WorkerState,
 };
 use kea_protocol::text::Text;
@@ -238,6 +238,7 @@ impl Model {
             comments: Vec::new(),
             worker: None,
             notes_folder: None,
+            orchestrator: None,
             owner: Owner::Here {},
         }));
         id
@@ -1495,6 +1496,42 @@ impl Model {
         self.person = person;
     }
 
+    /// A pane that is gone, or that has no place for an agent any more, leads nothing.
+    pub fn forget_orchestrators(&mut self) {
+        for project in &mut self.projects {
+            let can = |id| project.panes().any(|pane| pane.id == id && can_lead(pane));
+            if project.orchestrator.is_some_and(|id| !can(id)) {
+                Arc::make_mut(project).orchestrator = None;
+            }
+        }
+    }
+
+    /// Makes a pane the orchestrator of its project, in the place of the one before, or takes that from it. Gives the
+    /// one before.
+    pub fn orchestrates(&mut self, id: PaneId, is_on: bool) -> Result<Option<PaneId>, Refusal> {
+        let (place, pane) = self.find(id)?;
+        let at = place.project();
+        let project = &self.projects[at];
+        let before = project.orchestrator;
+        let why = match (is_on, &project.owner) {
+            (true, Owner::Guest { guest_of }) => format!(
+                "pane {} helps a project of {}, and its orchestrator is there",
+                id.0, guest_of.host
+            ),
+            (true, _) if !can_lead(pane) => {
+                format!("pane {} has no agent, but a file or a view", id.0)
+            }
+            (false, _) if before != Some(id) => {
+                format!("pane {} is not the orchestrator of its project", id.0)
+            }
+            _ => {
+                Arc::make_mut(&mut self.projects[at]).orchestrator = is_on.then_some(id);
+                return Ok(before);
+            }
+        };
+        refuse(Reason::InvalidParams, why)
+    }
+
     /// What plugins say goes with its project.
     pub fn forget_words(&mut self) {
         let mut words = std::mem::take(&mut self.footer);
@@ -1554,6 +1591,7 @@ impl Model {
     /// The panes that have a status, in the order of the projects and tabs.
     pub fn agents(&self) -> Vec<Agent> {
         let mut agents = Vec::new();
+        let projects = || self.projects.iter().map(|project| &**project);
         let statuses = self.shown_statuses();
         for project in &self.projects {
             let shown = (project.tabs.iter()).flat_map(|tab| {
@@ -1569,6 +1607,7 @@ impl Model {
                     name: project.name.clone(),
                     pane_name: pane.name.clone(),
                     tab,
+                    role: AgentRole::of(pane.id, projects(), &self.tasks),
                     status: status.clone(),
                 }));
             }
@@ -2033,6 +2072,11 @@ fn has_status(state: Life) -> bool {
         // Only a Neovim restarts, and it has none.
         Life::Ended(_) | Life::Lost | Life::Restarting { .. } | Life::StartingAgain => false,
     }
+}
+
+/// Whether an agent can be in it, also one that starts later.
+fn can_lead(pane: &Pane) -> bool {
+    matches!(pane.content, Content::Terminal(_) | Content::Empty)
 }
 
 /// Its program ended, or went with its worker, so another one can have the pane.
@@ -2575,6 +2619,7 @@ mod tests {
                 comments: Vec::new(),
                 worker: None,
                 notes_folder: None,
+                orchestrator: None,
                 owner: Owner::Here {},
             })],
             workers: Vec::new(),

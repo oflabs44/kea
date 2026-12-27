@@ -230,6 +230,13 @@ impl Saved {
         });
     }
 
+    /// What waits for this pane about its role, because a newer word comes.
+    pub fn forget_role(&mut self, pane: PaneId) {
+        self.messages.retain(|Kept { message, .. }| {
+            !(message.about_role && message.to == pane && message.state == MessageState::Waiting)
+        });
+    }
+
     /// The program of this pane, when it is an agent that fetches its messages.
     pub fn agent_in(&self, pane: PaneId, model: &Model) -> Option<ProgramId> {
         let link = self.links.iter().find(|link| link.pane == pane);
@@ -303,17 +310,17 @@ impl Saved {
         })
     }
 
-    /// What the agent in this pane reads next, and the number of its last message. All that Kea says of tasks comes
+    /// What the agent in this pane reads next, and the number of its last message. All that Kea says itself comes
     /// together, so that five of them are one turn.
     fn next_for(&self, pane: PaneId, name_of: impl Fn(&There) -> String) -> Option<(u64, String)> {
         let mut waiting = self.waiting(pane);
         let first = waiting.next()?;
         let (mut last, mut text) = (first.id, first.text.clone());
-        if first.task.is_none() {
+        if !first.is_of_kea() {
             let names = first.there.as_ref().map_or(String::new(), name_of);
             return Some((last, said(first, &names)));
         }
-        for more in waiting.take_while(|more| more.task.is_some()) {
+        for more in waiting.take_while(|more| more.is_of_kea()) {
             last = more.id;
             text += &format!("\n{}", more.text);
         }
@@ -694,6 +701,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             to,
             answers: answer,
             task: None,
+            about_role: false,
             there,
             since,
             state: MessageState::Waiting,
@@ -816,10 +824,10 @@ async fn taken(core: Arc<Core>, args: Took) -> Result<Answer<Nothing>, Refusal> 
             return refuse(Reason::NoLink, OTHERS);
         }
         let id = args.message;
-        let of_kea = saved.find(id).is_ok_and(|one| one.task.is_some());
+        let of_kea = saved.find(id).is_ok_and(Message::is_of_kea);
         for Kept { message: one, .. } in &mut saved.messages {
             // Those before it came with it: see `next_for`.
-            let is_it = one.id == id || of_kea && one.task.is_some() && one.id < id;
+            let is_it = one.id == id || of_kea && one.is_of_kea() && one.id < id;
             if is_it && one.to == link.pane && one.state == MessageState::Waiting {
                 one.state = MessageState::Taken;
             }

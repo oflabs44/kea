@@ -40,7 +40,18 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 "$KEA_BIN" tab new shop -- claude 'Read the README of your project, and begin'
 ```
 
-The first command answers with the number of the project and its small folder. `--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
+The first command answers with the number of the project and its small folder.
+
+**With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
+
+- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with Claude, and "None" gives the list of an empty pane.
+- `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
+- The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
+- Claude Code can ask whether you trust the folder. Kea does not answer that for you.
+- **When the agent does not start,** the project is there all the same, with an empty pane. The window says why in that pane. The command says it in `agent_failed` and `why`, and ends with code 1.
+- With `--on`, or in the box for another machine, the agent runs there. A Kea there from before this refuses, and makes no project.
+
+`--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
 
 ## What an agent sees of your editor
 
@@ -60,6 +71,23 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 **To give an error to an agent,** open its card with `K` or a click, and take "Give this to an agent", or run `kea editor give <pane>`. You see the message, with the file, the line, and all that is wrong there in full, and choose the agent. It comes into its prompt, and Enter there is yours. A line of a file whose name begins with `.env` is not quoted.
 
 **To point an agent at some lines,** select them and press the leader and then `m`, or run `kea editor mention`. The place comes into its prompt, such as `@/home/you/shop/src/cart.rs#L15-22`, and you write on. It works for every agent that knows `@file`. Kea takes the agent that you typed to last. Your own `keys.toml` from before does not have the key: add `"m" = "editor.mention"`.
+
+## Who leads the work
+
+One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
+
+```sh
+kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own
+kea pane orchestrator 7 --off    # the project has none
+```
+
+In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. The orchestrator has a small sign behind its name in the sidebar. `kea project show` names its pane, and `kea agents` has the role of each agent.
+
+- **The pane has the role.** So `claude --resume` in the same pane has it again, also after a restart of Kea. It goes when the pane goes.
+- **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
+- **A helper** is an agent with a task from another one, also when that task is done. It hears which task, who gave it, on which machine, and that it stays a helper when you talk to it: it does what you say, and tells the other agent. The newest open task counts, or else the newest one that is done. When the pane that gave the task is closed, it is no helper any more.
+- **An orchestrator that has an open task of another agent,** such as one of another project, stays the orchestrator, and hears both.
+- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing.
 
 ## Agents that write to each other
 

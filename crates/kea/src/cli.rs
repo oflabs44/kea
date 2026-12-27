@@ -8,16 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kea_client::There;
 use kea_client::words::{
     Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
 };
 use kea_client::{
-    Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
-    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Owner, Pane,
-    PaneName, PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason,
-    Refused, Role, ScreenState, Selected, Selection, Severity, Spot, Start, Status, Task, Terminal,
-    Text, Truth, Worker, WorkerState,
+    Agent, AgentRole, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt,
+    Editor, EditorView, Error, Exit, Field, Harness, Helps, Holds, Kind, Layout, Life, Link,
+    Machine, Need, Owner, Pane, PaneId, PaneName, PickRow, Places, Plugin, PluginState, Profile,
+    ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection, Severity,
+    Spot, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -74,7 +73,7 @@ enum Wanted {
     /// The words for an agent at its start, with its project.
     Hello,
     /// Writes what tells an agent about Kea.
-    SetUp(guide::Agent),
+    SetUp(Harness),
     /// With the words after it.
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
@@ -103,7 +102,7 @@ impl Invocation {
     }
 
     /// `agent`: set this one up, and do not print the guide.
-    pub fn guide(options: Options, agent: Option<guide::Agent>) -> Result<Invocation, String> {
+    pub fn guide(options: Options, agent: Option<Harness>) -> Result<Invocation, String> {
         Invocation::new(options, agent.map_or(Wanted::Guide, Wanted::SetUp))
     }
 
@@ -385,29 +384,33 @@ async fn in_time<T>(
 
 const HELLO_WAITS: Duration = Duration::from_secs(2);
 
-/// The lines about the project of this pane, when it has a small folder or is of another machine.
-async fn own_project(profile: &Profile) -> Option<String> {
+/// The lines about the project of this pane, when it has a small folder or is of another machine, and about what its
+/// agent is to the others.
+async fn own_place(profile: &Profile) -> Option<String> {
     let socket = profile.socket().ok()?;
     let line = Connection::open(&socket, Role::CommandLine).await.ok()?;
-    let mut all = line
-        .call("project.list".to_owned(), Map::new())
-        .await
-        .ok()?;
-    let all: Vec<Project> = serde_json::from_value(all.result.remove("projects")?).ok()?;
-    let own = guide::project_of(&all, &std::env::var("KEA_PANE").ok()?)?;
-    if let Owner::Guest { guest_of } = &own.owner {
-        // Without a task it refuses.
-        let task = line.call("task.show".to_owned(), Map::new()).await.ok();
-        let task = task.and_then(|mut shown| shown.result.remove("task"));
-        let task: Option<Task> = task.and_then(|task| serde_json::from_value(task).ok());
-        return Some(guide::guest_lines(guest_of, task.as_ref()));
-    }
-    let args = Map::from_iter([("project".to_owned(), json!(own.id))]);
-    let mut shown = line.call("project.show".to_owned(), args).await.ok()?;
-    let goal = shown.result.remove("goal");
-    let goal = goal.as_ref().and_then(Value::as_str);
-    let folder = own.notes_folder.clone()?;
-    Some(guide::project_lines(&own.name, goal, folder))
+    // The first change is all that is there now.
+    let now = line.subscribe(None).await.ok()?.next().await.ok()?;
+    let (all, tasks) = (now.changed, now.tasks.unwrap_or_default());
+    let own = std::env::var("KEA_PANE").ok()?;
+    let project = guide::project_of(&all, &own)?;
+    let pane = PaneId(own.split_once('@')?.0.parse().ok()?);
+    let place = match (&project.owner, project.notes_folder.clone()) {
+        (Owner::Guest { guest_of }, _) => guide::guest_lines(guest_of),
+        (Owner::Here {}, Some(folder)) => {
+            let args = Map::from_iter([("project".to_owned(), json!(project.id))]);
+            let shown = line.call("project.show".to_owned(), args).await.ok();
+            let goal = shown.and_then(|mut shown| shown.result.remove("goal"));
+            let goal = goal.as_ref().and_then(Value::as_str);
+            guide::project_lines(&project.name, goal, folder)
+        }
+        (Owner::Here {}, None) => String::new(),
+    };
+    let role = AgentRole::of(pane, &all, &tasks);
+    let name = |there: &There| {
+        kea_client::name_of(profile, &there.machine).unwrap_or_else(|| there.host.clone())
+    };
+    Some(place + &guide::role_lines(role, &all, &tasks, name))
 }
 
 /// Asks the server of this machine about the pane that this program runs in. `answer`: a message that came here.
@@ -563,18 +566,18 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
             let (text, code) = crate::theme::run(&profile, wanted, json)?;
             return Ok(Done { text, code });
         }
-        Wanted::SetUp(guide::Agent::Pi) => {
+        Wanted::SetUp(Harness::Pi) => {
             return crate::guide::set_up_pi(&profile, json).map(Done::said);
         }
-        Wanted::SetUp(guide::Agent::Claude) => {
+        Wanted::SetUp(Harness::Claude) => {
             let server = settings_of_server(&profile).await?;
             return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
         }
         Wanted::Hello => {
             // Whoever waits for it is an agent that starts: no server, or a slow one, and it has the words alone.
-            let project = tokio::time::timeout(HELLO_WAITS, own_project(&profile)).await;
-            let project = project.ok().flatten().unwrap_or_default();
-            return Ok(Done::said(format!("{}\n{project}", guide::HELLO)));
+            let place = tokio::time::timeout(HELLO_WAITS, own_place(&profile)).await;
+            let place = place.ok().flatten().unwrap_or_default();
+            return Ok(Done::said(format!("{}\n{place}", guide::HELLO)));
         }
         Wanted::Help(_) | Wanted::Events | Wanted::Guide => {}
     }
@@ -888,6 +891,12 @@ async fn once(
         exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
     });
     let mut result = called.result;
+    // `project.new`: the project is there, and a script still hears that not all was done.
+    let code = if result.contains_key("agent_failed") {
+        1
+    } else {
+        code
+    };
     if let Some(file) = picture {
         let wrote = crate::picture::write(&file, &mut result).map_err(Failure::Other)?;
         if !json {
@@ -1097,7 +1106,9 @@ enum Asked<'a> {
 }
 
 const PROJECT_EXAMPLE: &str = "
-A new project, and an agent in it, also on another machine with '--on <machine>':
+A new project with an agent that waits for the person, also on another machine with '--on <machine>':
+  \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop --agent claude --model opus
+The same with an agent that begins at once:
   \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
   \"$KEA_BIN\" tab new shop -- claude 'Read the README of your project, and begin'
 ";
@@ -1654,7 +1665,9 @@ fn agents(agents: Vec<Agent>) -> String {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
-    let head = ["PROJECT", "TAB", "PANE", "NAME", "AGENT", "STATUS", "SINCE"];
+    let head = [
+        "PROJECT", "TAB", "PANE", "NAME", "ROLE", "AGENT", "STATUS", "SINCE",
+    ];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
         let reported = agent.status.reported;
@@ -1665,6 +1678,7 @@ fn agents(agents: Vec<Agent>) -> String {
                 .map_or("hidden".to_owned(), |tab| tab.0.to_string()),
             agent.status.pane.0.to_string(),
             (agent.pane_name).map_or("-".to_owned(), |name| clean(name.as_str())),
+            role(agent.role),
             (reported.app).map_or("-".to_owned(), |app| clean(&app)),
             status(reported.status),
             // The clock of another machine can be ahead of this one.
@@ -1672,7 +1686,19 @@ fn agents(agents: Vec<Agent>) -> String {
         ]);
     }
     use Side::{Left, Right};
-    columns(&rows, [Left, Right, Right, Left, Left, Left, Left])
+    columns(&rows, [Left, Right, Right, Left, Left, Left, Left, Left])
+}
+
+fn role(role: AgentRole) -> String {
+    match role {
+        AgentRole::Orchestrator { .. } => "orchestrator".to_owned(),
+        AgentRole::Helper(Helps {
+            from: Some(PaneId(pane)),
+            ..
+        }) => format!("helper of {pane}"),
+        AgentRole::Helper(Helps { from: None, .. }) => "helper".to_owned(),
+        AgentRole::None => "-".to_owned(),
+    }
 }
 
 /// One line for each: the path of a file, or `path:line:column: text`.
@@ -1761,6 +1787,9 @@ fn tree(project: Project) -> String {
     }
     if let Some(path) = project.notes_folder {
         text += &format!("  notes: {}/README.md\n", folder(path));
+    }
+    if let Some(PaneId(pane)) = project.orchestrator {
+        text += &format!("  orchestrator: pane {pane}\n");
     }
     for tab in project.tabs {
         text += &match tab.name {

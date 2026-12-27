@@ -49,6 +49,8 @@ pub enum Action {
     RestoreComments,
     /// Opens the field for the name of the pane, in its title.
     Name,
+    /// Makes the pane the orchestrator of its project, or takes that from it.
+    Lead,
     /// One pane fills the tab, or all have their places again.
     Zoom,
     /// Opens the panel with the themes.
@@ -170,6 +172,11 @@ pub const COMMANDS: &[Command] = &[
     command("pane.split direction=up", "Split up", Action::Split(Up)),
     command("pane.zoom", "Zoom this pane", Action::Zoom),
     command("pane.rename", "Name this pane", Action::Name),
+    command(
+        "pane.orchestrator",
+        "Make this the orchestrator, or end that",
+        Action::Lead,
+    ),
     command("pane.copy", "Copy what is selected", Action::Copy),
     command("panel.notifications", "Notifications", Action::Notices),
     command(
