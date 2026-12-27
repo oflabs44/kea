@@ -9,6 +9,7 @@ Code in this repository that comes from other projects.
 | `private_folder` in `crates/kea-server/src/lib.rs` | Kea v1, branch `kea-serve`: `src/control.rs`, changed |
 | `foreign` in `crates/kea-server/src/environment.rs` | Kea v1, branch `kea-serve`: `src/pty.rs`, changed |
 | `crates/kea-term/src/lib.rs` | Kea v1, branch `kea-serve`: `crates/serve/src/screen.rs` and `status.rs`, and `src/vt.rs`, changed |
+| `quoted` in `crates/kea-server/src/dropped.rs` | Kea v1: `quoted_paths` in `src/term.rs`, changed |
 | `crates/kea-server/src/login.rs` | Kea v1: `src/login_env.rs`, changed |
 | `crates/kea-term/src/view.rs`, `crates/kea-term/src/mouse.rs` | Kea v1: `src/vt.rs`, changed |
 | The message in `crates/kea-server/src/comments.rs` | Kea v1: `src/annotation.rs`, changed |
