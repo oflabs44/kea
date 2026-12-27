@@ -427,7 +427,9 @@ fn rows<'a>(
                 let hidden = project.hidden.iter().map(|hidden| &hidden.pane);
                 let panes: Vec<_> = project.tabs.iter().flat_map(shown).chain(hidden).collect();
                 is_current |= panes.iter().any(|pane| Some(at.on(pane.id)) == focus);
-                status.extend(urgent(&Teams::new(work), &panes));
+                // One that worked when the connection ended says nothing beside those that are there.
+                let known = urgent(&Teams::new(work), &panes);
+                status.extend(known.filter(|s| *s != ProgramStatus::Working || !is_old(at)));
                 all.extend(panes);
             }
             rows.push(Row {
@@ -1141,7 +1143,10 @@ impl Row<'_> {
         let room = WIDTH - LINE - before - EDGE - self.files.width();
         let rest = room - measure(&self.name, &[], font, None).0.ceil();
         let name = match self.status {
-            Some(ProgramStatus::Working) => shimmer.over(&self.name, font, theme.ink, room),
+            // Of a machine that is away, nobody knows if it still works.
+            Some(ProgramStatus::Working) if !self.is_old => {
+                shimmer.over(&self.name, font, theme.ink, room)
+            }
             _ => named(&self.name, font, color).group_color(rgb(theme.ink)),
         };
         (name, rest)
@@ -1601,6 +1606,16 @@ mod tests {
         };
         let shop = HERE.on(ProjectId(1));
         assert_eq!(block(At(1).on(ProjectId(1))), Some((true, shop)));
+        // Folded, it says that its guest works, as long as anybody knows it.
+        let mut folded = Folded::default();
+        folded.turn(shop);
+        let says = |machines: &[Machine]| listed(machines, None, &folded, true, 0).rows[0].status;
+        let mut work = Work::clone(machines[1].server.last().unwrap());
+        work.statuses = vec![status(20, json!({ "state": "working" }))];
+        let mut both = [machine("mac", mac.clone()), machine("pc", work)];
+        assert_eq!(says(&both), Some(ProgramStatus::Working));
+        both[1].server = lost(&both[1]);
+        assert_eq!(says(&both), None);
         // The person sits at the other machine: each guest still says where it is.
         machines.reverse();
         assert_eq!(

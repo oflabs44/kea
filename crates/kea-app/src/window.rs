@@ -7155,6 +7155,31 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake
     }
 
+    #[test]
+    fn nothing_moves_for_an_agent_that_worked_when_its_machine_went_away() {
+        // The light over a name wakes the window again and again, also where it rests between two times.
+        fn is_still(fake: &mut Fake) -> bool {
+            fake.waits_for(1.0);
+            let next = fake.window.next_wake();
+            !fake.window.animating() && next.is_none_or(|next| next.as_secs() >= 10)
+        }
+        // In its row, and in the title of its pane.
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        let mut work = Work::clone(fake.other.borrow().last().unwrap());
+        let works = json!({ "pane": 1, "state": "working" });
+        work.statuses = vec![serde_json::from_value(works).unwrap()];
+        let work = Arc::new(work);
+        fake.other_is(Server::Known(work.clone()));
+        assert!(!is_still(&mut fake));
+        fake.other_is(Server::Away {
+            // The next whole minute, which the window waits for, is far away.
+            since: footer::time(),
+            why: "no route".to_owned(),
+            work: Some(work),
+        });
+        assert!(is_still(&mut fake));
+    }
+
     fn typed_here(fake: &mut Fake) -> String {
         let heard = fake.heard().into_iter();
         heard.map(|(_, _, typed)| typed).collect()
