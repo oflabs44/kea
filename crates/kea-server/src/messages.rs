@@ -417,7 +417,13 @@ pub async fn change<R: Send + 'static>(
         drop(current);
         // Not under the lock: it can have many long texts.
         drop(old);
-        core.learn(|model| model.tasks = tasks);
+        core.learn(|model| {
+            // Only what had a task: another command can have made a place just now, for its first one.
+            let before = std::mem::replace(&mut model.tasks, tasks);
+            for task in before.iter() {
+                model.leave_guest_place(task.project);
+            }
+        });
         all.changes.send_replace(());
         Ok(result)
     });

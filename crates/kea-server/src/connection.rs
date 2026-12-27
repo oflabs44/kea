@@ -904,7 +904,7 @@ impl Connection {
         }
     }
 
-    fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
+    fn says_caller(&mut self, mut there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
         let host = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
         if !(1..=64).contains(&there.host.len())
@@ -913,9 +913,9 @@ impl Connection {
         {
             return refuse("`host` is no name of a machine");
         }
-        let name = there.project.as_ref().map(|project| &project.name);
-        if name.is_some_and(|name| name.chars().count() > 100 || harmless(name) != *name) {
-            return refuse("the name of `project` is none");
+        if let Some(project) = &mut there.project {
+            // It has the name of a folder, so it can be any text.
+            project.name = harmless(&project.name).chars().take(100).collect();
         }
         if let Some(machine) = self.unnamed.take() {
             // Its pane and its host are what it says. Which Kea it is, is not.

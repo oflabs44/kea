@@ -1,13 +1,14 @@
-//! The sidebar: the machines, their projects and tabs, and how many panes are hidden. What it shows comes from
-//! the state of each server. A machine that is not connected has only its own row, which says so: what was there
-//! before can be wrong now. What is folded belongs to the window. Sizes and spaces are those of `docs/design/app.css`.
+//! The sidebar: the projects of all machines, their tabs, and how many panes are hidden. What it shows comes from
+//! the state of each server. What a machine had when its connection ended stays, dimmed, and the machine has a row
+//! at the end that says so. What is folded belongs to the window. Sizes and spaces are those of `docs/design/app.css`.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::process::Command;
 
 use kea_client::{
-    Pane, PaneId, PaneStatus, ProgramStatus, ProjectId, Question, QuestionId, Tab, TabId,
+    Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, Question,
+    QuestionId, Tab, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -76,6 +77,9 @@ const ACROSS: f32 = AGENT - BRANCH - LINE;
 /// Where the sign of a tab ends in its row, and the middle of a row.
 const BELOW: f32 = MIDDLE + SIGN / 2.0 + 1.0;
 const MIDDLE: f32 = ROW / 2.0;
+/// What a second line adds to a row, and where it begins: right below the name.
+const SECOND: f32 = 16.0;
+const UNDER: f32 = ROW - 7.0;
 /// What stands beside a name has at least so much room, or it is not there.
 const LEAST: f32 = 24.0;
 
@@ -153,19 +157,12 @@ impl Shimmer {
 /// The parts that a person folded. They last as long as the window.
 #[derive(Default)]
 pub struct Folded {
-    machines: HashSet<At>,
     projects: HashSet<On<ProjectId>>,
     /// The tabs of orchestrators.
     teams: HashSet<On<TabId>>,
 }
 
 impl Folded {
-    fn turn_machine(&mut self, machine: At) {
-        if !self.machines.remove(&machine) {
-            self.machines.insert(machine);
-        }
-    }
-
     pub fn turn(&mut self, project: On<ProjectId>) {
         if !self.projects.remove(&project) {
             self.projects.insert(project);
@@ -178,18 +175,16 @@ impl Folded {
         }
     }
 
-    /// With the key: the agents around the shown pane, or else the project.
-    pub fn turn_here(&mut self, project: On<ProjectId>, team: Option<TabId>) {
+    /// With the key: the agents around the shown pane, or else the project. `project`: the head of its block.
+    pub fn turn_here(&mut self, project: On<ProjectId>, team: Option<On<TabId>>) {
         match team {
-            Some(tab) if !self.projects.contains(&project) => {
-                self.turn_team(project.machine.on(tab));
-            }
+            Some(tab) if !self.projects.contains(&project) => self.turn_team(tab),
             _ => self.turn(project),
         }
     }
 }
 
-/// A line under the machine.
+/// A line of the sidebar.
 #[derive(Debug, PartialEq)]
 pub struct Row<'a> {
     pub is: Is,
@@ -206,6 +201,10 @@ pub struct Row<'a> {
     pub beside: Option<String>,
     /// What stands there when that has no room.
     pub short: Option<String>,
+    /// A second line, with the sign of a machine: where it is, when that is not the machine of the person.
+    pub under: Option<Cow<'a, str>>,
+    /// Its machine is not connected, and the row is as it was last: so nothing jumps.
+    pub is_old: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
@@ -231,119 +230,250 @@ pub enum Team {
     Folded,
 }
 
-/// What is on one machine. `focus`: the pane that has the keys.
-fn rows<'a>(
-    machine: At,
-    work: &'a Work,
-    focus: Option<On<PaneId>>,
-    folded: &Folded,
-) -> Vec<Row<'a>> {
-    let mut rows = Vec::new();
-    if folded.machines.contains(&machine) {
-        return rows;
+/// A project and what stands below it: itself first, then the places for its guests on other machines.
+pub struct Block<'a> {
+    pub members: Vec<(At, &'a Work, &'a Project)>,
+    pub owner: Owned<'a>,
+}
+
+/// Whether the project that a block is of is in it.
+#[derive(Clone, Copy)]
+pub enum Owned<'a> {
+    Here,
+    /// All members are its guests. Its machine is not connected, or the window does not have it.
+    Away(&'a Guest),
+    /// The same, but its machine is there and has no such project any more.
+    Removed(&'a Guest, At),
+}
+
+impl Block<'_> {
+    /// Which project its row is of. That one folds the block.
+    pub fn head(&self) -> On<ProjectId> {
+        let (at, _, project) = self.members[0];
+        at.on(project.id)
     }
-    let teams = Teams::new(work);
-    let has_focus = |pane: &Pane| Some(machine.on(pane.id)) == focus;
-    for project in &work.projects {
-        let name = Cow::from(&project.name);
-        let id = machine.on(project.id);
-        let hidden = || project.hidden.iter().map(|hidden| &hidden.pane);
+
+    pub fn has(&self, project: On<ProjectId>) -> bool {
+        (self.members.iter()).any(|(at, _, one)| at.on(one.id) == project)
+    }
+}
+
+/// In the order of the sidebar: the projects of this machine, then those of the others, and last the guests of
+/// projects that no connected machine has.
+pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
+    let all = machines.iter().enumerate().flat_map(|(at, machine)| {
+        let work = machine.server.last().into_iter();
+        work.flat_map(move |work| {
+            let projects = work.projects.iter();
+            projects.map(move |project| (At(at), &**work, project))
+        })
+    });
+    let (own, guests): (Vec<_>, Vec<_>) =
+        all.partition(|(.., project)| project.owner == Owner::Here {});
+    let block = |owner| {
+        move |one| Block {
+            members: vec![one],
+            owner,
+        }
+    };
+    let mut blocks: Vec<_> = own.into_iter().map(block(Owned::Here)).collect();
+    for guest in guests {
+        let Owner::Guest { guest_of } = &guest.2.owner else {
+            continue;
+        };
+        let is_of = |block: &&mut Block| match block.owner {
+            Owned::Here => {
+                let (_, work, project) = block.members[0];
+                work.machine.as_ref() == Some(&guest_of.machine)
+                    && project.id == guest_of.project.id
+            }
+            Owned::Away(other) | Owned::Removed(other, _) => {
+                (&other.machine, other.project.id) == (&guest_of.machine, guest_of.project.id)
+            }
+        };
+        if let Some(block) = blocks.iter_mut().find(is_of) {
+            block.members.push(guest);
+            continue;
+        }
+        let there =
+            works(machines).find(|(.., work)| work.machine.as_ref() == Some(&guest_of.machine));
+        blocks.push(block(match there {
+            Some((at, ..)) => Owned::Removed(guest_of, at),
+            None => Owned::Away(guest_of),
+        })(guest));
+    }
+    blocks
+}
+
+/// The name of a machine, and what is wrong with its connection, such as "pc, not connected".
+fn said(machine: &Machine) -> String {
+    let Some(trouble) = machine.server.trouble() else {
+        return machine.name.clone();
+    };
+    let mut trouble = trouble.chars();
+    let first = trouble.next().into_iter().flat_map(char::to_lowercase);
+    let first = first.collect::<String>();
+    format!("{}, {first}{}", machine.name, trouble.as_str())
+}
+
+/// The rows of all machines. `focus`: the pane that has the keys.
+fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    let is_old = |at: At| machines[at.0].server.now().is_none();
+    let place = |at: At| match is_old(at) {
+        true => Cow::from(said(&machines[at.0])),
+        false => Cow::from(&machines[at.0].name),
+    };
+    for block in blocks(machines) {
+        let (first, _, project) = block.members[0];
+        let id = block.head();
+        // The project itself, or what a guest says of the one that is not there.
+        let (name, under) = match block.owner {
+            // One of this machine needs no name.
+            Owned::Here => (&project.name, (first != HERE).then(|| place(first))),
+            Owned::Away(guest) => {
+                let under = format!("{}, not connected", guest.host);
+                (&guest.project.name, Some(under.into()))
+            }
+            Owned::Removed(guest, at) => {
+                let under = format!("{}, removed", machines[at.0].name);
+                (&guest.project.name, Some(under.into()))
+            }
+        };
+        let head = Row {
+            under,
+            is_old: matches!(block.owner, Owned::Here) && is_old(first),
+            ..Row::new(Is::Open(id), name.into())
+        };
         if folded.projects.contains(&id) {
-            let all: Vec<_> = project
-                .tabs
-                .iter()
-                .flat_map(shown)
-                .chain(hidden())
-                .collect();
+            let mut status = Vec::new();
+            let mut all = Vec::new();
+            let mut is_current = false;
+            for &(at, work, project) in &block.members {
+                let hidden = project.hidden.iter().map(|hidden| &hidden.pane);
+                let panes: Vec<_> = project.tabs.iter().flat_map(shown).chain(hidden).collect();
+                is_current |= panes.iter().any(|pane| Some(at.on(pane.id)) == focus);
+                status.extend(urgent(&Teams::new(work), &panes));
+                all.extend(panes);
+            }
             rows.push(Row {
-                is_current: all.iter().any(|pane| has_focus(pane)),
-                status: urgent(&teams, &all),
+                is: Is::Folded(id),
+                is_current,
+                status: status.into_iter().min_by_key(|status| rank(*status)),
                 files: files(&all),
-                ..Row::new(Is::Folded(id), name)
+                ..head
             });
             continue;
         }
-        rows.push(Row::new(Is::Open(id), name));
-        for group in teams.groups(project) {
-            let tab = machine.on(group.tab.id);
-            let team = match group.agents[..] {
-                [] => Team::None,
-                _ if folded.teams.contains(&tab) => Team::Folded,
-                _ => Team::Open,
+        rows.push(head);
+        for &(at, work, project) in &block.members {
+            // A project says it at its head. A guest says it at each tab, also one of this machine: the head has
+            // another one.
+            let under = match project.owner {
+                Owner::Guest { .. } => Some(place(at)),
+                Owner::Here {} => None,
             };
-            let agents: Vec<_> = group.agents.iter().map(|agent| agent.pane).collect();
-            let waits = agents.iter().filter_map(|pane| teams.status(pane.id));
-            let waits = waits.filter(|status| matches!(status, ProgramStatus::Blocked { .. }));
-            let waits = match waits.count() {
-                0 => None,
-                1 => Some("1 waits".to_owned()),
-                count => Some(format!("{count} wait")),
-            };
-            let (beside, short) = match (team, waits) {
-                // Its orchestrator is in another project, or hidden.
-                (Team::None, _) => {
-                    let lead = group.panes.iter().find_map(|pane| teams.lead(pane.id));
-                    (lead.map(|lead| format!("for {lead}")), None)
-                }
-                (Team::Open, waits) => (waits, None),
-                (Team::Folded, waits) => {
-                    let count = agents.len();
-                    let all = format!("{count} {}", if count == 1 { "agent" } else { "agents" });
-                    match waits {
-                        // The dot says that somebody waits.
-                        Some(waits) => (Some(format!("{all}, {waits}")), Some(all)),
-                        None => (Some(all), None),
-                    }
-                }
-            };
-            let mut panes = group.panes.clone();
-            let agent = most(work, &panes);
-            let sign = Sign::of(&group.main().content, agent.map(|agent| &agent.reported));
-            let name = self::name(group.tab, group.main(), &panes, agent);
-            if team == Team::Folded {
-                panes.extend(&agents);
+            let start = rows.len();
+            tabs_of(at, work, project, focus, folded, &mut rows);
+            for row in &mut rows[start..] {
+                (row.under, row.is_old) = (under.clone(), is_old(at));
             }
-            let (_, goes) = group.goes();
-            rows.push(Row {
-                sign: Some(sign),
-                is_current: panes.iter().any(|pane| has_focus(pane)),
-                status: urgent(&teams, &panes),
-                files: files(&panes),
-                beside,
-                short,
-                ..Row::new(Is::Tab(tab, goes.map(|pane| machine.on(pane)), team), name)
-            });
-            if team == Team::Folded {
-                continue;
-            }
-            let last = group.agents.len().saturating_sub(1);
-            rows.extend(group.agents.iter().enumerate().map(|(nth, agent)| {
-                let (pane, is_last) = (agent.pane, nth == last);
-                let at = agent.place(machine);
-                let reported = most(work, &[pane]).map(|agent| &agent.reported);
-                Row {
-                    sign: Some(Sign::of(&pane.content, reported)),
-                    is_current: has_focus(pane),
-                    status: teams.status(pane.id),
-                    files: files(&[pane]),
-                    beside: teams.says(pane.id).map(str::to_owned),
-                    ..Row::new(Is::Agent { at, is_last }, teams.name(*agent).into())
-                }
-            }));
-        }
-        if !project.hidden.is_empty() {
-            // One that has a row below its orchestrator says its state there.
-            let is_here = |pane: &&Pane| !teams.is_below(project, pane.id);
-            let rest: Vec<_> = hidden().filter(is_here).collect();
-            let name = format!("{} hidden", project.hidden.len());
-            rows.push(Row {
-                status: urgent(&teams, &rest),
-                files: files(&rest),
-                ..Row::new(Is::Hidden(id), name.into())
-            });
         }
     }
     rows
+}
+
+/// The tabs of one project, with those below them, and its hidden panes.
+fn tabs_of<'a>(
+    machine: At,
+    work: &'a Work,
+    project: &'a Project,
+    focus: Option<On<PaneId>>,
+    folded: &Folded,
+    rows: &mut Vec<Row<'a>>,
+) {
+    let teams = Teams::new(work);
+    let has_focus = |pane: &Pane| Some(machine.on(pane.id)) == focus;
+    let id = machine.on(project.id);
+    let hidden = || project.hidden.iter().map(|hidden| &hidden.pane);
+    for group in teams.groups(project) {
+        let tab = machine.on(group.tab.id);
+        let team = match group.agents[..] {
+            [] => Team::None,
+            _ if folded.teams.contains(&tab) => Team::Folded,
+            _ => Team::Open,
+        };
+        let agents: Vec<_> = group.agents.iter().map(|agent| agent.pane).collect();
+        let waits = agents.iter().filter_map(|pane| teams.status(pane.id));
+        let waits = waits.filter(|status| matches!(status, ProgramStatus::Blocked { .. }));
+        let waits = match waits.count() {
+            0 => None,
+            1 => Some("1 waits".to_owned()),
+            count => Some(format!("{count} wait")),
+        };
+        let (beside, short) = match (team, waits) {
+            // Its orchestrator is in another project, or hidden.
+            (Team::None, _) => {
+                let lead = group.panes.iter().find_map(|pane| teams.lead(pane.id));
+                (lead.map(|lead| format!("for {lead}")), None)
+            }
+            (Team::Open, waits) => (waits, None),
+            (Team::Folded, waits) => {
+                let count = agents.len();
+                let all = format!("{count} {}", if count == 1 { "agent" } else { "agents" });
+                match waits {
+                    // The dot says that somebody waits.
+                    Some(waits) => (Some(format!("{all}, {waits}")), Some(all)),
+                    None => (Some(all), None),
+                }
+            }
+        };
+        let mut panes = group.panes.clone();
+        let agent = most(work, &panes);
+        let sign = Sign::of(&group.main().content, agent.map(|agent| &agent.reported));
+        let name = self::name(group.tab, group.main(), &panes, agent);
+        if team == Team::Folded {
+            panes.extend(&agents);
+        }
+        let (_, goes) = group.goes();
+        rows.push(Row {
+            sign: Some(sign),
+            is_current: panes.iter().any(|pane| has_focus(pane)),
+            status: urgent(&teams, &panes),
+            files: files(&panes),
+            beside,
+            short,
+            ..Row::new(Is::Tab(tab, goes.map(|pane| machine.on(pane)), team), name)
+        });
+        if team == Team::Folded {
+            continue;
+        }
+        let last = group.agents.len().saturating_sub(1);
+        rows.extend(group.agents.iter().enumerate().map(|(nth, agent)| {
+            let (pane, is_last) = (agent.pane, nth == last);
+            let at = agent.place(machine);
+            let reported = most(work, &[pane]).map(|agent| &agent.reported);
+            Row {
+                sign: Some(Sign::of(&pane.content, reported)),
+                is_current: has_focus(pane),
+                status: teams.status(pane.id),
+                files: files(&[pane]),
+                beside: teams.says(pane.id).map(str::to_owned),
+                ..Row::new(Is::Agent { at, is_last }, teams.name(*agent).into())
+            }
+        }));
+    }
+    if !project.hidden.is_empty() {
+        // One that has a row below its orchestrator says its state there.
+        let is_here = |pane: &&Pane| !teams.is_below(project, pane.id);
+        let rest: Vec<_> = hidden().filter(is_here).collect();
+        let name = format!("{} hidden", project.hidden.len());
+        rows.push(Row {
+            status: urgent(&teams, &rest),
+            files: files(&rest),
+            ..Row::new(Is::Hidden(id), name.into())
+        });
+    }
 }
 
 impl<'a> Row<'a> {
@@ -357,6 +487,8 @@ impl<'a> Row<'a> {
             files: Files::None,
             beside: None,
             short: None,
+            under: None,
+            is_old: false,
         }
     }
 }
@@ -437,27 +569,26 @@ pub fn next_waiting(
     left: Option<On<QuestionId>>,
 ) -> Option<(Waiting, Option<On<Question>>)> {
     let mut all = Vec::new();
-    for (at, _, work) in works(machines) {
+    let members = blocks(machines).into_iter().flat_map(|block| block.members);
+    for (at, work, project) in members.filter(|(at, ..)| machines[at.0].server.now().is_some()) {
         let teams = Teams::new(work);
         let waits = |pane: PaneId| {
             let status = teams.status(pane);
             matches!(status, Some(ProgramStatus::Blocked { .. }))
         };
         let mut add = |pane: PaneId, to| all.push((at.on(pane), to, waits(pane)));
-        for project in &work.projects {
-            for group in teams.groups(project) {
-                let tab = at.on(group.tab.id);
-                for pane in &group.panes {
-                    add(pane.id, Waiting::Shown(tab, at.on(pane.id)));
-                }
-                for agent in &group.agents {
-                    add(agent.pane.id, agent.place(at));
-                }
+        for group in teams.groups(project) {
+            let tab = at.on(group.tab.id);
+            for pane in &group.panes {
+                add(pane.id, Waiting::Shown(tab, at.on(pane.id)));
             }
-            let hidden = project.hidden.iter().map(|hidden| hidden.pane.id);
-            for pane in hidden.filter(|pane| !teams.is_below(project, *pane)) {
-                add(pane, Waiting::Hidden(at.on(pane)));
+            for agent in &group.agents {
+                add(agent.pane.id, agent.place(at));
             }
+        }
+        let hidden = project.hidden.iter().map(|hidden| hidden.pane.id);
+        for pane in hidden.filter(|pane| !teams.is_below(project, *pane)) {
+            add(pane, Waiting::Hidden(at.on(pane)));
         }
     }
     let start = all.iter().position(|(pane, ..)| Some(*pane) == after);
@@ -490,49 +621,47 @@ pub fn machine() -> String {
     }
 }
 
-/// A machine and what is on it.
-pub struct Section<'a> {
+/// A machine that is not connected.
+pub struct Away {
     at: At,
-    name: &'a str,
-    is_open: bool,
-    /// What is wrong with its connection, in two words, and the whole reason.
-    trouble: Option<(&'static str, Option<String>)>,
-    /// None while nobody knows what is there.
-    rows: Vec<Row<'a>>,
-    /// The machine is not connected, and the rows are as they were last: so nothing jumps.
-    is_old: bool,
+    /// Its name, and what is wrong with its connection.
+    said: String,
+    reason: Option<String>,
+}
+
+/// What the sidebar lists.
+pub struct Listed<'a> {
+    pub rows: Vec<Row<'a>>,
+    pub away: Vec<Away>,
 }
 
 /// `focus`: the pane that has the keys. `is_slow`: one that still connects says so. `time`: as
 /// [`crate::footer::time`].
-pub fn sections<'a>(
+pub fn listed<'a>(
     machines: &'a [Machine],
     focus: Option<On<PaneId>>,
     folded: &Folded,
     is_slow: bool,
     time: u64,
-) -> Vec<Section<'a>> {
-    let machines = machines.iter().enumerate().map(|(at, machine)| {
-        let (at, server) = (At(at), &machine.server);
-        let work = server.last();
-        let trouble = server.trouble();
-        Section {
-            at,
-            name: &machine.name,
-            is_open: !folded.machines.contains(&at),
-            trouble: trouble
-                .filter(|_| is_slow || *server != Server::Connecting)
-                .map(|trouble| (trouble, server.reason(time))),
-            rows: work.map_or(Vec::new(), |work| rows(at, work, focus, folded)),
-            is_old: server.now().is_none(),
-        }
+) -> Listed<'a> {
+    let away = machines.iter().enumerate().filter_map(|(at, machine)| {
+        let server = &machine.server;
+        server.trouble()?;
+        (is_slow || *server != Server::Connecting).then(|| Away {
+            at: At(at),
+            said: said(machine),
+            reason: server.reason(time),
+        })
     });
-    machines.collect()
+    Listed {
+        rows: rows(machines, focus, folded),
+        away: away.collect(),
+    }
 }
 
 /// What it draws, apart from the theme.
 pub struct Sidebar<'a> {
-    pub sections: Vec<Section<'a>>,
+    pub listed: Listed<'a>,
     /// The page that shows. The rows of all pages are always there.
     pub page: Option<Which>,
     /// So many tasks wait for the person.
@@ -547,33 +676,20 @@ pub struct Sidebar<'a> {
 impl Sidebar<'_> {
     /// It is built again only when it changes, so that it costs a key nothing.
     pub fn view(&self, theme: &Theme) -> El {
-        let sections = self.sections.iter().map(|section| {
-            let rows = section.rows.iter().map(|row| {
-                let status = row.status.map(word);
-                (
-                    row.is,
-                    &row.name,
-                    row.sign,
-                    row.is_current,
-                    status,
-                    row.files,
-                    &row.beside,
-                )
-            });
-            let rows: Vec<_> = rows.collect();
-            let is_old = section.is_old;
+        let rows = self.listed.rows.iter().map(|row| {
+            let status = row.status.map(word);
             (
-                section.name,
-                section.is_open,
-                &section.trouble,
-                rows,
-                is_old,
+                (row.is, &row.name, row.sign, row.is_current),
+                (status, row.files, &row.beside, &row.under, row.is_old),
             )
         });
-        let sections: Vec<_> = sections.collect();
+        let rows: Vec<_> = rows.collect();
+        let away = self.listed.away.iter();
+        let away = away.map(|away| (away.at, &away.said, &away.reason));
+        let away: Vec<_> = away.collect();
         let TextStyle { size, family, .. } = theme.font;
         let version = (
-            sections,
+            (rows, away),
             (self.page, self.needs_you),
             (size.to_bits(), family),
             &theme.colours,
@@ -593,48 +709,42 @@ impl Sidebar<'_> {
             .h(TITLE)
             .border_sides([0.0, 0.0, LINE, 0.0], line);
         let top = match self.has_top {
+            // The buttons of the window are there.
             true => top.window_drag(),
-            // Without buttons, the first machine takes their place.
-            false => {
-                let first = self.sections.first();
-                top.children(first.map(|first| first.machine(theme).h(TITLE - LINE)))
-            }
+            false => top.child(
+                row()
+                    .w_full()
+                    .h(TITLE - LINE)
+                    .items_center()
+                    .pl(EDGE)
+                    .child(named("Projects", theme.font, theme.quiet)),
+            ),
         };
         let spare = self.spare();
         // A few points between the last line and the pages would look like a mistake. So the pages take them.
         let is_full = (0.0..END).contains(&spare);
-        let last = self.shown().last().map(|last| last.at);
-        let sections = self.shown().map(|section| {
-            // The line of the pages is there already.
-            let end = if is_full && last == Some(section.at) {
-                0.0
-            } else {
-                LINE
-            };
-            let machine = self.has_own_row(section);
-            let machine = machine.then(|| section.machine(theme).h(ROW));
-            let is_first = machine.is_none();
-            col()
-                .w_full()
-                .pt(if is_first { 0.0 } else { ABOVE })
-                .pb(end)
-                .border_sides([0.0, 0.0, end, 0.0], line)
-                .children(machine)
-                .child(
-                    col()
-                        .w_full()
-                        .opacity(if section.is_old { 0.5 } else { 1.0 })
-                        .children(section.lines(is_first, theme, self.shimmer)),
-                )
-        });
+        let between = || el().w_full().h(LINE).fill(rgb(theme.line).alpha(0.55));
+        let mut lines = Vec::new();
+        for (is_divided, nth, row) in self.divided() {
+            lines.extend(is_divided.then(between));
+            let above = if is_divided || nth == 0 { ABOVE } else { 0.0 };
+            lines.push(row.view(above, theme, self.shimmer));
+        }
+        if !self.listed.away.is_empty() {
+            lines.extend((!self.listed.rows.is_empty()).then(between));
+            let away = self.listed.away.iter().enumerate();
+            lines.extend(
+                away.map(|(nth, away)| away.view(if nth == 0 { ABOVE } else { 0.0 }, theme)),
+            );
+        }
         let rest = col().w_full().grow(1.0).min_h(0.0).key("projects");
-        let rest = rest.children(sections);
+        let rest = rest.children(lines);
         // With an area that scrolls, Rune draws the whole window again for each key.
         let rest = match spare >= 0.0 {
             true => rest,
             false => rest.child(el().h(END)).scroll(ScrollSpec::default()),
         };
-        let more = if is_full { spare + LINE } else { 0.0 };
+        let more = if is_full { spare } else { 0.0 };
         let mut heights = [ROW + (more / 2.0).ceil(), ROW + (more / 2.0).floor()].into_iter();
         let pages = PAGES.map(|page| {
             let needs_you = match page {
@@ -661,101 +771,61 @@ impl Sidebar<'_> {
             .child(pages)
     }
 
-    /// The first machine can be at the top.
-    fn has_own_row(&self, section: &Section) -> bool {
-        self.has_top || section.at != HERE
-    }
-
-    /// Without the empty ones: else there would be a line under nothing.
-    fn shown(&self) -> impl Iterator<Item = &Section<'_>> {
-        let is_shown = |section: &&Section| self.has_own_row(section) || !section.rows.is_empty();
-        self.sections.iter().filter(is_shown)
+    /// Each row, whether the quiet line between two projects is before it, and its place in the list.
+    fn divided(&self) -> impl Iterator<Item = (bool, usize, &Row<'_>)> {
+        let rows = self.listed.rows.iter().enumerate();
+        rows.map(|(nth, row)| {
+            let is_head = matches!(row.is, Is::Open(_) | Is::Folded(_));
+            (is_head && nth > 0, nth, row)
+        })
     }
 
     /// What all rows leave of the height. Below 0, they scroll.
     fn spare(&self) -> f32 {
-        let sections = self.shown().map(|section| {
-            let machine = match self.has_own_row(section) {
-                true => ROW,
-                false => 0.0,
-            };
-            let rows = section.divided().map(|(is_divided, _)| match is_divided {
-                true => LINE + ABOVE + ROW,
-                false => ROW,
-            });
-            ABOVE + machine + rows.sum::<f32>() + LINE
+        let rows = self.divided().map(|(is_divided, nth, row)| {
+            let line = if is_divided { LINE } else { 0.0 };
+            let above = if is_divided || nth == 0 { ABOVE } else { 0.0 };
+            line + above + row.height()
         });
+        let away = match self.listed.away.len() {
+            0 => 0.0,
+            count => ABOVE + count as f32 * ROW,
+        };
+        let is_divided = !self.listed.away.is_empty() && !self.listed.rows.is_empty();
+        let away = away + if is_divided { LINE } else { 0.0 };
         let pages = LINE + PAGES.len() as f32 * ROW;
-        self.height - (TITLE + sections.sum::<f32>() + pages)
+        self.height - (TITLE + rows.sum::<f32>() + away + pages)
     }
 }
 
-impl Section<'_> {
-    fn machine(&self, theme: &Theme) -> El {
-        let (at, is_open) = (self.at, self.is_open);
-        let sign = match at {
-            #[cfg(target_os = "macos")]
-            HERE => &MAC,
-            _ => &MACHINE,
-        };
-        let is_there = self.trouble.is_none() || !self.rows.is_empty();
-        let color = if is_there { theme.ink } else { theme.quiet };
-        let line = row().key(format!("machine-{}", at.0));
-        let (line, end) = match &self.trouble {
-            Some((trouble, reason)) => {
-                let label = format!("{}, {trouble}", self.name);
-                let trouble = text(*trouble).font(theme.font).color(rgb(theme.quiet));
-                let reason = reason.clone().unwrap_or_default();
-                (line.label(label).help(reason), trouble)
-            }
-            // Under the mouse, or when there is more to see.
-            None => (
-                line.label(self.name),
-                chevron(is_open, theme)
-                    .group_color(rgb(theme.ink))
-                    .group_opacity(if is_open { 0.0 } else { 1.0 }, 1.0),
-            ),
-        };
-        line.expanded(is_open)
+/// The sign of a machine. The client does not know the system of another one.
+fn sign_of_machine(at: At) -> &'static Icon {
+    match at {
+        #[cfg(target_os = "macos")]
+        HERE => &MAC,
+        _ => &MACHINE,
+    }
+}
+
+impl Away {
+    /// `above`: as for a row.
+    fn view(&self, above: f32, theme: &Theme) -> El {
+        row()
+            .key(format!("machine-{}", self.at.0))
+            .label(self.said.clone())
+            .help(self.reason.clone().unwrap_or_default())
             .w_full()
+            .h(above + ROW)
+            .pt(above)
             .items_center()
             .gap(STEP)
             .pl(EDGE)
-            // The chevron ends there, and not its box.
-            .pr(EDGE - 4.0)
-            .hover_group()
-            .press_on_down()
-            .on_press(move |s: &mut Window| s.folded.turn_machine(at))
-            .child(icon(sign, 16.0).color(rgb(color)))
-            .child(named(self.name, theme.strong, color))
-            .child(spacer())
-            .child(end)
-    }
-
-    /// Each row, and whether the quiet line between two projects is before it.
-    fn divided(&self) -> impl Iterator<Item = (bool, &Row<'_>)> {
-        let before = self.rows.iter().map(|row| Some(row.is));
-        let before = std::iter::once(None).chain(before);
-        self.rows.iter().zip(before).map(|(row, before)| {
-            let is_project = matches!(row.is, Is::Open(_) | Is::Folded(_));
-            (is_project && before.is_some(), row)
-        })
-    }
-
-    /// `is_first`: nothing but the line is above them.
-    fn lines(&self, is_first: bool, theme: &Theme, shimmer: Shimmer) -> Vec<El> {
-        let mut lines = Vec::new();
-        for (nth, (is_divided, row)) in self.divided().enumerate() {
-            let line = || el().w_full().h(LINE).fill(rgb(theme.line).alpha(0.55));
-            lines.extend(is_divided.then(line));
-            let follows_line = is_divided || (nth == 0 && is_first);
-            lines.push(row.view(if follows_line { ABOVE } else { 0.0 }, theme, shimmer));
-        }
-        lines
+            .pr(EDGE)
+            .child(icon(sign_of_machine(self.at), 16.0).color(rgb(theme.quiet)))
+            .child(named(&self.said, theme.font, theme.quiet))
     }
 }
 
-/// The page belongs to the window, so it is in no project.
 fn page_row(page: Which, is_shown: bool, needs_you: usize, theme: &Theme) -> El {
     let (name, action) = match page {
         Which::Settings => (page::NAME, Action::Settings),
@@ -811,17 +881,37 @@ pub fn sign_of_page(page: Which, color: Rgb) -> El {
 }
 
 impl Row<'_> {
+    fn height(&self) -> f32 {
+        ROW + if self.under.is_some() { SECOND } else { 0.0 }
+    }
+
+    /// Left of its name.
+    fn before(&self) -> f32 {
+        match self.is {
+            Is::Agent { .. } => AGENT + BOX + GAP,
+            Is::Tab(..) | Is::Hidden(_) => TAB + BOX + GAP,
+            Is::Open(_) | Is::Folded(_) => PROJECT,
+        }
+    }
+
     /// `above`: more room, inside of it. Only a project follows a line.
     fn view(&self, above: f32, theme: &Theme, shimmer: Shimmer) -> El {
         let mut label = self.name.to_string();
-        for more in [self.status.map(word), self.beside.as_deref()] {
+        for more in [
+            self.status.map(word),
+            self.beside.as_deref(),
+            self.under.as_deref(),
+        ] {
             label.extend(more.map(|more| format!(", {more}")));
         }
+        let second = self.height() - ROW;
         let line = row()
             .label(label + self.files.word())
             .w_full()
-            .h(above + ROW)
+            .h(above + self.height())
             .pt(above)
+            .pb(second)
+            .opacity(if self.is_old { 0.5 } else { 1.0 })
             .items_center()
             .hover_group()
             .press_on_down();
@@ -853,7 +943,7 @@ impl Row<'_> {
                         )
                 });
                 let branch = (team == Team::Open)
-                    .then(|| branch(theme, (BRANCH, BELOW), (LINE, ROW - BELOW)));
+                    .then(|| branch(theme, (BRANCH, BELOW), (LINE, ROW + second - BELOW)));
                 self.active(line, theme)
                     .key(tab_key(id))
                     .pl(TAB)
@@ -864,7 +954,7 @@ impl Row<'_> {
                     .children(turn)
             }
             Is::Agent { at, is_last } => {
-                let end = if is_last { MIDDLE + LINE } else { ROW };
+                let end = if is_last { MIDDLE + LINE } else { ROW + second };
                 let line = self.active(line, theme).pl(AGENT).gap(GAP);
                 let line = match at {
                     Waiting::Shown(tab, pane) => line
@@ -900,13 +990,29 @@ impl Row<'_> {
             let beside = named(beside, theme.font, theme.quiet);
             el().ml(STEP).max_w(room).child(beside)
         });
-        line.pr(EDGE)
-            .child(
-                name.child(written)
-                    .children(self.files.view(theme))
-                    .children(beside),
-            )
-            .children(dot)
+        // Where it is, when that is not the machine of the person. Its sign stands below the name.
+        let under = self.under.as_ref().map(|under| {
+            let room = WIDTH - LINE - self.before() - EDGE;
+            row()
+                .absolute(self.before(), above + UNDER)
+                .h(SECOND)
+                .max_w(room)
+                .items_center()
+                .gap(GAP)
+                .child(icon(&MACHINE, 12.0).color(rgb(theme.quiet)))
+                .child(named(under, theme.small, theme.quiet))
+        });
+        let line = line.pr(EDGE).child(
+            name.child(written)
+                .children(self.files.view(theme))
+                .children(beside),
+        );
+        let line = line.children(dot);
+        match self.is_old {
+            // The line that says why it is dimmed is not.
+            true => el().w_full().child(line).children(under),
+            false => line.children(under),
+        }
     }
 
     fn sign(&self, theme: &Theme) -> Option<El> {
@@ -924,14 +1030,13 @@ impl Row<'_> {
 
     /// And the room that is left after it.
     fn name(&self, theme: &Theme, shimmer: Shimmer) -> (El, f32) {
-        let (before, font, color) = match self.is {
-            Is::Agent { .. } if self.is_current => (AGENT + BOX + GAP, theme.medium, theme.ink),
-            Is::Agent { .. } => (AGENT + BOX + GAP, theme.font, theme.ink),
-            Is::Tab(..) if self.is_current => (TAB + BOX + GAP, theme.medium, theme.ink),
-            Is::Tab(..) => (TAB + BOX + GAP, theme.font, theme.ink),
-            Is::Hidden(_) => (TAB + BOX + GAP, theme.font, theme.quiet),
-            Is::Open(_) | Is::Folded(_) if self.is_current => (PROJECT, theme.font, theme.ink),
-            Is::Open(_) | Is::Folded(_) => (PROJECT, theme.font, theme.quiet),
+        let before = self.before();
+        let (font, color) = match self.is {
+            Is::Agent { .. } | Is::Tab(..) if self.is_current => (theme.medium, theme.ink),
+            Is::Agent { .. } | Is::Tab(..) => (theme.font, theme.ink),
+            Is::Hidden(_) => (theme.font, theme.quiet),
+            Is::Open(_) | Is::Folded(_) if self.is_current => (theme.font, theme.ink),
+            Is::Open(_) | Is::Folded(_) => (theme.font, theme.quiet),
         };
         let room = WIDTH - LINE - before - EDGE - self.files.width();
         let rest = room - measure(&self.name, &[], font, None).0.ceil();
@@ -990,7 +1095,8 @@ mod tests {
 
     /// The rows as short texts: what it is, its name, `*` when it is the current one, and its state.
     fn said(work: &Work, focus: u64, folded: &Folded) -> Vec<String> {
-        let rows = rows(HERE, work, Some(HERE.on(PaneId(focus))), folded).into_iter();
+        let machines = [machine("mac", work.clone())];
+        let rows = rows(&machines, Some(HERE.on(PaneId(focus))), folded).into_iter();
         let said = rows.map(|row| {
             let is = match row.is {
                 Is::Open(_) => "v",
@@ -1065,8 +1171,6 @@ mod tests {
         folded.turn(HERE.on(ProjectId(1)));
         assert_eq!(said(&work, 6, &folded)[1], "- Checkout Failed");
         assert_eq!(said(&work, 6, &folded)[4], "+ 2 hidden Needs you");
-        folded.turn_machine(HERE);
-        assert_eq!(said(&work, 6, &folded), [""; 0]);
     }
 
     /// `from`: the pane that gave it, or 0 for the person.
@@ -1132,6 +1236,7 @@ mod tests {
         let shop = HERE.on(ProjectId(1));
         let team = team::of(&work, &work.projects[0], PaneId(4));
         assert_eq!(team, Some(TabId(10)));
+        let team = team.map(|tab| HERE.on(tab));
         folded.turn_here(shop, team);
         let shut = "- sh* Needs you (4 agents, 1 waits)";
         assert_eq!(said(&work, 4, &folded)[1..3], [shut, "- sh"]);
@@ -1168,8 +1273,9 @@ mod tests {
             ..Work::default()
         };
         let step = |from, by| {
-            let to = team::step(&work, &work.projects[0], Some(PaneId(from)), by);
-            to.map(|(tab, pane)| (tab.0, pane.map(|pane| pane.0)))
+            let there = [(HERE, &work, &work.projects[0])];
+            let to = team::step(there, Some(HERE.on(PaneId(from))), by);
+            to.map(|(tab, pane)| (tab.id.0, pane.map(|pane| pane.id.0)))
         };
         let seen = [
             (1, (10, Some(1))),
@@ -1280,32 +1386,117 @@ mod tests {
         folded.turn(At(1).on(ProjectId(1)));
         let focus = Some(HERE.on(PaneId(1)));
         let said = |machines: &[Machine]| {
-            let sections = sections(machines, focus, &folded, false, 1130);
-            let said = sections.into_iter().map(|section| {
-                let rows = section.rows.iter().map(|row| (row.is, row.is_current));
-                (rows.collect::<Vec<_>>(), section.trouble, section.is_old)
-            });
-            said.collect::<Vec<_>>()
+            let listed = listed(machines, focus, &folded, false, 1130);
+            let rows = listed.rows.iter();
+            let rows: Vec<_> = rows
+                .map(|row| {
+                    (
+                        row.is,
+                        row.is_current,
+                        row.under.clone().map(Cow::into_owned),
+                        row.is_old,
+                    )
+                })
+                .collect();
+            let away = listed.away.into_iter();
+            let away: Vec<_> = away.map(|one| (one.said, one.reason)).collect();
+            (rows, away)
         };
-        let here = vec![
-            (Is::Open(HERE.on(ProjectId(1))), false),
-            (Is::Tab(HERE.on(TabId(10)), None, Team::None), true),
-        ];
-        let there = vec![(Is::Folded(At(1).on(ProjectId(1))), false)];
-        let before = [(here.clone(), None, false), (there.clone(), None, false)];
-        assert_eq!(said(&machines), before);
+        let tab = Is::Tab(HERE.on(TabId(10)), None, Team::None);
+        let there = Is::Folded(At(1).on(ProjectId(1)));
+        // Nothing jumps.
+        let all = |under: &str, is_old| {
+            [
+                (Is::Open(HERE.on(ProjectId(1))), false, None, false),
+                (tab, true, None, false),
+                (there, false, Some(under.to_owned()), is_old),
+            ]
+        };
+        let (rows, away) = said(&machines);
+        assert_eq!(rows, all("pc", false));
+        assert_eq!(away, []);
         machines[1].server = lost(&machines[1]);
-        let said = said(&machines);
-        assert_eq!(said[0], (here, None, false));
-        let (rows, Some((trouble, Some(reason))), true) = &said[1] else {
-            panic!("{said:?}")
+        let (rows, away) = said(&machines);
+        assert_eq!(rows, all("pc, not connected", true));
+        let [(name, Some(reason))] = &away[..] else {
+            panic!("{away:?}")
         };
-        // So that nothing jumps.
-        assert_eq!(*rows, there);
-        assert_eq!(*trouble, "Not connected");
+        assert_eq!(name, "pc, not connected");
         assert!(
             reason.contains("2 min") && reason.contains("no route"),
             "{reason}"
         );
+    }
+
+    /// Each row as `name @ machine`, with what stands below the tabs of the project.
+    fn places(machines: &[Machine]) -> Vec<String> {
+        let rows = rows(machines, None, &Folded::default()).into_iter();
+        rows.map(|row| match row.under {
+            Some(under) => format!("{} @ {under}", row.name),
+            None => row.name.into_owned(),
+        })
+        .collect()
+    }
+
+    fn owned(machine_id: char, mut work: Work) -> Work {
+        work.machine = Some(String::from(machine_id).repeat(32).try_into().unwrap());
+        work
+    }
+
+    #[test]
+    fn what_a_project_has_on_another_machine_stands_below_it() {
+        let named = |id, name: &str, tabs: Vec<(u64, &str)>| {
+            let tabs = tabs.into_iter().map(|(id, name)| {
+                let mut tab = tab(id, &[id]);
+                tab.name = Some(name.to_owned());
+                tab
+            });
+            project(id, name, tabs.collect())
+        };
+        let mut guest = named(1, "shop", vec![(20, "tests")]);
+        guest.owner = serde_json::from_value(json!({ "guest_of": {
+            "machine": "a".repeat(32), "host": "mac-host", "project": { "id": 1, "name": "shop" }
+        }}))
+        .unwrap();
+        let mine = |projects| Work {
+            projects,
+            ..Work::default()
+        };
+        let mac = owned('a', mine(vec![named(1, "shop", vec![(10, "lead")])]));
+        let pc = owned(
+            'b',
+            mine(vec![guest.clone(), named(2, "site", vec![(30, "server")])]),
+        );
+        let mut machines = [machine("mac", mac.clone()), machine("pc", pc)];
+        assert_eq!(
+            places(&machines),
+            ["shop", "lead", "tests @ pc", "site @ pc", "server"]
+        );
+        // The key folds the project of its owner, also in a tab of the guest.
+        let block = |project| {
+            let blocks = blocks(&machines).into_iter();
+            blocks
+                .map(|block| (block.has(project), block.head()))
+                .find(|(has, _)| *has)
+        };
+        let shop = HERE.on(ProjectId(1));
+        assert_eq!(block(At(1).on(ProjectId(1))), Some((true, shop)));
+        // The person sits at the other machine: each guest still says where it is.
+        machines.reverse();
+        assert_eq!(
+            places(&machines),
+            ["site", "server", "shop @ mac", "lead", "tests @ pc"]
+        );
+        // The owner is not there, and then it is there without the project.
+        let first = ["site", "server"];
+        machines[1].server = Server::Connecting;
+        let away = ["shop @ mac-host, not connected", "tests @ pc"];
+        assert_eq!(places(&machines), [first, away].concat());
+        machines[1] = machine("mac", owned('a', Work::default()));
+        let removed = ["shop @ mac, removed", "tests @ pc"];
+        assert_eq!(places(&machines), [first, removed].concat());
+        // With one machine alone, no name of a machine is anywhere.
+        let alone = [machine("mac", mac)];
+        assert_eq!(places(&alone), ["shop", "lead"]);
     }
 }

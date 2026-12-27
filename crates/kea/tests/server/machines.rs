@@ -484,7 +484,7 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let guide: Vec<_> = (help.lines())
         .filter_map(|line| line.strip_prefix("  \"$KEA_BIN\" "))
         .collect();
-    let [list, tab_new, task_new, split, send, capture, show] = guide[..] else {
+    let [task_new, tab_new, send, capture, show] = guide[..] else {
         panic!("{help}");
     };
     // The values of the guide, each a word of its own.
@@ -500,15 +500,12 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
         assert_eq!(code, 0, "{command}: {errors}");
         out
     };
-    let projects = ran("list", list.to_owned());
-    let project = projects["projects"][0]["id"].to_string();
-    let first = ran("tab", fill(tab_new, &[("3", &project)]))["pane"].to_string();
-    let task = ran("task", fill(task_new, &[("3", &project)]))["task"].to_string();
+    let task = ran("task", task_new.to_owned())["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
-    let split = fill(split, &[("12", &first), ("7", &task)])
+    let tab_new = fill(tab_new, &[("7", &task)])
         .replace("claude 'Run \"$KEA_BIN\" task show, and do it'", &program)
         .replace("--on pc", "--on pc --json");
-    let worker = ran("split", split)["pane"].as_u64().unwrap();
+    let worker = ran("tab", tab_new)["pane"].as_u64().unwrap();
 
     let takes = asks(&far, worker, "takes", "message next");
     is_linked(&far, worker);
@@ -809,10 +806,26 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
     );
     assert_eq!(guest["tabs"].as_array().unwrap().len(), 2, "{guest}");
 
-    // It stays for a task that is not done, and goes with the last pane after that.
-    far.run(&["task", "cancel", &task["task"].to_string()]);
+    // It stays for a task that is not done, also without a pane, and goes when that ends.
     for tab in [first, second] {
         far.run(&["pane", "close", &tab["pane"].to_string()]);
     }
+    let has_no_pane = || {
+        let all = projects();
+        let guest = all.iter().find(|project| project["id"] == guest["id"]);
+        guest.is_some_and(|guest| {
+            let is_empty = |list: &str| guest[list].as_array().is_none_or(Vec::is_empty);
+            is_empty("tabs") && is_empty("hidden")
+        })
+    };
+    eventually("the place has no pane", has_no_pane);
+    far.run(&["task", "cancel", &task["task"].to_string()]);
     eventually("the place is gone", || projects().len() == before);
+
+    // And with its last pane, when there is no task.
+    let (code, third, errors) = near_asks(near, pane, "third", "tab new --on pc");
+    assert_eq!(code, 0, "{errors}");
+    assert_eq!(projects().len(), before + 1);
+    far.run(&["pane", "close", &third["pane"].to_string()]);
+    eventually("the place is gone again", || projects().len() == before);
 }

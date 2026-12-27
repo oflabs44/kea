@@ -26,6 +26,7 @@ use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
+use crate::tasks;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -256,21 +257,22 @@ impl Model {
         id
     }
 
-    /// Takes away each place for guests that has nothing left, as `project remove` would.
-    fn drop_empty_guests(&mut self) {
-        let (workers, tasks) = (&self.workers, &self.tasks);
-        self.projects.retain(|project| {
-            !matches!(project.owner, Owner::Guest { .. })
-                || !project.tabs.is_empty()
+    /// Takes away this place for guests when it has nothing left, as `project remove` would. Any other project stays.
+    pub fn leave_guest_place(&mut self, id: ProjectId) {
+        let is_used = |project: &Project| {
+            let mut workers = self.workers.iter();
+            !project.tabs.is_empty()
                 || !project.hidden.is_empty()
-                || workers
-                    .iter()
-                    .any(|worker| worker.project == Some(project.id) && worker.has_others())
+                || workers.any(|worker| worker.project == Some(id) && worker.has_others())
                 // They would go with it, and somebody still waits for them.
-                || tasks
-                    .iter()
-                    .any(|task| task.project == project.id && !crate::tasks::is_done(task))
-        });
+                || (self.tasks.iter()).any(|task| task.project == id && !tasks::is_done(task))
+        };
+        let is_left = |project: &Arc<Project>| {
+            project.id == id && matches!(project.owner, Owner::Guest { .. }) && !is_used(project)
+        };
+        if let Some(at) = self.projects.iter().position(is_left) {
+            self.projects.remove(at);
+        }
     }
 
     /// A free name for a project of this folder: that of the folder, with a number when another project has it.
@@ -582,7 +584,9 @@ impl Model {
 
     /// Takes a pane away, wherever it is.
     pub fn remove(&mut self, id: PaneId) -> Result<(), Refusal> {
-        match self.find(id)?.0 {
+        let place = self.find(id)?.0;
+        let project = self.projects[place.project()].id;
+        match place {
             Place::Tab(..) => self.take_out(&[(id, Closed::Ended)])?,
             Place::Hidden(at, hidden_at) => {
                 Arc::make_mut(&mut self.projects[at])
@@ -590,7 +594,7 @@ impl Model {
                     .remove(hidden_at);
             }
         }
-        self.drop_empty_guests();
+        self.leave_guest_place(project);
         Ok(())
     }
 

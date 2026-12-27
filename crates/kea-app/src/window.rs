@@ -724,7 +724,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
+            listed: sidebar::listed(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
             page: s.shown_page(),
             needs_you: s.tasks_for_person(),
             has_top: buttons.height > 0.0,
@@ -3179,8 +3179,12 @@ impl Window {
                 if let Some((project, _)) = self.project() {
                     let team = self.work_and_focus();
                     let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
+                    let team = team.map(|tab| project.machine.on(tab));
                     let project = project.machine.on(project.id.id);
-                    self.folded.turn_here(project, team);
+                    let blocks = sidebar::blocks(&self.machines);
+                    let block = blocks.iter().find(|block| block.has(project));
+                    let head = block.map_or(project, |block| block.head());
+                    self.folded.turn_here(head, team);
                 }
             }
             Action::Settings => self.open_page(tx),
@@ -3227,10 +3231,12 @@ impl Window {
             return self.leave_page(tx);
         }
         let next = self.project().and_then(|(project, _)| {
-            let (work, focus) = self.work_and_focus()?;
-            let (tab, pane) = team::step(work, project.id, focus, by)?;
-            let on = project.machine;
-            Some((on.on(tab), pane.map(|pane| on.on(pane))))
+            let on = project.machine.on(project.id.id);
+            let blocks = sidebar::blocks(&self.machines);
+            let block = blocks.iter().find(|block| block.has(on))?;
+            let there = block.members.iter().copied();
+            let there = there.filter(|(at, ..)| self.machines[at.0].server.now().is_some());
+            team::step(there, self.focus(), by)
         });
         if let Some((tab, pane)) = next {
             self.go(tab, pane, tx);
