@@ -8,6 +8,7 @@ use kea_client::look::{self, Setting, Takes, word};
 use kea_client::{Settings, theme};
 use kea_nvim::Value;
 use kea_nvim::screen::Screen;
+use kea_term::Rgb;
 use rune::text::installed_families;
 use rune::{Cursor, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
@@ -173,7 +174,7 @@ fn is_installed(names: &str) -> bool {
 }
 
 /// A word of the file, for a person.
-fn said(word: &str) -> String {
+pub fn said(word: &str) -> String {
     let mut letters = word.chars();
     let first = letters.next().map(|first| first.to_uppercase());
     first.into_iter().flatten().chain(letters).collect()
@@ -518,17 +519,68 @@ fn file(key: &'static str, says: String, is_wrong: bool, theme: &Theme) -> El {
         .child(line)
 }
 
+/// Values beside each other, each with its words, and one of them is chosen. `edge`: of the frame.
+pub fn one_of<T: PartialEq + Copy + 'static>(
+    values: impl IntoIterator<Item = (T, String)>,
+    now: T,
+    edge: Rgb,
+    theme: &Theme,
+    take: impl Fn(&mut Window, T, &mut Tx) + Copy + 'static,
+) -> El {
+    let parts = values
+        .into_iter()
+        .enumerate()
+        .flat_map(|(nth, (value, word))| {
+            let is_chosen = value == now;
+            let color = if is_chosen { theme.ink } else { theme.quiet };
+            let says = text(word.clone()).font(theme.font).color(rgb(color));
+            let part = part(theme)
+                .key(word.clone())
+                .label(word)
+                .role("radio")
+                .px(10.0)
+                .hover_group()
+                .child(says.group_color(rgb(theme.ink)).min_w(0.0).truncate())
+                .on_press(move |s: &mut Window, tx: &mut Tx| take(s, value, tx));
+            let part = match is_chosen {
+                true => part
+                    .fill(rgb(theme.selected))
+                    .hover_fill(rgb(theme.selected)),
+                false => part,
+            };
+            // Where the frame gives way in a narrow place, only the first words get cut.
+            let part = if nth == 0 {
+                part.min_w(0.0).shrink()
+            } else {
+                part
+            };
+            [(nth > 0).then(|| between(theme)), Some(part)]
+                .into_iter()
+                .flatten()
+        });
+    frame(edge, theme).children(parts)
+}
+
+/// Around a control. It has a ground of its own, so that what is chosen in it shows on a band too.
+fn frame(edge: Rgb, theme: &Theme) -> El {
+    let frame = row().h(CONTROL).padding(LINE).fill(rgb(theme.surface));
+    frame.border(LINE, rgb(edge))
+}
+
+fn part(theme: &Theme) -> El {
+    let part = row().h_full().center().focusable(false);
+    part.hover_fill(rgb(theme.selected).alpha(0.5))
+}
+
+fn between(theme: &Theme) -> El {
+    el().w(LINE).h_full().fill(rgb(theme.line))
+}
+
 /// What stands at the right end of a row.
 fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El {
-    let line = rgb(theme.line);
-    // It has a ground of its own, so that what is chosen in it shows on the band too.
-    let frame = row().h(CONTROL).padding(LINE).fill(rgb(theme.surface));
-    let frame = frame.border(LINE, line);
-    let part = || {
-        let part = row().h_full().center().focusable(false);
-        part.hover_fill(rgb(theme.selected).alpha(0.5))
-    };
-    let between = || el().w(LINE).h_full().fill(line);
+    let frame = frame(theme.line, theme);
+    let part = || part(theme);
+    let between = || between(theme);
     let font = theme.font.features("'tnum' 1");
     match &setting.takes {
         Takes::Number(..) => {
@@ -565,30 +617,12 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                 .child(button(&PLUS, 1, "more"))
         }
         Takes::One(words) => {
-            let parts = words.iter().enumerate().flat_map(|(nth, word)| {
-                let is_chosen = *word == now;
-                let color = if is_chosen { theme.ink } else { theme.quiet };
-                let says = text(said(word)).font(theme.font).color(rgb(color));
-                let part = part()
-                    .key(*word)
-                    .label(said(word))
-                    .role("radio")
-                    .px(10.0)
-                    .hover_group()
-                    .child(says.group_color(rgb(theme.ink)).nowrap())
-                    .on_press(move |s: &mut Window| {
-                        s.go_to_row(at);
-                        s.set_setting(setting, word);
-                    });
-                let part = match is_chosen {
-                    true => part
-                        .fill(rgb(theme.selected))
-                        .hover_fill(rgb(theme.selected)),
-                    false => part,
-                };
-                [(nth > 0).then(between), Some(part)].into_iter().flatten()
-            });
-            frame.children(parts)
+            let values = words.iter().map(|word| (Some(*word), said(word)));
+            let now = words.iter().copied().find(|word| *word == now);
+            one_of(values, now, theme.line, theme, move |s, word, _| {
+                s.go_to_row(at);
+                s.set_setting(setting, word.unwrap_or_default());
+            })
         }
         Takes::Switch => {
             let is_on = now == "true";

@@ -235,13 +235,6 @@ const PLUGIN: [(&str, &str); 4] = [
 /// It finds Kea by the variables of its pane, so one is right for each profile.
 const EXTENSION: (&str, &str) = ("kea.ts", include_str!("../pi-extension/kea.ts"));
 
-/// An agent whose own way in Kea writes.
-#[derive(Clone, Copy)]
-pub enum Agent {
-    Claude,
-    Pi,
-}
-
 /// Which settings file the server of the profile reads.
 pub enum ServerReads {
     /// The next one reads the file of this program, when it gets the same environment.

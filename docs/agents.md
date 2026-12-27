@@ -40,7 +40,18 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 "$KEA_BIN" tab new shop -- claude 'Read the README of your project, and begin'
 ```
 
-The first command answers with the number of the project and its small folder. `--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
+The first command answers with the number of the project and its small folder.
+
+**With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
+
+- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with Claude, and "None" gives the list of an empty pane.
+- `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
+- The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
+- Claude Code can ask whether you trust the folder. Kea does not answer that for you.
+- **When the agent does not start,** the project is there all the same, with an empty pane. The window says why in that pane. The command says it in `agent_failed` and `why`, and ends with code 1.
+- With `--on`, or in the box for another machine, the agent runs there. A Kea there from before this refuses, and makes no project.
+
+`--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
 
 ## What an agent sees of your editor
 
@@ -63,7 +74,7 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 ## Who leads the work
 
-One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper.
+One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
 
 ```sh
 kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own

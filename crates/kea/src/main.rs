@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kea_client::words::is_help;
-use kea_client::{Profile, Settings, Start, Variables};
+use kea_client::{Harness, Profile, Settings, Start, Variables};
 use kea_server::Begun;
 use kea_worker::{Config, MachineId};
 
@@ -264,8 +264,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 return Ok(Invocation::Say(text));
             }
             let agent = match &words[1..] {
-                [agent] if agent == "claude" => Some(guide::Agent::Claude),
-                [agent] if agent == "pi" => Some(guide::Agent::Pi),
+                [agent] => agent.to_str().and_then(Harness::from_word),
                 _ => None,
             };
             if agent.is_some() && options.on.is_some() {

@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kea_protocol::agent::Harness;
 use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
@@ -330,6 +331,22 @@ impl Argument for Label {
 
     fn write(self) -> Value {
         json(self)
+    }
+}
+
+impl Argument for Harness {
+    const WRONG: &str = "is no agent that Kea can start";
+
+    fn kind() -> Kind {
+        Kind::Choice(Harness::ALL.map(|harness| harness.word().to_owned()).into())
+    }
+
+    fn read(value: Value) -> Option<Harness> {
+        value.as_str().and_then(Harness::from_word)
+    }
+
+    fn write(self) -> Value {
+        json(self.word())
     }
 }
 

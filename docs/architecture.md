@@ -50,7 +50,7 @@ Machine: pc
 
 ### Rules
 
-- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
+- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list, or that a new project starts, goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
@@ -237,7 +237,7 @@ profile = "main"
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
-| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects" |
+| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
