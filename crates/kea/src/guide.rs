@@ -349,7 +349,7 @@ const EXAMPLES: [Example; 19] = [
         "split --direction down",
     ),
     plain(
-        "Start a program in an empty pane",
+        "Start a program in a pane that is empty, or whose program ended",
         "pane start 7 -- npm test",
     ),
     plain(

@@ -14,9 +14,10 @@ use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
-    Cells, Content, Direction, EditorRoom, Label, Layout, Life, Look, Notification,
-    NotificationState, PaneId, PickSource, Profile, ProgramStatus, Project, Question, QuestionId,
-    Reason, Register, Reported, Sender, Settings, Size, Tab, TabId, Text, look::ReduceMotion,
+    After, Cells, Content, Direction, EditorRoom, Exit, Label, Layout, Life, Look, Notification,
+    NotificationState, PaneId, PickSource, Profile, ProgramId, ProgramStatus, Project, Question,
+    QuestionId, Reason, Register, Reported, Sender, Settings, Size, Tab, TabId, Text,
+    look::ReduceMotion,
 };
 use kea_nvim::hints::Hint;
 use kea_nvim::talk::Note;
@@ -65,6 +66,18 @@ use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 use crate::view::View;
+
+/// What is with a terminal pane whose program ended.
+enum Over {
+    /// A shell comes in a moment, by itself.
+    Goes,
+    /// Enter starts a shell. With how the program ended, for the person.
+    Waits(String),
+}
+
+/// Before a key at the bottom of a pane, and between it and what it does.
+const KEYS: f32 = 16.0;
+const KEY: f32 = 6.0;
 
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
@@ -1779,6 +1792,9 @@ impl Window {
                 self.notices.placed.push(Placed::new(id, pane));
             }
         }
+        let half_line = self
+            .half_line
+            .and_then(|pane| Some((pane, self.program_in(pane)?)));
         let before = before.last().filter(|_| self.shown.machine() == at);
         let begins = matches!(self.shown, Shown::First | Shown::With(_));
         let shown = self
@@ -1791,6 +1807,18 @@ impl Window {
         // Unfinished text of an input method does not move to another pane.
         if self.focus() != focus {
             self.composed.clear();
+            if let Some(running) = self.focused() {
+                running.touch(now);
+            }
+        }
+        // Another program has the pane, and the rest of a line for the one before is not for it: a shell would run it.
+        if let Some((pane, program)) = half_line
+            && self.focus() == Some(pane)
+            && self.program_in(pane).is_some_and(|now| now != program)
+        {
+            self.half_line = None;
+            let does = Does::Taken { since: now };
+            self.empty = Some(Empty { pane, does });
         }
         self.keep_zoom();
         self.keep_empty(now);
@@ -1798,6 +1826,12 @@ impl Window {
         if begins && matches!(self.shown, Shown::Tab(_)) {
             self.went(now);
         }
+    }
+
+    /// Of a pane of the shown tab.
+    fn program_in(&self, pane: On<PaneId>) -> Option<ProgramId> {
+        let running = self.running.iter().find(|running| running.id == pane);
+        running.map(|running| running.program)
     }
 
     /// After a change of the focus or of what is in the pane that has it.
@@ -1886,6 +1920,9 @@ impl Window {
         let mut args = about(pane.id);
         if let Some(program) = entry.program() {
             args.insert("program".to_owned(), json!(program));
+            if self.fills_ended(pane.machine) {
+                args.insert("shell_after".to_owned(), json!(true));
+            }
         }
         let not_connected = format!("{} did not start: Not connected.", entry.name);
         self.swallow();
@@ -1897,6 +1934,46 @@ impl Window {
         let does = Does::Starts { key };
         self.empty = Some(Empty { pane, does });
         self.wait(To::Start(pane.id), pane.machine, Some(answer), tx);
+    }
+
+    /// Whether the server of this machine can start a program where another one ended. An older one refuses the
+    /// arguments for it.
+    fn fills_ended(&self, machine: At) -> bool {
+        let commands = self.machines[machine.0].link.commands.borrow();
+        let start = commands.iter().flat_map(|all| all.iter());
+        let mut start = start.filter(|command| command.name == "pane.start");
+        start.any(|command| command.args.iter().any(|field| field.name == "shell_after"))
+    }
+
+    /// What is with this pane, when its program ended and another one can have its place.
+    fn over(&self, pane: &kea_client::Pane) -> Option<Over> {
+        let id = self.on(pane);
+        let Content::Terminal(terminal) = &pane.content else {
+            return None;
+        };
+        let how = match (terminal.state, terminal.after) {
+            (Life::Ended(_), After::Shell) => return Some(Over::Goes),
+            (Life::Ended(Exit::Code(code)), After::Nothing) => format!("Ended with code {code}."),
+            (Life::Ended(Exit::Signal(signal)), After::Nothing) => {
+                format!("Ended by signal {signal}.")
+            }
+            (Life::Ended(Exit::Unknown), After::Nothing) => "Ended, and nobody saw how.".to_owned(),
+            (Life::Lost, _) => "Lost: what held this program is gone.".to_owned(),
+            _ => return None,
+        };
+        let is_there = self.machines[id.machine.0].server.now().is_some();
+        let running = self.running.iter().find(|running| running.id == id)?;
+        let is_over = matches!(running.contact(), Contact::Over(_));
+        (is_over && is_there && self.fills_ended(id.machine)).then_some(Over::Waits(how))
+    }
+
+    /// Whether this key starts a shell in the pane that has the keys, because its program ended.
+    fn opens_shell(&mut self, did: &Did, now: f64) -> Option<On<PaneId>> {
+        let pane = self.focus()?;
+        let Some(Over::Waits(_)) = self.over(self.shown_pane(pane)?) else {
+            return None;
+        };
+        self.focused()?.starts_shell(did, now).then_some(pane)
     }
 
     /// The program did not start, or nobody knows. What was typed for it reaches nothing. `is_taken`: somebody
@@ -2059,7 +2136,15 @@ impl Window {
             return self.new_project(machine, tx);
         }
         match did {
-            Did::Text(_) | Did::Paste(_) | Did::Key(_) => self.send(did, tx),
+            Did::Text(_) | Did::Paste(_) | Did::Key(_) => match self.opens_shell(&did, now) {
+                Some(pane) => {
+                    self.swallow();
+                    let args = about(pane.id);
+                    let answer = self.call("pane.start", pane.machine, Some(pane), args);
+                    self.wait(To::Start(pane.id), pane.machine, answer, tx);
+                }
+                None => self.send(did, tx),
+            },
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
@@ -3931,8 +4016,44 @@ impl Window {
             };
             Some(body.child(view?.view(is_active, typing, theme)))
         });
-        let notice = self.notice(terminal, is_active);
+        let over = self.over(pane);
+        let waits = self.order.says().filter(|_| is_active);
+        let notice = match &over {
+            Some(Over::Goes) => None,
+            Some(Over::Waits(how)) => Some(Cow::from(waits.unwrap_or(how))),
+            None => self.notice(terminal, is_active),
+        };
         let notice = notice.or_else(|| view?.notice().map(Cow::from));
+        // Where Enter works, and as long as nothing else is to say.
+        let keys = match over {
+            Some(Over::Waits(_)) if is_active && waits.is_none() => {
+                let closes = self.shortcuts.now.ways(Action::Close);
+                let mut keys = vec![("Enter".to_owned(), "opens a shell here")];
+                if !closes.is_empty() {
+                    keys.push((closes, "closes it"));
+                }
+                // In a narrow pane, the cross in its title is enough for that.
+                let says = notice
+                    .as_deref()
+                    .map_or(0.0, |says| advance(says, theme.font));
+                let wide = |(key, does): &(String, &str)| {
+                    KEYS + advance(key, theme.key) + KEY + advance(does, theme.font)
+                };
+                if says + keys.iter().map(wide).sum::<f32>() > size.0 - 2.0 * EDGE {
+                    keys.truncate(1);
+                }
+                keys
+            }
+            _ => Vec::new(),
+        };
+        let keys = keys.into_iter().flat_map(|(key, does): (String, &str)| {
+            let key = text(key).font(theme.key).color(rgb(theme.active));
+            let does = text(does.to_owned()).font(theme.font);
+            [
+                key.ml(KEYS),
+                does.color(rgb(theme.ink)).ml(KEY).min_w(0.0).truncate(),
+            ]
+        });
         let notice = notice.map(|notice| {
             let says = text(notice.into_owned())
                 .font(theme.font)
@@ -3948,6 +4069,7 @@ impl Window {
                     Some(_) => says.wrap().w_full(),
                     None => says.truncate(),
                 })
+                .children(keys.collect::<Vec<_>>())
         });
         // Above what the pane says about itself, and never over it.
         let below = match notice {
@@ -4073,6 +4195,7 @@ pub mod tests {
     use super::*;
     use crate::layout::tests::{nested, pane, split};
     use crate::link::Link;
+    use crate::pane::Half;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
     use kea_client::{Axis, Cause, FooterWord, HiddenPane, Level, ProjectId, Reason, Refused};
@@ -7144,6 +7267,115 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             args["program"] = json!(programs.find(|command| command[0] == program));
         }
         ("pane.start", args)
+    }
+
+    /// The server can start a program where another one ended.
+    fn fills_ended(fake: &mut Fake) {
+        let start = json!([{ "name": "pane.start", "about": "", "result": [], "args": [
+            { "name": "shell_after", "about": "", "type": "flag", "optional": true },
+        ]}]);
+        let start = serde_json::from_value(start).unwrap();
+        let commands = watch::channel(Some(Arc::new(start))).1;
+        fake.window.state.machines[0].link.commands = commands;
+    }
+
+    /// The only pane has this program, and the window knows how it is. `over`: nothing comes from it any more.
+    fn has_program(fake: &mut Fake, terminal: Value, over: bool) {
+        let mut only = tab(10, &[1]);
+        let mut there = pane(1);
+        if let Layout::Pane(pane) = &mut there {
+            pane.content = serde_json::from_value(json!({ "terminal": terminal })).unwrap();
+        }
+        only.layout = there;
+        fake.has(vec![project(1, "shop", vec![only])]);
+        fake.called();
+        let contact = match over {
+            true => Contact::Over("It ended.".to_owned()),
+            false => Contact::Showing,
+        };
+        fake.readers.last().unwrap().1.says(contact);
+        fake.frame();
+    }
+
+    fn typed_last(fake: &mut Fake) -> String {
+        fake.called();
+        fake.readers.last_mut().unwrap().1.heard().1
+    }
+
+    #[test]
+    fn enter_opens_a_shell_where_a_program_ended_and_never_by_accident() {
+        const ENTER: kea_term::Key = kea_term::Key::ENTER;
+        let runs = json!({ "program": 5, "command": "just", "state": { "running": { "pid": 1 } } });
+        let ended = json!({ "program": 5, "command": "just", "state": { "ended": { "code": 1 } } });
+        let shell = json!({ "program": 6, "command": "zsh", "state": { "running": { "pid": 2 } } });
+        let opens = ("pane.start", json!({ "pane": 1 }));
+
+        let mut fake = Fake::empty();
+        fills_ended(&mut fake);
+        has_program(&mut fake, runs, false);
+        fake.waits_for(1.0);
+        has_program(&mut fake, ended.clone(), true);
+        // This one was for the program.
+        fake.key(ENTER);
+        // And so is a line that one goes on to type.
+        fake.waits_for(1.0);
+        fake.types("ls");
+        fake.key(ENTER);
+        assert_eq!(fake.called(), []);
+        fake.waits_for(1.0);
+        fake.key(ENTER);
+        assert_eq!(fake.called(), [opens]);
+        // What one types now is for the shell.
+        fake.types("make");
+        typed_last(&mut fake);
+        has_program(&mut fake, shell, false);
+        fake.did(json!({}));
+        assert_eq!(typed_last(&mut fake), "make");
+
+        // A server from before cannot do it, and hears nothing.
+        let mut fake = Fake::empty();
+        has_program(&mut fake, ended, true);
+        fake.waits_for(1.0);
+        fake.key(ENTER);
+        assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn the_shell_after_an_agent_gets_no_half_line_that_was_for_the_agent() {
+        let agent = |state: Value| json!({ "program": 5, "command": "claude", "state": state, "after": "shell" });
+        let shell = json!({ "program": 6, "command": "zsh", "state": { "running": { "pid": 2 } } });
+        for (is_half, gets) in [(true, ""), (false, "ls")] {
+            let mut fake = Fake::empty();
+            fills_ended(&mut fake);
+            has_program(&mut fake, agent(json!({ "running": { "pid": 1 } })), false);
+            fake.types("/exit");
+            if !is_half {
+                fake.key(kea_term::Key::ENTER);
+            }
+            has_program(&mut fake, agent(json!({ "ended": { "code": 0 } })), true);
+            has_program(&mut fake, shell.clone(), false);
+            fake.types("ls");
+            assert_eq!(typed_last(&mut fake), gets);
+            fake.waits_for(1.0);
+            fake.types("pwd");
+            assert_eq!(typed_last(&mut fake), "pwd");
+        }
+    }
+
+    #[test]
+    fn an_agent_from_the_list_goes_on_as_a_shell_where_the_server_can_do_it() {
+        let mut fake = asking();
+        fills_ended(&mut fake);
+        fake.waits_for(1.0);
+        fake.presses("c");
+        let (command, mut args) = starts(Some("claude"));
+        args["shell_after"] = json!(true);
+        assert_eq!(fake.called(), [(command, args)]);
+        fake.refuses();
+        // The shell itself has none after it.
+        fake.waits_for(1.0);
+        fake.presses("t");
+        assert_eq!(fake.called(), [starts(None)]);
     }
 
     #[test]

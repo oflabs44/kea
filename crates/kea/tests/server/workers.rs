@@ -65,6 +65,9 @@ both_ways! {
     a_program_knows_its_pane
     a_program_that_cannot_start_leaves_no_pane
     an_empty_pane_waits_for_one_program
+    a_shell_goes_on_below_the_agent_that_ended
+    a_pane_whose_program_ended_takes_the_next_one
+    what_an_ended_program_left_running_is_never_lost_sight_of
     a_worker_that_dies_at_once_is_told_at_once
 }
 
@@ -1049,6 +1052,202 @@ fn an_empty_pane_waits_for_one_program(way: Way) {
     client.call("pane.show", json!({"pane": hidden})).unwrap();
     let closed = home.run(&["pane", "close", &hidden.to_string()]);
     assert_eq!(closed, json!({"closed": "ended"}));
+}
+
+/// What is in a terminal pane: its program, how that is, and if it is a shell for typing.
+fn in_pane(client: &mut Client, pane: u64) -> (String, Option<Life>, bool) {
+    let state = client.state();
+    let found = all(&state)
+        .into_iter()
+        .find(|found| found.id == PaneId(pane));
+    match &found.unwrap().content {
+        Content::Terminal(terminal) => {
+            let command = std::ffi::OsString::from(terminal.command.clone());
+            let command = command.into_string().unwrap();
+            (command, Some(terminal.state), terminal.interactive)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn a_shell_goes_on_below_the_agent_that_ended(way: Way) {
+    let home = Home::with_workers(way);
+    let agent = home.path.join("claude");
+    let script = "#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\033\\\\'\n\
+                  echo first; read -r line; printf '\\033[31mResume with: %s' \"$line\"\nexit 3\n";
+    fs::write(&agent, script).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = agent.to_str().unwrap();
+    let server = home.serve();
+    let mut client = server.client();
+    home.run(&["project", "new", "shop"]);
+    let made = ["tab", "new", "shop", "--folder", "/usr"];
+    let pane = home.call(&made)["pane"].as_u64().unwrap();
+    let start = json!({"pane": pane, "program": [agent], "shell_after": true});
+    client.call("pane.start", start).unwrap();
+    eventually("the agent says what it does", || {
+        client.state().statuses.len() == 1
+    });
+    assert_eq!(in_pane(&mut client, pane).0, agent);
+    let id = &pane.to_string();
+    let waits = thread::scope(|scope| {
+        let waits = scope.spawn(|| home.kea(&["pane", "wait", id]).status.code());
+        thread::sleep(Duration::from_millis(300));
+        home.run(&["pane", "send", id, "me", "--enter"]);
+        waits.join().unwrap()
+    });
+    // Who waited for the agent hears of the agent.
+    assert_eq!(waits, Some(3));
+    let goes_on = |client: &mut Client| {
+        eventually("the shell runs", || {
+            let (command, life, interactive) = in_pane(client, pane);
+            command != agent && interactive && is_running(life)
+        });
+        assert!(client.state().statuses.is_empty());
+    };
+    goes_on(&mut client);
+    home.run(&["pane", "send", id, "echo in-$PWD", "--enter"]);
+    let screen = || home.run(&["capture", id])["screen"].to_string();
+    eventually("the shell is in the same folder", || {
+        screen().contains("in-/usr")
+    });
+    let has_all = |screen: &str| {
+        let at = |text| {
+            screen
+                .find(text)
+                .unwrap_or_else(|| panic!("no {text}: {screen}"))
+        };
+        assert!(at("first") < at("Resume with: me") && at("Resume with: me") < at("in-/usr"));
+    };
+    has_all(&screen());
+    // Nothing of the agent is left.
+    let state = client.state();
+    assert!(state.projects[0].hidden.is_empty());
+    eventually("the worker forgets it", || {
+        client
+            .state()
+            .workers
+            .iter()
+            .all(|worker| worker.others.is_empty())
+    });
+    // The next server has these lines too.
+    drop(server);
+    let server = home.serve();
+    let mut client = server.client();
+    goes_on(&mut client);
+    has_all(&screen());
+
+    // An agent that ends in a hidden pane starts nothing there, and one that ends without a server is not forgotten.
+    let next = client.get("pane.split", json!({"pane": pane, "app": "empty"}), "pane");
+    let start = json!({"pane": next, "program": [agent], "shell_after": true});
+    client.call("pane.start", start).unwrap();
+    client.call("pane.hide", json!({"pane": next})).unwrap();
+    let hidden = client.state().projects[0].hidden[0].pane.content.clone();
+    let Content::Terminal(hidden) = hidden else {
+        panic!("{hidden:?}")
+    };
+    let Life::Running { pid } = hidden.state else {
+        panic!("{hidden:?}")
+    };
+    assert!(
+        Command::new("kill")
+            .arg(pid.to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    eventually("it ended", || {
+        matches!(in_pane(&mut client, next).1, Some(Life::Ended(_)))
+    });
+    client.call("pane.show", json!({"pane": next})).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(in_pane(&mut client, next).0, agent);
+    let start = json!({"pane": next, "program": [agent], "shell_after": true});
+    client.call("pane.start", start).unwrap();
+    let (_, Some(Life::Running { pid }), _) = in_pane(&mut client, next) else {
+        panic!("it does not run")
+    };
+    drop(server);
+    assert!(
+        Command::new("kill")
+            .arg(pid.to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let server = home.serve();
+    let mut client = server.client();
+    eventually("the shell runs", || {
+        let (command, life, _) = in_pane(&mut client, next);
+        command != agent && is_running(life)
+    });
+}
+
+fn a_pane_whose_program_ended_takes_the_next_one(way: Way) {
+    let home = Home::with_workers(way);
+    let server = home.serve();
+    let mut client = server.client();
+    home.run(&["project", "new", "shop"]);
+    let script = "echo went wrong; exit 7";
+    let made = [
+        "tab", "new", "shop", "--folder", "/usr", "--", "sh", "-c", script,
+    ];
+    let pane = home.run(&made)["pane"].as_u64().unwrap();
+    let id = &pane.to_string();
+    let ended = Some(Life::Ended(Exit::Code(7)));
+    // By itself nothing comes in its place: its code counts.
+    eventually("it ended", || life(&mut client, pane) == ended);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(life(&mut client, pane), ended);
+    let screen = || home.run(&["capture", id])["screen"].to_string();
+    // What does not start takes nothing away.
+    let missing = json!({"pane": pane, "program": ["/nope/x"]});
+    assert_eq!(
+        client.call("pane.start", missing).unwrap_err(),
+        Reason::Command
+    );
+    assert_eq!(life(&mut client, pane), ended);
+    assert!(screen().contains("went wrong"));
+    let useless = json!({"pane": pane, "shell_after": true});
+    assert_eq!(
+        client.call("pane.start", useless).unwrap_err(),
+        Reason::InvalidParams
+    );
+    let results: Vec<_> = thread::scope(|scope| {
+        let calls = [(); 2].map(|()| {
+            let mut client = server.client();
+            let start = json!({"pane": pane});
+            scope.spawn(move || client.call("pane.start", start).map(|_| ()))
+        });
+        calls.map(|call| call.join().unwrap()).into()
+    });
+    assert!(results.contains(&Ok(())), "{results:?}");
+    assert!(results.contains(&Err(Reason::NotEmpty)), "{results:?}");
+    let (_, now, interactive) = in_pane(&mut client, pane);
+    assert!(is_running(now) && interactive);
+    home.run(&["pane", "send", id, "echo in-$PWD", "--enter"]);
+    eventually("the shell is there", || screen().contains("in-/usr"));
+    assert!(screen().contains("went wrong"));
+}
+
+fn what_an_ended_program_left_running_is_never_lost_sight_of(way: Way) {
+    let home = Home::with_workers(way);
+    let server = home.serve();
+    let mut client = server.client();
+    home.run(&["project", "new", "shop"]);
+    let script = "nohup sleep 1000 >/dev/null 2>&1 & sleep 0.3; exit 0";
+    let made = ["tab", "new", "shop", "--", "sh", "-c", script];
+    let pane = home.run(&made)["pane"].as_u64().unwrap();
+    eventually("it ended", || !is_running(life(&mut client, pane)));
+    client.call("pane.start", json!({"pane": pane})).unwrap();
+    assert!(is_running(life(&mut client, pane)));
+    eventually("what is left has a pane", || {
+        client.state().projects[0].hidden.len() == 1
+    });
+    let left = client.state().projects[0].hidden[0].pane.id.0;
+    client.call("pane.end", json!({"pane": left})).unwrap();
+    assert!(client.state().projects[0].hidden.is_empty());
+    assert!(is_running(life(&mut client, pane)));
 }
 
 fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {

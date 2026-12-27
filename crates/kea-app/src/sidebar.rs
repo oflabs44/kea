@@ -327,10 +327,8 @@ fn said(machine: &Machine) -> String {
 fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     let is_old = |at: At| machines[at.0].server.now().is_none();
-    let place = |at: At| match is_old(at) {
-        true => Cow::from(said(&machines[at.0])),
-        false => Cow::from(&machines[at.0].name),
-    };
+    // Only the name: the row at the end says once that it is away.
+    let place = |at: At| Cow::from(&machines[at.0].name);
     for block in blocks(machines) {
         let (first, _, project) = block.members[0];
         let id = block.turns(folded);
@@ -339,8 +337,16 @@ fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded)
             // One of this machine needs no name.
             Owned::Here => (&project.name, (first != HERE).then(|| place(first))),
             Owned::Away(guest) => {
-                let under = format!("{}, not connected", guest.host);
-                (&guest.project.name, Some(under.into()))
+                let is_it = |machine: &&Machine| {
+                    machine.hosts.iter().any(|host| host == short(&guest.host))
+                };
+                let has_row = |machine: &Machine| machine.server.trouble().is_some();
+                let under = match machines.iter().find(is_it) {
+                    Some(machine) if has_row(machine) => Cow::from(&machine.name),
+                    // No row at the end says it: this window does not know the machine.
+                    _ => format!("{}, not connected", guest.host).into(),
+                };
+                (&guest.project.name, Some(under))
             }
             Owned::Removed(guest, at) => {
                 let under = format!("{}, removed", machines[at.0].name);
@@ -1043,7 +1049,7 @@ impl Row<'_> {
         );
         let line = line.children(dot);
         match self.is_old {
-            // The line that says why it is dimmed is not.
+            // The name of its machine stays easy to read.
             true => el().w_full().child(line).children(under),
             false => line.children(under),
         }
@@ -1451,7 +1457,8 @@ mod tests {
         assert_eq!(away, []);
         machines[1].server = lost(&machines[1]);
         let (rows, away) = said(&machines);
-        assert_eq!(rows, all("pc, not connected", true));
+        // Only the row at the end says it.
+        assert_eq!(rows, all("pc", true));
         let [(name, Some(reason))] = &away[..] else {
             panic!("{away:?}")
         };
@@ -1525,6 +1532,10 @@ mod tests {
         let first = ["site", "server"];
         machines[1].server = Server::Connecting;
         let away = ["shop @ mac-host, not connected", "tests @ pc"];
+        assert_eq!(places(&machines), [first, away].concat());
+        // The window has a row at the end for it: this is one of its machines, which was never there.
+        machines[1].hosts.push("mac-host".to_owned());
+        let away = ["shop @ mac", "tests @ pc"];
         assert_eq!(places(&machines), [first, away].concat());
         machines[1] = machine("mac", owned('a', Work::default()));
         let removed = ["shop @ mac, removed", "tests @ pc"];

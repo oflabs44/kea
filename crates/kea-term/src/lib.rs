@@ -400,6 +400,30 @@ impl Screen {
         Ok(true)
     }
 
+    /// Writes what a program that ended leaves to `out`, for the screen of the next one: its rows with their
+    /// colours, and nothing of what it set. What comes after them begins in a row of its own. Of a program that
+    /// ended in the alternate screen, they are those of the normal one. `most`: as for [`Screen::picture`].
+    pub fn leaves(&self, has: Has, most: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+        out.clear();
+        let terminal = &self.terminal;
+        match terminal.alternate()? {
+            None => terminal.content(has, most, out)?,
+            Some(_) => {
+                if let Some(normal) = terminal.normal()? {
+                    normal.content(has, most, out)?;
+                }
+            }
+        }
+        // The empty rows below the last text.
+        let rows = out.trim_ascii_end().len();
+        out.truncate(rows);
+        if !out.is_empty() {
+            // No style and no link goes on.
+            out.extend(b"\x1b[0m\x1b]8;;\x1b\\\r\n");
+        }
+        Ok(())
+    }
+
     /// Marks where the rows before the screen end now.
     pub fn mark(&self) -> Result<Mark, Error> {
         if self.is_alternate()? {
@@ -1519,6 +1543,33 @@ mod tests {
             let before = second.before.unwrap();
             assert_eq!(before, if second.alternate { &covered[..] } else { &[] });
         }
+    }
+
+    #[test]
+    fn what_a_program_leaves_is_its_text_and_nothing_that_it_set() {
+        let left = |output: &str| {
+            let mut out = Vec::new();
+            let screen = after(output);
+            screen.leaves(Has::All, usize::MAX, &mut out).unwrap();
+            let mut next = after("");
+            next.write(&out);
+            next.write(b"$ ");
+            next
+        };
+        let rows = |screen: &Screen| {
+            let shown = screen.shown(99, Wrapped::Rows).unwrap();
+            [shown.before.unwrap(), shown.screen].concat()
+        };
+        // Without an end of its last line, with a style, a hidden cursor, a mouse, and a scroll region.
+        let next = left("one\r\n\x1b[31mtwo\x1b[?25l\x1b[?1000h\x1b[?2004h\x1b[2;3r\x1b[3;1Hthree");
+        assert_eq!(rows(&next), ["one", "two", "three", "$"]);
+        assert_eq!(next.modes().unwrap(), after("").modes().unwrap());
+        // The empty rows below are not part of it.
+        assert_eq!(rows(&left("one\r\n\r\n\r\n"))[..2], ["one", "$"]);
+        // Of one that was killed in the alternate screen, what was there before.
+        let killed = left("one\r\n\x1b[?1049h\x1b[Hcovers all");
+        assert_eq!(rows(&killed)[..2], ["one", "$"]);
+        assert_eq!(rows(&left(""))[0], "$");
     }
 
     #[test]

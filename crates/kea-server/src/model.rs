@@ -13,9 +13,10 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout, Life,
-    Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState,
-    Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
+    After, Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout,
+    Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported,
+    ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -84,6 +85,7 @@ pub enum Runs {
     Program {
         command: Text,
         interactive: bool,
+        after: After,
     },
     /// The view of this plugin.
     View(String),
@@ -335,20 +337,33 @@ impl Model {
             Some(Runs::Program {
                 command,
                 interactive,
+                after,
             }) => Content::Terminal(Terminal {
                 program: ProgramId(self.id()),
                 command,
                 interactive,
                 state: Life::Starting,
                 screen: ScreenState::On,
+                after,
             }),
         }
     }
 
-    /// Puts a program into an empty pane that a tab shows.
-    pub fn fill(&mut self, id: PaneId, runs: Option<Runs>) -> Result<(), Refusal> {
+    /// Puts a program into a pane that a tab shows: an empty one, or one where `over` ended. Of two that want
+    /// it, only the first one finds it so.
+    pub fn fill(
+        &mut self,
+        id: PaneId,
+        runs: Option<Runs>,
+        over: Option<ProgramId>,
+    ) -> Result<(), Refusal> {
         let (at, tab_at, pane) = self.find_shown(id)?;
-        if !matches!(pane.content, Content::Empty) {
+        let is_free = match &pane.content {
+            Content::Empty => over.is_none(),
+            Content::Terminal(terminal) => is_over(terminal) && over == Some(terminal.program),
+            Content::Editor(_) | Content::View(_) | Content::Unknown(_) => false,
+        };
+        if !is_free {
             let why = format!("pane {} is not empty", id.0);
             return refuse(Reason::NotEmpty, why);
         }
@@ -357,6 +372,62 @@ impl Model {
         if let Some(pane) = pane_mut(layout, id) {
             pane.content = content;
         }
+        Ok(())
+    }
+
+    /// The terminal of this pane, when its program ended.
+    pub fn over_in(&self, id: PaneId) -> Option<(Terminal, Option<WorkerId>)> {
+        let (pane, worker) = self.look(id).ok()?;
+        match &pane.content {
+            Content::Terminal(terminal) if is_over(terminal) => {
+                Some((terminal.clone(), worker.cloned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The panes of a worker where the shell of the user comes now.
+    pub fn wait_for_shell(&self, worker: &WorkerId) -> Vec<PaneId> {
+        let waits = |pane: &&Pane| {
+            matches!(
+                &pane.content,
+                Content::Terminal(Terminal {
+                    after: After::Shell,
+                    state: Life::Ended(_),
+                    ..
+                })
+            )
+        };
+        let all = self.project_of(worker).into_iter();
+        all.flat_map(|at| self.panes_in(at).filter(waits).map(|pane| pane.id))
+            .collect()
+    }
+
+    /// No shell comes into this pane, so it says how its program ended.
+    pub fn no_shell(&mut self, id: PaneId) {
+        if let Some(terminal) = self.terminal_mut(id)
+            && is_over(terminal)
+        {
+            terminal.after = After::Nothing;
+        }
+    }
+
+    /// No program started in the place of this one, so it is there again.
+    pub fn put_back(&mut self, id: PaneId, over: &Terminal) {
+        if let Some(terminal) = self.terminal_mut(id) {
+            *terminal = over.clone();
+        }
+    }
+
+    /// Another program has the pane now, and something that this one started still runs. So it gets a hidden pane,
+    /// where a person finds it and can end it.
+    pub fn hide_left(&mut self, id: PaneId, over: Terminal) -> Result<(), Refusal> {
+        let (place, pane) = self.find(id)?;
+        let (at, folder) = (place.project(), pane.folder.clone());
+        let mut pane = self.new_pane(folder, None);
+        pane.content = Content::Terminal(over);
+        let hidden = &mut Arc::make_mut(&mut self.projects[at]).hidden;
+        hidden.push(HiddenPane { pane, was: None });
         Ok(())
     }
 
@@ -662,7 +733,7 @@ impl Model {
 
     /// Gives an empty pane the folder of the file that opens in it. Somebody can have filled it meanwhile.
     pub fn still_empty(&mut self, id: PaneId, folder: Text) -> Result<PaneId, Refusal> {
-        self.fill(id, None)?;
+        self.fill(id, None, None)?;
         let (at, tab_at, _) = self.find_shown(id)?;
         let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
         if let Some(pane) = pane_mut(layout, id) {
@@ -1272,6 +1343,7 @@ impl Model {
                     interactive: false,
                     state: life_of(found),
                     screen: ScreenState::On,
+                    after: After::Nothing,
                 }),
             };
             let left = room.checked_sub(size_of_json(&pane));
@@ -1949,6 +2021,11 @@ fn has_status(state: Life) -> bool {
     }
 }
 
+/// Its program ended, or went with its worker, so another one can have the pane.
+fn is_over(terminal: &Terminal) -> bool {
+    matches!(terminal.state, Life::Ended(_) | Life::Lost)
+}
+
 fn life_of(found: &Program) -> Life {
     match found.state {
         ProgramState::Running => Life::Running { pid: found.pid },
@@ -2537,6 +2614,7 @@ mod tests {
             let runs = Runs::Program {
                 command: Text::Utf8("sh".to_owned()),
                 interactive: true,
+                after: After::Nothing,
             };
             let folder = Text::Utf8("/".to_owned());
             let (_, pane) = model.new_tab(&shop, None, folder, Some(runs)).ok().unwrap();

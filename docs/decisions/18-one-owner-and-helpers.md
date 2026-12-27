@@ -6,7 +6,7 @@ Decided by Oladayo on 27 December 2026: "i think we can no longer tie a session 
 
 1. **The machine that a project was made on owns it:** its name, folders, tabs, and tasks. Nothing is copied or kept the same on two machines.
 2. **What it starts on another machine lives in a place for guests there.** That is a project that says whose it is. It is made at the first start, and goes with its last pane, or 7 days after its last task is done. An agent there gets its task, its folder, and who gave it.
-3. **The window shows projects and no machines.** A project of another machine says so below its name. Guests stand below their owner's project, and each says its machine. What a machine had when its connection ended stays, dimmed, and one quiet row at the end says that it is not connected.
+3. **The window shows projects and no machines.** A project of another machine says so below its name. Guests stand below their owner's project, and each says its machine. What a machine had when its connection ended stays, dimmed, with only the name of the machine as before, and one quiet row at the end says once that it is not connected. Only an owner that this window does not know has no such row, so its project says it.
 
 ## Not now
 
