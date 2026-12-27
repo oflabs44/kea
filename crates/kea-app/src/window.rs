@@ -4238,6 +4238,7 @@ pub mod tests {
             hidden: Vec::new(),
             comments: Vec::new(),
             notes_folder: None,
+            orchestrator: None,
             worker: None,
         }
     }

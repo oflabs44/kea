@@ -171,6 +171,11 @@ export default function (pi: ExtensionAPI) {
 		void messages(ctx, link);
 	});
 
+	// Its role can be another one now, and the message that said so is gone from the conversation.
+	pi.on("session_compact", (_event, ctx) => {
+		if (ctx.mode === "tui") hello = ask("guide", "hello").catch(() => hello);
+	});
+
 	pi.on("before_agent_start", async (event, ctx) => {
 		const { appendSystemPrompt, sections } = event.systemPromptOptions;
 		const says = (await hello).trim();

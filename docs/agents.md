@@ -61,6 +61,23 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 **To point an agent at some lines,** select them and press the leader and then `m`, or run `kea editor mention`. The place comes into its prompt, such as `@/home/you/shop/src/cart.rs#L15-22`, and you write on. It works for every agent that knows `@file`. Kea takes the agent that you typed to last. Your own `keys.toml` from before does not have the key: add `"m" = "editor.mention"`.
 
+## Who leads the work
+
+One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper.
+
+```sh
+kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own
+kea pane orchestrator 7 --off    # the project has none
+```
+
+In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. The orchestrator has a small sign behind its name in the sidebar. `kea project show` names its pane, and `kea agents` has the role of each agent.
+
+- **The pane has the role.** So `claude --resume` in the same pane has it again, also after a restart of Kea. It goes when the pane goes.
+- **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
+- **A helper** is an agent with a task from another one, also when that task is done. It hears which task, who gave it, on which machine, and that it stays a helper when you talk to it: it does what you say, and tells the other agent. The newest open task counts, or else the newest one that is done. When the pane that gave the task is closed, it is no helper any more.
+- **An orchestrator that has an open task of another agent,** such as one of another project, stays the orchestrator, and hears both.
+- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing.
+
 ## Agents that write to each other
 
 `kea send cart-api "Use the rounding of the old page."` gives a message to the agent in that pane, and `kea messages` shows what waits and what came. It works for a Claude Code and a Pi with the link below (`kea guide claude`, `kea guide pi`: run them again after this update, and start the agent again). Any program can send. For a Codex or a shell, the command is refused, and nothing is typed.

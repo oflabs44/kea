@@ -9,7 +9,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
-use kea_client::{Command, Giver, Guest, Layout, Plugin, Profile, Project, Task, Text};
+use kea_client::{
+    AgentRole, Command, Giver, Guest, Helps, Layout, Plugin, Profile, Project, Task, Text, There,
+};
 use serde_json::json;
 
 use crate::cli::{Failure, clean};
@@ -104,30 +106,68 @@ pub fn project_lines(name: &str, goal: Option<&str>, folder: Text) -> String {
         )
 }
 
-/// The same in a place for a project of another machine. `task`: the one that this pane does.
-pub fn guest_lines(guest: &Guest, task: Option<&Task>) -> String {
-    let mut lines = format!(
+/// The same in a place for a project of another machine.
+pub fn guest_lines(guest: &Guest) -> String {
+    format!(
         "You help {}, a project of another machine, {}.\n",
         quoted(&guest.project.name),
         quoted(&guest.host)
-    );
-    if let Some(Task {
-        id,
-        giver: Giver::There { from_there },
-        ..
-    }) = task
-    {
-        let pane = (from_there.pane).map_or(String::new(), |pane| format!("pane {} ", pane.0));
-        let name = from_there.name.as_ref();
+    )
+}
+
+/// What the agent of a pane is to the others, in a sentence or two. It pays for each word as long as it lives.
+/// `machine_name`: what `--on` calls a machine here.
+pub fn role_lines(
+    role: AgentRole,
+    projects: &[Project],
+    tasks: &[Task],
+    machine_name: impl Fn(&There) -> String,
+) -> String {
+    // The task with its command, who gave it, and how to write to them.
+    let helps = |helps: Helps| {
+        let task = tasks.iter().find(|task| task.id == helps.task)?;
+        let (pane, name, on, to) = match (&task.giver, helps.from) {
+            (Giver::There { from_there }, _) => {
+                let host = quoted(&from_there.host);
+                let to = format!("--on {} ", clean(&machine_name(from_there)));
+                (
+                    from_there.pane?,
+                    from_there.name.as_ref(),
+                    format!(" on {host}"),
+                    to,
+                )
+            }
+            (_, Some(from)) => {
+                let mut panes = projects.iter().flat_map(Project::panes);
+                let pane = panes.find(|pane| pane.id == from)?;
+                (from, pane.name.as_ref(), String::new(), String::new())
+            }
+            (_, None) => return None,
+        };
         let name = name.map_or(String::new(), |name| {
-            format!("({}) ", quoted(name.as_str()))
+            format!(" ({})", quoted(name.as_str()))
         });
-        lines += &format!(
-            "Your task {id} is from {pane}{name}on {}: \"$KEA_BIN\" task show\n",
-            quoted(&from_there.host)
-        );
+        let last = if task.is_done() { "last " } else { "" };
+        let id = task.id;
+        Some((
+            format!(
+                "your {last}task {id} (\"$KEA_BIN\" task show {id}) is from the agent in pane {}{name}{on}",
+                pane.0
+            ),
+            format!("\"$KEA_BIN\" send {to}{} '…'", pane.0),
+        ))
+    };
+    match role {
+        AgentRole::Orchestrator { helps: other } => {
+            let also = other.and_then(helps);
+            let also = also.map_or(String::new(), |(task, _)| format!(" Also, {task}."));
+            format!("You are the orchestrator of this project: you lead the work, give larger parts to helpers, and own the result.{also}\n")
+        }
+        AgentRole::Helper(own) => helps(own).map_or(String::new(), |(task, send)| {
+            format!("You are a helper: {task}. When the person talks to you, do what they say, stay a helper, and tell that agent what changed: {send}\n")
+        }),
+        AgentRole::None => String::new(),
     }
-    lines
 }
 
 /// What an agent reads to write a plugin. Claude Code and Pi get it as a skill, the others with `kea guide`.
@@ -344,10 +384,7 @@ const EXAMPLES: [Example; 19] = [
         "Open a pane beside yours with a program. It prints 'pane: 7', and 7 is the new pane",
         "split -- npm test",
     ),
-    plain(
-        "The same with a shell, below yours",
-        "split --direction down",
-    ),
+    plain("A shell, below yours", "split --direction down"),
     plain(
         "Start a program in an empty or ended pane",
         "pane start 7 -- npm test",

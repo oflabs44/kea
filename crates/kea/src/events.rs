@@ -324,6 +324,7 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
                     hidden: Vec::new(),
                     comments: Vec::new(),
                     notes_folder: None,
+                    orchestrator: None,
                     worker: None,
                     ..new.clone()
                 };
@@ -402,6 +403,12 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
                 Content::Empty | Content::Unknown(_) => {}
             }
         }
+    }
+    if old.orchestrator != new.orchestrator {
+        found.push(match new.orchestrator {
+            Some(pane) => format!("pane {} is the orchestrator", pane.0),
+            None => "no orchestrator now".to_owned(),
+        });
     }
     for id in old_panes.keys().filter(|id| !new_panes.contains_key(id)) {
         found.push(format!("pane {} ended", id.0));

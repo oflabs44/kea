@@ -820,15 +820,20 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
         in_far_pane(&far, pane, name, "\"$KEA_BIN\" guide hello")
     };
     let heard = hello(&first, "with-task");
-    let gave = format!("Your task {} is from pane {pane} on ", task["task"]);
+    let gave = format!("is from the agent in pane {pane} on ");
     assert!(
         heard.contains("You help \"here\", a project of another machine"),
         "{heard}"
     );
     assert!(heard.contains(&gave), "{heard}");
+    let send = format!("send --on {} {pane} ", back.host);
+    assert!(heard.contains(&send), "{heard}");
+    let first_pane = first["pane"].to_string();
+    let why = far.fails(&["pane", "orchestrator", &first_pane]).2;
+    assert!(why.contains("its orchestrator is there"), "{why}");
     let heard = hello(&second, "without-task");
     assert!(
-        heard.contains("You help \"here\"") && !heard.contains("Your task"),
+        heard.contains("You help \"here\"") && !heard.contains("You are a helper"),
         "{heard}"
     );
     let refused = far.kea(&["project", "notes", &guest["id"].to_string()]);

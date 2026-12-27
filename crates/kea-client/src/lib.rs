@@ -37,11 +37,11 @@ use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
-    Action, After, Agent, Asked, Axis, Comment, CommentId, CommentState, Content, Diagnosis,
-    Direction, Doubt, Editor, EditorView, FarProject, FooterWord, Giver, Guest, HiddenPane, Holds,
-    Label, Layout, Level, Life, Need, Notification, NotificationState, Owner, Pane, PaneId,
-    PaneStatus, Part, Places, PluginView, Position, Project, ProjectId, Question, QuestionId,
-    Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
+    Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Content,
+    Diagnosis, Direction, Doubt, Editor, EditorView, FarProject, FooterWord, Giver, Guest, Helps,
+    HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification, NotificationState, Owner,
+    Pane, PaneId, PaneStatus, Part, Places, PluginView, Position, Project, ProjectId, Question,
+    QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Watch, Worker, WorkerState, with_worker,
 };

@@ -45,7 +45,7 @@ fn waits_for(task: &Task) -> Option<u64> {
 }
 
 pub fn is_done(task: &Task) -> bool {
-    matches!(task.state, TaskState::Done { .. })
+    task.is_done()
 }
 
 /// Whether somebody can still need it: it is not done, or so short ago that a line of it can be on its way to a giver
@@ -161,6 +161,7 @@ fn line(
         to,
         answers: None,
         task: Some(task),
+        about_role: false,
         since: now(),
         state: MessageState::Waiting,
         text: format!("{what}{more}"),

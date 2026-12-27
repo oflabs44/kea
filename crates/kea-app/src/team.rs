@@ -45,18 +45,6 @@ pub struct Agent<'a> {
     pub pane: &'a Pane,
 }
 
-/// The pane that does this task, or that did it.
-pub fn by(task: &Task) -> Option<PaneId> {
-    match task.state {
-        TaskState::Done { pane, .. } => pane,
-        _ => task.pane(),
-    }
-}
-
-fn is_done(task: &Task) -> bool {
-    matches!(task.state, TaskState::Done { .. })
-}
-
 pub fn shown(tab: &Tab) -> impl Iterator<Item = &Pane> {
     let panes = place(&tab.layout, Rect::default()).panes;
     panes.into_iter().map(|(pane, _)| pane)
@@ -87,11 +75,11 @@ impl<'a> Teams<'a> {
         // Of each pane the newest task, but one that is done only when none is open.
         let mut newest: HashMap<PaneId, (PaneId, &Task)> = HashMap::new();
         for task in &work.tasks {
-            let (Some(from), Some(by)) = (task.giver.pane(), by(task)) else {
+            let (Some(from), Some(by)) = (task.giver.pane(), task.by()) else {
                 continue;
             };
             let old = newest.get(&by);
-            let counts = old.is_none_or(|(_, old)| is_done(old) || !is_done(task));
+            let counts = old.is_none_or(|(_, old)| old.is_done() || !task.is_done());
             if from != by && counts && there.contains(&from) && there.contains(&by) {
                 newest.insert(by, (from, task));
             }
@@ -174,7 +162,7 @@ impl<'a> Teams<'a> {
     /// What it does, in a few words.
     pub fn says(&self, pane: PaneId) -> Option<&'a str> {
         let task = self.agents.get(&pane)?.task;
-        let title = if is_done(task) { "done" } else { &task.title };
+        let title = if task.is_done() { "done" } else { &task.title };
         Some(self.wanted(pane).unwrap_or(title))
     }
 
