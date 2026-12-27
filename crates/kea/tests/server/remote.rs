@@ -29,6 +29,7 @@ echo "$2" >> "$near/tried"
 command=$3
 # As one process, so that its end is the end of the connection.
 echo $$ > "$near/ssh"
+echo $$ >> "$near/pids"
 far() { exec env -i HOME="$near/.." PATH=/usr/bin:/bin XDG_STATE_HOME="$near/../state" sh -c "$command"; }
 if [ -e "$near/hosts/$2" ]; then . "$near/hosts/$2"; else far; fi
 "#;
@@ -168,6 +169,15 @@ impl Near<'_> {
     pub fn signal_ssh(&self, name: &str) {
         let ssh = fs::read_to_string(self.path.join("ssh")).unwrap();
         signal(ssh.trim(), name);
+    }
+
+    /// Ends every `ssh` that was started and still runs.
+    pub fn end_every_ssh(&self) {
+        let pids = fs::read_to_string(self.path.join("pids")).unwrap_or_default();
+        for pid in pids.lines() {
+            // Most of them ended long ago.
+            let _ = Command::new("kill").args(["-KILL", pid]).output();
+        }
     }
 
     /// A server here, whose panes are the terminals of a person at this machine.

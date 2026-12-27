@@ -126,9 +126,20 @@ pub struct Others {
 
 pub type Place = Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
-pub type Machines = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+/// `None`: the settings cannot be read, so the connections stay as they are.
+pub type Machines = Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 
-pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, NoLend>> + Send>>;
+
+/// Why no connection was lent.
+pub enum NoLend {
+    /// The machine was not reached, or the connection was lost.
+    Away,
+    /// `ssh` was not let in, with what it said.
+    SignInRefused(String),
+    /// The Kea there does not know how.
+    TooOld,
+}
 
 /// Connects to the machine with this name of the settings, and lends the connection to the server there. The second
 /// argument says which machine this is, and the third which program keeps the keys of the person.

@@ -470,37 +470,62 @@ fn whoever_comes_backwards_has_the_level_of_its_machine() {
     assert!(back.there(&["agents"]).status.success());
 }
 
-/// The whole way of an orchestrator here with a worker there, with no line in any settings.
+/// The whole way of an orchestrator here with a worker there, with no line in any settings, by the lines of the guide.
 #[test]
 fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let (far, _server) = home();
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
-    let first = tab(&far, DOES);
-    let (code, list, errors) = near_asks(near, pane, "projects", "project list --on pc");
-    assert_eq!(code, 0, "{errors}");
-    let project = list["projects"][0]["id"].clone();
-    let new = format!("task new Prices --project {project} --on pc");
-    let (code, task, errors) = near_asks(near, pane, "new", &new);
-    assert_eq!(code, 0, "{errors}");
-    let task = task["task"].clone();
-    let mark = far.mark();
-    let split = format!("split {first} --task {task} --on pc --json -- sh -c '{DOES}' {mark}");
-    let (code, split, errors) = near_asks(near, pane, "split", &split);
-    assert_eq!(code, 0, "{errors}");
-    let worker = split["pane"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{split} {errors}"));
-    assert_ne!(worker, first, "{split}");
+    let help = near.kea(&["machine", "--help"]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    let guide: Vec<_> = (help.lines())
+        .filter_map(|line| line.strip_prefix("  \"$KEA_BIN\" "))
+        .collect();
+    let [
+        list,
+        tab_new,
+        task_new,
+        split,
+        send,
+        capture,
+        show,
+        done,
+        tell,
+    ] = guide[..]
+    else {
+        panic!("{help}");
+    };
+    // The values of the guide, each a word of its own.
+    let fill = |line: &str, values: &[(&str, &str)]| {
+        let words = line.split(' ').map(|word| {
+            let value = values.iter().find(|(name, _)| *name == word);
+            value.map_or(word, |(_, value)| value)
+        });
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let ran = |name: &str, command: String| {
+        let (code, out, errors) = near_asks(near, pane, name, &command);
+        assert_eq!(code, 0, "{command}: {errors}");
+        out
+    };
+    let projects = ran("list", list.to_owned());
+    let project = projects["projects"][0]["id"].to_string();
+    let first = ran("tab", fill(tab_new, &[("3", &project)]))["pane"].to_string();
+    let task = ran("task", fill(task_new, &[("3", &project)]))["task"].to_string();
+    let program = format!("sh -c '{DOES}' {}", far.mark());
+    let split = fill(split, &[("12", &first), ("7", &task)])
+        .replace("claude '<what>'", &program)
+        .replace("--on pc", "--on pc --json");
+    let worker = ran("split", split)["pane"].as_u64().unwrap();
 
     let takes = asks(&far, worker, "takes", "message next");
     is_linked(&far, worker);
-    let send = format!("send --on pc {worker} 'Do it, and tell me'");
-    let (code, _, errors) = near_asks(near, pane, "work", &send);
-    assert_eq!(code, 0, "{errors}");
+    let worker_word = worker.to_string();
+    let send = fill(send, &[("14", &worker_word)]).replace("<more work>", "And tell me");
+    ran("work", send);
     let text = takes()["text"].as_str().unwrap().to_owned();
-    assert!(text.ends_with("\n> Do it, and tell me"), "{text}");
+    assert!(text.ends_with("\n> And tell me"), "{text}");
 
     // As the orchestrator writes it into what it asks for: its own `$KEA_PANE`.
     let file = near.path.join("own");
@@ -511,28 +536,24 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
         own = fs::read_to_string(&file).unwrap_or_default();
         own.ends_with('\n')
     });
-    let own = own.trim_end();
     let near_takes = near_next(near, pane);
-    let no_ssh = far.path.join("no-ssh");
-    let done = format!(
-        "export PATH=\"{}:$PATH\"; \"$KEA_BIN\" task done {task} && \"$KEA_BIN\" send --on {} {own} 'task {task} is done' --json",
-        no_ssh.display(),
-        back.host
+    // As `hostname` prints it on a Mac.
+    let host = format!("{}.local", back.host.to_uppercase());
+    let tell = tell
+        .replace("<your host name>", &host)
+        .replace("<your pane>", own.trim_end());
+    let line = format!(
+        "export PATH=\"{}:$PATH\"; \"$KEA_BIN\" {} && \"$KEA_BIN\" {}",
+        far.path.join("no-ssh").display(),
+        fill(done, &[("7", &task)]),
+        fill(&tell, &[("7", &task)]),
     );
-    let done = in_far_pane(&far, worker, "done", &done);
-    assert!(done.contains("\"message\":"), "{done}");
+    in_far_pane(&far, worker, "done", &line);
     let text = near_takes();
     assert!(text.contains("is done"), "{text}");
-    let show = format!("task show {task} --on pc");
-    let (code, shown, errors) = near_asks(near, pane, "show", &show);
-    assert_eq!(
-        (code, &shown["task"]["state"]),
-        (0, &json!("done")),
-        "{shown} {errors}"
-    );
-    let capture = format!("capture {worker} --on pc");
-    let (code, _, errors) = near_asks(near, pane, "screen", &capture);
-    assert_eq!(code, 0, "{errors}");
+    let shown = ran("show", fill(show, &[("7", &task)]));
+    assert_eq!(shown["task"]["state"], "done", "{shown}");
+    ran("screen", fill(capture, &[("14", &worker_word)]));
 }
 
 #[test]
@@ -585,7 +606,7 @@ fn a_connection_that_breaks_comes_again() {
     });
     back.near.host("pc", "exit 255");
     eventually("the connection is gone", || {
-        back.near.signal_ssh("-KILL");
+        back.near.end_every_ssh();
         list().contains("away")
     });
     let out = back.there(&["send", "1", "hello"]);
@@ -612,4 +633,106 @@ fn a_machine_that_is_switched_off_is_not_connected() {
     assert_eq!(list["machines"][0]["connection"], "-", "{list}");
     assert_eq!(near.tried(), [] as [String; 0]);
     assert_eq!(far.run(&["machine", "list"])["machines"], json!([]));
+}
+
+/// What the host prints for `--on` of a Mac has a `.local`, and capitals can differ.
+#[test]
+fn a_host_name_is_the_same_with_its_domain_and_in_capitals() {
+    let (far, _server) = home();
+    let mut back = Back::new(&far);
+    back.host = format!("{}.local", back.host.to_uppercase());
+    let out = back.there(&["agents"]);
+    assert!(out.status.success(), "{}", said_by(&out));
+}
+
+/// A try that hangs for the 10 seconds that an address has is no connection that lived.
+#[test]
+fn a_machine_that_hangs_is_tried_with_growing_pauses() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings("[machines.pc]\naddresses = [\"pc\"]\n");
+    near.host("pc", "exec sleep 30");
+    let _near_server = near.serve();
+    let mut tries = Vec::new();
+    let mut count = 0;
+    eventually("it was tried four times", || {
+        count += near.tried().len();
+        if count > tries.len() {
+            tries.push(std::time::Instant::now());
+        }
+        tries.len() == 4
+    });
+    // 10 seconds and a pause of 2, and not of half a second again.
+    let last = tries[3] - tries[2];
+    assert!(last > Duration::from_millis(11_500), "{last:?}");
+}
+
+#[test]
+fn a_caller_of_another_machine_lends_nothing() {
+    let (far, server) = home();
+    let id = "0123456789abcdef0123456789abcdef";
+    allow(&far, id, "message");
+    let (mut client, _) = far_client(&server);
+    let victim = There {
+        machine: "fedcba9876543210fedcba9876543210"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        host: "victim".to_owned(),
+        pane: None,
+        name: None,
+    };
+    let refused = client.ask(&Ask::Lend(victim)).unwrap_err();
+    assert_eq!(refused, Reason::NotAllowed);
+    assert_eq!(far.run(&["machine", "list"])["machines"], json!([]));
+}
+
+#[test]
+fn a_machine_that_went_away_right_after_a_use_is_away() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    back.near.host("pc", "exit 255");
+    // Every connection that waited is used, and no next one comes.
+    for _ in 0..2 {
+        back.there(&["agents"]);
+    }
+    eventually("it is away", || {
+        let list = far.run(&["machine", "list"]);
+        list["machines"][0]["connection"]
+            .as_str()
+            .unwrap()
+            .starts_with("away")
+    });
+}
+
+/// Each try can ask the person for their key, such as 1Password on a Mac.
+#[test]
+fn a_refused_sign_in_is_not_tried_again_until_somebody_looks() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings("[machines.pc]\naddresses = [\"pc\"]\n");
+    near.host(
+        "pc",
+        "echo 'me@pc: Permission denied (publickey).' >&2; exit 255",
+    );
+    let _near_server = near.serve();
+    let list = || {
+        let out = near.kea(&["--json", "machine", "list"]);
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+        list["machines"][0]["connection"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    eventually("it says so", || {
+        let said = list();
+        said.starts_with("the sign-in was refused: ")
+            && said.contains("Permission denied (publickey)")
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    near.tried();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(near.tried(), [] as [String; 0]);
+    list();
+    eventually("it is tried again", || !near.tried().is_empty());
 }

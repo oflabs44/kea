@@ -264,7 +264,9 @@ fn say(text: &str) {
 impl From<Error> for Failure {
     fn from(error: Error) -> Failure {
         match error {
-            Error::Unreachable(why) => Failure::NoWay(NoWay::Unreachable, why),
+            Error::Unreachable(why) | Error::SignInRefused(why) => {
+                Failure::NoWay(NoWay::Unreachable, why)
+            }
             Error::WrongMachine(why) => Failure::NoWay(NoWay::WrongMachine, why),
             Error::Refused(refused) => Failure::Refused(refused.reason, refused.why),
             error => Failure::Other(error.to_string()),

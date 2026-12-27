@@ -317,26 +317,35 @@ fn others(profile: &Profile) -> kea_server::Others {
         place: Box::new(move || Settings::of(&place)?.project_folder(&kea_client::home()?)),
         // A wrong file has no machines: `kea machine list` says why.
         machines: Box::new(move || {
-            let all = kea_client::Machine::all(&machines).unwrap_or_default();
+            let all = kea_client::Machine::all(&machines).ok()?;
             let on = all.iter().filter(|machine| machine.connects());
-            on.map(|machine| machine.name().to_owned()).collect()
+            Some(on.map(|machine| machine.name().to_owned()).collect())
         }),
         lends: Box::new(move |name, own, agent| {
             let machine = kea_client::Machine::named(&lends, &name);
             Box::pin(async move {
-                let mut machine = machine?.ok_or("it is not in the settings any more")?;
+                let mut machine = machine.ok().flatten().ok_or(kea_server::NoLend::Away)?;
                 if let Some(agent) = agent {
                     machine.uses_agent(agent);
                 }
-                let lent = machine.lend(own).await.map_err(|e| e.to_string())?;
+                let lent = machine.lend(own).await.map_err(no_lend)?;
                 Ok(kea_server::Lent {
                     machine: lent.machine().clone(),
-                    begun: Box::pin(async move { lent.begun().await.map_err(|e| e.to_string()) }),
+                    begun: Box::pin(async move { lent.begun().await.map_err(no_lend) }),
                 })
             })
         }),
         allows: Box::new(move |machine| allows.level(machine)),
         name: Box::new(move |machine| kea_client::name_of(&names, machine)),
+    }
+}
+
+fn no_lend(error: kea_client::Error) -> kea_server::NoLend {
+    use kea_server::NoLend;
+    match error {
+        kea_client::Error::SignInRefused(why) => NoLend::SignInRefused(why),
+        error if error.is_too_old() => NoLend::TooOld,
+        _ => NoLend::Away,
     }
 }
 

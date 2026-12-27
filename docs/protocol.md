@@ -519,11 +519,14 @@ A server stays connected to each machine of its settings (`connect = false` in a
 4. The lender serves that connection itself, and lends the next one at once.
 
 - **What comes backwards is a caller of another machine, always**: also a person in a usual terminal, and also without `connection.caller`. Its level is that of the Kea that it was lent to. `connection.caller` can add its pane and host, but not another `machine`. It is never a window.
-- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. The next command waits up to 10 seconds for the next one, which takes one sign-in of `ssh`. At most 32 are used at once.
+- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. Two wait at the other server, so a second use right after one does not wait for a sign-in. When both are taken, a use waits up to 10 seconds for the next. At most 32 are used at once.
+- **A host name counts up to its first dot**, and capitals do not: `Name.local` is `name`.
 - **Which way `--on` takes:** a lent connection when there is one, else SSH. The error names both.
-- A caller of another machine can neither lend nor join, and a program in a pane cannot lend.
-- After a loss, the lender tries again, with pauses of 0.5, 1, 2 and so on, up to 60 seconds. They begin anew after a connection that was used, or a try that lasted 10 seconds.
+- A caller of another machine can neither lend nor join, also one that may do all, and a program in a pane cannot lend.
+- **After a loss, or a machine that is not reached,** the lender tries again, with pauses of 0.5, 1, 2 and so on, up to 60 seconds. They begin anew after a connection that was used, or one that was there for 10 seconds.
+- **After a refused sign-in** (`ssh` ends with 255 and says `Permission denied (` or `Too many authentication failures`) it does not try by itself: each try can ask the person for their key. It tries again when somebody uses the machine with `--on`, asks for `connection.list`, or an hour later. The same for a Kea there that is too old. **Not told apart:** a program that keeps keys and waits for the person, without an answer, is a try that timed out.
 - A server from before refuses `connection.lend` with `unknown_message`, and a command then uses SSH.
+- A machine that lent nothing for a day is forgotten.
 
 #### Is the other side still there?
 
@@ -555,7 +558,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `connection.caller` | `machine`, `host`, `pane` and `name`, the last two optional | `{}`. See [who calls](#who-calls) |
 | `connection.lend` | `machine`, `host` | `{}`, and then [the way back](#the-way-back) |
 | `connection.join` | `name`, `machine`, optional | `{}`, and then the bytes of the other server |
-| `connection.list` | | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected`, `away` with `since` (seconds since 1970), or `itself` |
+| `connection.list` | | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected`, `away` with `since` (seconds since 1970), `sign_in_refused` with `why`, `too_old`, or `itself` |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
