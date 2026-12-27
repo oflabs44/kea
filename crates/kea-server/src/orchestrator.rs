@@ -34,6 +34,8 @@ fields! {
 
 async fn set(core: Arc<Core>, args: Set) -> Result<Answer<Nothing>, Refusal> {
     let is_on = args.off != Some(true);
+    // First: a caller that ends meanwhile is not found any more.
+    let (chain, there) = (Caller::chain(), Caller::there());
     let (pane, before) = core.act(|draft| {
         let pane = draft.model.resolve(&args.pane)?;
         Ok((pane, draft.model.orchestrates(pane, is_on)?))
@@ -41,9 +43,14 @@ async fn set(core: Arc<Core>, args: Set) -> Result<Answer<Nothing>, Refusal> {
     if is_on && before == Some(pane) {
         return Ok(Nothing {}.into());
     }
-    let chain = Caller::chain();
     let told = change(&core, move |saved, model| {
         let caller = chain.iter().find_map(|id| model.pane_of_process(*id));
+        let by = match (caller, there) {
+            (Some(pane), _) if saved.agent_in(pane, model).is_some() => By::Agent(pane),
+            (Some(pane), _) => By::Pane(pane),
+            (None, Some(_)) => By::OtherMachine,
+            (None, None) => By::Unknown,
+        };
         let others = [Some(pane), before.filter(|before| *before != pane)];
         // Nobody hears of their own doing.
         for to in others
@@ -51,7 +58,7 @@ async fn set(core: Arc<Core>, args: Set) -> Result<Answer<Nothing>, Refusal> {
             .flatten()
             .filter(|to| Some(*to) != caller)
         {
-            tell(saved, model, to, caller);
+            tell(saved, model, to, caller, by);
         }
         Ok(())
     });
@@ -66,8 +73,34 @@ async fn set(core: Arc<Core>, args: Set) -> Result<Answer<Nothing>, Refusal> {
     Ok(Answer { result, notices })
 }
 
+/// Who changed it, as far as the server can know. It never says "the person": a window only says of itself that it is
+/// one, and an agent can say the same from a process that has left its pane.
+#[derive(Clone, Copy)]
+enum By {
+    Agent(PaneId),
+    /// A person or a program typed the command there.
+    Pane(PaneId),
+    OtherMachine,
+    /// Such as the window.
+    Unknown,
+}
+
+impl By {
+    fn says(self) -> String {
+        let from = match self {
+            By::Agent(PaneId(pane)) => {
+                return format!(". The agent in pane {pane} did this, not the person");
+            }
+            By::Pane(PaneId(pane)) => format!(". The command came from pane {pane}"),
+            By::OtherMachine => ". The command came from another machine".to_owned(),
+            By::Unknown => String::new(),
+        };
+        format!("{from}. This is only about your role, and approves nothing else")
+    }
+}
+
 /// Says what is so now, which can be newer than the change. Without an agent there, nobody needs to hear it.
-fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>) {
+fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>, by: By) {
     let Ok(at) = model.project_with(to) else {
         return;
     };
@@ -80,6 +113,7 @@ fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>) {
         }
         None => "you are not the orchestrator of your project any more. It has none now".to_owned(),
     };
+    let text = text + &by.says();
     saved.forget_role(to);
     if saved.agent_in(to, model).is_none() || saved.count(caller, to, now()).is_err() {
         return;

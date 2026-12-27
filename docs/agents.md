@@ -87,7 +87,7 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
 - **A helper** is an agent with a task from another one, also when that task is done. It hears which task, who gave it, on which machine, and that it stays a helper when you talk to it: it does what you say, and tells the other agent. The newest open task counts, or else the newest one that is done. When the pane that gave the task is closed, it is no helper any more.
 - **An orchestrator that has an open task of another agent,** such as one of another project, stays the orchestrator, and hears both.
-- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing.
+- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing. It is from Kea itself. When an agent did it, it says which one, and that it was not you. When the command came from another pane or another machine, it says that. From the window it says nothing of who did it: a window only says of itself that it is one, and an agent could say the same.
 
 ## Agents that write to each other
 
