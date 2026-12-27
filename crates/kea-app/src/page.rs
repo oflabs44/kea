@@ -1,6 +1,6 @@
 //! The settings as a tab of this window alone. No server hears of it: the settings are those of the machine that the
 //! person sits at. Its rows come from the list that `kea settings list` has ([`look::ALL`]), so a new setting shows
-//! here by itself. The card beside them has a real editor and a real terminal, with a text that never changes.
+//! here by itself. Only a last choice does not: it is made in its box. The card beside them has a real editor and a real terminal, with a text that never changes.
 
 use std::time::Duration;
 
@@ -65,7 +65,7 @@ const CARD: (f32, f32) = (210.0, 480.0);
 const LINES: (f32, f32) = (9.0, 7.0);
 
 pub struct Page {
-    /// The row that has the keys, in [`look::ALL`].
+    /// The row that has the keys, in [`shown`].
     at: usize,
     /// A key or a button is down and changes a setting. When it is up, the file changes once.
     pub held: Option<Held>,
@@ -114,8 +114,14 @@ impl Page {
     }
 
     fn setting(&self) -> &'static Setting {
-        &look::ALL[self.at]
+        &shown()[self.at]
     }
+}
+
+/// The settings that have a row: those before the first last choice.
+fn shown() -> &'static [Setting] {
+    let count = (look::ALL.iter()).take_while(|setting| !matches!(setting.takes, Takes::Last(_)));
+    &look::ALL[..count.count()]
 }
 
 /// The value one step further, as it is written. `None`: this setting has no steps.
@@ -291,7 +297,6 @@ impl Window {
         };
         let now = word(&setting.of(&self.settings.now));
         match setting.takes {
-            // One chooses that in its box.
             Takes::Number(..) | Takes::Last(_) => {}
             Takes::Switch => self.turn(if now == "true" { -1 } else { 1 }),
             // After the last word comes the first.
@@ -311,9 +316,9 @@ impl Window {
         let is_held = tx.key_repeat();
         let Some(page) = &self.page else { return };
         if let Some(by) = does.and_then(InList::steps) {
-            let at = step(page.at, by, look::ALL.len() - 1);
+            let at = step(page.at, by, shown().len() - 1);
             self.go_to_row(at);
-            return tx.scroll_into_view(key_of(&look::ALL[at]));
+            return tx.scroll_into_view(key_of(&shown()[at]));
         }
         match (did, does) {
             (_, Some(InList::Close)) if !is_held => self.close_page(tx),
@@ -372,7 +377,7 @@ impl Window {
     fn rows(&self, page: &Page, width: f32, theme: &Theme) -> (El, f32) {
         let mut needs = 2.0 * FILE;
         let mut groups = Vec::new();
-        let all: Vec<_> = look::ALL.iter().enumerate().collect();
+        let all: Vec<_> = shown().iter().enumerate().collect();
         for group in all.chunk_by(|(_, a), (_, b)| a.group == b.group) {
             let name = row().w(GROUP).h(ROW).items_center();
             let name = name.child(
@@ -652,10 +657,8 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                 })
                 .child(track.child(knob))
         }
-        Takes::Last(_) => {
-            let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));
-            el().max_w(LONGEST).child(name.min_w(0.0).truncate())
-        }
+        // It has no row.
+        Takes::Last(_) => el(),
         Takes::Fonts | Takes::Theme | Takes::Folder => {
             let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));
             let list = part()

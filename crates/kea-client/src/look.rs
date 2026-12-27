@@ -379,6 +379,7 @@ pub const ALL: &[Setting] = &[
         Takes::Folder,
         "Where each new project of this machine gets a small folder with a README for its goal, decisions, and notes",
     ),
+    // The last ones, because they have no row on the page of the settings.
     setting(
         "new_project.agent",
         Group::Window,

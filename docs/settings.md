@@ -8,7 +8,7 @@ They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), 
 
 **The page** shows all settings of the window with a card that has each change at once: press Cmd+comma, or Ctrl+comma on Linux, or choose "Settings" at the bottom of the sidebar, or "Open the settings" in the command panel (`settings.show`). It is a tab of this window alone: no server and no other window has it.
 
-- **With the mouse:** click what you want. A held plus or minus goes on. "Reset to ..." is there when a value is not the default. The last choice for a new project only shows, with "Reset": one chooses it in the box.
+- **With the mouse:** click what you want. A held plus or minus goes on. "Reset to ..." is there when a value is not the default.
 - **With the keys:** Up and Down go to a row, Left and Right change it, and Enter opens a list or takes the next word. Escape closes the page. More keys for the rows are in `[list_keys]`.
 - **A step stops at the default,** also when that is between two steps. Any other number between two goes into the file by hand, or with `kea settings set`.
 - **It writes this file** as `kea settings set` does: your comments stay. A held button or key writes once, when it is up. While the file has something wrong in it, the page changes nothing, and a click on its first line opens the file at that line.
