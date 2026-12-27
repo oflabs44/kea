@@ -844,9 +844,10 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
     );
     assert!(!far.path.join("kea/here-2").exists());
 
-    // It stays for a task that is not done, also without a pane, and goes when that ends.
+    // It stays for a task that is not done, also without a pane, and goes when that ends. Not `close`: a shell that
+    // still reads its startup files is busy, so its pane would be hidden, and the place would stay.
     for tab in [first, second] {
-        far.run(&["pane", "close", &tab["pane"].to_string()]);
+        far.run(&["pane", "end", &tab["pane"].to_string()]);
     }
     let has_no_pane = || {
         let all = projects();
@@ -864,7 +865,7 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
     let (code, third, errors) = near_asks(near, pane, "third", "tab new --on pc");
     assert_eq!(code, 0, "{errors}");
     assert_eq!(projects().len(), before + 1);
-    far.run(&["pane", "close", &third["pane"].to_string()]);
+    far.run(&["pane", "end", &third["pane"].to_string()]);
     eventually("the place is gone again", || projects().len() == before);
 }
 
@@ -897,7 +898,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
     );
     let heard = in_far_pane(&far, worker, "done", &does);
     assert!(heard.contains("You help \"here\", a project"), "{heard}");
-    far.run(&["pane", "close", &worker.to_string()]);
+    far.run(&["pane", "end", &worker.to_string()]);
     eventually("the pane is gone", || {
         !far.kea(&["capture", &worker.to_string()]).status.success()
     });
