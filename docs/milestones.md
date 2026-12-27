@@ -6,7 +6,7 @@ The rules for all of them:
 
 - Every action is a command from its first day, and the main tests drive Kea through commands.
 - Remote is not added later: from B on, each check runs on one machine and between the Mac and the PC.
-- While we build, Kea uses its own profile (`dev`): its own socket, settings, and state folders. `kea-v1` is installed on the Mac and must keep working.
+- The daily Kea has the profile `main`, and a debug build has `dev`: each has its own socket, settings, and state folders. `kea-v1` is installed on the Mac and must keep working.
 - Before each milestone, look at `docs/references.md` and write down what we copy, what we adapt, and what we do differently.
 
 ## A. Prove the risky parts
@@ -150,7 +150,7 @@ Servers as clients of each other, messages between panes with a receipt, a way t
 
 ## G. Your daily tool
 
-Resume after a reboot, install and update on both machines, a diff plugin, polish, and speed. The `dev` profile becomes the normal one, and `kea-v1` is retired.
+Resume after a reboot, install and update on both machines, a diff plugin, polish, and speed. `kea-v1` is retired.
 
 **You can try:** a full week in Kea, without Rex and without `kea-v1`.
 

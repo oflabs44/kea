@@ -4,7 +4,7 @@ Kea's Neovim has its own setup, apart from the Neovim of your terminal. Kea can 
 
 ## Where it is
 
-On the machine of the project, `<profile>` is `dev` until Kea is ready for daily work:
+On the machine of the project, `<profile>` is `main`, unless you start Kea with another one:
 
 | What | Folder |
 | --- | --- |

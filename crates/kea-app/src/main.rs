@@ -58,11 +58,11 @@ Usage: kea-app [--profile <name>] [--on <machine>] [<pane>]
                     (default: the first tab)
 
 Options:
-  --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'dev')
+  --profile <name>  The Kea to connect to (default: KEA_PROFILE, else 'main')
   --on <machine>    <pane> is on this machine of the settings
   -h, --help        Show this help
 
-The keys are yours: 'keys.toml' in the folder of the profile's settings, such as ~/.config/kea-dev.
+The keys are yours: 'keys.toml' in the folder of the profile's settings, such as ~/.config/kea-main.
 Fonts, sizes, the cursor, and more are in 'settings.toml' there: see 'kea settings --help'.
 The window writes that file when it is not there. A change works when you save it.
 ";

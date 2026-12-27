@@ -133,7 +133,7 @@ They are in `settings.toml` of the profile, on the machine where the panes are. 
 ```toml
 [env]
 EDITOR = "nvim"
-CLAUDE_CODE_PLUGIN_DIRS = { add = "~/.local/state/kea-dev/claude-plugin" }
+CLAUDE_CODE_PLUGIN_DIRS = { add = "~/.local/state/kea-main/claude-plugin" }
 ```
 
 - A text sets the variable. `{ add = "…" }` puts one more entry at the end of what your login shell has there, with a `:` before it. Kea replaces nothing in the text: Claude Code itself knows the `~`.

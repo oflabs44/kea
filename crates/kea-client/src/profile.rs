@@ -8,8 +8,12 @@ use std::path::PathBuf;
 #[derive(Clone)]
 pub struct Profile(String);
 
-/// Until Kea is ready for daily work, at the end of milestone G.
-const DEFAULT: &str = "dev";
+/// The Kea of the person is `main`. A debug build is one that somebody works on, so it stays away from that.
+const DEFAULT: &str = if cfg!(debug_assertions) {
+    "dev"
+} else {
+    "main"
+};
 
 impl Profile {
     /// `asked` is the one of `--profile`, which wins over `KEA_PROFILE`.
