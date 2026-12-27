@@ -148,6 +148,11 @@ impl Machine {
         self.through = Some(socket);
     }
 
+    /// It is reached only over a connection that it made to here.
+    pub fn never_dials(&mut self) {
+        self.addresses.clear();
+    }
+
     /// The program that keeps the keys of the person.
     pub fn uses_agent(&mut self, socket: OsString) {
         self.agent = Some(socket);
