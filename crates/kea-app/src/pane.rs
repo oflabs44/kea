@@ -94,6 +94,7 @@ enum Draws {
 impl Shown {
     fn new(mut screen: Screen, colors: Colors) -> Result<Shown, kea_term::Error> {
         screen.set_colors(&colors)?;
+        screen.hear_copies()?;
         let mut view = View::new()?;
         view.update(&mut screen)?;
         Ok(Shown {
@@ -826,6 +827,7 @@ async fn read(
             Some(Ok(News::Screen { size, bytes, .. })) => {
                 let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
                 screen.set_colors(&shown.colors)?;
+                screen.hear_copies()?;
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
                 shown.unselect();

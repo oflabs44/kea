@@ -17,6 +17,7 @@ mod comments;
 mod connection;
 mod core;
 mod deaths;
+mod dropped;
 mod editor;
 mod ending;
 mod engine;

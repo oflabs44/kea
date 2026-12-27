@@ -93,6 +93,8 @@ const SLOW: f64 = 0.3;
 const NEEDS_PANE: &str = "This command needs a pane, and no pane has the keys.";
 /// Above and below what stands at the bottom of a pane.
 const NOTICE: f32 = 9.0;
+/// How strong the colour is over a terminal that takes the files under the mouse.
+const DROPS: f32 = 0.15;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
 /// of it, without the sidebar.
 const LEAST: (f32, f32) = (480.0, 320.0);
@@ -175,6 +177,8 @@ pub struct Window {
     half_line: Option<On<PaneId>>,
     /// The person went away from this one last, without an answer.
     left: Option<On<QuestionId>>,
+    /// The terminal under files that somebody drags from another program.
+    dragged_over: Option<On<PaneId>>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
     /// Text that an input method has not finished. Empty: none.
@@ -467,10 +471,10 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             CloseResponse::Close
         })
         // Else a key after the way back to the window would still be Kea's.
-        .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
+        .on_focus(|s: &mut Window, has: bool, tx: &mut Tx| {
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
-            s.is_in_front = has;
+            s.fronts(has, tx);
             // The key can go up in another window.
             s.save_setting();
             // Somebody can type in another window meanwhile.
@@ -1069,6 +1073,7 @@ impl Window {
             is_in_front: true,
             opens: None,
             half_line: None,
+            dragged_over: None,
             left: None,
             entered: None,
             composed: String::new(),
@@ -2027,6 +2032,28 @@ impl Window {
         }
     }
 
+    /// Files of this machine, on a terminal. It gets the keys, as with a click.
+    fn drop_files(&mut self, pane: On<PaneId>, files: &[PathBuf], tx: &mut Tx) {
+        if let Some(tab) = self.at() {
+            self.click(tab, Some(pane), tx);
+        }
+        if pane.machine != HERE {
+            // The paths mean nothing there, or another file.
+            let name = &self.machines[pane.machine.0].name;
+            let why = format!("Kea cannot copy files to {name} yet, so nothing was pasted.");
+            if let Some(running) = self.running.iter().find(|running| running.id == pane) {
+                running.trouble()(why);
+            }
+            return;
+        }
+        let files = files
+            .iter()
+            .map(|file| Text::from(file.clone().into_os_string()));
+        let mut args = about(pane.id);
+        args.insert("files".to_owned(), files.map(|file| json!(file)).collect());
+        self.call("pane.drop", pane.machine, Some(pane), args);
+    }
+
     /// Somebody clicked this tab, or a pane in it.
     pub fn click(&mut self, tab: On<TabId>, pane: Option<On<PaneId>>, tx: &mut Tx) {
         self.hear(Hears::Leader(Leader::Off));
@@ -2955,7 +2982,7 @@ impl Window {
     /// The mouse is here over the text of an editor, or left it.
     fn point(&mut self, pane: On<PaneId>, at: Option<(Spot, PointerEvent)>, tx: &mut Tx) {
         // Nothing else is over the text or has the keys.
-        let is_calm = self.pastes(pane) && matches!(self.hears, Hears::Leader(_));
+        let is_calm = self.has_clipboard(pane) && matches!(self.hears, Hears::Leader(_));
         let at = at.filter(|(_, event)| is_calm && !event.pressing);
         let now = tx.clock();
         if let Some(What::Editor(editor)) = self.what(pane) {
@@ -3589,21 +3616,48 @@ impl Window {
         }
     }
 
-    /// Whether Neovim gets the clipboard: only while its pane has the keys, because a plugin can ask for it at any
-    /// time.
-    fn pastes(&self, pane: On<PaneId>) -> bool {
+    /// Whether what runs in a pane reaches the clipboard: only while the pane has the keys, because a plugin of Neovim
+    /// can ask for it at any time, and any output can set it.
+    fn has_clipboard(&self, pane: On<PaneId>) -> bool {
         self.is_in_front && self.focus() == Some(pane)
     }
 
     fn give(&mut self, pane: On<PaneId>, answer: oneshot::Sender<String>, text: String) {
-        if self.pastes(pane)
+        if self.has_clipboard(pane)
             && let Some(What::Editor(editor)) = self.what(pane)
         {
             editor.give(answer, text);
         }
     }
 
+    /// The window gets the focus of the system, or loses it.
+    fn fronts(&mut self, has: bool, tx: &mut Tx) {
+        // A window that nobody sees can have no frames, so these waited.
+        self.take_copies(tx);
+        self.is_in_front = has;
+    }
+
+    /// Takes what programs copied. Only that of the pane with the keys counts, and the rest never comes later.
+    fn take_copies(&mut self, tx: &mut Tx) {
+        for running in &self.running {
+            let What::Terminal(terminal) = &running.what else {
+                continue;
+            };
+            let copied = terminal.copied();
+            if !self.has_clipboard(running.id) {
+                continue;
+            }
+            if let Some(text) = copied.clipboard {
+                tx.copy(text);
+            }
+            if let Some(text) = copied.selection {
+                tx.offer_primary_selection(move |_: &Window| text.clone());
+            }
+        }
+    }
+
     fn answer(&mut self, tx: &mut Tx) {
+        self.take_copies(tx);
         let mut asks = Vec::new();
         for running in &mut self.running {
             if let What::Editor(editor) = &mut running.what {
@@ -3627,7 +3681,7 @@ impl Window {
                 }
                 Asks::List | Asks::Link(_) => {}
                 // It hears that the answer went, and pastes nothing.
-                Asks::Paste(..) if !self.pastes(pane) => {}
+                Asks::Paste(..) if !self.has_clipboard(pane) => {}
                 // The text comes later, and the keys can be somewhere else then.
                 Asks::Paste(Register::Clipboard, answer) => {
                     tx.read_clipboard(move |s: &mut Window, content, _| {
@@ -3686,6 +3740,7 @@ impl Window {
         };
         let (step, text) = terminal.drag(&mouse, cell, now);
         if let Some(text) = text {
+            tx.copy(text.clone());
             // Where the system has such a clipboard, as on Linux. The middle button pastes it.
             tx.offer_primary_selection(move |_: &Window| text.clone());
         }
@@ -3993,7 +4048,20 @@ impl Window {
                         .on_wheel(move |s: &mut Window, event: WheelEvent, tx| {
                             s.wheel(id, None, &event, is_calm, tx)
                         })
+                        .on_drop_files(move |s: &mut Window, files, tx| s.drop_files(id, files, tx))
+                        .on_drop_hover(move |s: &mut Window, is_over, _| {
+                            // It can come to the next pane before it leaves this one.
+                            if is_over {
+                                s.dragged_over = Some(id);
+                            } else if s.dragged_over == Some(id) {
+                                s.dragged_over = None;
+                            }
+                        })
                         .child(terminal.view(&shows).opacity(opacity))
+                        .children((self.dragged_over == Some(id)).then(|| {
+                            let sign = el().absolute(0.0, 0.0).w_full().h_full();
+                            sign.fill(rgb(theme.active).alpha(DROPS))
+                        }))
                 }
                 What::Editor(editor) => {
                     let (view, spot) = editor.view(&shows);
@@ -6313,6 +6381,71 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn what_the_mouse_selects_in_a_terminal_is_in_the_clipboard() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.frame();
+        let pane = fake.window.state.focus().unwrap();
+        let Some(What::Terminal(terminal)) = fake.window.state.what(pane) else {
+            panic!("no terminal");
+        };
+        terminal.writes("kea\r\n");
+        fake.frame();
+        let copied = |fake: &mut Fake| {
+            let copy = fake.window.take_copy_request();
+            copy.map(|copy| copy.content().text().to_owned())
+        };
+        // In the first row. A click, and a drag over blanks, select nothing.
+        fake.mouse((60.0, 48.0), (60.0, 48.0));
+        fake.mouse((300.0, 48.0), (500.0, 48.0));
+        assert_eq!(copied(&mut fake), None);
+        fake.mouse((300.0, 48.0), (1.0, 48.0));
+        assert_eq!(copied(&mut fake).as_deref(), Some("kea"));
+    }
+
+    #[test]
+    fn a_program_sets_the_clipboard_only_while_its_pane_has_the_keys() {
+        for (focus, is_in_front, sets) in [(1, true, true), (2, true, false), (1, false, false)] {
+            let mut fake = fake_shop();
+            fake.window.update(|s, _| {
+                s.is_in_front = is_in_front;
+                s.choose(HERE.on(PaneId(focus)));
+            });
+            let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+                panic!("no terminal");
+            };
+            terminal.writes("\x1b]52;c;a2Vh\x07");
+            fake.frame();
+            // Not later either.
+            fake.window.update(|s, _| {
+                s.is_in_front = true;
+                s.choose(HERE.on(PaneId(1)));
+            });
+            let before = fake.window.take_copy_request();
+            fake.frame();
+            assert!(fake.window.take_copy_request().is_none());
+            let text = before.map(|copy| copy.content().text().to_owned());
+            assert_eq!(text.as_deref(), sets.then_some("kea"));
+        }
+    }
+
+    #[test]
+    fn what_a_program_copied_while_the_window_was_hidden_does_not_come_later() {
+        let mut fake = fake_shop();
+        fake.window.update(|s, tx| {
+            s.choose(HERE.on(PaneId(1)));
+            s.fronts(false, tx);
+        });
+        let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        // No frame comes until the person is back.
+        terminal.writes("\x1b]52;c;a2Vh\x07");
+        fake.window.update(|s, tx| s.fronts(true, tx));
+        fake.frame();
+        assert!(fake.window.take_copy_request().is_none());
+    }
+
+    #[test]
     fn a_click_comes_after_the_keys_that_were_typed_before_it() {
         let mut fake = fake_shop();
         fake.presses("^va");
@@ -7134,6 +7267,42 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         machine: At(1),
         id: TabId(10),
     };
+
+    #[test]
+    fn dropped_files_go_to_the_terminal_under_them_and_no_path_goes_to_another_machine() {
+        let files = || vec!["/a b/it's.png".into(), "/c.txt".into()];
+        // Rune finds the element in one frame, and calls it in the next.
+        let frames = |fake: &mut Fake| (0..2).for_each(|_| fake.frame());
+        // The first pane has the keys, and the files come over the second.
+        let over = Some((SIDE + 750.0, 300.0));
+        let mut fake = fake_shop();
+        fake.window.drag_files(files(), Some((SIDE + 50.0, 300.0)));
+        frames(&mut fake);
+        assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(1))));
+        fake.window.drag_files_to(over);
+        frames(&mut fake);
+        assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(2))));
+        assert_eq!(fake.called(), []);
+        fake.window.drop_files(files(), over);
+        frames(&mut fake);
+        assert_eq!(fake.window.state.dragged_over, None);
+        assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(2))));
+        let args = json!({ "pane": 2, "files": ["/a b/it's.png", "/c.txt"] });
+        let called = fake.called();
+        assert!(called.contains(&("pane.drop", args)), "{called:?}");
+
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1, 2])])]);
+        fake.other_called();
+        fake.window.drop_files(files(), over);
+        frames(&mut fake);
+        assert_eq!(fake.called(), []);
+        assert!(!fake.other_called().1.contains(&"pane.drop"));
+        // The pane takes the text at the next look.
+        fake.frame();
+        let all = fake.window.elements();
+        let mut texts = all.iter().filter_map(|one| one.text.as_deref());
+        assert!(texts.any(|text| text.contains("cannot copy files to pc")));
+    }
 
     /// The state with a new tab can come after the word to show it.
     #[test]
