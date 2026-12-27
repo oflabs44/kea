@@ -424,7 +424,7 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28, and you get a line when it is done or stuck. More: 'task --help'",
+        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28. Then end your turn: a line comes when it is done or stuck. 'task --help'",
         "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
