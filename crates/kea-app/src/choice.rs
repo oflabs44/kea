@@ -296,8 +296,9 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
     place.child(bar).child(list)
 }
 
-/// The window without a project: what it says, and the buttons for a new project and for a folder of this machine. `name`: of the
-/// machine, when the window has several. `has_keys`: nothing is over it, so Enter takes the row. `size`: of the place.
+/// The window without a project: what it says, and the buttons for a new project and for a folder of this machine.
+/// `name`: of the machine, when the window has several. `has_keys`: nothing is over it, so Enter takes the first
+/// button. `size`: of the place.
 pub fn start(
     machine: At,
     name: Option<&str>,

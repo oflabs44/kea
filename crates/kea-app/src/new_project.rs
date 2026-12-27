@@ -7,22 +7,21 @@ use rune::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::agent::PLUS;
 use crate::button::{Is, Rank, button};
 use crate::draw::{AROUND, floating, rgb};
 use crate::files::FOLDER;
 use crate::folders::PickedFor;
 use crate::footer::in_home;
-use crate::layout::{EDGE, LINE};
+use crate::layout::{EDGE, LINE, OVER, ROW, SIGN, STEP};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE};
 use crate::order::To;
-use crate::panel::PAD;
 use crate::theme::Theme;
-use crate::window::{Hears, Window};
+use crate::window::{CROSS, Hears, Window, bar, cross};
 
 const WIDEST: f32 = 480.0;
-const ROW: f32 = 28.0;
 /// Around the box.
 const AIR: f32 = 16.0;
 
@@ -127,8 +126,9 @@ impl NewProject {
         let boxed = |field: El, is_at: bool| {
             let line = if is_at { theme.active } else { theme.line };
             el().w_full()
-                .px(PAD - LINE)
+                .px(EDGE - LINE)
                 .py(6.0)
+                .fill(rgb(theme.surface))
                 .border(LINE, rgb(line))
                 .child(field)
         };
@@ -146,65 +146,91 @@ impl NewProject {
             .label("Name")
             .single_line()
             .max_len(200)
-            .placeholder("Name of the project", rgb(theme.quiet))
             .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.name))
             .on_press(|s: &mut Window| s.go_to(Spot::Name));
         let goal = input("new-goal", &self.words.goal)
             .label("What do you want to work on?")
             .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.goal))
             .on_press(|s: &mut Window| s.go_to(Spot::Goal))
-            // Enter is a new line here. By itself it would do nothing.
-            .on_submit(|s: &mut Window, _: &mut Tx| {
-                if let Some(words) = s.new_words() {
-                    words.goal.insert("\n");
-                }
-            });
+            // With Ctrl or Cmd, Enter creates.
+            .return_inserts_newline(true)
+            .on_submit(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Create, tx));
         let goal = auto_grow(goal, 3, 8);
 
+        // The rows share a frame, with a line below each but the last.
+        let line = |key: String| {
+            row()
+                .key(key)
+                .w_full()
+                .h(ROW)
+                .pl(EDGE - LINE - OVER)
+                .gap(STEP - OVER)
+                .items_center()
+        };
+        let sign = |sign: El| el().size(SIGN + 2.0 * OVER, ROW).center().child(sign);
+        let home = s.home_of(self.machine);
         let rows = self.words.folders.iter().enumerate().map(|(at, folder)| {
-            let cross = el()
-                .key(format!("cross-{at}"))
+            let is_at = self.at == Spot::Folder(at);
+            let takes_out = el()
+                .key("cross")
                 .role("button")
-                .label(format!("Take {folder} out"))
-                .size(ROW, ROW)
+                .label(format!("Take {} out", clean(folder)))
+                .size(24.0, 24.0)
                 .center()
                 .cursor(rune::Cursor::Pointer)
                 .hover_fill(rgb(theme.selected))
                 .on_press(move |s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Folder(at), tx))
-                .child(quiet("×"));
-            let cross = match self.at == Spot::Folder(at) {
-                true => cross
-                    .fill(rgb(theme.selected))
-                    .border(LINE, rgb(theme.active)),
-                false => cross,
+                .child(icon(&CROSS, 14.0).color(rgb(if is_at { theme.ink } else { theme.quiet })));
+            let takes_out = match is_at {
+                true => takes_out.border(LINE, rgb(theme.active)),
+                false => takes_out,
             };
-            let home = s.home.as_deref().filter(|_| self.machine == HERE);
-            let path = text(clean(&in_home(folder, home)))
+            // The names of two folders are at the end of their paths.
+            let path = text(clean(&in_home(folder, home.as_deref())))
                 .font(theme.font)
                 .color(rgb(theme.ink));
-            row()
-                .w_full()
-                .h(ROW)
-                .gap(8.0)
-                .items_center()
-                .child(icon(&FOLDER, 16.0))
-                .child(path.grow(1.0).min_w(0.0).truncate())
+            line(format!("folder-{at}"))
+                .pr(EDGE - LINE - 5.0)
+                .border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
+                .child(sign(icon(&FOLDER, SIGN)))
+                .child(path.grow(1.0).min_w(0.0).truncate_head())
                 .child(quiet(machine).nowrap())
-                .child(cross)
+                .child(takes_out)
         });
         // Only this machine has the folders that one drags from its desktop.
         let says = match self.machine == HERE {
             true => "Add a folder, or drop it here",
             false => "Add a folder",
         };
-        let add = button(says, Rank::Other, self.chosen(Spot::Add), theme)
-            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx));
+        let is_at = self.at == Spot::Add;
+        let add = line("add".to_owned())
+            .role("button")
+            .label(says)
+            .pr(EDGE - LINE)
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(rgb(theme.selected))
+            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx))
+            .child(sign(icon(&PLUS, SIGN).color(rgb(theme.quiet))))
+            .child(quiet(says).truncate());
+        let add = if is_at {
+            add.fill(rgb(theme.selected))
+        } else {
+            add
+        };
+        let folders = col()
+            .w_full()
+            .fill(rgb(theme.surface))
+            .padding(LINE)
+            .border(LINE, rgb(theme.line))
+            .children(rows)
+            .child(add);
+        // The server gives the folder its name, and another number when that is taken.
         let place = match self.machine == HERE {
             true => format!(
-                "The goal and notes go to a README in a new folder under {}.",
+                "Goal, decisions, and notes go to a new folder in {} on {machine}.",
                 clean(&s.settings.now.project_folder)
             ),
-            false => format!("The goal and notes go to a README in a small folder on {machine}."),
+            false => format!("Goal, decisions, and notes go to a new folder on {machine}."),
         };
         let making = matches!(self.sends, Sends::Making(_));
         let cancel = button("Cancel", Rank::Other, self.chosen(Spot::Cancel), theme)
@@ -219,12 +245,17 @@ impl NewProject {
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Create, tx));
 
         let title = text("New project").font(theme.medium).color(rgb(theme.ink));
+        // As Escape: what was written stays.
+        let close = cross("Close".to_owned(), true, theme).on_press(|s: &mut Window| s.leave_new());
+        let head = bar((0.0, 0.0), theme)
+            .pl(EDGE)
+            .child(title.grow(1.0))
+            .child(close);
         let body = col()
             .w_full()
             .px(EDGE)
-            .py(EDGE)
+            .pt(EDGE)
             .gap(EDGE)
-            .child(title)
             .child(
                 part()
                     .child(quiet("Name"))
@@ -239,16 +270,19 @@ impl NewProject {
             .child(
                 part()
                     .child(quiet("Folders (optional)"))
-                    .children(rows)
-                    .child(row().child(add))
+                    .child(folders)
                     .children(wrong(Wrong::Folders)),
             )
-            .child(quiet(&place).wrap().w(width - 2.0 * EDGE))
+            .child(quiet(&place).wrap().w(width - 2.0 * EDGE));
+        let foot = col()
+            .w_full()
+            .padding(EDGE)
+            .gap(EDGE)
             .children(wrong(Wrong::Other))
             .child(
                 row()
                     .w_full()
-                    .gap(8.0)
+                    .gap(STEP)
                     .justify_end()
                     .child(cancel)
                     .child(create),
@@ -262,8 +296,10 @@ impl NewProject {
             .padding(LINE)
             .on_press(|_: &mut Window| {})
             .on_drop_files(|s: &mut Window, paths, _| s.drop_in_new(paths));
+        // In a low window, the parts scroll, and the title and the buttons stay.
         let body = col()
             .w_full()
+            .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .child(body);
@@ -272,7 +308,12 @@ impl NewProject {
             .size(w, h)
             .center()
             .on_press(|s: &mut Window| s.leave_new())
-            .child(floating(card, AROUND, theme).child(body))
+            .child(
+                floating(card, AROUND, theme)
+                    .child(head)
+                    .child(body)
+                    .child(foot),
+            )
     }
 
     fn chosen(&self, spot: Spot) -> Is {
@@ -352,9 +393,14 @@ impl Window {
             Spot::Name => tx.focus("new-name", false),
             Spot::Goal => tx.focus("new-goal", false),
             // Else a field would still get what one types.
-            Spot::Folder(_) | Spot::Add | Spot::Cancel | Spot::Create => {
-                tx.focus("new-project", false)
-            }
+            Spot::Folder(_) | Spot::Add | Spot::Cancel | Spot::Create => tx.blur(),
+        }
+        match at {
+            Spot::Name => tx.scroll_into_view("new-name"),
+            Spot::Goal => tx.scroll_into_view("new-goal"),
+            Spot::Folder(at) => tx.scroll_into_view(format!("folder-{at}")),
+            Spot::Add => tx.scroll_into_view("add"),
+            Spot::Cancel | Spot::Create => {}
         }
     }
 
@@ -477,6 +523,13 @@ impl Window {
                 let (at, why) = refused(&why, name);
                 if let Some(dialog) = self.new_dialog() {
                     dialog.sends = Sends::Failed(at, why);
+                    // The next key repairs it.
+                    dialog.at = match at {
+                        Wrong::Name => Spot::Name,
+                        Wrong::Folders => Spot::Add,
+                        Wrong::Other => dialog.at,
+                    };
+                    self.focus_new(tx);
                 }
             }
             Some(Ended::Lost) => {

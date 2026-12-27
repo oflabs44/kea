@@ -51,7 +51,11 @@ pub fn make(place: &Path, name: &str, goal: &str) -> io::Result<PathBuf> {
         .collect();
     let gap = if goal.is_empty() { "" } else { "\n" };
     let text = format!("# {name}\n\n## Goal\n\n{goal}{gap}## Decisions\n\n## Notes\n");
-    let written = File::create_new(folder.join(README))?.write_all(text.as_bytes());
+    let written = File::create_new(folder.join(README))
+        .and_then(|mut readme| readme.write_all(text.as_bytes()));
+    if written.is_err() {
+        unmake(&folder);
+    }
     written.map(|()| folder)
 }
 

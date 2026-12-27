@@ -26,7 +26,7 @@ Pull requests, diffs, task lists, and orchestration are plugins, or they stay ou
 | Word | What it is |
 | --- | --- |
 | **Machine** | A computer that runs a Kea server. |
-| **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. |
+| **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. A new one also has a small folder with a README for its goal, decisions, and notes. |
 | **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
 | **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. It can have a name, which no other pane of its project has. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
@@ -54,6 +54,7 @@ Machine: pc
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
+- **A new project gets a small folder** for what is not code: `~/kea/<name>/README.md`, with the headings Goal, Decisions, and Notes. `project_folder` in the settings of its machine says where. Kea never changes a folder that is there: the next one gets a number. It stays when the project is renamed or removed. It is not in the folder list, so the file picker and the search do not look in it. The README is the only place of the goal, so a person or an agent changes it there. A project that was made of a folder, or before this, has none until `kea project notes <project>`.
 - A project lives on one machine. Its agents can still reach agents on another machine (section 9).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
 - **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. An editor counts as running work while it has text that is not saved, and ending it is then refused. The app always shows how many hidden panes a project has.
@@ -233,6 +234,8 @@ profile = "dev"
 | `kea pane send 3 "npm test" --enter`, `kea pane press 3 ctrl+c` | Types into a pane: text as a paste, and keys by name |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
+| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project" |
+| `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
 | `git branch \| kea pick show --title "Which one?"` | A question to the person: rows in, their choice out. Any program or agent in a pane can ask. In the window: the leader and `a` |

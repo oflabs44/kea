@@ -85,7 +85,7 @@ const NOTICE: f32 = 9.0;
 const LEAST: (f32, f32) = (480.0, 320.0);
 
 /// Of the design (`docs/design/app.js`).
-static CROSS: Icon = Icon::svg(
+pub static CROSS: Icon = Icon::svg(
     "cross",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
 );
@@ -114,7 +114,7 @@ pub struct Window {
     /// In seconds since 1970, as the footer counts.
     pub time: u64,
     /// The person's own folder, for the footer.
-    pub home: Option<PathBuf>,
+    home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
     /// The same for the box of a new project, by its machine.
     pub drafts_of_projects: HashMap<At, Wrote>,
@@ -1116,7 +1116,7 @@ impl Window {
         agent.map(|agent| &agent.reported)
     }
 
-    fn home_of(&self, machine: At) -> Option<PathBuf> {
+    pub fn home_of(&self, machine: At) -> Option<PathBuf> {
         match machine {
             HERE => self.home.clone(),
             At(at) => self.machines[at].link.home.borrow().clone(),
@@ -6477,8 +6477,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.system_key(Enter);
         let args = json!({ "name": "shop", "goal": "socks", "folder": [] });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
-        // Refused: the box stays with all that was written, and Enter tries again.
+        // Refused for a folder: the box stays with all that was written, and the keys go there. "Create project" is
+        // two further.
         fake.refuses();
+        fake.system_key(Tab);
+        fake.system_key(Tab);
         fake.system_key(Enter);
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));

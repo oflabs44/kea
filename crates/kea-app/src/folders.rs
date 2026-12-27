@@ -343,14 +343,12 @@ impl Folders {
         let is_chosen = at == self.at;
         let path = self.listed.path(row);
         let project = s.projects(self.machine).iter().find(|p| has(p, &path));
+        let (own, takes) = match self.purpose {
+            PickedFor::Open => ("Open this folder", "opens"),
+            PickedFor::Add(_) | PickedFor::Setting(_) => ("Take this folder", "takes"),
+        };
         let (name, does) = match row {
-            Row::Own => (
-                match self.purpose {
-                    PickedFor::Open => "Open this folder",
-                    PickedFor::Add(_) | PickedFor::Setting(_) => "Take this folder",
-                },
-                Choice::Project(self.machine, path.clone()),
-            ),
+            Row::Own => (own, Choice::Project(self.machine, path.clone())),
             Row::Below(name) => (&name[..], Choice::Into(self.listed.inside(name))),
         };
         let beside = match (project, row) {
@@ -360,8 +358,8 @@ impl Folders {
                 name.map_or(path.clone(), |name| name.to_string_lossy().into_owned())
             }
             (None, Row::Below(_)) if is_chosen => match s.shortcuts.now.list_key(InList::Into) {
-                Some(key) => format!("Enter takes it, {key} looks into it"),
-                None => "Enter takes it".to_owned(),
+                Some(key) => format!("Enter {takes} it, {key} looks into it"),
+                None => format!("Enter {takes} it"),
             },
             (None, Row::Below(_)) => String::new(),
         };
