@@ -318,6 +318,18 @@ fn set(
     word: &OsString,
     caller: &Caller,
 ) -> Result<(), String> {
+    if matches!(&field.kind, Kind::List(kind) if **kind == Kind::Path) {
+        let one = Field {
+            kind: Kind::Path,
+            ..field.clone()
+        };
+        let mut read = Map::new();
+        set(&mut read, &one, word, caller)?;
+        let all = args.entry(&field.name).or_insert_with(|| json!([]));
+        let all = all.as_array_mut().expect("only this fills it");
+        all.extend(read.remove(&field.name));
+        return Ok(());
+    }
     let several = match &field.kind {
         Kind::Environment => Some(variable(word).map(|pair| json!(pair))),
         Kind::List(kind) if **kind == Kind::Action => {

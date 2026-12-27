@@ -29,7 +29,9 @@ both_ways! {
 /// The home, and its own `kea`.
 fn home(way: Way) -> (Home, PathBuf) {
     let home = Home::with_workers(way);
-    let kea = home.path.join("kea");
+    // Not `kea`: the server makes `~/kea` for the projects, and this is the home.
+    let kea = home.path.join("copy/kea");
+    std::fs::create_dir(home.path.join("copy")).unwrap();
     // Not here: a process that another test starts just then would hold the open file, and the
     // system does not run a file that somebody can write to.
     let mut copy = Command::new("cp");
@@ -49,7 +51,7 @@ fn shown(home: &Home) -> Value {
 /// The processes that are a server of this home.
 fn servers(home: &Home) -> usize {
     let mut look = Command::new("pgrep");
-    let pattern = format!("^{}kea serve", home.mark());
+    let pattern = format!("^{}([a-z-]+/)?kea serve", home.mark());
     let out = look.args(["-f", &pattern]).output().unwrap();
     out.stdout.iter().filter(|byte| **byte == b'\n').count()
 }

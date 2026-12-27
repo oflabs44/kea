@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 use std::path::Path;
 
+use kea_client::look::Setting;
 use kea_client::{PickRow, Project, Text};
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use serde_json::{Map, Value};
@@ -13,6 +14,7 @@ use crate::draw::rgb;
 use crate::files::FOLDER;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::At;
+use crate::new_project::NewProject;
 use crate::panel::{Choice, FIELD, LINE_HEIGHT, MOST, PAD, one_of, score, step};
 use crate::shortcuts::InList;
 use crate::theme::Theme;
@@ -24,8 +26,17 @@ const SLOW: f64 = 0.5;
 /// Where a path begins that says nothing else.
 pub const HOME: &str = "~/";
 
+/// What the chosen folder is for. With the box of a new project, it comes back after the panel.
+pub enum PickedFor {
+    /// To make a project of it.
+    Open,
+    Add(Box<NewProject>),
+    Setting(&'static Setting),
+}
+
 pub struct Folders {
     pub machine: At,
+    pub purpose: PickedFor,
     /// Its name, when the window has several.
     pub elsewhere: Option<String>,
     /// The folder that the server was asked for last, as it is in the field.
@@ -92,9 +103,10 @@ fn split(typed: &str) -> (String, &str) {
 }
 
 impl Folders {
-    pub fn new(machine: At, elsewhere: Option<String>) -> Folders {
+    pub fn new(machine: At, elsewhere: Option<String>, purpose: PickedFor) -> Folders {
         Folders {
             machine,
+            purpose,
             elsewhere,
             asked: String::new(),
             listed: Listed::default(),
@@ -333,7 +345,10 @@ impl Folders {
         let project = s.projects(self.machine).iter().find(|p| has(p, &path));
         let (name, does) = match row {
             Row::Own => (
-                "Open this folder",
+                match self.purpose {
+                    PickedFor::Open => "Open this folder",
+                    PickedFor::Add(_) | PickedFor::Setting(_) => "Take this folder",
+                },
                 Choice::Project(self.machine, path.clone()),
             ),
             Row::Below(name) => (&name[..], Choice::Into(self.listed.inside(name))),
@@ -345,8 +360,8 @@ impl Folders {
                 name.map_or(path.clone(), |name| name.to_string_lossy().into_owned())
             }
             (None, Row::Below(_)) if is_chosen => match s.shortcuts.now.list_key(InList::Into) {
-                Some(key) => format!("Enter opens it, {key} looks into it"),
-                None => "Enter opens it".to_owned(),
+                Some(key) => format!("Enter takes it, {key} looks into it"),
+                None => "Enter takes it".to_owned(),
             },
             (None, Row::Below(_)) => String::new(),
         };
@@ -421,7 +436,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     fn folders(names: &[&str]) -> Folders {
-        let mut folders = Folders::new(HERE, None);
+        let mut folders = Folders::new(HERE, None, PickedFor::Open);
         folders.asks(HOME.to_owned(), None, 0.0);
         folders.listed = Listed {
             typed: HOME.to_owned(),

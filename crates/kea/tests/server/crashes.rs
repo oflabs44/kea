@@ -22,7 +22,7 @@ const ABORTS: &str = "KEA_TEST_SCREEN_ABORTS";
 /// A server that dies in this way when the library is to read `BOOM`. The system need not keep an
 /// image of each crash.
 fn trapped(home: &Home, variable: &str) -> Server {
-    let kea = home.path.join("kea");
+    let kea = home.path.join("own-kea/kea");
     if !kea.exists() {
         home.own_kea();
     }

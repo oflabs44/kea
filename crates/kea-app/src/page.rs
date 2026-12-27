@@ -16,7 +16,9 @@ use crate::button::{self, Is, Rank, button};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
+use crate::folders::PickedFor;
 use crate::layout::{EDGE, LINE, OVER, ROOM, Rect, STEP, TITLE};
+use crate::machine::HERE;
 use crate::order::Did;
 use crate::pane::Pane;
 use crate::panel::{Choice, step};
@@ -138,7 +140,7 @@ fn stepped(setting: &Setting, now: &str, by: isize) -> Option<String> {
             Some(words[next].to_owned())
         }
         Takes::Switch => Some((by > 0).to_string()),
-        Takes::Fonts | Takes::Theme => None,
+        Takes::Fonts | Takes::Theme | Takes::Folder => None,
     }
 }
 
@@ -297,6 +299,8 @@ impl Window {
             },
             Takes::Fonts => self.find_font(setting, tx),
             Takes::Theme => self.find_theme(tx),
+            // The setting is of this machine.
+            Takes::Folder => self.find_folder(HERE, PickedFor::Setting(setting), tx),
         }
     }
 
@@ -613,7 +617,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                 })
                 .child(track.child(knob))
         }
-        Takes::Fonts | Takes::Theme => {
+        Takes::Fonts | Takes::Theme | Takes::Folder => {
             let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));
             let list = part()
                 .key("list")

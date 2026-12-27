@@ -249,7 +249,15 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
         }
         Some("guide") if wants_help => Ok(Invocation::Say(guide::HELP.to_owned())),
         Some("guide") => {
-            // A topic needs no server, and an agent waits for `hello` at its start.
+            // A topic needs no server, and an agent waits for `hello` at its start. In a pane, it also asks for the
+            // project, and only a server that runs can say it.
+            if let [word] = &words[1..]
+                && word == "hello"
+                && std::env::var_os("KEA_PANE").is_some()
+                && options.on.is_none()
+            {
+                return Ok(Invocation::Command(cli::Invocation::hello(options)?));
+            }
             if let [word] = &words[1..]
                 && let Some(text) = word.to_str().and_then(guide::topic)
             {
@@ -300,11 +308,13 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     }
 }
 
-/// What the server reads of other machines in the settings.
+/// What the server reads in the settings.
 fn others(profile: &Profile) -> kea_server::Others {
     let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
     let (machines, lends) = (profile.clone(), profile.clone());
+    let place = profile.clone();
     kea_server::Others {
+        place: Box::new(move || Settings::of(&place)?.project_folder(&kea_client::home()?)),
         // A wrong file has no machines: `kea machine list` says why.
         machines: Box::new(move || {
             let all = kea_client::Machine::all(&machines).unwrap_or_default();

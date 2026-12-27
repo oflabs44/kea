@@ -31,6 +31,7 @@ mod page;
 mod pick;
 mod pictures;
 mod plugin;
+mod projects;
 mod questions;
 mod remote;
 mod restart;
@@ -110,8 +111,8 @@ fn a_person_makes_a_project_and_arranges_its_panes() {
     let server = home.serve();
     fs::create_dir(home.path.join("shop")).unwrap();
     assert_eq!(
-        home.call(&["project", "new", "shop", "--folder", "shop/"]),
-        json!({"project": 1})
+        home.call(&["project", "new", "shop", "--folder", "shop/"])["project"],
+        json!(1)
     );
     assert_eq!(
         home.call(&["tab", "new", "shop", "--name=work"]),
@@ -212,9 +213,9 @@ fn a_folder_opens_as_one_project_with_a_tab() {
 
     // A project without a tab gets one.
     client
-        .call("project.new", json!({"name": "site", "folder": "/site"}))
+        .call("project.new", json!({"name": "site", "folder": "/usr"}))
         .unwrap();
-    let opened = client.call("project.open", json!({"folder": "/site"}));
+    let opened = client.call("project.open", json!({"folder": "/usr"}));
     let state = client.state();
     assert_eq!(state.projects.len(), 6);
     assert_eq!(
@@ -255,7 +256,7 @@ fn a_command_that_breaks_a_rule_changes_nothing() {
     let server = home.serve();
     let mut client = server.client();
     client
-        .call("project.new", json!({"name": "shop", "folder": "/a"}))
+        .call("project.new", json!({"name": "shop", "folder": "/usr"}))
         .unwrap();
     client.call("project.new", json!({"name": "site"})).unwrap();
     client.call("tab.new", json!({"project": "shop"})).unwrap();
@@ -460,8 +461,14 @@ fn the_largest_state_still_fits_in_a_message() {
     let mut folder = vec![255_u8; 4096];
     folder[0] = b'/';
     let refused = (0..1000).find_map(|n| {
-        let args = json!({"name": format!("p{n}"), "folder": folder});
-        client.call("project.new", args).err()
+        let name = format!("p{n}");
+        if let Err(why) = client.call("project.new", json!({ "name": name })) {
+            return Some(why);
+        }
+        // Not with `project.new`, which wants a folder that is there.
+        client
+            .call("folder.add", json!({"project": name, "folder": folder}))
+            .err()
     });
     assert_eq!(refused, Some(Reason::NoRoom));
     let state = client.state();
@@ -559,8 +566,9 @@ fn projects_are_shown_for_a_person() {
     assert_eq!(show(&["project", "list"]), "No projects.\n");
     let mut client = server.client();
     // A folder can have characters that a terminal would obey.
-    let args = json!({"name": "shop", "folder": "/a\u{1b}[2J"});
-    client.call("project.new", args).unwrap();
+    client.call("project.new", json!({"name": "shop"})).unwrap();
+    let args = json!({"project": "shop", "folder": "/a\u{1b}[2J"});
+    client.call("folder.add", args).unwrap();
     home.call(&["tab", "new", "shop", "--name", "none"]);
     home.call(&["pane", "split", "3", "right"]);
     home.call(&["pane", "split", "4", "down", "--folder", "/b"]);
@@ -573,9 +581,10 @@ fn projects_are_shown_for_a_person() {
          8   a longer name     0      0       0\n"
     );
     assert_eq!(
-        show(&["project", "show", "shop"]),
+        show(&["project", "show", "shop"]).replace(&home.path.display().to_string(), "~"),
         "project 1: shop\n\
          \x20 folder: /a\\u{1b}[2J\n\
+         \x20 notes: ~/kea/shop/README.md\n\
          \x20 tab 2: none\n\
          \x20   left to right:\n\
          \x20     50%  pane 3  empty  /a\\u{1b}[2J\n\
@@ -803,7 +812,7 @@ fn the_server_passes_on_no_descriptor() {
 fn a_new_server_finds_everything_again() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "/a"]);
+    home.call(&["project", "new", "shop", "--folder", "/usr"]);
     home.call(&["tab", "new", "shop"]);
     home.call(&["pane", "split", "3", "up"]);
     home.call(&["pane", "close", "4"]);
@@ -1034,7 +1043,7 @@ fn a_disk_that_takes_nothing_is_told_and_tried_again() {
     fs::create_dir(&block).unwrap();
     let out = home.kea(&["project", "new", "shop"]);
     assert!(out.status.success(), "it is done, only not saved");
-    assert_eq!(out.stdout, b"project: 1\n");
+    assert!(out.stdout.ends_with(b"\nproject: 1\n"));
     assert!(
         String::from_utf8(out.stderr)
             .unwrap()
@@ -1203,8 +1212,9 @@ fn nothing_waits_for_a_client_that_does_not_read() {
     let server = home.serve();
     let mut agent = server.client();
     let folder = format!("/{}", "x".repeat(4000));
+    agent.call("project.new", json!({"name": "shop"})).unwrap();
     agent
-        .call("project.new", json!({"name": "shop", "folder": folder}))
+        .call("folder.add", json!({"project": "shop", "folder": folder}))
         .unwrap();
     let mut slow = server.client();
     let mut copy = StateCopy::default();

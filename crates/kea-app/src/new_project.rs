@@ -1,0 +1,515 @@
+//! The box "New project": a name, what it is for, and its folders. It makes the project on one machine, the one that
+//! the person chose it for.
+
+use kea_client::Refused;
+use rune::{
+    El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
+};
+use serde_json::{Map, Value, json};
+
+use crate::button::{Is, Rank, button};
+use crate::draw::{AROUND, floating, rgb};
+use crate::files::FOLDER;
+use crate::folders::PickedFor;
+use crate::footer::in_home;
+use crate::layout::{EDGE, LINE};
+use crate::leader::Leader;
+use crate::link::{Answer, Ended, clean};
+use crate::machine::{At, HERE};
+use crate::order::To;
+use crate::panel::PAD;
+use crate::theme::Theme;
+use crate::window::{Hears, Window};
+
+const WIDEST: f32 = 480.0;
+const ROW: f32 = 28.0;
+/// Around the box.
+const AIR: f32 = 16.0;
+
+pub struct NewProject {
+    pub machine: At,
+    pub words: Wrote,
+    /// What Enter and Space act on.
+    at: Spot,
+    sends: Sends,
+}
+
+/// What the person wrote. It stays for the next time when the box goes away by Escape.
+#[derive(Default)]
+pub struct Wrote {
+    name: TextEdit,
+    goal: TextEdit,
+    folders: Vec<String>,
+}
+
+/// In the order of Tab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Spot {
+    Name,
+    Goal,
+    /// The cross of this folder.
+    Folder(usize),
+    Add,
+    Cancel,
+    Create,
+}
+
+/// `No` becomes `Making` with "Create project". That ends the box, or becomes `Failed`, which can be tried again.
+enum Sends {
+    No,
+    Making(Answer),
+    Failed(Wrong, String),
+}
+
+/// Beside what the error stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrong {
+    Name,
+    Folders,
+    Other,
+}
+
+impl NewProject {
+    pub fn new(machine: At, words: Wrote) -> NewProject {
+        NewProject {
+            machine,
+            words,
+            at: Spot::Name,
+            sends: Sends::No,
+        }
+    }
+
+    /// `None`: nothing was written.
+    pub fn keep(self) -> Option<(At, Wrote)> {
+        let words = self.words;
+        let is_empty = words.name.text.trim().is_empty()
+            && words.goal.text.trim().is_empty()
+            && words.folders.is_empty();
+        (!is_empty).then_some((self.machine, words))
+    }
+
+    pub fn add(&mut self, folder: String) {
+        if !self.words.folders.contains(&folder) {
+            self.words.folders.push(folder);
+        }
+        self.sends = Sends::No;
+        self.at = Spot::Add;
+    }
+
+    fn spots(&self) -> Vec<Spot> {
+        let mut all = vec![Spot::Name, Spot::Goal];
+        all.extend((0..self.words.folders.len()).map(Spot::Folder));
+        all.extend([Spot::Add, Spot::Cancel, Spot::Create]);
+        all
+    }
+
+    fn step(&mut self, back: bool) {
+        let all = self.spots();
+        let now = all.iter().position(|spot| *spot == self.at).unwrap_or(0);
+        let by = if back { all.len() - 1 } else { 1 };
+        self.at = all[(now + by) % all.len()];
+    }
+
+    pub fn view(&self, (w, h): (f32, f32), s: &Window) -> El {
+        let theme = &s.theme;
+        let width = WIDEST.min(w - 2.0 * AIR).max(200.0).floor();
+        let machine = &s.machines[self.machine.0].name;
+        let wrong = |place: Wrong| match &self.sends {
+            Sends::Failed(at, why) if *at == place => Some(alert(why, theme)),
+            _ => None,
+        };
+        let quiet = |says: &str| {
+            text(says.to_owned())
+                .font(theme.font)
+                .color(rgb(theme.quiet))
+        };
+        let part = || col().w_full().gap(6.0);
+        let boxed = |field: El, is_at: bool| {
+            let line = if is_at { theme.active } else { theme.line };
+            el().w_full()
+                .px(PAD - LINE)
+                .py(6.0)
+                .border(LINE, rgb(line))
+                .child(field)
+        };
+        let input = |key: &str, edit: &TextEdit| {
+            text_input(edit, theme.font)
+                .key(key.to_owned())
+                .w_full()
+                .color(rgb(theme.ink))
+                .caret_color(rgb(theme.ink))
+                .caret_blink(false)
+                .selection_color(rgb(theme.selected))
+                .no_focus_ring()
+        };
+        let name = input("new-name", &self.words.name)
+            .label("Name")
+            .single_line()
+            .max_len(200)
+            .placeholder("Name of the project", rgb(theme.quiet))
+            .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.name))
+            .on_press(|s: &mut Window| s.go_to(Spot::Name));
+        let goal = input("new-goal", &self.words.goal)
+            .label("What do you want to work on?")
+            .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.goal))
+            .on_press(|s: &mut Window| s.go_to(Spot::Goal))
+            // Enter is a new line here. By itself it would do nothing.
+            .on_submit(|s: &mut Window, _: &mut Tx| {
+                if let Some(words) = s.new_words() {
+                    words.goal.insert("\n");
+                }
+            });
+        let goal = auto_grow(goal, 3, 8);
+
+        let rows = self.words.folders.iter().enumerate().map(|(at, folder)| {
+            let cross = el()
+                .key(format!("cross-{at}"))
+                .role("button")
+                .label(format!("Take {folder} out"))
+                .size(ROW, ROW)
+                .center()
+                .cursor(rune::Cursor::Pointer)
+                .hover_fill(rgb(theme.selected))
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Folder(at), tx))
+                .child(quiet("×"));
+            let cross = match self.at == Spot::Folder(at) {
+                true => cross
+                    .fill(rgb(theme.selected))
+                    .border(LINE, rgb(theme.active)),
+                false => cross,
+            };
+            let home = s.home.as_deref().filter(|_| self.machine == HERE);
+            let path = text(clean(&in_home(folder, home)))
+                .font(theme.font)
+                .color(rgb(theme.ink));
+            row()
+                .w_full()
+                .h(ROW)
+                .gap(8.0)
+                .items_center()
+                .child(icon(&FOLDER, 16.0))
+                .child(path.grow(1.0).min_w(0.0).truncate())
+                .child(quiet(machine).nowrap())
+                .child(cross)
+        });
+        // Only this machine has the folders that one drags from its desktop.
+        let says = match self.machine == HERE {
+            true => "Add a folder, or drop it here",
+            false => "Add a folder",
+        };
+        let add = button(says, Rank::Other, self.chosen(Spot::Add), theme)
+            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx));
+        let place = match self.machine == HERE {
+            true => format!(
+                "The goal and notes go to a README in a new folder under {}.",
+                clean(&s.settings.now.project_folder)
+            ),
+            false => format!("The goal and notes go to a README in a small folder on {machine}."),
+        };
+        let making = matches!(self.sends, Sends::Making(_));
+        let cancel = button("Cancel", Rank::Other, self.chosen(Spot::Cancel), theme)
+            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Cancel, tx));
+        let says = if making {
+            "Creating…"
+        } else {
+            "Create project"
+        };
+        let create = button(says, Rank::Main, self.chosen(Spot::Create), theme)
+            .key("create")
+            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Create, tx));
+
+        let title = text("New project").font(theme.medium).color(rgb(theme.ink));
+        let body = col()
+            .w_full()
+            .px(EDGE)
+            .py(EDGE)
+            .gap(EDGE)
+            .child(title)
+            .child(
+                part()
+                    .child(quiet("Name"))
+                    .child(boxed(name, self.at == Spot::Name))
+                    .children(wrong(Wrong::Name)),
+            )
+            .child(
+                part()
+                    .child(quiet("What do you want to work on? (optional)"))
+                    .child(boxed(goal, self.at == Spot::Goal)),
+            )
+            .child(
+                part()
+                    .child(quiet("Folders (optional)"))
+                    .children(rows)
+                    .child(row().child(add))
+                    .children(wrong(Wrong::Folders)),
+            )
+            .child(quiet(&place).wrap().w(width - 2.0 * EDGE))
+            .children(wrong(Wrong::Other))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
+                    .child(cancel)
+                    .child(create),
+            );
+        let card = col()
+            .key("new-project")
+            .role("dialog")
+            .label("New project")
+            .w(width + 2.0 * LINE)
+            .max_h((h - 2.0 * AIR).max(100.0))
+            .padding(LINE)
+            .on_press(|_: &mut Window| {})
+            .on_drop_files(|s: &mut Window, paths, _| s.drop_in_new(paths));
+        let body = col()
+            .w_full()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(body);
+        // All under it waits, and a click there puts the box away.
+        el().absolute(0.0, 0.0)
+            .size(w, h)
+            .center()
+            .on_press(|s: &mut Window| s.leave_new())
+            .child(floating(card, AROUND, theme).child(body))
+    }
+
+    fn chosen(&self, spot: Spot) -> Is {
+        match self.at == spot {
+            true => Is::Chosen,
+            false => Is::Ready,
+        }
+    }
+}
+
+fn alert(why: &str, theme: &Theme) -> El {
+    let says = text(why.to_owned())
+        .font(theme.font)
+        .color(rgb(theme.failed));
+    el().w_full().role("alert").child(says.wrap().w_full())
+}
+
+/// What the server refused, and beside what it stands.
+fn refused(refused: &Refused, machine: &str) -> (Wrong, String) {
+    use kea_client::{Cause, Reason};
+    let at = match (refused.reason, refused.cause) {
+        (_, Some(Cause::NotFound)) => Wrong::Folders,
+        (Reason::NameTaken, _) => Wrong::Name,
+        (Reason::InvalidParams, _) if refused.why.contains("name") => Wrong::Name,
+        _ => Wrong::Other,
+    };
+    (at, crate::folders::why(refused, Some(machine)))
+}
+
+impl Window {
+    /// Opens the box, with what was written the last time for this machine.
+    pub fn new_project(&mut self, machine: At, tx: &mut Tx) {
+        let kept = self.drafts_of_projects.remove(&machine);
+        self.composed.clear();
+        self.hear(Hears::NewProject(Box::new(NewProject::new(
+            machine,
+            kept.unwrap_or_default(),
+        ))));
+        self.go_to(Spot::Name);
+        self.focus_new(tx);
+    }
+
+    /// The box again, after the person chose a folder or did not.
+    pub fn back_to_new(&mut self, dialog: NewProject, tx: &mut Tx) {
+        self.hear(Hears::NewProject(Box::new(dialog)));
+        self.focus_new(tx);
+    }
+
+    fn new_dialog(&mut self) -> Option<&mut NewProject> {
+        match &mut self.hears {
+            Hears::NewProject(dialog) => Some(dialog),
+            _ => None,
+        }
+    }
+
+    /// Not while the server makes it: the words are on their way.
+    fn new_words(&mut self) -> Option<&mut Wrote> {
+        let dialog = self.new_dialog()?;
+        let is_sent = matches!(dialog.sends, Sends::Making(_));
+        (!is_sent).then_some(&mut dialog.words)
+    }
+
+    fn go_to(&mut self, spot: Spot) {
+        if let Some(dialog) = self.new_dialog() {
+            dialog.at = spot;
+            dialog.words.name.focused = spot == Spot::Name;
+            dialog.words.goal.focused = spot == Spot::Goal;
+        }
+    }
+
+    fn focus_new(&mut self, tx: &mut Tx) {
+        let Some(at) = self.new_dialog().map(|dialog| dialog.at) else {
+            return;
+        };
+        self.go_to(at);
+        match at {
+            Spot::Name => tx.focus("new-name", false),
+            Spot::Goal => tx.focus("new-goal", false),
+            // Else a field would still get what one types.
+            Spot::Folder(_) | Spot::Add | Spot::Cancel | Spot::Create => {
+                tx.focus("new-project", false)
+            }
+        }
+    }
+
+    /// Escape and a click beside it. What was written stays.
+    pub fn leave_new(&mut self) {
+        let is_sent = (self.new_dialog()).is_some_and(|one| matches!(one.sends, Sends::Making(_)));
+        if !is_sent {
+            self.hear(Hears::Leader(Leader::Ended));
+        }
+    }
+
+    pub fn keep_project(&mut self, dialog: NewProject) {
+        if let Some((machine, words)) = dialog.keep() {
+            self.drafts_of_projects.insert(machine, words);
+        }
+    }
+
+    /// A key while the box has them. `true`: it is not for a field.
+    pub fn key_in_new(&mut self, event: &KeyEvent, is_repeat: bool, tx: &mut Tx) -> bool {
+        let Some(dialog) = self.new_dialog() else {
+            return false;
+        };
+        let at = dialog.at;
+        let is_field = matches!(at, Spot::Name | Spot::Goal);
+        match &event.key {
+            Key::Tab => {
+                dialog.step(event.mods.shift);
+                self.focus_new(tx);
+            }
+            Key::Escape => self.leave_new(),
+            Key::Enter if at == Spot::Name && !is_repeat => self.act_in_new(Spot::Create, tx),
+            Key::Enter if !is_field && !is_repeat => self.act_in_new(at, tx),
+            Key::Text(text) if text == " " && !is_field && !is_repeat => self.act_in_new(at, tx),
+            // Also what pastes and copies in a field.
+            _ => return !is_field,
+        }
+        true
+    }
+
+    /// A click, or Enter on the spot.
+    fn act_in_new(&mut self, spot: Spot, tx: &mut Tx) {
+        let Some(dialog) = self.new_dialog() else {
+            return;
+        };
+        if matches!(dialog.sends, Sends::Making(_)) {
+            return;
+        }
+        let machine = dialog.machine;
+        match spot {
+            Spot::Name | Spot::Goal => {}
+            Spot::Folder(at) => {
+                if at < dialog.words.folders.len() {
+                    dialog.words.folders.remove(at);
+                    dialog.sends = Sends::No;
+                    dialog.at = Spot::Add;
+                    self.focus_new(tx);
+                }
+            }
+            Spot::Add => {
+                let dialog = match std::mem::replace(&mut self.hears, Hears::Leader(Leader::Ended))
+                {
+                    Hears::NewProject(dialog) => dialog,
+                    other => return self.hears = other,
+                };
+                self.find_folder(machine, PickedFor::Add(dialog), tx);
+            }
+            // The person says that it can go.
+            Spot::Cancel => self.hears = Hears::Leader(Leader::Ended),
+            Spot::Create => self.create(tx),
+        }
+    }
+
+    fn create(&mut self, tx: &mut Tx) {
+        let Some(dialog) = self.new_dialog() else {
+            return;
+        };
+        let machine = dialog.machine;
+        let name = dialog.words.name.text.trim().to_owned();
+        if name.is_empty() {
+            dialog.sends = Sends::Failed(Wrong::Name, "A project needs a name.".to_owned());
+            dialog.at = Spot::Name;
+            return self.focus_new(tx);
+        }
+        let args = [
+            ("name", json!(name)),
+            ("goal", json!(dialog.words.goal.text.trim())),
+            ("folder", json!(dialog.words.folders)),
+        ];
+        let args = Map::from_iter(args.map(|(name, value)| (name.to_owned(), value)));
+        let answer = self.call("project.new", machine, None, args);
+        let lost = || Sends::Failed(Wrong::Other, "Not connected.".to_owned());
+        if let Some(dialog) = self.new_dialog() {
+            dialog.sends = answer.map_or_else(lost, Sends::Making);
+        }
+    }
+
+    /// What came for the project. Gives whether there is something new to draw.
+    pub fn take_new_project(&mut self, tx: &mut Tx) -> bool {
+        let Some(dialog) = self.new_dialog() else {
+            return false;
+        };
+        let machine = dialog.machine;
+        let ended = match &mut dialog.sends {
+            Sends::Making(answer) => answer.take(),
+            Sends::No | Sends::Failed(..) => None,
+        };
+        match ended {
+            None => return false,
+            Some(Ended::Did(result)) => {
+                self.hears = Hears::Leader(Leader::Ended);
+                // A tab with an empty pane, which asks what goes in it.
+                let project = result.get("project").cloned().unwrap_or_default();
+                let args = [("project", project), ("app", json!("empty"))];
+                let args = args.map(|(name, value): (&str, Value)| (name.to_owned(), value));
+                let answer = self.call("tab.new", machine, None, Map::from_iter(args));
+                self.wait(To::NewTab, machine, answer, tx);
+            }
+            Some(Ended::Refused(why)) => {
+                let name = &self.machines[machine.0].name;
+                let (at, why) = refused(&why, name);
+                if let Some(dialog) = self.new_dialog() {
+                    dialog.sends = Sends::Failed(at, why);
+                }
+            }
+            Some(Ended::Lost) => {
+                let why = "The connection broke. Look in the sidebar before you try again.";
+                dialog.sends = Sends::Failed(Wrong::Other, why.to_owned());
+            }
+        }
+        true
+    }
+
+    /// Folders that somebody dragged onto the box.
+    fn drop_in_new(&mut self, paths: &[std::path::PathBuf]) {
+        let Some(dialog) = self.new_dialog() else {
+            return;
+        };
+        if matches!(dialog.sends, Sends::Making(_)) {
+            return;
+        }
+        if dialog.machine != HERE {
+            let why =
+                "What you drop is on this machine, and the project is not. Use \"Add a folder\".";
+            dialog.sends = Sends::Failed(Wrong::Folders, why.to_owned());
+            return;
+        }
+        for path in paths {
+            let folder = path.to_str().filter(|_| path.is_dir());
+            match folder {
+                Some(folder) => dialog.add(folder.to_owned()),
+                None => {
+                    let why = format!("{} is not a folder.", path.display());
+                    dialog.sends = Sends::Failed(Wrong::Folders, clean(&why));
+                }
+            }
+        }
+    }
+}

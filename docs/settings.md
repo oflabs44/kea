@@ -31,6 +31,10 @@ These use the file of the machine where you run them. In a pane of another machi
 # The colours of the whole window: the name of a theme. See below.
 theme = "kea-dark"
 
+# Where each new project of this machine gets a small folder with a README.md for its goal, decisions, and notes.
+# No code goes there. A whole path, or one that begins with '~/'.
+project_folder = "~/kea"
+
 # A row of an editor, as so many times the size of its font (1 to 3), cut to whole points.
 line_height = 1.618
 

@@ -1054,7 +1054,8 @@ fn an_empty_pane_waits_for_one_program(way: Way) {
 fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
     let home = Home::alone(way);
     // A server whose own program is replaced while it runs, by one that only fails.
-    let kea = home.path.join("kea");
+    let kea = home.path.join("copy/kea");
+    std::fs::create_dir(home.path.join("copy")).unwrap();
     let mut copy = Command::new("cp");
     let copied = copy.arg(env!("CARGO_BIN_EXE_kea")).arg(&kea).status();
     assert!(copied.unwrap().success());

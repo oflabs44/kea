@@ -323,6 +323,7 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
                     tabs: Vec::new(),
                     hidden: Vec::new(),
                     comments: Vec::new(),
+                    notes_folder: None,
                     worker: None,
                     ..new.clone()
                 };

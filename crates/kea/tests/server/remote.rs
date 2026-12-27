@@ -294,7 +294,19 @@ fn a_pane_and_a_path_belong_to_the_other_machine() {
         let (code, why) = run(&["project", "new", "x", "--folder", path]);
         assert!(code == 2 && why.contains("whole path"), "{why}");
     }
-    assert_eq!(run(&["project", "new", "x", "--folder", "/srv"]).0, 0);
+    let new = [
+        "project",
+        "new",
+        "x",
+        "--goal",
+        "Far away.",
+        "--folder",
+        "/usr",
+    ];
+    assert_eq!(run(&new).0, 0);
+    // The other machine has its small folder, and reads its goal from there.
+    let readme = far.path.join("kea/x/README.md");
+    assert!(fs::read_to_string(readme).unwrap().contains("Far away."));
     for own in ["serve", "connect", "machine"] {
         assert_eq!(run(&[own]).0, 2);
     }

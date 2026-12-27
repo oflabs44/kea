@@ -82,8 +82,13 @@ fn events_say_what_another_client_changes() {
     let steps = [
         (
             "project.new",
-            json!({"name": "site", "folder": "/a\u{1b}b"}),
-            "site: new project 2, folder /a\\u{1b}b added",
+            json!({"name": "site"}),
+            "site: new project 2",
+        ),
+        (
+            "folder.add",
+            json!({"project": 2, "folder": "/a\u{1b}b"}),
+            "site: folder /a\\u{1b}b added",
         ),
         (
             "project.rename",
@@ -209,8 +214,9 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
     let server = home.serve();
     let mut agent = server.client();
     let folder = format!("/{}", "x".repeat(4000));
-    let args = json!({"name": "shop", "folder": folder});
-    agent.call("project.new", args).unwrap();
+    agent.call("project.new", json!({"name": "shop"})).unwrap();
+    let args = json!({"project": "shop", "folder": folder});
+    agent.call("folder.add", args).unwrap();
     let mut slow = Follower::start(&home, &["--json"], Stdio::piped());
     let (never, theirs) = UnixStream::pair().unwrap();
     let full = Follower::start(&home, &["--json"], OwnedFd::from(theirs));

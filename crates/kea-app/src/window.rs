@@ -41,7 +41,7 @@ use crate::editor::markdown;
 use crate::editor::stream::{self, Asks};
 use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
-use crate::folders::{self, Folders};
+use crate::folders::{self, Folders, PickedFor};
 use crate::follow::{self, Kept};
 use crate::footer::{self, Marks, Says, Words};
 use crate::keys::{Typed, key, typed};
@@ -50,6 +50,7 @@ use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Ended, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
+use crate::new_project::{NewProject, Wrote};
 use crate::notices::{self, For, Notices, Placed, Sent};
 use crate::order::{Did, End, Order, Taken, To};
 use crate::page::{self, Page};
@@ -113,8 +114,10 @@ pub struct Window {
     /// In seconds since 1970, as the footer counts.
     pub time: u64,
     /// The person's own folder, for the footer.
-    home: Option<PathBuf>,
+    pub home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
+    /// The same for the box of a new project, by its machine.
+    pub drafts_of_projects: HashMap<At, Wrote>,
     /// What somebody wrote in the card and did not save, by its place. It goes with the window.
     pub drafts: HashMap<comment::Place, String>,
     /// The person looks at the comments that go out, or chose an agent just now.
@@ -330,6 +333,8 @@ pub enum Hears {
     Comment(Box<Writing>),
     /// A field in the view of a plugin, by its name.
     Field(On<PaneId>, String),
+    /// The box for a new project, over the window.
+    NewProject(Box<NewProject>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -546,6 +551,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.keep_naming();
     is_new |= s.is_comment_saved();
+    is_new |= s.take_new_project(tx);
     if let Some((end, kept)) = ended {
         s.arrive(end, kept, tx);
     }
@@ -767,6 +773,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         }
         Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), theme)),
+        Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
     };
     let own = &s.said;
     // Not over the cards of the pane in the same corner.
@@ -902,6 +909,10 @@ fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
 fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
+    if matches!(s.hears, Hears::NewProject(_)) {
+        // A field gets what this gives back, and nothing else under the box does.
+        return s.key_in_new(event, tx.key_repeat(), tx);
+    }
     let press = Press {
         event,
         is_repeat: tx.key_repeat(),
@@ -923,13 +934,21 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
         Hears::Field(..) if press.is_repeat && event.key == rune::Key::Enter => return true,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => Leader::Off,
+        Hears::Panel(_)
+        | Hears::Name(_)
+        | Hears::Comment(_)
+        | Hears::Field(..)
+        | Hears::NewProject(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
     if matches!(
         s.hears,
-        Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
+        Hears::Panel(_)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..)
+            | Hears::NewProject(_)
     ) && then == Then::Program
     {
         return false;
@@ -1000,6 +1019,7 @@ impl Window {
         Window {
             shortcuts,
             drafts: HashMap::new(),
+            drafts_of_projects: HashMap::new(),
             sends: None,
             wrong_key: None,
             changes,
@@ -1577,7 +1597,11 @@ impl Window {
     fn dress(&mut self) -> bool {
         let looks_at = match &self.hears {
             Hears::Panel(panel) => panel.colours(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+            Hears::Leader(_)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..)
+            | Hears::NewProject(_) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -1710,7 +1734,8 @@ impl Window {
             Hears::Leader(Leader::Off | Leader::Ended)
             | Hears::Name(_)
             | Hears::Comment(_)
-            | Hears::Field(..) => {}
+            | Hears::Field(..)
+            | Hears::NewProject(_) => {}
         }
     }
 
@@ -1954,13 +1979,21 @@ impl Window {
             | Action::Hidden
             | Action::Notices
             | Action::Theme
-            | Action::OpenFolder),
+            | Action::OpenFolder
+            | Action::NewProject),
         )) = did
         {
             return self.act(action, tx);
         }
         if let Did::Chose(Choice::Folders(machine)) = did {
             return self.open_folder(machine, tx);
+        }
+        if let Did::Chose(Choice::NewProject(machine)) = did {
+            return self.new_project(machine, tx);
+        }
+        // What is typed while the box is open is for nobody else.
+        if matches!(self.hears, Hears::NewProject(_)) && !matches!(did, Did::Chose(_)) {
+            return;
         }
         let did = match did {
             Did::Chose(Choice::Theme(name, colours)) => return self.set_theme(name, *colours),
@@ -2022,7 +2055,7 @@ impl Window {
             };
         }
         if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
-            return self.open_folder(machine, tx);
+            return self.new_project(machine, tx);
         }
         match did {
             Did::Text(_) | Did::Paste(_) | Did::Key(_) => self.send(did, tx),
@@ -2033,11 +2066,12 @@ impl Window {
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Edit(edit) => self.edit(edit, tx),
                 Choice::Folders(machine) => self.open_folder(machine, tx),
+                Choice::NewProject(machine) => self.new_project(machine, tx),
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // They wait for nothing, so they are done above.
                 Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
-                Choice::Project(machine, folder) => self.open_project(machine, &folder, tx),
+                Choice::Project(machine, folder) => self.chose_folder(machine, folder, tx),
                 Choice::Notice(id, action) => self.go_to_notice(id, action, tx),
                 Choice::Act(action) => self.act(action, tx),
                 Choice::Call(call) => self.calls(call, tx),
@@ -2325,7 +2359,11 @@ impl Window {
     fn takes_text(&self, now: f64) -> bool {
         if matches!(
             self.hears,
-            Hears::Panel(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..)
+            Hears::Panel(_)
+                | Hears::Name(_)
+                | Hears::Comment(_)
+                | Hears::Field(..)
+                | Hears::NewProject(_)
         ) {
             return true;
         }
@@ -2461,7 +2499,11 @@ impl Window {
     pub fn searches(&self) -> Option<&Search> {
         match &self.hears {
             Hears::Panel(panel) => panel.searches(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+            Hears::Leader(_)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..)
+            | Hears::NewProject(_) => None,
         }
     }
 
@@ -2509,12 +2551,17 @@ impl Window {
         is_new
     }
 
-    /// Opens the panel with the folders of this machine.
+    /// Opens the panel with the folders of this machine, to make a project from one.
     pub fn open_folder(&mut self, machine: At, tx: &mut Tx) {
+        self.find_folder(machine, PickedFor::Open, tx);
+    }
+
+    /// The same panel, for whatever one needs a folder.
+    pub fn find_folder(&mut self, machine: At, purpose: PickedFor, tx: &mut Tx) {
         let there = &self.machines[machine.0];
         let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
         self.composed.clear();
-        let folders = Folders::new(machine, elsewhere);
+        let folders = Folders::new(machine, elsewhere, purpose);
         self.hear(Hears::Panel(Box::new(Panel::open_folder(folders))));
         self.list_folders(tx);
     }
@@ -2522,7 +2569,11 @@ impl Window {
     pub fn folders(&self) -> Option<&Folders> {
         match &self.hears {
             Hears::Panel(panel) => panel.folders(),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+            Hears::Leader(_)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..)
+            | Hears::NewProject(_) => None,
         }
     }
 
@@ -2571,6 +2622,22 @@ impl Window {
     fn fail_folders(&mut self, why: String) {
         if let Some((folders, _)) = self.panel().and_then(Panel::folders_mut) {
             folders.failed(why);
+        }
+    }
+
+    /// A person chose this folder in the panel.
+    fn chose_folder(&mut self, machine: At, folder: String, tx: &mut Tx) {
+        let then = self.panel().and_then(Panel::folders_mut);
+        match then.map(|(folders, _)| std::mem::replace(&mut folders.purpose, PickedFor::Open)) {
+            Some(PickedFor::Add(mut dialog)) => {
+                dialog.add(folder);
+                self.back_to_new(*dialog, tx);
+            }
+            Some(PickedFor::Setting(setting)) => {
+                self.close_panel();
+                self.set_setting(setting, &folder);
+            }
+            Some(PickedFor::Open) | None => self.open_project(machine, &folder, tx),
         }
     }
 
@@ -2651,7 +2718,11 @@ impl Window {
     pub fn panel(&mut self) -> Option<&mut Panel> {
         match &mut self.hears {
             Hears::Panel(panel) => Some(panel),
-            Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+            Hears::Leader(_)
+            | Hears::Name(_)
+            | Hears::Comment(_)
+            | Hears::Field(..)
+            | Hears::NewProject(_) => None,
         }
     }
 
@@ -2659,7 +2730,12 @@ impl Window {
     pub fn close_panel(&mut self) {
         // It waits again.
         self.left = self.searches().and_then(Search::question).or(self.left);
-        self.hears = Hears::Leader(Leader::Ended);
+        // Without a folder, it is the box of a new project again.
+        let dialog = self.panel().and_then(Panel::waiting_project);
+        self.hears = match dialog {
+            Some(dialog) => Hears::NewProject(Box::new(dialog)),
+            None => Hears::Leader(Leader::Ended),
+        };
     }
 
     /// A person chose this in the panel.
@@ -2936,7 +3012,7 @@ impl Window {
     }
 
     /// Until the answer is in, the keys wait.
-    fn wait(&mut self, to: To, machine: At, answer: Option<Answer>, tx: &mut Tx) {
+    pub fn wait(&mut self, to: To, machine: At, answer: Option<Answer>, tx: &mut Tx) {
         if let Some(answer) = answer {
             let now = tx.clock();
             self.order.wait(to, machine, answer, now);
@@ -3075,6 +3151,7 @@ impl Window {
                 self.wait(To::NewTab, machine, answer, tx);
             }
             Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
+            Action::NewProject => self.new_project(self.shown.machine(), tx),
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
@@ -4023,6 +4100,7 @@ pub mod tests {
             tabs,
             hidden: Vec::new(),
             comments: Vec::new(),
+            notes_folder: None,
             worker: None,
         }
     }
@@ -6240,7 +6318,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fn in_field(&self) -> Option<String> {
             match &self.window.state.hears {
                 Hears::Panel(panel) => Some(panel.field_text().to_owned()),
-                Hears::Leader(_) | Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+                Hears::Leader(_)
+                | Hears::Name(_)
+                | Hears::Comment(_)
+                | Hears::Field(..)
+                | Hears::NewProject(_) => None,
             }
         }
     }
@@ -6258,7 +6340,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         use rune::Key::{Enter, Tab};
         let mut fake = Fake::empty();
         fake.has(vec![]);
-        fake.system_key(Enter);
+        fake.window.update(|s, tx| s.open_folder(HERE, tx));
         assert_eq!(fake.called(), asks_for("~/"));
         fake.lists("/me", &[".git", "code", "music"]);
         fake.writes("co");
@@ -6295,7 +6377,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let mut fake = Fake::empty();
             fake.window.state.take_keys(Ok(Keys::read(&file).unwrap()));
             fake.has(vec![]);
-            fake.system_key(Enter);
+            fake.window.update(|s, tx| s.open_folder(HERE, tx));
             fake.lists("/me", &["a", "b", "c"]);
             fake.called();
             for (key, ctrl) in keys {
@@ -6350,7 +6432,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         use rune::Key::{Backspace, Enter};
         let mut fake = Fake::empty();
         fake.has(vec![]);
-        fake.system_key(Enter);
+        fake.window.update(|s, tx| s.open_folder(HERE, tx));
         fake.lists("/me", &["code", "old"]);
         // Nobody saw the rows yet, and the name is another one.
         fake.writes("code/sh");
@@ -6375,6 +6457,33 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), []);
         fake.system_key(Enter);
         assert_eq!(fake.called(), opens("/me/code/shop"));
+    }
+
+    #[test]
+    fn the_box_of_a_new_project_keeps_the_words_and_makes_it_with_a_tab() {
+        use rune::Key::{Enter, Escape, Tab};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        fake.called();
+        // Enter in the empty window.
+        fake.system_key(Enter);
+        fake.writes("shop");
+        fake.system_key(Tab);
+        fake.writes("socks");
+        // Nothing of it goes elsewhere, and Escape keeps it.
+        fake.system_key(Escape);
+        assert_eq!(fake.called(), []);
+        fake.system_key(Enter);
+        fake.system_key(Enter);
+        let args = json!({ "name": "shop", "goal": "socks", "folder": [] });
+        assert_eq!(fake.called(), [("project.new", args.clone())]);
+        // Refused: the box stays with all that was written, and Enter tries again.
+        fake.refuses();
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), [("project.new", args)]);
+        fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
+        let tab = json!({ "project": 1, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", tab)]);
     }
 
     #[test]

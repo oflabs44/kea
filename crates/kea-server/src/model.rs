@@ -232,6 +232,7 @@ impl Model {
             hidden: Vec::new(),
             comments: Vec::new(),
             worker: None,
+            notes_folder: None,
         }));
         id
     }
@@ -1796,6 +1797,9 @@ impl Model {
             if !names.insert(&project.name) {
                 return refuse(Reason::NameTaken, "another project has this name");
             }
+            if let Some(folder) = &project.notes_folder {
+                check_folder(folder)?;
+            }
             let mut folders = HashSet::new();
             for folder in &project.folders {
                 check_folder(folder)?;
@@ -2418,6 +2422,7 @@ mod tests {
                 hidden: Vec::new(),
                 comments: Vec::new(),
                 worker: None,
+                notes_folder: None,
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

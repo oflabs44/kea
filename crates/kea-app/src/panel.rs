@@ -24,12 +24,14 @@ use crate::draw::{AROUND, floating, rgb};
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
+use crate::folders::PickedFor;
 use crate::folders::{Folders, HOME};
 use crate::footer;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{EDGE, LINE, Rect, TITLE, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On, works};
+use crate::new_project::NewProject;
 use crate::notices;
 use crate::page;
 use crate::search::Search;
@@ -105,6 +107,7 @@ pub enum Choice {
     Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
     Folders(At),
+    NewProject(At),
     /// Looks into this folder: the panel stays, with this in its field.
     Into(String),
     /// Opens this folder, by its whole path, as a project of the machine.
@@ -174,11 +177,16 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
         does,
     };
     for command in COMMANDS {
-        if command.action == Action::OpenFolder && machines.len() > 1 {
-            // Each machine has folders of its own.
+        let does: Option<fn(At) -> Choice> = match command.action {
+            Action::OpenFolder => Some(Choice::Folders),
+            Action::NewProject => Some(Choice::NewProject),
+            _ => None,
+        };
+        if let Some(does) = does.filter(|_| machines.len() > 1) {
+            // Each machine has folders and projects of its own.
             lines.extend(works(machines).map(|(at, machine, _)| {
                 let finds = format!("{} {}", command.says, machine.name);
-                line(command, machine.name.clone(), finds, Choice::Folders(at))
+                line(command, machine.name.clone(), finds, does(at))
             }));
             continue;
         }
@@ -512,6 +520,20 @@ impl Panel {
         match &mut self.has {
             Has::Search(search) => Some(search),
             Has::Lines(_) | Has::Folders(_) => None,
+        }
+    }
+
+    /// Takes the box of a new project that waits for a folder from this panel.
+    pub fn waiting_project(&mut self) -> Option<NewProject> {
+        let Has::Folders(folders) = &mut self.has else {
+            return None;
+        };
+        match std::mem::replace(&mut folders.purpose, PickedFor::Open) {
+            PickedFor::Add(dialog) => Some(*dialog),
+            purpose => {
+                folders.purpose = purpose;
+                None
+            }
         }
     }
 

@@ -192,6 +192,7 @@ pub enum Takes {
     One(&'static [&'static str]),
     Fonts,
     Theme,
+    Folder,
 }
 
 const fn setting(
@@ -339,6 +340,13 @@ pub const ALL: &[Setting] = &[
             "Whether a Pi in a pane of this machine sees your selection live and sends it to its model with your next message, and gets messages from other agents, from the next start of Pi. Needs 'kea guide pi'",
         )
     },
+    setting(
+        "project_folder",
+        Group::Window,
+        "Folder for new projects",
+        Takes::Folder,
+        "Where each new project of this machine gets a small folder with a README for its goal, decisions, and notes",
+    ),
 ];
 
 impl fmt::Display for Takes {
@@ -349,6 +357,7 @@ impl fmt::Display for Takes {
             Takes::One(names) => write!(f, "one of {}", names.join(", ")),
             Takes::Fonts => write!(f, "a font, or several with commas between them"),
             Takes::Theme => write!(f, "the name of a theme: see 'kea theme list'"),
+            Takes::Folder => write!(f, "a whole path, or one that begins with '~/'"),
         }
     }
 }
@@ -363,6 +372,8 @@ impl Takes {
             }
             Takes::Fonts => value.as_str().is_some_and(|names| !names.trim().is_empty()),
             Takes::Theme => value.as_str().is_some_and(|name| check_name(name).is_ok()),
+            Takes::Folder => (value.as_str())
+                .is_some_and(|path| path.starts_with('/') || path == "~" || path.starts_with("~/")),
             Takes::Switch | Takes::One(_) => true,
         }
     }
@@ -373,7 +384,7 @@ impl Takes {
             Takes::Number(..) => Value::from(word.parse::<f64>().ok()?),
             Takes::Switch => Value::from(word.parse::<bool>().ok()?),
             Takes::One(names) => Value::from(*names.iter().find(|name| **name == word)?),
-            Takes::Fonts | Takes::Theme => Value::from(word),
+            Takes::Fonts | Takes::Theme | Takes::Folder => Value::from(word),
         };
         self.allows(&value).then_some(value)
     }

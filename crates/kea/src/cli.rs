@@ -71,6 +71,8 @@ enum Wanted {
     Call(Vec<OsString>),
     Events,
     Guide,
+    /// The words for an agent at its start, with its project.
+    Hello,
     /// Writes what tells an agent about Kea.
     SetUp(guide::Agent),
     /// With the words after it.
@@ -103,6 +105,10 @@ impl Invocation {
     /// `agent`: set this one up, and do not print the guide.
     pub fn guide(options: Options, agent: Option<guide::Agent>) -> Result<Invocation, String> {
         Invocation::new(options, agent.map_or(Wanted::Guide, Wanted::SetUp))
+    }
+
+    pub fn hello(options: Options) -> Result<Invocation, String> {
+        Invocation::new(options, Wanted::Hello)
     }
 
     pub fn attach(options: Options, words: Vec<OsString>) -> Result<Invocation, String> {
@@ -283,6 +289,7 @@ pub fn run(invocation: Invocation) -> ExitCode {
         Wanted::Help(_)
         | Wanted::Events
         | Wanted::Guide
+        | Wanted::Hello
         | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
@@ -372,6 +379,26 @@ async fn in_time<T>(
             why: "the time was over while there was no connection to the other machine".to_owned(),
         }))
     })
+}
+
+const HELLO_WAITS: Duration = Duration::from_secs(2);
+
+/// The lines about the project of this pane, when it has a small folder.
+async fn own_project(profile: &Profile) -> Option<String> {
+    let socket = profile.socket().ok()?;
+    let line = Connection::open(&socket, Role::CommandLine).await.ok()?;
+    let mut all = line
+        .call("project.list".to_owned(), Map::new())
+        .await
+        .ok()?;
+    let all: Vec<Project> = serde_json::from_value(all.result.remove("projects")?).ok()?;
+    let own = guide::project_of(&all, &std::env::var("KEA_PANE").ok()?)?;
+    let args = Map::from_iter([("project".to_owned(), json!(own.id))]);
+    let mut shown = line.call("project.show".to_owned(), args).await.ok()?;
+    let goal = shown.result.remove("goal");
+    let goal = goal.as_ref().and_then(Value::as_str);
+    let folder = own.notes_folder.clone()?;
+    Some(guide::project_lines(&own.name, goal, folder))
 }
 
 /// Asks the server of this machine about the pane that this program runs in. `answer`: a message that came here.
@@ -519,6 +546,12 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
             let server = settings_of_server(&profile).await?;
             return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
         }
+        Wanted::Hello => {
+            // Whoever waits for it is an agent that starts: no server, or a slow one, and it has the words alone.
+            let project = tokio::time::timeout(HELLO_WAITS, own_project(&profile)).await;
+            let project = project.ok().flatten().unwrap_or_default();
+            return Ok(Done::said(format!("{}\n{project}", guide::HELLO)));
+        }
         Wanted::Help(_) | Wanted::Events | Wanted::Guide => {}
     }
     let place = match on {
@@ -621,6 +654,7 @@ fn without_server(
             return Ok(Alone::Says(says_guide(guide, json)));
         }
         Wanted::Events
+        | Wanted::Hello
         | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
@@ -742,7 +776,11 @@ async fn once(
             return Ok(Done::said(""));
         }
         // It was done before there was a place.
-        Wanted::SetUp(_) | Wanted::Machines(_) | Wanted::Settings(_) | Wanted::Theme(_) => {
+        Wanted::Hello
+        | Wanted::SetUp(_)
+        | Wanted::Machines(_)
+        | Wanted::Settings(_)
+        | Wanted::Theme(_) => {
             return Ok(Done::said(""));
         }
         Wanted::Attach(words) => {
@@ -955,6 +993,7 @@ async fn meet(place: &Place, start: Start, wanted: &Wanted) -> Result<(Line, Vec
     let commands = match wanted {
         Wanted::Events
         | Wanted::Attach(_)
+        | Wanted::Hello
         | Wanted::SetUp(_)
         | Wanted::Machines(_)
         | Wanted::Settings(_)
@@ -1033,6 +1072,12 @@ enum Asked<'a> {
     Help(String),
 }
 
+const PROJECT_EXAMPLE: &str = "
+A new project, and an agent in it, also on another machine with '--on <machine>':
+  \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
+  \"$KEA_BIN\" tab new shop -- claude 'Read the README of your project, and begin'
+";
+
 /// `is_far`: the server is on another machine.
 fn read<'a>(
     commands: &'a [Command],
@@ -1047,7 +1092,10 @@ fn read<'a>(
             return Ok(Asked::Help(text));
         }
         Found::Group(commands) => {
-            return Ok(Asked::Help(format!("Commands:\n{}", list(&commands))));
+            let is_projects = commands.iter().all(|c| c.name.starts_with("project."));
+            let more = if is_projects { PROJECT_EXAMPLE } else { "" };
+            let text = format!("Commands:\n{}{more}", list(&commands));
+            return Ok(Asked::Help(text));
         }
     };
     let parsed = arguments(command, words, &caller(is_far)).and_then(|mut parsed| {
@@ -1056,6 +1104,7 @@ fn read<'a>(
             "pane.send" | "message.send" | "notify.send" => "text",
             "task.new" | "task.wait" => "about",
             "task.done" => "report",
+            "project.new" => "goal",
             _ => "",
         };
         if let Parsed::Args(args) = &mut parsed
@@ -1236,6 +1285,11 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
                 serde_json::from_value(value.clone()).ok().map(diagnosis)
             }
             (Kind::Places, Some(value)) => serde_json::from_value(value.clone()).ok().map(places),
+            // In the lines that its README has.
+            (Kind::Text, Some(value)) if name == "goal" => value.as_str().map(|goal| {
+                let lines = clean_lines(goal).replace('\n', "\n  ");
+                format!("goal:\n  {}\n", lines.trim_end())
+            }),
             (Kind::Exit, Some(value)) => (serde_json::from_value(value.clone()).ok())
                 .map(|exit| format!("{}\n", how_it_ended(exit))),
             (Kind::List(kind), Some(value)) if **kind == Kind::WholeProject => {
@@ -1680,6 +1734,9 @@ fn tree(project: Project) -> String {
     let mut text = format!("project {}: {}\n", project.id.0, clean(&project.name));
     for path in project.folders {
         text += &format!("  folder: {}\n", folder(path));
+    }
+    if let Some(path) = project.notes_folder {
+        text += &format!("  notes: {}/README.md\n", folder(path));
     }
     for tab in project.tabs {
         text += &match tab.name {

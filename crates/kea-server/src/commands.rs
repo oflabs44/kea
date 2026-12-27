@@ -14,7 +14,7 @@ use kea_protocol::client::{
     Query,
 };
 use kea_protocol::frame::MAX_JSON;
-use kea_protocol::rpc::Reason;
+use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Pane, PaneId,
     Project, ProjectId, ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
@@ -39,13 +39,14 @@ use crate::messages::Caller;
 use crate::model::{
     Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
 };
+use crate::notes;
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
-    Answer, Argument, EditorPicture, Keys, Lines, NewLabel, Object, Registry, Rows, Time, choices,
-    fields, folded, is_key,
+    Answer, Argument, EditorPicture, Folders, Keys, Lines, NewLabel, Object, Registry, Rows, Time,
+    choices, fields, folded, is_key,
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
@@ -56,7 +57,16 @@ use crate::{
 
 pub fn all() -> Registry {
     let mut all = Registry::default();
-    all.add("project.new", "Make a project", project_new);
+    all.add_work(
+        "project.new",
+        "Make a project, with a small folder for its goal, decisions, and notes",
+        project_new,
+    );
+    all.add_work(
+        "project.notes",
+        "Give the small folder of a project, and make it for one that has none",
+        project_notes,
+    );
     all.add_work(
         "project.open",
         "Go to the project that has a folder, or make one with the name of the folder. It has a tab then: \
@@ -64,9 +74,9 @@ pub fn all() -> Registry {
         project_open,
     );
     all.add("project.list", "Show every project", project_list);
-    all.add(
+    all.add_wait(
         "project.show",
-        "Show a project with its tabs and panes",
+        "Show a project with its goal, folders, tabs, and panes",
         project_show,
     );
     all.add("project.rename", "Rename a project", project_rename);
@@ -431,13 +441,27 @@ fields! {
     struct ProjectNew {
         /// Its name. No other project has it, and it is not only digits
         name: String,
-        /// Its first folder
-        folder: Option<Text>,
+        /// What it is for, for its README. `-` reads it from the standard input
+        goal: Option<String>,
+        /// A folder of its code, which is there. It can come more than once
+        folder: Folders,
     }
 
     struct NewProject {
         /// The new project
         project: ProjectId,
+        /// Its small folder, with README.md for the goal, decisions, and notes. No code goes there
+        notes_folder: Text,
+    }
+
+    struct ProjectNotes {
+        /// The project
+        project: ProjectRef,
+    }
+
+    struct NotesFolder {
+        /// Its small folder
+        notes_folder: Text,
     }
 
     struct ProjectOpen {
@@ -465,6 +489,8 @@ fields! {
     struct ShownProject {
         /// The project, with everything in it
         project: Project,
+        /// What it is for, as its README says now
+        goal: Option<String>,
     }
 
     struct ProjectRename {
@@ -2341,10 +2367,100 @@ pub fn first_size() -> Size {
     }
 }
 
-fn project_new(draft: &mut Draft, args: ProjectNew) -> Result<NewProject, Refusal> {
-    let folders = args.folder.into_iter().collect();
-    let project = draft.model.new_project(args.name, folders);
-    Ok(NewProject { project })
+async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProject>, Refusal> {
+    let ProjectNew { name, goal, folder } = args;
+    let (folders, goal) = (folder.0, goal.unwrap_or_default());
+    if goal.len() > notes::LONGEST_GOAL {
+        let why = format!("a goal has {} bytes at most", notes::LONGEST_GOAL);
+        return refuse(Reason::InvalidParams, why);
+    }
+    // All that the state refuses, before the disk has a folder for it.
+    core.look(|model| {
+        let mut model = model.clone();
+        model.new_project(name.clone(), folders.clone());
+        model.check()
+    })?;
+    for folder in &folders {
+        folder_is_there(folder).await?;
+    }
+    let made = make_notes(&core, name.clone(), goal).await?;
+    let notes_folder = Text::from(made.clone().into_os_string());
+    let project = core.act(|draft| {
+        let project = draft.model.new_project(name, folders);
+        let own = draft.model.project(&ProjectRef::Id(project))?;
+        own.notes_folder = Some(notes_folder.clone());
+        Ok(project)
+    });
+    let project = project.inspect_err(|_| notes::unmake(&made))?;
+    Ok(NewProject {
+        project,
+        notes_folder,
+    }
+    .into())
+}
+
+async fn project_notes(
+    core: Arc<Core>,
+    args: ProjectNotes,
+) -> Result<Answer<NotesFolder>, Refusal> {
+    let (id, name, has) = core.look(|model| {
+        let project = &model.projects[model.position(&args.project)?];
+        let has = project.notes_folder.clone();
+        Ok::<_, Refusal>((project.id, project.name.clone(), has))
+    })?;
+    if let Some(notes_folder) = has {
+        return Ok(NotesFolder { notes_folder }.into());
+    }
+    let made = make_notes(&core, name, String::new()).await?;
+    let own = Text::from(made.clone().into_os_string());
+    // Another caller can have been quicker.
+    let notes_folder = core.act(|draft| {
+        let project = draft.model.project(&ProjectRef::Id(id))?;
+        Ok(project.notes_folder.get_or_insert(own.clone()).clone())
+    });
+    if notes_folder.as_ref().ok() != Some(&own) {
+        notes::unmake(&made);
+    }
+    Ok(NotesFolder {
+        notes_folder: notes_folder?,
+    }
+    .into())
+}
+
+async fn make_notes(core: &Core, name: String, goal: String) -> Result<PathBuf, Refusal> {
+    let place = (core.others.place)();
+    let place = place.map_err(|why| Refusal::new(Reason::System, why))?;
+    let shown = place.display().to_string();
+    let made = tokio::task::spawn_blocking(move || notes::make(&place, &name, &goal));
+    let failed = |e: String| {
+        let why = format!(
+            "the small folder of the project cannot be made in {shown}: {e}. \
+             Change the place with 'kea settings set project_folder <folder>'"
+        );
+        Refusal::new(Reason::System, why)
+    };
+    let made = made.await.map_err(|e| failed(e.to_string()))?;
+    made.map_err(|e| failed(e.to_string()))
+}
+
+async fn folder_is_there(folder: &Text) -> Result<(), Refusal> {
+    let path = path_of(folder);
+    let asked = tokio::task::spawn_blocking({
+        let path = path.clone();
+        move || std::fs::metadata(path).map(|found| found.is_dir())
+    });
+    let why = match timeout(REAL_PATH, asked).await {
+        Ok(Ok(Ok(true))) => return Ok(()),
+        Ok(Ok(Ok(false))) => "is not a folder",
+        Ok(Ok(Err(e))) if e.kind() == io::ErrorKind::NotFound => "is not there",
+        _ => "cannot be read now",
+    };
+    let mut refusal = Refusal::new(
+        Reason::InvalidParams,
+        format!("the folder {} {why}", path.display()),
+    );
+    refusal.cause = Some(Cause::NotFound);
+    Err(refusal)
 }
 
 async fn project_open(
@@ -2418,10 +2534,24 @@ fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
     Ok(Projects { projects })
 }
 
-fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Refusal> {
-    let at = draft.model.position(&args.project)?;
-    let project = shown((*draft.model.projects[at]).clone());
-    Ok(ShownProject { project })
+async fn project_show(core: Arc<Core>, args: ProjectShow) -> Result<Answer<ShownProject>, Refusal> {
+    let project = core.look(|model| {
+        let at = model.position(&args.project)?;
+        Ok::<_, Refusal>((*model.projects[at]).clone())
+    })?;
+    let project = shown(project);
+    let goal = match project.notes_folder.as_ref().map(path_of) {
+        Some(folder) => {
+            let asked = tokio::task::spawn_blocking(move || notes::goal(&folder));
+            timeout(REAL_PATH, asked)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+        }
+        None => None,
+    };
+    Ok(ShownProject { project, goal }.into())
 }
 
 /// What a limited machine sees: not the comments, which quote lines of files, and below `read` only names and
@@ -2433,6 +2563,7 @@ fn shown(mut project: Project) -> Project {
     project.comments.clear();
     if level < Level::Read {
         project.folders.clear();
+        project.notes_folder = None;
         let tabs = project.tabs.iter_mut();
         let panes = tabs.flat_map(|tab| panes_in(&mut tab.layout));
         let hidden = project.hidden.iter_mut().map(|hidden| &mut hidden.pane);

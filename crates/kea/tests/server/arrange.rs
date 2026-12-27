@@ -369,11 +369,11 @@ fn a_project_has_the_folders_that_a_person_gives_it() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    home.call(&["project", "new", "shop", "--folder", "/api"]);
+    home.call(&["project", "new", "shop", "--folder", "/usr"]);
     home.call(&["folder", "add", "shop", "/web"]);
     home.call(&["tab", "new", "shop"]);
     let folders = |client: &mut Client| json!(client.state().projects[0].folders);
-    assert_eq!(folders(&mut client), json!(["/api", "/web"]));
+    assert_eq!(folders(&mut client), json!(["/usr", "/web"]));
     // The same one, written in another way.
     for (command, folder) in [
         ("folder.add", "/web/"),
@@ -386,13 +386,13 @@ fn a_project_has_the_folders_that_a_person_gives_it() {
     run(
         &mut client,
         "folder.remove",
-        json!({"project": 1, "folder": "/api/"}),
+        json!({"project": 1, "folder": "/usr/"}),
     );
     assert_eq!(folders(&mut client), json!(["/web"]));
     // The folder belongs to the pane.
     let project = &client.state().projects[0];
     let pane = panes(&project.tabs[0].layout, None)[0];
-    assert_eq!(json!(pane.folder), json!("/api"));
+    assert_eq!(json!(pane.folder), json!("/usr"));
 }
 
 #[test]

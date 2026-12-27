@@ -523,6 +523,10 @@ pub struct Project {
     /// The process that holds its programs. `None`: it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerId>,
+    /// Its small folder, with the README for its goal, decisions, and notes. It is none of its folders.
+    /// `None`: a project from before, or one that was made of a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_folder: Option<Text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

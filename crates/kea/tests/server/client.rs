@@ -193,7 +193,9 @@ impl Home {
     /// The real `kea`, by a path in this home. For a shell that becomes it, so that the guard finds
     /// it all the same.
     pub fn own_kea(&self) -> String {
-        let kea = self.path.join("kea");
+        // Not `kea`: the server makes `~/kea` for the projects, and this is the home.
+        let kea = self.path.join("own-kea/kea");
+        fs::create_dir_all(kea.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
         kea.to_str().unwrap().to_owned()
     }
