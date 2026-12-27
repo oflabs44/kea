@@ -93,3 +93,12 @@ install:
         "$all/current/kea" server stop
         "$all/current/kea" server start
     fi
+    # The versions before go, but not one that a program still runs from, such as a worker or an open window.
+    running=$(readlink /proc/[0-9]*/exe || true)
+    for old in "$all"/*/kea; do
+        old=${old%/kea}
+        case "$old" in "$all/$version" | "$all/current") continue ;; esac
+        case "$running" in *"$old/"*) continue ;; esac
+        rm -r "$old"
+        echo "Removed $old"
+    done

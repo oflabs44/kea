@@ -13,7 +13,7 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 
 After `mise trust && mise install` (below):
 
-- **Linux:** `mise exec -- just install` puts `kea` and `kea-app` into `~/.local/opt/kea/<version>`, points `~/.local/opt/kea/current` at it, and adds Kea to the app launcher. It restarts a server that runs; the programs in the panes go on. An open window stays the old version until you open it again. Old version folders stay.
+- **Linux:** `mise exec -- just install` puts `kea` and `kea-app` into `~/.local/opt/kea/<version>`, points `~/.local/opt/kea/current` at it, and adds Kea to the app launcher. It restarts a server that runs; the programs in the panes go on. An open window stays the old version until you open it again. It removes the versions before, but not one that a program still runs from: that one goes at a later install.
 - **macOS:** `mise exec -- just bundle` makes `target/bundle/Kea.app`, signed with the certificate "Kea Local Signing" when the keychain has it. Kea v1 is also named `Kea.app`, so do not copy this one over it. To update, quit Kea, replace the app, run `Contents/MacOS/kea server stop` inside it, and open it again.
 
 The window starts the server of this machine if none runs. It gets the environment of your login shell for the programs in its panes, but the window itself has the short one of the desktop. So set `KEA_PROFILE`, `XDG_STATE_HOME`, or `XDG_CONFIG_HOME` for the whole desktop, not only in a shell's startup files.
