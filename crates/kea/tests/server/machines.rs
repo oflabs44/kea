@@ -474,6 +474,7 @@ fn whoever_comes_backwards_has_the_level_of_its_machine() {
 #[test]
 fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let (far, _server) = home();
+    let _server = without_ssh(&far, _server);
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
@@ -482,18 +483,7 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let guide: Vec<_> = (help.lines())
         .filter_map(|line| line.strip_prefix("  \"$KEA_BIN\" "))
         .collect();
-    let [
-        list,
-        tab_new,
-        task_new,
-        split,
-        send,
-        capture,
-        show,
-        done,
-        tell,
-    ] = guide[..]
-    else {
+    let [list, tab_new, task_new, split, send, capture, show] = guide[..] else {
         panic!("{help}");
     };
     // The values of the guide, each a word of its own.
@@ -515,7 +505,7 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let task = ran("task", fill(task_new, &[("3", &project)]))["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
     let split = fill(split, &[("12", &first), ("7", &task)])
-        .replace("claude '<what>'", &program)
+        .replace("claude 'Run \"$KEA_BIN\" task show, and do it'", &program)
         .replace("--on pc", "--on pc --json");
     let worker = ran("split", split)["pane"].as_u64().unwrap();
 
@@ -527,30 +517,15 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let text = takes()["text"].as_str().unwrap().to_owned();
     assert!(text.ends_with("\n> And tell me"), "{text}");
 
-    // As the orchestrator writes it into what it asks for: its own `$KEA_PANE`.
-    let file = near.path.join("own");
-    let echo = format!("echo \"$KEA_PANE\" >'{}'", file.display());
-    near.kea(&["pane", "send", &pane.to_string(), &echo, "--enter"]);
-    let mut own = String::new();
-    eventually("the near pane says which it is", || {
-        own = fs::read_to_string(&file).unwrap_or_default();
-        own.ends_with('\n')
-    });
     let near_takes = near_next(near, pane);
-    // As `hostname` prints it on a Mac.
-    let host = format!("{}.local", back.host.to_uppercase());
-    let tell = tell
-        .replace("<your host name>", &host)
-        .replace("<your pane>", own.trim_end());
-    let line = format!(
-        "export PATH=\"{}:$PATH\"; \"$KEA_BIN\" {} && \"$KEA_BIN\" {}",
-        far.path.join("no-ssh").display(),
-        fill(done, &[("7", &task)]),
-        fill(&tell, &[("7", &task)]),
-    );
-    in_far_pane(&far, worker, "done", &line);
+    let done = format!("\"$KEA_BIN\" task done {task}");
+    in_far_pane(&far, worker, "done", &done);
     let text = near_takes();
-    assert!(text.contains("is done"), "{text}");
+    let said = format!("task {task} \"Prices\" is done");
+    assert!(
+        text.contains("of the machine pc") && text.contains(&said),
+        "{text}"
+    );
     let shown = ran("show", fill(show, &[("7", &task)]));
     assert_eq!(shown["task"]["state"], "done", "{shown}");
     ran("screen", fill(capture, &[("14", &worker_word)]));
@@ -612,8 +587,8 @@ fn a_connection_that_breaks_comes_again() {
     let out = back.there(&["send", "1", "hello"]);
     let why = said_by(&out);
     assert!(
-        why.contains("a connection from there to here: none")
-            && why.contains("cannot reach")
+        why.contains("is not connected at the moment: its connection to here was lost")
+            && !why.contains("ssh")
             && why.contains("The message was not delivered"),
         "{why}"
     );
@@ -735,4 +710,67 @@ fn a_refused_sign_in_is_not_tried_again_until_somebody_looks() {
     assert_eq!(near.tried(), [] as [String; 0]);
     list();
     eventually("it is tried again", || !near.tried().is_empty());
+}
+
+/// The far server, started again where no `ssh` of this machine can run: it tries one to reach a machine that lent it
+/// no connection.
+fn without_ssh(far: &Home, server: Server) -> Server {
+    let socket = server.socket.clone();
+    server.kill();
+    let folder = far.path.join("no-ssh-of-the-server");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    fs::set_permissions(folder.join("ssh"), mode).unwrap();
+    let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+    let path = std::env::var("PATH").unwrap();
+    kea.env("PATH", format!("{}:{path}", folder.display()));
+    kea.arg("serve");
+    Server::start(kea, socket)
+}
+
+/// Also over a new start of the server of the task.
+#[test]
+fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
+    let (far, server) = home();
+    let server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let worker = tab(&far, DOES);
+    let near_takes = near_next(near, pane);
+    let (_, list, _) = near_asks(near, pane, "list", "project list --on pc");
+    let new = format!(
+        "task new Prices --project {} --on pc",
+        list["projects"][0]["id"]
+    );
+    let (code, task, errors) = near_asks(near, pane, "new", &new);
+    assert_eq!(code, 0, "{errors}");
+    let task = task["task"].clone();
+    let shown = far.run(&["task", "show", &task.to_string()]);
+    assert_eq!(shown["task"]["from_there"]["pane"], pane, "{shown}");
+
+    near.host("pc", "exit 255");
+    let list = || far.run(&["machine", "list"])["machines"][0]["connection"].to_string();
+    eventually("the machine is away", || {
+        near.end_every_ssh();
+        list().contains("away")
+    });
+    let done = format!("\"$KEA_BIN\" task take {task} && \"$KEA_BIN\" task done {task}");
+    in_far_pane(&far, worker, "done", &done);
+    let _server = without_ssh(&far, server);
+    fs::remove_file(near.path.join("hosts/pc")).unwrap();
+    let text = near_takes();
+    assert!(text.contains("is done"), "{text}");
+    // It is not owed any more, so a new start sends nothing.
+    let work = far
+        .path
+        .join(format!("state/kea-{}/work.json", far.profile()));
+    eventually("nothing is owed", || {
+        let saved: Value = serde_json::from_slice(&fs::read(&work).unwrap()).unwrap();
+        saved["owed"] == json!([])
+    });
+    let all = near.kea(&["--json", "messages"]);
+    let all: Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(all["messages"].as_array().unwrap().len(), 1, "{all}");
 }

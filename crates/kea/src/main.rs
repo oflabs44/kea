@@ -303,7 +303,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 /// What the server reads of other machines in the settings.
 fn others(profile: &Profile) -> kea_server::Others {
     let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
-    let (machines, lends) = (profile.clone(), profile.clone());
+    let (machines, lends, tells) = (profile.clone(), profile.clone(), profile.clone());
     kea_server::Others {
         // A wrong file has no machines: `kea machine list` says why.
         machines: Box::new(move || {
@@ -325,8 +325,49 @@ fn others(profile: &Profile) -> kea_server::Others {
                 })
             })
         }),
+        tells: Box::new(move |line, agent| Box::pin(tell(tells.clone(), line, agent))),
         allows: Box::new(move |machine| allows.level(machine)),
         name: Box::new(move |machine| kea_client::name_of(&names, machine)),
+    }
+}
+
+/// The line of a task for a pane of another machine: over a connection that it lent, else as `kea send --on`.
+async fn tell(
+    profile: Profile,
+    line: kea_server::FarLine,
+    agent: Option<std::ffi::OsString>,
+) -> Result<(), kea_server::NotTold> {
+    use kea_client::{Machine, Reason, Role};
+    use kea_server::NotTold;
+    let name = kea_client::name_of(&profile, &line.to.machine);
+    let name = name.unwrap_or_else(|| line.to.host.clone());
+    let found = Machine::named(&profile, &name).map_err(|_| NotTold::Later)?;
+    let (Some(mut machine), Some(pane)) = (found, line.to.pane) else {
+        return Err(NotTold::Never);
+    };
+    machine.through(profile.socket().map_err(|_| NotTold::Later)?);
+    if let Some(agent) = agent {
+        machine.uses_agent(agent);
+    }
+    machine.calls_from(line.from);
+    let connection = machine
+        .connect_to(Role::CommandLine, &line.to.machine)
+        .await;
+    let connection = connection.map_err(|_| NotTold::Later)?;
+    let args = [("pane", pane.0.into()), ("text", line.text.into())];
+    let args = args.map(|(name, value): (&str, serde_json::Value)| (name.to_owned(), value));
+    let sent = connection.call("message.send".to_owned(), args.into_iter().collect());
+    match sent.await {
+        Ok(_) => Ok(()),
+        Err(kea_client::Error::Refused(refused))
+            if matches!(
+                refused.reason,
+                Reason::NoLink | Reason::NoSuchPane | Reason::Hidden | Reason::NotAllowed
+            ) =>
+        {
+            Err(NotTold::Never)
+        }
+        Err(_) => Err(NotTold::Later),
     }
 }
 

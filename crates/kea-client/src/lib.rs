@@ -38,11 +38,11 @@ use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
     Action, Agent, Asked, Axis, Comment, CommentId, CommentState, Content, Diagnosis, Direction,
-    Doubt, Editor, EditorView, FooterWord, HiddenPane, Holds, Label, Layout, Level, Life, Need,
-    Notification, NotificationState, Pane, PaneId, PaneStatus, Part, Places, PluginView, Position,
-    Project, ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection,
-    Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There,
-    Truth, View, WaitsFor, Watch, Worker, WorkerState, with_worker,
+    Doubt, Editor, EditorView, FooterWord, Giver, HiddenPane, Holds, Label, Layout, Level, Life,
+    Need, Notification, NotificationState, Pane, PaneId, PaneStatus, Part, Places, PluginView,
+    Position, Project, ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected,
+    Selection, Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState,
+    Terminal, There, Truth, View, WaitsFor, Watch, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -53,7 +53,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
-pub use machine::{Contact, Lent, Link, Machine, Start, Status};
+pub use machine::{Contact, Lent, Link, Machine, Start, Status, lasted};
 pub use pick::Pick;
 pub use profile::{Profile, home};
 pub use settings::{Allows, Settings, Variables, name_of};
