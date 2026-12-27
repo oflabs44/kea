@@ -349,7 +349,7 @@ const EXAMPLES: [Example; 19] = [
         "split --direction down",
     ),
     plain(
-        "Start a program in a pane that is empty, or whose program ended",
+        "Start a program in an empty or ended pane",
         "pane start 7 -- npm test",
     ),
     plain(
@@ -358,9 +358,9 @@ const EXAMPLES: [Example; 19] = [
     ),
     plain("Press keys in it", "pane press 7 ctrl+c"),
     plain("Read its screen", "capture 7"),
-    plain("Read also 200 rows from before it", "capture 7 --lines 200"),
+    plain("Read also 200 rows before it", "capture 7 --lines 200"),
     plain(
-        "Wait until its program ends. It ends with the same exit code, or 124 when the time is over",
+        "Wait until its program ends. With the same exit code, or 124 when the time is over",
         "wait 7 --timeout 5m",
     ),
     Example {
