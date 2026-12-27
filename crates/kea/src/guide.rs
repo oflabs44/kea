@@ -161,7 +161,7 @@ pub fn role_lines(
         AgentRole::Orchestrator { helps: other } => {
             let also = other.and_then(helps);
             let also = also.map_or(String::new(), |(task, _)| format!(" Also, {task}."));
-            format!("You are the orchestrator of this project: you lead the work, give larger parts to helpers, and own the result.{also}\n")
+            format!("You are the orchestrator of this project: you lead the work, give it to helpers, and own the result.{also}\n")
         }
         AgentRole::Helper(own) => helps(own).map_or(String::new(), |(task, send)| {
             format!("You are a helper: {task}. When the person talks to you, do what they say, stay a helper, and tell that agent what changed: {send}\n")
@@ -424,7 +424,7 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28, and you get a line when it is done or stuck. More: 'task --help'",
+        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28. Then end your turn: a line comes when it is done or stuck. 'task --help'",
         "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),

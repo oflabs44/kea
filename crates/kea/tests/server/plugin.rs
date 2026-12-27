@@ -930,15 +930,22 @@ fn a_program_ends_with_its_call_and_with_the_plugin_and_with_the_server() {
     // Its child would live on by itself.
     write_program(&home, "waits", r#"sleep 300 & echo $! > "$1"; wait"#);
     write_program(&home, "floods", "exec yes");
+    write_program(&home, "holds", r#"until [ -e "$1" ]; do sleep 0.05; done"#);
     let server = serve_with_login(&home);
     let code = r#"
-export const leaves = (_, { run }) => { run("waits {to}", { to: FILE }).catch(() => {}); return new Promise((yes) => setTimeout(yes, 1500)); };
+export const leaves = (_, { run }) => { run("waits {to}", { to: FILE }).catch(() => {}); return run("holds {to}", { to: SEEN }); };
 export const waits = (_, { run }) => run("waits {to}", { to: FILE });
 export const floods = (_, { run }) => run("floods");"#;
-    let file = home.path.join("child");
+    let (file, seen) = (home.path.join("child"), home.path.join("seen"));
     let code = code.replace("FILE", &json!(file).to_string());
+    let code = code.replace("SEEN", &json!(seen).to_string());
     let folder = write(&home, "w", &["leaves", "waits", "floods"], &code);
-    ask_for(&home, "w", "run", json!(["waits {to}", "floods"]));
+    ask_for(
+        &home,
+        "w",
+        "run",
+        json!(["waits {to}", "holds {to}", "floods"]),
+    );
     home.call(&["plugin", "add", &folder]);
     assert!(home.fails(&["w", "floods"]).2.contains("more than 1 MB"));
 
@@ -968,6 +975,8 @@ export const floods = (_, { run }) => run("floods");"#;
         home.call(&["plugin", "add", &folder]);
         let call = scope.spawn(|| home.call(&["w", "leaves"]));
         let id = begins();
+        // Not after a time: a busy machine starts the program later than that.
+        fs::write(&seen, "").unwrap();
         call.join().unwrap();
         eventually("it ends with its call", || !lives(id));
 
