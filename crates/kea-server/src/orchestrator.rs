@@ -15,7 +15,7 @@ pub fn add(all: &mut Registry) {
     all.add_work(
         "pane.orchestrator",
         "Make the agent of a pane the orchestrator of its project, in the place of the one before: it leads the work, \
-         gives larger parts to helpers, and owns the result. The pane keeps this when its agent starts again. The old \
+         gives it to helpers, and owns the result. The pane keeps this when its agent starts again. The old \
          and the new one get one line",
         set,
     );
@@ -106,7 +106,7 @@ fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>, by
     };
     let text = match model.projects[at].orchestrator {
         Some(now) if now == to => {
-            "you are the orchestrator of your project now: you lead the work, give larger parts to helpers, and own the result".to_owned()
+            "you are the orchestrator of your project now: you lead the work, give it to helpers, and own the result".to_owned()
         }
         Some(PaneId(now)) => {
             format!("you are not the orchestrator of your project any more. The agent in pane {now} is")

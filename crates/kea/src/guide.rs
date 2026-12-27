@@ -161,7 +161,7 @@ pub fn role_lines(
         AgentRole::Orchestrator { helps: other } => {
             let also = other.and_then(helps);
             let also = also.map_or(String::new(), |(task, _)| format!(" Also, {task}."));
-            format!("You are the orchestrator of this project: you lead the work, give larger parts to helpers, and own the result.{also}\n")
+            format!("You are the orchestrator of this project: you lead the work, give it to helpers, and own the result.{also}\n")
         }
         AgentRole::Helper(own) => helps(own).map_or(String::new(), |(task, send)| {
             format!("You are a helper: {task}. When the person talks to you, do what they say, stay a helper, and tell that agent what changed: {send}\n")
