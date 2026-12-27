@@ -2,6 +2,7 @@
 //! it, with its own settings and state, and with a script named `ssh` that takes the place of the real
 //! one: it runs what it is given with a short PATH and nothing else of the environment.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::Write;
 use std::os::fd::OwnedFd;
@@ -37,6 +38,8 @@ if [ -e "$near/hosts/$2" ]; then . "$near/hosts/$2"; else far; fi
 pub struct Near<'a> {
     far: &'a Home,
     pub path: PathBuf,
+    /// So many bytes of the tries were looked at.
+    seen: Cell<usize>,
 }
 
 impl Near<'_> {
@@ -44,6 +47,7 @@ impl Near<'_> {
     pub fn new<'a>(far: &'a Home, addresses: &[&str]) -> Near<'a> {
         let near = Near {
             path: far.path.join("near"),
+            seen: Cell::new(0),
             far,
         };
         for folder in ["bin", "hosts"] {
@@ -150,10 +154,12 @@ impl Near<'_> {
         self.host(address, &script);
     }
 
+    /// The addresses since the last look. The file stays: a line that comes between a look and a removal would be lost.
     pub fn tried(&self) -> Vec<String> {
         let tried = fs::read_to_string(self.path.join("tried")).unwrap_or_default();
-        let _ = fs::remove_file(self.path.join("tried"));
-        tried.lines().map(str::to_owned).collect()
+        let whole = tried.rfind('\n').map_or(0, |end| end + 1);
+        let new = &tried[self.seen.replace(whole)..whole];
+        new.lines().map(str::to_owned).collect()
     }
 
     fn known(&self) -> PathBuf {

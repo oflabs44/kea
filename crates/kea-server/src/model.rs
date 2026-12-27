@@ -12,9 +12,9 @@ use std::sync::Arc;
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, FooterWord, HiddenPane, Label, Layout, Life, Pane,
-    PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState, Seen, Tab,
-    TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout, Life,
+    Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState,
+    Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -26,6 +26,7 @@ use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
+use crate::tasks;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -211,7 +212,10 @@ impl Model {
             ProjectRef::Id(id) => project.id == *id,
             ProjectRef::Name(name) => project.name == *name,
         };
-        match self.projects.iter().position(is) {
+        // By a name, a project of this machine counts before a place for guests of another one.
+        let own = |project: &Arc<Project>| is(project) && project.owner == Owner::Here {};
+        let found = self.projects.iter().position(own);
+        match found.or_else(|| self.projects.iter().position(is)) {
             Some(at) => Ok(at),
             None => refuse(Reason::NoSuchProject, "there is no such project"),
         }
@@ -233,8 +237,43 @@ impl Model {
             comments: Vec::new(),
             worker: None,
             notes_folder: None,
+            owner: Owner::Here {},
         }));
         id
+    }
+
+    /// The place here for what this project of another machine starts, made when there is none. It goes with its
+    /// last pane.
+    pub fn guest_place(&mut self, of: Guest) -> ProjectId {
+        let is_theirs = |project: &&Arc<Project>| {
+            matches!(&project.owner, Owner::Guest { guest_of }
+                if (&guest_of.machine, guest_of.project.id) == (&of.machine, of.project.id))
+        };
+        if let Some(found) = self.projects.iter().find(is_theirs) {
+            return found.id;
+        }
+        let id = self.new_project(of.project.name.clone(), Vec::new());
+        let new = self.projects.last_mut().expect("it was just made");
+        Arc::make_mut(new).owner = Owner::Guest { guest_of: of };
+        id
+    }
+
+    /// Takes away this place for guests when it has nothing left, as `project remove` would. Any other project stays.
+    pub fn leave_guest_place(&mut self, id: ProjectId) {
+        let is_used = |project: &Project| {
+            let mut workers = self.workers.iter();
+            !project.tabs.is_empty()
+                || !project.hidden.is_empty()
+                || workers.any(|worker| worker.project == Some(id) && worker.has_others())
+                // They would go with it, and somebody still waits for them.
+                || (self.tasks.iter()).any(|task| task.project == id && !tasks::is_done(task))
+        };
+        let is_left = |project: &Arc<Project>| {
+            project.id == id && matches!(project.owner, Owner::Guest { .. }) && !is_used(project)
+        };
+        if let Some(at) = self.projects.iter().position(is_left) {
+            self.projects.remove(at);
+        }
     }
 
     /// A free name for a project of this folder: that of the folder, with a number when another project has it.
@@ -546,15 +585,18 @@ impl Model {
 
     /// Takes a pane away, wherever it is.
     pub fn remove(&mut self, id: PaneId) -> Result<(), Refusal> {
-        match self.find(id)?.0 {
-            Place::Tab(..) => self.take_out(&[(id, Closed::Ended)]),
+        let place = self.find(id)?.0;
+        let project = self.projects[place.project()].id;
+        match place {
+            Place::Tab(..) => self.take_out(&[(id, Closed::Ended)])?,
             Place::Hidden(at, hidden_at) => {
                 Arc::make_mut(&mut self.projects[at])
                     .hidden
                     .remove(hidden_at);
-                Ok(())
             }
         }
+        self.leave_guest_place(project);
+        Ok(())
     }
 
     // ---- Editors ----
@@ -2423,6 +2465,7 @@ mod tests {
                 comments: Vec::new(),
                 worker: None,
                 notes_folder: None,
+                owner: Owner::Here {},
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

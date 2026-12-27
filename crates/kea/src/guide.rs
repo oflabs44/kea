@@ -9,7 +9,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
-use kea_client::{Command, Layout, Plugin, Profile, Project, Text};
+use kea_client::{Command, Giver, Guest, Layout, Plugin, Profile, Project, Task, Text};
 use serde_json::json;
 
 use crate::cli::{Failure, clean};
@@ -102,6 +102,32 @@ pub fn project_lines(name: &str, goal: Option<&str>, folder: Text) -> String {
             "Its README, for the goal, decisions, and notes: {}\n",
             clean(&readme.display().to_string())
         )
+}
+
+/// The same in a place for a project of another machine. `task`: the one that this pane does.
+pub fn guest_lines(guest: &Guest, task: Option<&Task>) -> String {
+    let mut lines = format!(
+        "You help {}, a project of another machine, {}.\n",
+        quoted(&guest.project.name),
+        quoted(&guest.host)
+    );
+    if let Some(Task {
+        id,
+        giver: Giver::There { from_there },
+        ..
+    }) = task
+    {
+        let pane = (from_there.pane).map_or(String::new(), |pane| format!("pane {} ", pane.0));
+        let name = from_there.name.as_ref();
+        let name = name.map_or(String::new(), |name| {
+            format!("({}) ", quoted(name.as_str()))
+        });
+        lines += &format!(
+            "Your task {id} is from {pane}{name}on {}: \"$KEA_BIN\" task show\n",
+            quoted(&from_there.host)
+        );
+    }
+    lines
 }
 
 /// What an agent reads to write a plugin. Claude Code and Pi get it as a skill, the others with `kea guide`.

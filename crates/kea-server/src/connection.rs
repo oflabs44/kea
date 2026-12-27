@@ -34,7 +34,7 @@ use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
-use crate::pick::{self, Pick};
+use crate::pick::{self, Pick, harmless};
 use crate::plugin::view;
 use crate::streams::{Next, Source, Stream};
 use crate::{commands, comments, levels, sys};
@@ -253,6 +253,7 @@ pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId,
         host: name,
         pane: None,
         name: None,
+        project: None,
     };
     let caller = Caller::Machine(there, Level::Message);
     run(core, stream, caller, Some(machine)).await;
@@ -903,7 +904,7 @@ impl Connection {
         }
     }
 
-    fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
+    fn says_caller(&mut self, mut there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
         let host = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
         if !(1..=64).contains(&there.host.len())
@@ -911,6 +912,10 @@ impl Connection {
             || there.host.starts_with('-')
         {
             return refuse("`host` is no name of a machine");
+        }
+        if let Some(project) = &mut there.project {
+            // It has the name of a folder, so it can be any text.
+            project.name = harmless(&project.name).chars().take(100).collect();
         }
         if let Some(machine) = self.unnamed.take() {
             // Its pane and its host are what it says. Which Kea it is, is not.

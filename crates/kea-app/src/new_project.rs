@@ -18,6 +18,7 @@ use crate::leader::Leader;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE};
 use crate::order::To;
+use crate::sidebar::{on_machine, sign_of_machine};
 use crate::theme::Theme;
 use crate::window::{CROSS, Hears, Window, bar, cross};
 
@@ -112,7 +113,9 @@ impl NewProject {
     pub fn view(&self, (w, h): (f32, f32), s: &Window) -> El {
         let theme = &s.theme;
         let width = WIDEST.min(w - 2.0 * AIR).max(200.0).floor();
-        let machine = &s.machines[self.machine.0].name;
+        let name = &s.machines[self.machine.0].name;
+        // With one machine, its name tells nothing.
+        let machine = (s.machines.len() > 1).then_some(name);
         let wrong = |place: Wrong| match &self.sends {
             Sends::Failed(at, why) if *at == place => Some(alert(why, theme)),
             _ => None,
@@ -194,7 +197,9 @@ impl NewProject {
                 .border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
                 .child(sign(icon(&FOLDER, SIGN)))
                 .child(path.grow(1.0).min_w(0.0).truncate_head())
-                .child(quiet(machine).nowrap())
+                .children(
+                    machine.map(|name| on_machine(sign_of_machine(self.machine), name, theme)),
+                )
                 .child(takes_out)
         });
         // Only this machine has the folders that one drags from its desktop.
@@ -225,13 +230,12 @@ impl NewProject {
             .children(rows)
             .child(add);
         // The server gives the folder its name, and another number when that is taken.
-        let place = match self.machine == HERE {
-            true => format!(
-                "Goal, decisions, and notes go to a new folder in {} on {machine}.",
-                clean(&s.settings.now.project_folder)
-            ),
-            false => format!("Goal, decisions, and notes go to a new folder on {machine}."),
+        let folder = match self.machine == HERE {
+            true => format!(" in {}", clean(&s.settings.now.project_folder)),
+            false => String::new(),
         };
+        let on = machine.map_or(String::new(), |name| format!(" on {name}"));
+        let place = format!("Goal, decisions, and notes go to a new folder{folder}{on}.");
         let making = matches!(self.sends, Sends::Making(_));
         let cancel = button("Cancel", Rank::Other, self.chosen(Spot::Cancel), theme)
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Cancel, tx));
@@ -332,7 +336,7 @@ fn alert(why: &str, theme: &Theme) -> El {
 }
 
 /// What the server refused, and beside what it stands.
-fn refused(refused: &Refused, machine: &str) -> (Wrong, String) {
+fn refused(refused: &Refused, machine: Option<&str>) -> (Wrong, String) {
     use kea_client::{Cause, Reason};
     let at = match (refused.reason, refused.cause) {
         (_, Some(Cause::NotFound)) => Wrong::Folders,
@@ -340,7 +344,7 @@ fn refused(refused: &Refused, machine: &str) -> (Wrong, String) {
         (Reason::InvalidParams, _) if refused.why.contains("name") => Wrong::Name,
         _ => Wrong::Other,
     };
-    (at, crate::folders::why(refused, Some(machine)))
+    (at, crate::folders::why(refused, machine))
 }
 
 impl Window {
@@ -520,6 +524,7 @@ impl Window {
             }
             Some(Ended::Refused(why)) => {
                 let name = &self.machines[machine.0].name;
+                let name = (self.machines.len() > 1).then_some(&name[..]);
                 let (at, why) = refused(&why, name);
                 if let Some(dialog) = self.new_dialog() {
                     dialog.sends = Sends::Failed(at, why);

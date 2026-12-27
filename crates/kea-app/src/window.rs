@@ -730,10 +730,11 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
     let sidebar = (area.x > 0.0).then(|| {
         let sidebar = Sidebar {
-            sections: sidebar::sections(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
+            listed: sidebar::listed(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
             page: s.shown_page(),
             needs_you: s.tasks_for_person(),
             has_top: buttons.height > 0.0,
+            new_project: s.shortcuts.now.ways(Action::NewProject),
             height: area.h,
             shimmer,
         };
@@ -3151,7 +3152,8 @@ impl Window {
                 self.wait(To::NewTab, machine, answer, tx);
             }
             Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
-            Action::NewProject => self.new_project(self.shown.machine(), tx),
+            // The command panel has it for the others.
+            Action::NewProject => self.new_project(HERE, tx),
             Action::NextTab => self.step(1, tx),
             Action::PreviousTab => self.step(-1, tx),
             Action::Find => self.find(Lists::Everything),
@@ -3256,8 +3258,12 @@ impl Window {
                 if let Some((project, _)) = self.project() {
                     let team = self.work_and_focus();
                     let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
+                    let team = team.map(|tab| project.machine.on(tab));
                     let project = project.machine.on(project.id.id);
-                    self.folded.turn_here(project, team);
+                    let blocks = sidebar::blocks(&self.machines);
+                    let block = blocks.iter().find(|block| block.has(project));
+                    let head = block.map_or(project, |block| block.head());
+                    self.folded.turn_here(head, team);
                 }
             }
             Action::Settings => self.open_page(tx),
@@ -3304,10 +3310,12 @@ impl Window {
             return self.leave_page(tx);
         }
         let next = self.project().and_then(|(project, _)| {
-            let (work, focus) = self.work_and_focus()?;
-            let (tab, pane) = team::step(work, project.id, focus, by)?;
-            let on = project.machine;
-            Some((on.on(tab), pane.map(|pane| on.on(pane))))
+            let on = project.machine.on(project.id.id);
+            let blocks = sidebar::blocks(&self.machines);
+            let block = blocks.iter().find(|block| block.has(on))?;
+            let there = block.members.iter().copied();
+            let there = there.filter(|(at, ..)| self.machines[at.0].server.now().is_some());
+            team::step(there, self.focus(), by)
         });
         if let Some((tab, pane)) = next {
             self.go(tab, pane, tx);
@@ -4094,6 +4102,7 @@ pub mod tests {
 
     pub fn project(id: u64, name: &str, tabs: Vec<Tab>) -> Project {
         Project {
+            owner: Default::default(),
             id: ProjectId(id),
             name: name.to_owned(),
             folders: Vec::new(),
@@ -6487,6 +6496,21 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
         let tab = json!({ "project": 1, "app": "empty" });
         assert_eq!(fake.called(), [("tab.new", tab)]);
+    }
+
+    #[test]
+    fn a_new_project_of_the_other_machine_comes_from_the_panel() {
+        use rune::Key::{Down, Enter};
+        let mut fake = Fake::two();
+        fake.called();
+        fake.window.update(|s, _| s.find(Lists::Everything));
+        fake.writes("new project");
+        fake.system_key(Down);
+        fake.system_key(Enter);
+        fake.writes("garden");
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), []);
+        assert_eq!(fake.other_called().1, ["project.new"]);
     }
 
     #[test]

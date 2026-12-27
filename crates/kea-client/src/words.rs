@@ -201,6 +201,15 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word, caller)?;
     }
+    // `kea tab new shop`: the project need not be there, only for a pane of another machine, and still comes by
+    // position.
+    if command.name == "tab.new"
+        && !args.contains_key("project")
+        && let Some(field) = command.args.iter().find(|field| field.name == "project")
+        && let Some(word) = positions.next()
+    {
+        set(&mut args, field, word, caller)?;
+    }
     // `kea pick files main` in a pane looks in the project of that pane.
     let is_somewhere = ["project", "folder", "pane"]
         .iter()

@@ -311,6 +311,7 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
         host: "mac".to_owned(),
         pane: None,
         name: None,
+        project: None,
     };
     client.ask(&Ask::Caller(there)).unwrap();
     (client, id)
@@ -483,7 +484,7 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let guide: Vec<_> = (help.lines())
         .filter_map(|line| line.strip_prefix("  \"$KEA_BIN\" "))
         .collect();
-    let [list, tab_new, task_new, split, send, capture, show] = guide[..] else {
+    let [task_new, tab_new, send, capture, show] = guide[..] else {
         panic!("{help}");
     };
     // The values of the guide, each a word of its own.
@@ -499,15 +500,12 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
         assert_eq!(code, 0, "{command}: {errors}");
         out
     };
-    let projects = ran("list", list.to_owned());
-    let project = projects["projects"][0]["id"].to_string();
-    let first = ran("tab", fill(tab_new, &[("3", &project)]))["pane"].to_string();
-    let task = ran("task", fill(task_new, &[("3", &project)]))["task"].to_string();
+    let task = ran("task", task_new.to_owned())["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
-    let split = fill(split, &[("12", &first), ("7", &task)])
+    let tab_new = fill(tab_new, &[("7", &task)])
         .replace("claude 'Run \"$KEA_BIN\" task show, and do it'", &program)
         .replace("--on pc", "--on pc --json");
-    let worker = ran("split", split)["pane"].as_u64().unwrap();
+    let worker = ran("tab", tab_new)["pane"].as_u64().unwrap();
 
     let takes = asks(&far, worker, "takes", "message next");
     is_linked(&far, worker);
@@ -656,6 +654,7 @@ fn a_caller_of_another_machine_lends_nothing() {
         host: "victim".to_owned(),
         pane: None,
         name: None,
+        project: None,
     };
     let refused = client.ask(&Ask::Lend(victim)).unwrap_err();
     assert_eq!(refused, Reason::NotAllowed);
@@ -773,4 +772,85 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
     let all = near.kea(&["--json", "messages"]);
     let all: Value = serde_json::from_slice(&all.stdout).unwrap();
     assert_eq!(all["messages"].as_array().unwrap().len(), 1, "{all}");
+}
+
+/// A pane names no project: what it starts goes to one place for its own project, which goes with its last pane.
+#[test]
+fn a_pane_of_another_machine_starts_work_without_a_project_there() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let projects = || {
+        far.run(&["project", "list"])["projects"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let before = projects().len();
+    let (code, task, errors) = near_asks(near, pane, "task", "task new Prices --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let new = format!("tab new --task {} --on pc", task["task"]);
+    let (code, first, errors) = near_asks(near, pane, "first", &new);
+    assert_eq!(code, 0, "{errors}");
+    let (code, second, errors) = near_asks(near, pane, "second", "tab new --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let all = projects();
+    assert_eq!(all.len(), before + 1, "{all:?}");
+    let guest = &all[before];
+    assert_eq!(
+        (&guest["name"], &guest["guest_of"]["project"]["name"]),
+        (&json!("here"), &json!("here")),
+        "{guest}"
+    );
+    assert_eq!(guest["tabs"].as_array().unwrap().len(), 2, "{guest}");
+
+    // An agent in it hears whom it helps and who gave its task, and it has no README of its own.
+    let hello = |tab: &Value, name: &str| {
+        let pane = tab["pane"].as_u64().unwrap();
+        in_far_pane(&far, pane, name, "\"$KEA_BIN\" guide hello")
+    };
+    let heard = hello(&first, "with-task");
+    let gave = format!("Your task {} is from pane {pane} on ", task["task"]);
+    assert!(
+        heard.contains("You help \"here\", a project of another machine"),
+        "{heard}"
+    );
+    assert!(heard.contains(&gave), "{heard}");
+    let heard = hello(&second, "without-task");
+    assert!(
+        heard.contains("You help \"here\"") && !heard.contains("Your task"),
+        "{heard}"
+    );
+    let refused = far.kea(&["project", "notes", &guest["id"].to_string()]);
+    assert!(
+        said_by(&refused).contains("the README is there"),
+        "{}",
+        said_by(&refused)
+    );
+    assert!(!far.path.join("kea/here-2").exists());
+
+    // It stays for a task that is not done, also without a pane, and goes when that ends.
+    for tab in [first, second] {
+        far.run(&["pane", "close", &tab["pane"].to_string()]);
+    }
+    let has_no_pane = || {
+        let all = projects();
+        let guest = all.iter().find(|project| project["id"] == guest["id"]);
+        guest.is_some_and(|guest| {
+            let is_empty = |list: &str| guest[list].as_array().is_none_or(Vec::is_empty);
+            is_empty("tabs") && is_empty("hidden")
+        })
+    };
+    eventually("the place has no pane", has_no_pane);
+    far.run(&["task", "cancel", &task["task"].to_string()]);
+    eventually("the place is gone", || projects().len() == before);
+
+    // And with its last pane, when there is no task.
+    let (code, third, errors) = near_asks(near, pane, "third", "tab new --on pc");
+    assert_eq!(code, 0, "{errors}");
+    assert_eq!(projects().len(), before + 1);
+    far.run(&["pane", "close", &third["pane"].to_string()]);
+    eventually("the place is gone again", || projects().len() == before);
 }

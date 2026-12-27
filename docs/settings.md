@@ -177,6 +177,7 @@ Kea never changes your file, so what is new works like this:
 - **No `[list_keys]`** (before 27 December 2026): the keys in the table above work.
 - **No `[card_keys]`** (before 27 December 2026): the keys that Kea starts with work in a card.
 - **No key for the page with the settings** (before 27 December 2026): add `"cmd+," = "settings.show"` and `"ctrl+," = "settings.show"` under `[shortcuts]`.
+- **No key for a new project** (before 27 December 2026): add `"P" = "project.new"` under `[leader_map]`.
 - **A new action of the window** has no key until you give it one. The command panel lists it.
 - **No row "Open a file"** for an empty pane (before 26 December 2026): add these lines at the end, with another letter if `o` is taken in your list:
 

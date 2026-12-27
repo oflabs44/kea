@@ -11,7 +11,7 @@ use kea_client::{
 use crate::agent;
 use crate::layout::{Rect, place};
 use crate::link::Work;
-use crate::machine::At;
+use crate::machine::{At, On};
 use crate::sidebar::Waiting;
 
 /// What a pane does for another one.
@@ -238,27 +238,31 @@ impl Agent<'_> {
     }
 }
 
-/// The tab or the agent that is so many rows further in the project. After the last one comes the first.
-pub fn step(
-    work: &Work,
-    project: &Project,
-    focus: Option<PaneId>,
+/// The tab or the agent that is so many rows further in these projects, which stand together in the sidebar: that of
+/// the person first, then the places for its guests. After the last one comes the first.
+pub fn step<'a>(
+    projects: impl IntoIterator<Item = (At, &'a Work, &'a Project)>,
+    focus: Option<On<PaneId>>,
     by: isize,
-) -> Option<(TabId, Option<PaneId>)> {
+) -> Option<(On<TabId>, Option<On<PaneId>>)> {
     let mut rows = Vec::new();
     let mut at = 0;
-    for group in Teams::new(work).groups(project) {
-        if group.panes.iter().any(|pane| Some(pane.id) == focus) {
-            at = rows.len();
-        }
-        rows.push(group.goes());
-        for Agent { tab, pane } in group.agents {
-            // To show a hidden one would change the tab.
-            let Some(tab) = tab else { continue };
-            if Some(pane.id) == focus {
+    for (machine, work, project) in projects {
+        let has_focus = |pane: PaneId| Some(machine.on(pane)) == focus;
+        for group in Teams::new(work).groups(project) {
+            if group.panes.iter().any(|pane| has_focus(pane.id)) {
                 at = rows.len();
             }
-            rows.push((tab.id, Some(pane.id)));
+            let (tab, pane) = group.goes();
+            rows.push((machine.on(tab), pane.map(|pane| machine.on(pane))));
+            for Agent { tab, pane } in group.agents {
+                // To show a hidden one would change the tab.
+                let Some(tab) = tab else { continue };
+                if has_focus(pane.id) {
+                    at = rows.len();
+                }
+                rows.push((machine.on(tab.id), Some(machine.on(pane.id))));
+            }
         }
     }
     let next = (at as isize + by).checked_rem_euclid(rows.len() as isize)?;

@@ -14,10 +14,10 @@ use kea_client::words::{
 };
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
-    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Pane, PaneName,
-    PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason, Refused, Role,
-    ScreenState, Selected, Selection, Severity, Spot, Start, Status, Terminal, Text, Truth, Worker,
-    WorkerState,
+    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Owner, Pane,
+    PaneName, PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason,
+    Refused, Role, ScreenState, Selected, Selection, Severity, Spot, Start, Status, Task, Terminal,
+    Text, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -385,7 +385,7 @@ async fn in_time<T>(
 
 const HELLO_WAITS: Duration = Duration::from_secs(2);
 
-/// The lines about the project of this pane, when it has a small folder.
+/// The lines about the project of this pane, when it has a small folder or is of another machine.
 async fn own_project(profile: &Profile) -> Option<String> {
     let socket = profile.socket().ok()?;
     let line = Connection::open(&socket, Role::CommandLine).await.ok()?;
@@ -395,6 +395,13 @@ async fn own_project(profile: &Profile) -> Option<String> {
         .ok()?;
     let all: Vec<Project> = serde_json::from_value(all.result.remove("projects")?).ok()?;
     let own = guide::project_of(&all, &std::env::var("KEA_PANE").ok()?)?;
+    if let Owner::Guest { guest_of } = &own.owner {
+        // Without a task it refuses.
+        let task = line.call("task.show".to_owned(), Map::new()).await.ok();
+        let task = task.and_then(|mut shown| shown.result.remove("task"));
+        let task: Option<Task> = task.and_then(|task| serde_json::from_value(task).ok());
+        return Some(guide::guest_lines(guest_of, task.as_ref()));
+    }
     let args = Map::from_iter([("project".to_owned(), json!(own.id))]);
     let mut shown = line.call("project.show".to_owned(), args).await.ok()?;
     let goal = shown.result.remove("goal");
@@ -457,7 +464,10 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
     if pane.is_none() && !in_pane {
         return Ok(None);
     }
+    let project = own.remove("project").zip(own.remove("project_name"));
+    let project = project.map(|(id, name)| json!({ "id": id, "name": name }));
     let there = [
+        ("project", project),
         ("machine", own.remove("machine")),
         ("host", own.remove("host")),
         ("pane", pane),

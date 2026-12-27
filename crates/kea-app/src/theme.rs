@@ -16,6 +16,8 @@ pub struct Theme {
     pub strong: TextStyle,
     /// For the name of what one chose in a list.
     pub medium: TextStyle,
+    /// For a second line below a name.
+    pub small: TextStyle,
     /// For what one asks a person, larger than the rest.
     pub question: TextStyle,
     /// For the name of a key.
@@ -101,6 +103,7 @@ impl Theme {
             font,
             strong: ui(0.0, 600.0),
             medium: ui(0.0, 500.0),
+            small: ui(-1.5, 400.0),
             question: ui(2.0, 600.0),
             key: ui(0.0, 600.0).family(code),
             mono: mono(settings.terminal.line_height),
