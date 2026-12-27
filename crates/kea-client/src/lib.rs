@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use kea_protocol::agent::Harness;
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
     Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,

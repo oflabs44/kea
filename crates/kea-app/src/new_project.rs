@@ -1,7 +1,7 @@
-//! The box "New project": a name, what it is for, and its folders. It makes the project on one machine, the one that
-//! the person chose it for.
+//! The box "New project": a name, what it is for, its folders, and the agent that starts in it. It makes the project on
+//! one machine, the one that the person chose it for.
 
-use kea_client::Refused;
+use kea_client::{Harness, PaneId, Refused};
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
 };
@@ -18,6 +18,7 @@ use crate::leader::Leader;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE};
 use crate::order::To;
+use crate::page::{one_of, said};
 use crate::sidebar::{on_machine, sign_of_machine};
 use crate::theme::Theme;
 use crate::window::{CROSS, Hears, Window, bar, cross};
@@ -25,6 +26,13 @@ use crate::window::{CROSS, Hears, Window, bar, cross};
 const WIDEST: f32 = 480.0;
 /// Around the box.
 const AIR: f32 = 16.0;
+
+/// The models of Claude by the short names that Claude Code itself resolves, so no version is written here.
+const CLAUDE_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+/// Without `--model`.
+const OWN_DEFAULT: &str = "Its own default";
+/// What the box offers. `None`: the empty pane, which asks what goes in it.
+const AGENTS: [Option<Harness>; 3] = [Some(Harness::Claude), Some(Harness::Pi), None];
 
 pub struct NewProject {
     pub machine: At,
@@ -35,11 +43,28 @@ pub struct NewProject {
 }
 
 /// What the person wrote. It stays for the next time when the box goes away by Escape.
-#[derive(Default)]
 pub struct Wrote {
     name: TextEdit,
     goal: TextEdit,
     folders: Vec<String>,
+    agent: Option<Harness>,
+    /// One of [`CLAUDE_MODELS`]. `None`: its own default.
+    claude_model: Option<&'static str>,
+    /// Pi has models of many providers, so one writes it. Empty: its own default.
+    pi_model: TextEdit,
+}
+
+impl Default for Wrote {
+    fn default() -> Wrote {
+        Wrote {
+            name: TextEdit::default(),
+            goal: TextEdit::default(),
+            folders: Vec::new(),
+            agent: Some(Harness::Claude),
+            claude_model: None,
+            pi_model: TextEdit::default(),
+        }
+    }
 }
 
 /// In the order of Tab.
@@ -50,6 +75,9 @@ enum Spot {
     /// The cross of this folder.
     Folder(usize),
     Add,
+    Agent,
+    /// Not there without an agent.
+    Model,
     Cancel,
     Create,
 }
@@ -66,6 +94,7 @@ enum Sends {
 enum Wrong {
     Name,
     Folders,
+    Agent,
     Other,
 }
 
@@ -99,7 +128,9 @@ impl NewProject {
     fn spots(&self) -> Vec<Spot> {
         let mut all = vec![Spot::Name, Spot::Goal];
         all.extend((0..self.words.folders.len()).map(Spot::Folder));
-        all.extend([Spot::Add, Spot::Cancel, Spot::Create]);
+        all.extend([Spot::Add, Spot::Agent]);
+        all.extend(self.words.agent.map(|_| Spot::Model));
+        all.extend([Spot::Cancel, Spot::Create]);
         all
     }
 
@@ -108,6 +139,15 @@ impl NewProject {
         let now = all.iter().position(|spot| *spot == self.at).unwrap_or(0);
         let by = if back { all.len() - 1 } else { 1 };
         self.at = all[(now + by) % all.len()];
+    }
+
+    /// Whether the keys write a text there.
+    fn is_field(&self, spot: Spot) -> bool {
+        match spot {
+            Spot::Name | Spot::Goal => true,
+            Spot::Model => self.words.agent == Some(Harness::Pi),
+            Spot::Folder(_) | Spot::Add | Spot::Agent | Spot::Cancel | Spot::Create => false,
+        }
     }
 
     pub fn view(&self, (w, h): (f32, f32), s: &Window) -> El {
@@ -229,6 +269,48 @@ impl NewProject {
             .border(LINE, rgb(theme.line))
             .children(rows)
             .child(add);
+        let edge = |spot: Spot| {
+            if self.at == spot {
+                theme.active
+            } else {
+                theme.line
+            }
+        };
+        let agents = AGENTS.map(|agent| {
+            (
+                agent,
+                agent.map_or("None".to_owned(), |agent| said(agent.word())),
+            )
+        });
+        let agent = one_of(
+            agents,
+            self.words.agent,
+            edge(Spot::Agent),
+            theme,
+            |s, agent, tx| s.choose_in_new(Spot::Agent, |words| words.agent = agent, tx),
+        );
+        let model = self.words.agent.map(|agent| match agent {
+            Harness::Claude => {
+                let models = CLAUDE_MODELS.map(|model| (Some(model), said(model)));
+                let models = std::iter::once((None, OWN_DEFAULT.to_owned())).chain(models);
+                let now = self.words.claude_model;
+                one_of(models, now, edge(Spot::Model), theme, |s, model, tx| {
+                    s.choose_in_new(Spot::Model, |words| words.claude_model = model, tx)
+                })
+                .min_w(0.0)
+                .shrink()
+            }
+            Harness::Pi => {
+                let field = input("new-model", &self.words.pi_model)
+                    .label("Model")
+                    .placeholder(format!("{OWN_DEFAULT}, or provider/id"), rgb(theme.quiet))
+                    .single_line()
+                    .max_len(200)
+                    .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.pi_model))
+                    .on_press(|s: &mut Window| s.go_to(Spot::Model));
+                boxed(field, self.at == Spot::Model)
+            }
+        });
         // The server gives the folder its name, and another number when that is taken.
         let folder = match self.machine == HERE {
             true => format!(" in {}", clean(&s.settings.now.project_folder)),
@@ -277,7 +359,20 @@ impl NewProject {
                     .child(folders)
                     .children(wrong(Wrong::Folders)),
             )
-            .child(quiet(&place).wrap().w(width - 2.0 * EDGE));
+            .child(quiet(&place).wrap().w(width - 2.0 * EDGE))
+            .child(
+                part()
+                    .key("agent")
+                    .child(quiet("Agent"))
+                    .child(row().child(agent))
+                    .children(wrong(Wrong::Agent)),
+            )
+            .children(model.map(|model| {
+                part()
+                    .key("model")
+                    .child(quiet("Model"))
+                    .child(row().w_full().child(model))
+            }));
         let foot = col()
             .w_full()
             .padding(EDGE)
@@ -341,6 +436,7 @@ fn refused(refused: &Refused, machine: Option<&str>) -> (Wrong, String) {
     let at = match (refused.reason, refused.cause) {
         (_, Some(Cause::NotFound)) => Wrong::Folders,
         (Reason::NameTaken, _) => Wrong::Name,
+        (Reason::InvalidParams, _) if refused.why.starts_with("`model`") => Wrong::Agent,
         (Reason::InvalidParams, _) if refused.why.contains("name") => Wrong::Name,
         _ => Wrong::Other,
     };
@@ -391,25 +487,30 @@ impl Window {
             dialog.at = spot;
             dialog.words.name.focused = spot == Spot::Name;
             dialog.words.goal.focused = spot == Spot::Goal;
+            dialog.words.pi_model.focused = spot == Spot::Model;
         }
     }
 
     fn focus_new(&mut self, tx: &mut Tx) {
-        let Some(at) = self.new_dialog().map(|dialog| dialog.at) else {
+        let Some(dialog) = self.new_dialog() else {
             return;
         };
+        let (at, is_field) = (dialog.at, dialog.is_field(dialog.at));
         self.go_to(at);
         match at {
             Spot::Name => tx.focus("new-name", false),
             Spot::Goal => tx.focus("new-goal", false),
+            Spot::Model if is_field => tx.focus("new-model", false),
             // Else a field would still get what one types.
-            Spot::Folder(_) | Spot::Add | Spot::Cancel | Spot::Create => tx.blur(),
+            _ => tx.blur(),
         }
         match at {
             Spot::Name => tx.scroll_into_view("new-name"),
             Spot::Goal => tx.scroll_into_view("new-goal"),
             Spot::Folder(at) => tx.scroll_into_view(format!("folder-{at}")),
             Spot::Add => tx.scroll_into_view("add"),
+            Spot::Agent => tx.scroll_into_view("agent"),
+            Spot::Model => tx.scroll_into_view("model"),
             Spot::Cancel | Spot::Create => {}
         }
     }
@@ -429,20 +530,72 @@ impl Window {
             return false;
         };
         let at = dialog.at;
-        let is_field = matches!(at, Spot::Name | Spot::Goal);
+        let is_field = dialog.is_field(at);
         match &event.key {
             Key::Tab => {
                 dialog.step(event.mods.shift);
                 self.focus_new(tx);
             }
             Key::Escape => self.leave_new(),
-            Key::Enter if at == Spot::Name && !is_repeat => self.act_in_new(Spot::Create, tx),
+            // A value is chosen already, so Enter goes on with it.
+            Key::Enter if matches!(at, Spot::Name | Spot::Agent | Spot::Model) && !is_repeat => {
+                self.act_in_new(Spot::Create, tx)
+            }
+            Key::Left if !is_field => self.turn_in_new(at, -1, tx),
+            Key::Right if !is_field => self.turn_in_new(at, 1, tx),
             Key::Enter if !is_field && !is_repeat => self.act_in_new(at, tx),
             Key::Text(text) if text == " " && !is_field && !is_repeat => self.act_in_new(at, tx),
             // Also what pastes and copies in a field.
             _ => return !is_field,
         }
         true
+    }
+
+    /// The person chose a value there.
+    fn choose_in_new(&mut self, spot: Spot, choose: impl FnOnce(&mut Wrote), tx: &mut Tx) {
+        let Some(words) = self.new_words() else {
+            return;
+        };
+        choose(words);
+        if let Some(dialog) = self.new_dialog() {
+            dialog.sends = Sends::No;
+        }
+        self.go_to(spot);
+        self.focus_new(tx);
+    }
+
+    /// One value further, as in the settings: it stops at the ends.
+    fn turn_in_new(&mut self, spot: Spot, by: isize, tx: &mut Tx) {
+        fn beside<T: PartialEq + Copy>(all: &[T], now: T, by: isize) -> T {
+            let at = all.iter().position(|one| *one == now).unwrap_or(0);
+            all[at.saturating_add_signed(by).min(all.len() - 1)]
+        }
+        match spot {
+            Spot::Agent => {
+                let turn = |words: &mut Wrote| words.agent = beside(&AGENTS, words.agent, by);
+                self.choose_in_new(spot, turn, tx);
+            }
+            Spot::Model => {
+                let turn = |words: &mut Wrote| {
+                    let models = CLAUDE_MODELS.map(Some);
+                    let all: Vec<_> = std::iter::once(None).chain(models).collect();
+                    words.claude_model = beside(&all, words.claude_model, by);
+                };
+                self.choose_in_new(spot, turn, tx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the server of this machine can start an agent in a new project. `true` too while it did not say its
+    /// commands yet: an older one refuses then.
+    fn starts_agents(&self, machine: At) -> bool {
+        let commands = self.machines[machine.0].link.commands.borrow();
+        let Some(all) = commands.as_ref() else {
+            return true;
+        };
+        let mut new = all.iter().filter(|command| command.name == "project.new");
+        new.any(|command| command.args.iter().any(|field| field.name == "agent"))
     }
 
     /// A click, or Enter on the spot.
@@ -455,7 +608,7 @@ impl Window {
         }
         let machine = dialog.machine;
         match spot {
-            Spot::Name | Spot::Goal => {}
+            Spot::Name | Spot::Goal | Spot::Agent | Spot::Model => {}
             Spot::Folder(at) => {
                 if at < dialog.words.folders.len() {
                     dialog.words.folders.remove(at);
@@ -489,12 +642,34 @@ impl Window {
             dialog.at = Spot::Name;
             return self.focus_new(tx);
         }
-        let (goal, folders) = (dialog.words.goal.text.trim(), &dialog.words.folders);
+        let is_agent = dialog.words.agent.is_some();
+        if is_agent && !self.starts_agents(machine) {
+            let on = &self.machines[machine.0].name;
+            let why = format!(
+                "The Kea on {on} needs an update to start an agent. With \"None\", it makes the project."
+            );
+            if let Some(dialog) = self.new_dialog() {
+                dialog.sends = Sends::Failed(Wrong::Agent, why);
+                dialog.at = Spot::Agent;
+            }
+            return self.focus_new(tx);
+        }
+        let Some(dialog) = self.new_dialog() else {
+            return;
+        };
+        let words = &dialog.words;
+        let (goal, folders) = (words.goal.text.trim(), &words.folders);
+        let model = words.agent.and_then(|agent| match agent {
+            Harness::Claude => words.claude_model,
+            Harness::Pi => Some(words.pi_model.text.trim()).filter(|model| !model.is_empty()),
+        });
         // An older Kea knows only the name.
         let args = [
             ("name", Some(json!(name))),
             ("goal", (!goal.is_empty()).then(|| json!(goal))),
             ("folder", (!folders.is_empty()).then(|| json!(folders))),
+            ("agent", words.agent.map(|agent| json!(agent.word()))),
+            ("model", model.map(|model| json!(model))),
         ];
         let args = args.into_iter();
         let args = args.filter_map(|(name, value)| Some((name.to_owned(), value?)));
@@ -519,7 +694,12 @@ impl Window {
         match ended {
             None => return false,
             Some(Ended::Did(result)) => {
+                let agent = dialog.words.agent;
                 self.hears = Hears::Leader(Leader::Ended);
+                if let Some(agent) = agent {
+                    self.go_to_agent(agent, machine, &result, tx);
+                    return true;
+                }
                 // A tab with an empty pane, which asks what goes in it.
                 let project = result.get("project").cloned().unwrap_or_default();
                 let args = [("project", project), ("app", json!("empty"))];
@@ -537,6 +717,7 @@ impl Window {
                     dialog.at = match at {
                         Wrong::Name => Spot::Name,
                         Wrong::Folders => Spot::Add,
+                        Wrong::Agent => Spot::Model,
                         Wrong::Other => dialog.at,
                     };
                     self.focus_new(tx);
@@ -548,6 +729,39 @@ impl Window {
             }
         }
         true
+    }
+
+    /// The project is there, with a tab for the agent. When that did not start, its pane is empty and says why, as
+    /// after a choice from its list.
+    fn go_to_agent(
+        &mut self,
+        agent: Harness,
+        machine: At,
+        result: &Map<String, Value>,
+        tx: &mut Tx,
+    ) {
+        self.arrive(To::NewTab.goes(machine, result), Vec::new(), tx);
+        let word = |name| result.get(name).and_then(Value::as_str);
+        let Some(failed) = word("agent_failed") else {
+            return;
+        };
+        let on = match machine == HERE {
+            true => "this machine",
+            false => &self.machines[machine.0].name,
+        };
+        let why = match failed {
+            "missing" => format!("'{}' was not found on {on}.", agent.word()),
+            _ => {
+                let why = clean(word("why").unwrap_or_default());
+                format!("{} did not start: {why}", said(agent.word()))
+            }
+        };
+        match result.get("pane").and_then(Value::as_u64) {
+            Some(pane) if self.focus() == Some(machine.on(PaneId(pane))) => {
+                self.did_not_start(machine.on(PaneId(pane)), false, why, Vec::new(), tx)
+            }
+            _ => self.complain(&why, tx.clock()),
+        }
     }
 
     /// Folders that somebody dragged onto the box.

@@ -1979,7 +1979,7 @@ impl Window {
 
     /// The program did not start, or nobody knows. What was typed for it reaches nothing. `is_taken`: somebody
     /// else was first.
-    fn did_not_start(
+    pub fn did_not_start(
         &mut self,
         pane: On<PaneId>,
         is_taken: bool,
@@ -2187,7 +2187,7 @@ impl Window {
 
     /// The keys wait no longer: they go to where `end` says, and what was kept goes there too. With an
     /// action in it that makes them wait again, the rest waits for that one.
-    fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
+    pub fn arrive(&mut self, end: End, kept: Vec<Did>, tx: &mut Tx) {
         let now = tx.clock();
         if self.folders().is_some_and(Folders::opens) {
             let why = match &end {
@@ -6598,7 +6598,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
 
     #[test]
     fn the_box_of_a_new_project_keeps_the_words_and_makes_it_with_a_tab() {
-        use rune::Key::{Enter, Escape, Tab};
+        use rune::Key::{Enter, Escape, Right, Tab};
         let mut fake = Fake::empty();
         fake.has(vec![]);
         fake.called();
@@ -6612,14 +6612,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), []);
         fake.system_key(Enter);
         fake.system_key(Enter);
-        let args = json!({ "name": "shop", "goal": "socks" });
+        let args = json!({ "name": "shop", "goal": "socks", "agent": "claude" });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
-        // Refused for a folder: the box stays with all that was written, and the keys go there. "Create project" is
-        // two further.
+        // Refused for a folder: the box stays with all that was written, and the keys go there. The agent is one
+        // further, and without one, "Create project" is two further than that.
         fake.refuses();
+        fake.system_key(Tab);
+        fake.system_key(Right);
+        fake.system_key(Right);
         fake.system_key(Tab);
         fake.system_key(Tab);
         fake.system_key(Enter);
+        let args = json!({ "name": "shop", "goal": "socks" });
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
         let tab = json!({ "project": 1, "app": "empty" });
@@ -6635,9 +6639,71 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.system_key(Enter);
         fake.writes("shop");
         fake.system_key(Enter);
-        assert_eq!(fake.called(), [("project.new", json!({ "name": "shop" }))]);
+        let args = json!({ "name": "shop", "agent": "claude" });
+        assert_eq!(fake.called(), [("project.new", args)]);
         fake.system_key(Escape);
         assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+    }
+
+    #[test]
+    fn the_box_starts_the_agent_with_the_model_and_its_pane_says_when_that_failed() {
+        use rune::Key::{Enter, Left, Right, Tab};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        fake.called();
+        fake.system_key(Enter);
+        fake.writes("shop");
+        // Past the goal and the row that adds a folder. Beyond the first and the last value is nothing.
+        for key in [Tab, Tab, Tab, Left, Tab, Left, Right, Right] {
+            fake.system_key(key);
+        }
+        fake.system_key(Enter);
+        let args = json!({ "name": "shop", "agent": "claude", "model": "sonnet" });
+        assert_eq!(fake.called(), [("project.new", args)]);
+        fake.refuses();
+        // Pi has a field. A letter there is no key of the box, and each agent keeps its own model.
+        // The refusal is about a folder, so the keys are before the agent.
+        fake.system_key(Tab);
+        fake.system_key(Right);
+        fake.system_key(Tab);
+        fake.writes("openai/o");
+        fake.system_key(Enter);
+        let args = json!({ "name": "shop", "agent": "pi", "model": "openai/o" });
+        assert_eq!(fake.called(), [("project.new", args)]);
+        // The project is there, and its pane is empty.
+        fake.has_empty(vec![project(1, "shop", vec![tab(10, &[3])])], &[3]);
+        fake.did(json!({
+            "project": 1, "notes_folder": "/me/kea/shop", "tab": 10, "pane": 3,
+            "agent_failed": "missing", "why": "'pi' was not found",
+        }));
+        assert_eq!(fake.called(), []);
+        let says = fake.window.state.empty.as_ref().unwrap().does.says(None);
+        let [choice::Says::Wrong(says)] = &says[..] else {
+            panic!("it says nothing")
+        };
+        assert_eq!(says, "'pi' was not found on this machine.");
+    }
+
+    #[test]
+    fn an_older_kea_makes_no_project_without_the_agent_that_one_chose() {
+        use rune::Key::{Enter, Right};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        let old = json!([{ "name": "project.new", "about": "", "result": [], "args": [
+            { "name": "name", "about": "", "type": "text", "optional": false },
+        ]}]);
+        let old = serde_json::from_value(old).unwrap();
+        fake.window.state.machines[0].link.commands = watch::channel(Some(Arc::new(old))).1;
+        fake.called();
+        fake.system_key(Enter);
+        fake.writes("shop");
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), []);
+        // The keys are at the agent now, where "None" is two further.
+        fake.system_key(Right);
+        fake.system_key(Right);
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), [("project.new", json!({ "name": "shop" }))]);
     }
 
     #[test]

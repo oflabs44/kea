@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use kea_protocol::agent::Harness;
 use kea_protocol::client::{
     Colours, EARLIER_ROWS, Earlier, EditorRoom, Level, PICK_TEXT, PaneName, PickRow, PickState,
     Query,
@@ -407,6 +408,13 @@ enum Beside {
     Last,
 }
 
+/// Why the agent of a new project does not run.
+enum AgentFailed {
+    /// The machine does not have the program.
+    Missing,
+    Other,
+}
+
 /// The live link of Claude Code.
 enum ClaudeLink {
     On,
@@ -427,6 +435,7 @@ choices! {
         Taller = "taller", Shorter = "shorter", Wider = "wider", Narrower = "narrower",
     }
     Beside { Next = "next", Previous = "previous", First = "first", Last = "last" }
+    AgentFailed { Missing = "missing", Other = "other" }
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
@@ -448,6 +457,10 @@ fields! {
         goal: Option<String>,
         /// A folder of its code, which is there. It can come more than once
         folder: Folders,
+        /// Start this agent in a first tab: in the first `folder`, or else in the small folder. When it ends, the shell of the user goes on there. Without it, nothing starts
+        agent: Option<Harness>,
+        /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
+        model: Option<String>,
     }
 
     struct NewProject {
@@ -455,6 +468,14 @@ fields! {
         project: ProjectId,
         /// Its small folder, with README.md for the goal, decisions, and notes. No code goes there
         notes_folder: Text,
+        /// With `agent`: its tab
+        tab: Option<TabId>,
+        /// With `agent`: its pane
+        pane: Option<PaneId>,
+        /// The agent did not start: `missing` when the machine does not have it. The project is there all the same, and `pane` is empty: `kea pane start` fills it
+        agent_failed: Option<AgentFailed>,
+        /// Why it did not start
+        why: Option<String>,
     }
 
     struct ProjectNotes {
@@ -2373,7 +2394,14 @@ pub fn first_size() -> Size {
 }
 
 async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProject>, Refusal> {
-    let ProjectNew { name, goal, folder } = args;
+    let ProjectNew {
+        name,
+        goal,
+        folder,
+        agent,
+        model,
+    } = args;
+    let program = agent_program(agent, model)?;
     let (folders, goal) = (folder.0, goal.unwrap_or_default());
     if goal.len() > notes::LONGEST_GOAL {
         let why = format!("a goal has {} bytes at most", notes::LONGEST_GOAL);
@@ -2390,6 +2418,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
     }
     let made = make_notes(&core, name.clone(), goal).await?;
     let notes_folder = Text::from(made.clone().into_os_string());
+    let begins_in = folders.first().unwrap_or(&notes_folder).clone();
     let project = core.act(|draft| {
         let project = draft.model.new_project(name, folders);
         let own = draft.model.project(&ProjectRef::Id(project))?;
@@ -2397,11 +2426,73 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         Ok(project)
     });
     let project = project.inspect_err(|_| notes::unmake(&made))?;
-    Ok(NewProject {
+    let mut new = NewProject {
         project,
         notes_folder,
+        tab: None,
+        pane: None,
+        agent_failed: None,
+        why: None,
+    };
+    let Some(program) = program else {
+        return Ok(new.into());
+    };
+    let word = agent.map_or("", Harness::word);
+    let opening = Opening {
+        app: None,
+        view: None,
+        program: Some(program),
+        env: None,
+        task: None,
+        // As one from the list of an empty pane.
+        after: After::Shell,
+        begins: None,
+    };
+    // From here on, the project stays. The pane too, empty, when the agent does not start.
+    let started = open(core, opening, Model::empty, |draft, runs| {
+        let project = ProjectRef::Id(project);
+        let (tab, pane) = (draft.model).new_tab(&project, None, begins_in, runs)?;
+        (new.tab, new.pane) = (Some(tab), Some(pane));
+        Ok((pane, Nothing {}))
+    })
+    .await;
+    let notices = match started {
+        Ok(answer) => answer.notices,
+        Err(refusal) => {
+            let (failed, why) = match refusal.cause {
+                Some(Cause::NotFound) => (AgentFailed::Missing, format!("'{word}' was not found")),
+                None => (AgentFailed::Other, refusal.why),
+            };
+            (new.agent_failed, new.why) = (Some(failed), Some(why));
+            Vec::new()
+        }
+    };
+    Ok(Answer {
+        result: new,
+        notices,
+    })
+}
+
+/// The program and its arguments. No shell reads the model, and it cannot be another option of the agent.
+fn agent_program(
+    agent: Option<Harness>,
+    model: Option<String>,
+) -> Result<Option<Vec<Text>>, Refusal> {
+    let Some(agent) = agent else {
+        return match model {
+            Some(_) => refuse(Reason::InvalidParams, "`model` is only for an `agent`"),
+            None => Ok(None),
+        };
+    };
+    let mut program = vec![agent.word().to_owned()];
+    if let Some(model) = model {
+        if model.is_empty() || model.starts_with('-') || model.contains(char::is_control) {
+            let why = "`model` is empty, begins with '-', or has a control character";
+            return refuse(Reason::InvalidParams, why);
+        }
+        program.extend(["--model".to_owned(), model]);
     }
-    .into())
+    Ok(Some(program.into_iter().map(Text::Utf8).collect()))
 }
 
 async fn project_notes(

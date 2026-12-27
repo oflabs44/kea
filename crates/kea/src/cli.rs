@@ -14,8 +14,8 @@ use kea_client::words::{
 };
 use kea_client::{
     Agent, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt, Editor,
-    EditorView, Error, Exit, Field, Holds, Kind, Layout, Life, Link, Machine, Need, Owner, Pane,
-    PaneName, PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason,
+    EditorView, Error, Exit, Field, Harness, Holds, Kind, Layout, Life, Link, Machine, Need, Owner,
+    Pane, PaneName, PickRow, Places, Plugin, PluginState, Profile, ProgramStatus, Project, Reason,
     Refused, Role, ScreenState, Selected, Selection, Severity, Spot, Start, Status, Task, Terminal,
     Text, Truth, Worker, WorkerState,
 };
@@ -74,7 +74,7 @@ enum Wanted {
     /// The words for an agent at its start, with its project.
     Hello,
     /// Writes what tells an agent about Kea.
-    SetUp(guide::Agent),
+    SetUp(Harness),
     /// With the words after it.
     Attach(Vec<OsString>),
     Machines(crate::machines::Wanted),
@@ -103,7 +103,7 @@ impl Invocation {
     }
 
     /// `agent`: set this one up, and do not print the guide.
-    pub fn guide(options: Options, agent: Option<guide::Agent>) -> Result<Invocation, String> {
+    pub fn guide(options: Options, agent: Option<Harness>) -> Result<Invocation, String> {
         Invocation::new(options, agent.map_or(Wanted::Guide, Wanted::SetUp))
     }
 
@@ -563,10 +563,10 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
             let (text, code) = crate::theme::run(&profile, wanted, json)?;
             return Ok(Done { text, code });
         }
-        Wanted::SetUp(guide::Agent::Pi) => {
+        Wanted::SetUp(Harness::Pi) => {
             return crate::guide::set_up_pi(&profile, json).map(Done::said);
         }
-        Wanted::SetUp(guide::Agent::Claude) => {
+        Wanted::SetUp(Harness::Claude) => {
             let server = settings_of_server(&profile).await?;
             return crate::guide::set_up_claude(&profile, server, json).map(Done::said);
         }
@@ -888,6 +888,12 @@ async fn once(
         exit_code(serde_json::from_value(exit.unwrap_or_default()).unwrap_or(Exit::Unknown))
     });
     let mut result = called.result;
+    // `project.new`: the project is there, and a script still hears that not all was done.
+    let code = if result.contains_key("agent_failed") {
+        1
+    } else {
+        code
+    };
     if let Some(file) = picture {
         let wrote = crate::picture::write(&file, &mut result).map_err(Failure::Other)?;
         if !json {
@@ -1097,7 +1103,9 @@ enum Asked<'a> {
 }
 
 const PROJECT_EXAMPLE: &str = "
-A new project, and an agent in it, also on another machine with '--on <machine>':
+A new project with an agent that waits for the person, also on another machine with '--on <machine>':
+  \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop --agent claude --model opus
+The same with an agent that begins at once:
   \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
   \"$KEA_BIN\" tab new shop -- claude 'Read the README of your project, and begin'
 ";
