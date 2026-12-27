@@ -462,6 +462,8 @@ fields! {
         pane: Option<PaneId>,
         /// The name of that pane
         name: Option<Label>,
+        /// Kea or a plugin started this program, so it is no person, also without a pane
+        unattended: bool,
         /// Which Kea this is
         machine: String,
         /// The name of this machine
@@ -504,8 +506,16 @@ fields! {
 
 async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     let chain = Caller::chain();
+    let watch = core.watches.task_of(&chain);
+    let unattended = watch.is_some() || core.plugins.of_program(&chain).is_some();
     let (pane, name, asked) = core.look(|model| {
+        // The command of a task that waits counts as the pane of that task.
+        let of_task = || {
+            let tasks = core.messages.read(model).tasks;
+            tasks.iter().find(|task| Some(task.id) == watch)?.pane()
+        };
         let pane = chain.iter().find_map(|id| model.pane_of_process(*id));
+        let pane = pane.or_else(of_task);
         let asked = args.answer.map(|answer| {
             let saved = core.messages.read(model);
             let answered = saved.find(answer)?;
@@ -526,6 +536,7 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     Ok(Owned {
         pane,
         name,
+        unattended,
         machine: String::from(core.machine.clone()),
         host: sys::host_name(),
         asked_machine: machine.map(String::from),

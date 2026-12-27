@@ -499,7 +499,7 @@ The server closes the connection when the first frame is no good hello, when non
 
 #### Who calls
 
-A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane` and `name`, both optional. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` is set, such as in `tmux`, it says so without a pane. A client that says nothing is a person, and may do all.
+A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane` and `name`, both optional. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` is set, such as in `tmux`, or a plugin started the program, it says so without a pane. A command of `task wait --until` has the pane of its task. A client that says nothing is a person, and may do all.
 
 - **From then on, this connection has the level** that the settings of the called machine give that ID: `message`, `read`, or `control`. What needs more is refused with `not_allowed`, and the text has the line that allows it. Input, a paste, and a new size need `control`. The table is in `kea-server/src/levels.rs`: what it does not name needs `control`.
 - **It is a new method**, because a server that skips it would let the pane do everything. An older server refuses it, and then the command asks nothing more.

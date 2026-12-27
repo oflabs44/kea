@@ -13,6 +13,7 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, eventually};
+use crate::remote::Near;
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -1622,4 +1623,32 @@ esac
         .fails(&["pane", "capture", &other, "--picture", "page.png"])
         .2;
     assert!(why.contains("only a view"), "{why}");
+}
+
+/// The machine of the test is also the other one.
+#[test]
+fn a_program_of_a_plugin_is_no_person_on_another_machine() {
+    let home = home_with_node();
+    let near = Near::new(&home, &["pc"]);
+    let path = near.path.display();
+    let startup = format!("export PATH=\"{path}/bin:$PATH\" XDG_CONFIG_HOME=\"{path}/config\"\n");
+    fs::write(home.path.join(".bash_profile"), startup).unwrap();
+    let config = near.path.join(format!("config/kea-{}", home.profile()));
+    fs::create_dir_all(&config).unwrap();
+    fs::copy(
+        near.path.join("config/kea-near/settings.toml"),
+        config.join("settings.toml"),
+    )
+    .unwrap();
+    let _server = serve_with_login(&home);
+    let line = "kea server show --on pc --json";
+    let code = format!("export const run = async (_, {{ run }}) => (await run({line:?})).errors;");
+    let folder = write(&home, "tool", &["run"], &code);
+    ask_for(&home, "tool", "run", json!([line]));
+    home.call(&["plugin", "add", &folder]);
+    let said = home.call(&["tool", "run"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(said.contains("not_allowed"), "{said}");
 }

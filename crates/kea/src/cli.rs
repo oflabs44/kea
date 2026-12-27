@@ -397,7 +397,7 @@ async fn asks_own(
 }
 
 /// What `--on` says to the other machine of who calls. `None`: a person, outside of Kea. The server here finds the
-/// pane by the process. `KEA_PANE` only makes it stricter, where the server cannot know, such as in `tmux`.
+/// pane by the process, also that of a command which it runs for a task or a plugin. `KEA_PANE` only makes it stricter, where the server cannot know, such as in `tmux`.
 async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
     let in_pane = std::env::var_os("KEA_PANE").is_some();
     let Some(mut own) = asks_own(profile, None).await? else {
@@ -411,7 +411,8 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
         return Ok(None);
     };
     let pane = own.remove("pane");
-    if pane.is_none() && !in_pane {
+    let unattended = own.get("unattended") == Some(&json!(true));
+    if pane.is_none() && !in_pane && !unattended {
         return Ok(None);
     }
     let there = [

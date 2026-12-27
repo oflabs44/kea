@@ -248,3 +248,27 @@ fn near_next(near: &Near, pane: u64) -> impl Fn() -> String {
         said["text"].as_str().unwrap().to_owned()
     }
 }
+
+#[test]
+fn the_command_of_a_task_that_waits_has_the_level_of_its_pane() {
+    let (far, _server) = home();
+    let (near, _near_server, pane, agent) = two_machines(&far);
+    let folder = near.path.display();
+    let (code, task, errors) = near_asks(&near, pane, "new", "task new Prices");
+    assert_eq!(code, 0, "{errors}");
+    let task = task["task"].to_string();
+    let (code, _, errors) = near_asks(&near, pane, "take", &format!("task take {task}"));
+    assert_eq!(code, 0, "{errors}");
+    // As a script in the background would: without `KEA_PANE`, and only the server knows whose it is.
+    let run = format!(
+        r#"PATH="{folder}/bin:$PATH" XDG_CONFIG_HOME="{folder}/config" "$KEA_BIN" capture --on pc {agent} --json 2>'{folder}/watched'; true"#
+    );
+    let waits = near.kea(&["task", "wait", &task, "--until", &run]);
+    assert!(waits.status.success(), "{waits:?}");
+    let mut said = String::new();
+    eventually("the command of the task looked", || {
+        said = fs::read_to_string(near.path.join("watched")).unwrap_or_default();
+        said.contains("\"error\"")
+    });
+    assert!(said.contains(r#""reason":"not_allowed""#), "{said}");
+}
