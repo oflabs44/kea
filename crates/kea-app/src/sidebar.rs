@@ -66,6 +66,14 @@ static MAC: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M3 3.25h10v5.5l-1.5 1.5H3zM1 12.75h14"/></svg>"#,
 );
 
+/// Of the orchestrator of a project, behind its name: from one to its helpers, as the lines below it go.
+static LEADS: Icon = Icon::svg(
+    "leads",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M5.25 1.75h5.5v4.5h-5.5zM8 6.25V10M2.25 14.5V10h11.5v4.5"/></svg>"#,
+);
+/// How wide it is.
+const MARK: f32 = 12.0;
+
 /// Each level begins below the words of the one before it, so all signs and words stand on four lines.
 const LEVEL: f32 = SIGN + STEP;
 /// Left of the name of a project.
@@ -201,6 +209,8 @@ pub struct Row<'a> {
     pub is_current: bool,
     /// Of the agent in it that matters most. An open project has none, because its tabs say it.
     pub status: Option<ProgramStatus>,
+    /// The orchestrator of its project is in it. Only a tab or an agent says it.
+    pub leads: bool,
     /// Of all panes in it. An open project has none, as above.
     pub files: Files,
     /// Quiet, beside the name: what an agent does, or what one sees of the agents of an orchestrator.
@@ -470,6 +480,7 @@ fn tabs_of<'a>(
 ) {
     let teams = Teams::new(work);
     let has_focus = |pane: &Pane| Some(machine.on(pane.id)) == focus;
+    let leads = |pane: &Pane| project.orchestrator == Some(pane.id);
     let id = machine.on(project.id);
     let hidden = || project.hidden.iter().map(|hidden| &hidden.pane);
     for group in teams.groups(project) {
@@ -516,6 +527,7 @@ fn tabs_of<'a>(
             sign: Some(sign),
             is_current: panes.iter().any(|pane| has_focus(pane)),
             status: urgent(&teams, &panes),
+            leads: group.panes.iter().any(|pane| leads(pane)),
             files: files(&panes),
             beside,
             short,
@@ -533,6 +545,7 @@ fn tabs_of<'a>(
                 sign: Some(Sign::of(&pane.content, reported)),
                 is_current: has_focus(pane),
                 status: teams.status(pane.id),
+                leads: leads(pane),
                 files: files(&[pane]),
                 beside: teams.says(pane.id).map(str::to_owned),
                 ..Row::new(Is::Agent { at, is_last }, teams.name(*agent).into())
@@ -560,6 +573,7 @@ impl<'a> Row<'a> {
             sign: None,
             is_current: false,
             status: None,
+            leads: false,
             files: Files::None,
             beside: None,
             short: None,
@@ -754,7 +768,7 @@ impl Sidebar<'_> {
         let rows = self.listed.rows.iter().map(|row| {
             let status = row.status.map(word);
             (
-                (row.is, &row.name, row.sign, row.is_current),
+                (row.is, &row.name, row.sign, row.is_current, row.leads),
                 (status, row.files, &row.beside, &row.under, row.is_old),
             )
         });
@@ -1000,6 +1014,7 @@ impl Row<'_> {
         let mut label = self.name.to_string();
         let place = self.under.as_ref().map(Place::said);
         for more in [
+            self.leads.then_some("orchestrator"),
             self.status.map(word),
             self.beside.as_deref(),
             place.as_deref(),
@@ -1102,10 +1117,12 @@ impl Row<'_> {
         });
         let line = line.pr(EDGE).child(
             name.child(written)
+                .children(self.mark(theme))
                 .children(self.files.view(theme))
                 .children(beside),
         );
-        let line = line.children(dot);
+        // A mark has no soft end, as a name that is cut has.
+        let line = line.children(dot.map(|dot| dot.ml(if self.leads { STEP } else { 0.0 })));
         let line = match self.under.as_ref().and_then(Place::help) {
             Some(help) => line.help(help),
             None => line,
@@ -1120,6 +1137,15 @@ impl Row<'_> {
     fn sign(&self, theme: &Theme) -> Option<El> {
         self.sign
             .map(|sign| sign.view(self.status, self.is_current, theme))
+    }
+
+    /// Quiet, and no dot: a dot says how an agent does.
+    fn mark(&self, theme: &Theme) -> Option<El> {
+        let sign = || icon(&LEADS, MARK).color(rgb(theme.quiet));
+        // As high as the row, for the pointer.
+        let mark = || el().h(ROW).pl(STEP).center().child(sign());
+        self.leads
+            .then(|| mark().key("leads").help("The orchestrator of this project"))
     }
 
     /// Of a tab or an agent.
@@ -1140,7 +1166,8 @@ impl Row<'_> {
             Is::Open(_) | Is::Folded(_) if self.is_current => (theme.font, theme.ink),
             Is::Open(_) | Is::Folded(_) => (theme.font, theme.quiet),
         };
-        let room = WIDTH - LINE - before - EDGE - self.files.width();
+        let mark = if self.leads { STEP + MARK } else { 0.0 };
+        let room = WIDTH - LINE - before - EDGE - self.files.width() - mark;
         let rest = room - measure(&self.name, &[], font, None).0.ceil();
         let name = match self.status {
             // Of a machine that is away, nobody knows if it still works.
@@ -1224,7 +1251,8 @@ mod tests {
             let beside = row
                 .beside
                 .map_or(String::new(), |beside| format!(" ({beside})"));
-            format!("{is} {}{current}{state}{beside}", row.name)
+            let leads = if row.leads { " [leads]" } else { "" };
+            format!("{is} {}{current}{leads}{state}{beside}", row.name)
                 .trim_end()
                 .to_owned()
         });
@@ -1364,6 +1392,27 @@ mod tests {
             "- sh",
         ];
         assert_eq!(said(&work, 4, &folded), alone);
+    }
+
+    #[test]
+    fn the_mark_is_at_the_row_that_the_orchestrator_has() {
+        // 1 is a split beside its helper 2, and 3 has a tab of its own.
+        let mut shop = project(1, "shop", vec![tab(10, &[1, 2]), tab(11, &[3])]);
+        shop.hidden = hidden(&[4]);
+        let mut work = Work {
+            projects: vec![shop],
+            tasks: vec![task(1, 1, works(2))],
+            ..Work::default()
+        };
+        let mut seen = |pane| {
+            work.projects[0].orchestrator = Some(PaneId(pane));
+            let rows = said(&work, 9, &Folded::default());
+            rows.iter().position(|row| row.contains("[leads]"))
+        };
+        assert_eq!(
+            [1, 2, 3, 4].map(&mut seen),
+            [Some(1), Some(2), Some(3), None]
+        );
     }
 
     #[test]

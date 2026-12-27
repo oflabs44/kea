@@ -3320,6 +3320,16 @@ impl Window {
                     self.name_pane(pane);
                 }
             }
+            Action::Lead => {
+                if let Some(pane) = focus {
+                    let mut args = about(pane.id);
+                    let project = self.project().map(|(project, _)| project.id.orchestrator);
+                    if project.flatten() == Some(pane.id) {
+                        args.insert("off".to_owned(), json!(true));
+                    }
+                    drop(self.call("pane.orchestrator", pane.machine, focus, args));
+                }
+            }
             Action::Setup => {
                 if let Some(pane) = focus {
                     let answer = self.call("editor.setup", pane.machine, focus, about(pane.id));
@@ -5748,6 +5758,25 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, false);
         let named = [("pane.rename", json!({ "pane": 1, "name": "logs" }))];
         assert_eq!(fake.called(), named);
+    }
+
+    #[test]
+    fn the_command_makes_the_pane_with_the_keys_the_orchestrator_and_ends_it() {
+        let calls = |leads: Option<u64>| {
+            let mut fake = Fake::empty();
+            let mut shop = project(1, "shop", vec![tab(10, &[1, 2])]);
+            shop.orchestrator = leads.map(PaneId);
+            fake.has(vec![shop]);
+            fake.frame();
+            fake.called();
+            fake.window.update(|s, tx| s.act(Action::Lead, tx));
+            fake.called()
+        };
+        let makes = [("pane.orchestrator", json!({ "pane": 1 }))];
+        assert_eq!(calls(None), makes);
+        assert_eq!(calls(Some(2)), makes);
+        let ends = [("pane.orchestrator", json!({ "pane": 1, "off": true }))];
+        assert_eq!(calls(Some(1)), ends);
     }
 
     #[test]
