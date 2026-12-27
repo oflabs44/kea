@@ -77,6 +77,18 @@ impl Guard {
             .env("JOBS", jobs);
         guard.env("TESTS", run());
         guard.stdin(Stdio::piped()).stdout(Stdio::null());
+        // On macOS, a pipe that another thread makes at this moment is not close-on-exec yet. That
+        // thread would wait for the end of the guard, and the guard for the end of the tests.
+        #[expect(unsafe_code, reason = "only the child itself can leave them")]
+        // SAFETY: `fcntl` may run between fork and exec, and it changes only the files of the child.
+        unsafe {
+            guard.pre_exec(|| {
+                for file in 3..1024 {
+                    libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
         Guard(guard.stderr(Stdio::null()).spawn().unwrap())
     }
 
