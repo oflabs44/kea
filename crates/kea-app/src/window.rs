@@ -467,10 +467,10 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             CloseResponse::Close
         })
         // Else a key after the way back to the window would still be Kea's.
-        .on_focus(|s: &mut Window, has: bool, _: &mut Tx| {
+        .on_focus(|s: &mut Window, has: bool, tx: &mut Tx| {
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
-            s.is_in_front = has;
+            s.fronts(has, tx);
             // The key can go up in another window.
             s.save_setting();
             // Somebody can type in another window meanwhile.
@@ -3613,24 +3613,38 @@ impl Window {
         }
     }
 
-    fn answer(&mut self, tx: &mut Tx) {
-        let (mut asks, mut copies) = (Vec::new(), Vec::new());
-        for running in &mut self.running {
-            match &mut running.what {
-                What::Editor(editor) => {
-                    asks.extend(editor.asks.drain(..).map(|asks| (running.id, asks)));
-                }
-                What::Terminal(terminal) => copies.push((running.id, terminal.copied())),
+    /// The window gets the focus of the system, or loses it.
+    fn fronts(&mut self, has: bool, tx: &mut Tx) {
+        // A window that nobody sees can have no frames, so these waited.
+        self.take_copies(tx);
+        self.is_in_front = has;
+    }
+
+    /// Takes what programs copied. Only that of the pane with the keys counts, and the rest never comes later.
+    fn take_copies(&mut self, tx: &mut Tx) {
+        for running in &self.running {
+            let What::Terminal(terminal) = &running.what else {
+                continue;
+            };
+            let copied = terminal.copied();
+            if !self.has_clipboard(running.id) {
+                continue;
             }
-        }
-        // What the others copied is gone, so that it does not come later.
-        copies.retain(|(pane, _)| self.has_clipboard(*pane));
-        for (_, copied) in copies {
             if let Some(text) = copied.clipboard {
                 tx.copy(text);
             }
             if let Some(text) = copied.selection {
                 tx.offer_primary_selection(move |_: &Window| text.clone());
+            }
+        }
+    }
+
+    fn answer(&mut self, tx: &mut Tx) {
+        self.take_copies(tx);
+        let mut asks = Vec::new();
+        for running in &mut self.running {
+            if let What::Editor(editor) = &mut running.what {
+                asks.extend(editor.asks.drain(..).map(|asks| (running.id, asks)));
             }
         }
         for (pane, asks) in asks {
@@ -6382,6 +6396,23 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let text = before.map(|copy| copy.content().text().to_owned());
             assert_eq!(text.as_deref(), sets.then_some("kea"));
         }
+    }
+
+    #[test]
+    fn what_a_program_copied_while_the_window_was_hidden_does_not_come_later() {
+        let mut fake = fake_shop();
+        fake.window.update(|s, tx| {
+            s.choose(HERE.on(PaneId(1)));
+            s.fronts(false, tx);
+        });
+        let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        // No frame comes until the person is back.
+        terminal.writes("\x1b]52;c;a2Vh\x07");
+        fake.window.update(|s, tx| s.fronts(true, tx));
+        fake.frame();
+        assert!(fake.window.take_copy_request().is_none());
     }
 
     #[test]
