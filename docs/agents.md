@@ -76,6 +76,8 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
 
+**Where a helper opens:** in its own tab, in the background: `kea tab new --name prices --task 28 -- claude '…'`. In a pane of Kea, that is the project of the pane. Your view and your keys stay where they are, and in the sidebar the helper stands below the one that gave its task. Beside the orchestrator, with `split`, only when you should watch, or ask for it. Helpers that change code at the same time each get a worktree of their own, with `--folder`.
+
 ```sh
 kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own
 kea pane orchestrator 7 --off    # the project has none

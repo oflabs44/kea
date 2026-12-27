@@ -638,8 +638,10 @@ pub async fn wake(core: Arc<Core>, waiting: Waiting, event: Event, output: Optio
 pub fn add(all: &mut Registry) {
     all.add_work(
         "task.new",
-        "Write down a piece of work, and print its number. To give it to a new agent: 'kea split --task <number> -- \
-         <agent>'",
+        "Write down a piece of work, and print its number. To give it to a new agent: 'kea tab new \
+         --name <what it is for> --task <number> -- <agent>'. Beside your pane, with 'split', only when the person \
+         should watch or asks for it. Agents that change code at the same time each need a worktree of their own: \
+         '--folder <path>'. Stay on the machine of the project, unless the person or the work needs another one",
         new,
     );
     all.add_wait(

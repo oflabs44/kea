@@ -545,8 +545,10 @@ fields! {
     }
 
     struct TabNew {
-        /// The project of the tab. A pane of another machine can leave it out: the tab goes to a place for its own
+        /// The project of the tab. Without it: the one of `from`. For a pane of another machine: a place for its own
         project: Option<ProjectRef>,
+        /// A pane of the project. In a pane of Kea, it is that one
+        from: Option<PaneRef>,
         /// The name of the tab
         name: Option<String>,
         /// The name of the pane in it. No other pane of the project has it
@@ -2963,10 +2965,15 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
     };
     let (guest, here) = (Caller::guest(), core.machine.clone());
     open(core, opening, Model::remove, |draft, runs| {
-        let project = match (args.project, guest) {
-            (Some(project), _) => project,
-            (None, Some(guest)) => ProjectRef::Id(draft.model.guest_place(guest, &here)),
-            (None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
+        let project = match (args.project, guest, args.from) {
+            (Some(project), _, _) => project,
+            (None, Some(guest), _) => ProjectRef::Id(draft.model.guest_place(guest, &here)),
+            (None, None, Some(from)) => {
+                let pane = draft.model.resolve(&from)?;
+                let at = draft.model.project_with(pane)?;
+                ProjectRef::Id(draft.model.projects[at].id)
+            }
+            (None, None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
         };
         let folder = match args.folder {
             Some(folder) => folder,

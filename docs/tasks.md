@@ -4,7 +4,7 @@ A task is a piece of work in a project. It knows the pane that **gave** it, the 
 
 ```text
 kea task new "Prices with tax come from the server" --about - < about.md    # prints 28
-kea split --name cart-api --task 28 -- claude 'Run "$KEA_BIN" task show, and do it'
+kea tab new --name cart-api --task 28 -- claude 'Run "$KEA_BIN" task show, and do it'
 kea task show                                     # in the new pane: its own task
 kea task give 28 7                                # to the agent that runs already in pane 7
 kea task wait 28 --for person --title "Merge pull request 88"

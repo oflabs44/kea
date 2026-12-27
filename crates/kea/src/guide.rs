@@ -390,7 +390,7 @@ const EXAMPLES: [Example; 19] = [
     plain("Read its screen", "capture 7"),
     plain("Read also 200 rows before it", "capture 7 --lines 200"),
     plain(
-        "Wait until its program ends. With the same exit code, or 124 when the time is over",
+        "Wait until its program ends. With its exit code, or 124 when the time is over",
         "wait 7 --timeout 5m",
     ),
     Example {
@@ -420,12 +420,12 @@ const EXAMPLES: [Example; 19] = [
         "send 7 'Is it up?'",
     ),
     plain(
-        "Tell the person something that can wait. 'notify --help' has more",
+        "Tell the person something that can wait",
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent. 'task new' gives the 28, and you get a line when it is done or stuck. 'task wait' wakes you when something is ready. More: 'task --help'",
-        "split --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
+        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28, and you get a line when it is done or stuck. More: 'task --help'",
+        "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
