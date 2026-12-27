@@ -5,10 +5,11 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Event, FromServer, RequestId, Role, Tell,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Event, FromServer, MachineLink, RequestId, Role, Tell,
+    same_host,
 };
 use kea_protocol::frame::TooLong;
 use kea_protocol::hello::{Hello, MachineId};
@@ -305,7 +306,18 @@ impl Machine {
         // The others end with `tries`.
         loop {
             if left.len() == 0 && tries.is_empty() {
-                return Err(self.no_way(failed, no_back));
+                let error = self.no_way(failed, no_back);
+                return Err(match self.away(role).await {
+                    // It is only known from the way back, so what `ssh` said of its name helps nobody.
+                    Some(since) if matches!(error, Error::Unreachable(_)) => {
+                        Error::Unreachable(format!(
+                            "{} is not connected at the moment: its connection to here was lost {} ago",
+                            self.name,
+                            lasted(since)
+                        ))
+                    }
+                    _ => error,
+                });
             }
             tokio::select! {
                 () = sleep_until(next), if left.len() > 0 => {
@@ -329,6 +341,20 @@ impl Machine {
                     next = Instant::now();
                 }
             }
+        }
+    }
+
+    /// Since when the server here has no connection from a machine that it knows only by that.
+    async fn away(&self, role: Role) -> Option<u64> {
+        let (From::Name, Some(socket)) = (&self.from, &self.through) else {
+            return None;
+        };
+        let server = Connection::open(socket, role).await.ok()?;
+        let from = server.connections().await.ok()?.from;
+        let it = from.iter().find(|one| same_host(&one.host, &self.name))?;
+        match it.link {
+            MachineLink::Away { since } => Some(since),
+            _ => None,
         }
     }
 
@@ -373,6 +399,12 @@ impl Machine {
             carrier: Carrier::Back,
             machine,
         })
+    }
+
+    /// Connects to this one Kea, and remembers nothing: for a server that has a line for a pane there.
+    pub async fn connect_to(&self, role: Role, only: &MachineId) -> Result<Connection, Error> {
+        let met = self.meet(role, Start::Never, Some(only)).await?;
+        self.introduce(met).await
     }
 
     /// Connects over SSH and lends the connection to the server there, which it says to be `own`. It starts no server
@@ -618,6 +650,16 @@ impl Link {
 fn another(met: &MachineId, expected: &MachineId) -> Error {
     let [met, expected] = [met, expected].map(|id| String::from(id.clone()));
     Error::WrongMachine(format!("another Kea answered: {met}, and not {expected}"))
+}
+
+/// How long it is since then, in seconds since 1970, such as `5 min`.
+pub fn lasted(since: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    match now.map_or(0, |now| now.as_secs()).saturating_sub(since) {
+        seconds @ ..120 => format!("{seconds} s"),
+        seconds @ ..7200 => format!("{} min", seconds / 60),
+        seconds => format!("{} h", seconds / 3600),
+    }
 }
 
 /// Half a second, and then each time twice as long.

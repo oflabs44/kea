@@ -119,6 +119,31 @@ pub struct Others {
     /// The machines that this server stays connected to, as the settings say now.
     pub machines: Machines,
     pub lends: Lends,
+    pub tells: Tells,
+}
+
+/// Sends a line of Kea about a task to a pane of another machine, as `kea send` there. The second argument says which
+/// program keeps the keys of the person.
+pub type Tells = Box<
+    dyn Fn(FarLine, Option<OsString>) -> Pin<Box<dyn Future<Output = Result<(), NotTold>> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub struct FarLine {
+    /// The giver of the task: its machine, and its pane there.
+    pub to: There,
+    /// Who it is from: this machine, and the pane whose doing it is.
+    pub from: There,
+    pub text: String,
+}
+
+/// Why it did not arrive.
+pub enum NotTold {
+    /// Such as a machine that sleeps.
+    Later,
+    /// It was refused, such as for a pane without an agent.
+    Never,
 }
 
 /// `None`: the settings cannot be read, so the connections stay as they are.
@@ -251,6 +276,7 @@ pub fn run(config: Config) -> io::Result<()> {
         tokio::spawn(watch::run(core.clone()));
         tokio::spawn(watch::agents(core.clone()));
         far::connect(&core);
+        tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();

@@ -235,9 +235,8 @@ pub struct Task {
     pub id: u64,
     pub project: ProjectId,
     pub title: String,
-    /// The pane that gave it. `None`: the person, or a program in no pane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<PaneId>,
+    #[serde(flatten)]
+    pub giver: Giver,
     /// When its state began, in seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
@@ -254,6 +253,35 @@ pub struct Task {
     /// What the server said of an agent that is silent. The state has it not.
     #[serde(default, skip_serializing_if = "Told::is_nothing")]
     pub told: Told,
+}
+
+/// Who gave a task. In a message it is the field `from`, or `from_there`, or neither: an older program reads the
+/// second as neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Giver {
+    /// A pane of another machine, as that one said it. It has its `pane`.
+    There { from_there: There },
+    /// A pane of this machine.
+    Pane { from: PaneId },
+    /// The person, or a program in no pane.
+    Nobody {},
+}
+
+impl Default for Giver {
+    fn default() -> Giver {
+        Giver::Nobody {}
+    }
+}
+
+impl Giver {
+    /// The pane of this machine that gave it.
+    pub fn pane(&self) -> Option<PaneId> {
+        match self {
+            Giver::Pane { from } => Some(*from),
+            Giver::There { .. } | Giver::Nobody {} => None,
+        }
+    }
 }
 
 /// It only goes forward, and each new [`TaskState`] begins with `Nothing`. So nobody hears a thing twice, also not
@@ -1169,4 +1197,32 @@ pub enum WorkerState {
     TooNew {
         pid: u32,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The giver is one type here, and up to two fields that may be missing in a saved file and in a message.
+    #[test]
+    fn a_task_from_before_still_has_its_giver() {
+        let read = |from: &str| {
+            let text = format!(
+                r#"{{"id":1,"project":1,"title":"t","since":0,"state":"working","pane":2{from}}}"#
+            );
+            let task: Task = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                serde_json::to_string(&task).unwrap().len(),
+                text.len(),
+                "{text}"
+            );
+            task.giver
+        };
+        assert_eq!(read(r#","from":5"#), Giver::Pane { from: PaneId(5) });
+        assert_eq!(read(""), Giver::Nobody {});
+        let there = read(
+            r#","from_there":{"machine":"0123456789abcdef0123456789abcdef","host":"mac","pane":3}"#,
+        );
+        assert!(matches!(there, Giver::There { from_there } if from_there.pane == Some(PaneId(3))));
+    }
 }

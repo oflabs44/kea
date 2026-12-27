@@ -1,9 +1,8 @@
 //! `kea machine`: the other machines of the settings. It works without a server, which only says what is connected.
 
 use std::ffi::OsString;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{Connection, Connections, Machine, MachineLink, Profile, Role, same_host};
+use kea_client::{Connection, Connections, Machine, MachineLink, Profile, Role, lasted, same_host};
 use serde_json::{Value, json};
 
 use crate::cli::{Failure, Side, clean, columns};
@@ -49,19 +48,15 @@ A worker on another machine, from a pane here. 'pc' is a NAME of
   \"$KEA_BIN\" project list --on pc
   \"$KEA_BIN\" tab new 3 --on pc
   \"$KEA_BIN\" task new 'Prices' --project 3 --on pc
-  \"$KEA_BIN\" split 12 --task 7 --on pc -- claude '<what>'
+  \"$KEA_BIN\" split 12 --task 7 --on pc -- claude 'Run \"$KEA_BIN\" task show, and do it'
   \"$KEA_BIN\" send --on pc 14 '<more work>'
   \"$KEA_BIN\" capture 14 --on pc
   \"$KEA_BIN\" task show 7 --on pc
 
 3 is a project there. 'tab new' gives it a pane, when it has none to split (12).
-Nothing tells you that the worker is done. So <what> says to run, at the end:
-
-  \"$KEA_BIN\" task done 7
-  \"$KEA_BIN\" send --on <your host name> <your pane> 'task 7 is done'
-
-Write the values in: 'hostname' prints your host name here, and your pane is in
-$KEA_PANE.
+A new agent that gets no text waits at an empty prompt, so give it one, as above.
+You hear of the task as at home, such as when it is done: a line comes to the
+agent in your pane. It needs the link that '\"$KEA_BIN\" guide claude' or 'pi' sets up.
 
 A name that is not in the settings goes to 'ssh' as it is, so '--on' takes any
 name that works with 'ssh'. 'forget' takes such a name too, and 'list' shows
@@ -168,13 +163,7 @@ fn connection(to: Option<&MachineLink>, from: Option<&MachineLink>) -> String {
         (Some(Itself), _) => "it is this Kea".to_owned(),
         (Some(Connecting), _) => "connecting".to_owned(),
         (Some(Away { since }), _) | (_, Some(Away { since })) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let now = now.map_or(0, |now| now.as_secs());
-            match now.saturating_sub(*since) {
-                seconds @ ..120 => format!("away {seconds} s"),
-                seconds @ ..7200 => format!("away {} min", seconds / 60),
-                seconds => format!("away {} h", seconds / 3600),
-            }
+            format!("away {}", lasted(*since))
         }
         _ => "-".to_owned(),
     }

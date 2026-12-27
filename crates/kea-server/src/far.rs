@@ -19,7 +19,7 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::state::There;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::sync::{Notify, Semaphore, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at};
 
@@ -52,6 +52,8 @@ pub struct Far {
     inner: Mutex<Inner>,
     /// A machine lent a connection.
     lent: Notify,
+    /// A machine that was not there is.
+    arrived: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -133,6 +135,10 @@ impl Far {
         inner.lenders.get(machine).is_some_and(Lender::is_there)
     }
 
+    pub fn arrivals(&self) -> watch::Receiver<()> {
+        self.arrived.subscribe()
+    }
+
     fn says(&self, name: &str, link: MachineLink, machine: Option<&MachineId>) {
         if let Some(out) = self.lock().out.get_mut(name) {
             // Away since the first loss.
@@ -178,7 +184,7 @@ pub fn connect(core: &Arc<Core>) {
 }
 
 /// The keys of the person are with the program that their login shell names, which is not always that of this server.
-fn agent(core: &Core) -> Option<OsString> {
+pub fn agent(core: &Core) -> Option<OsString> {
     let login = match &*core.login.state() {
         State::Good(login) => login.clone(),
         _ => return None,
@@ -307,8 +313,12 @@ pub async fn keep(core: &Arc<Core>, mut stream: UnixStream, buffer: Vec<u8>, the
                 used: 0,
                 last: Last::Lost(now()),
             });
+        let was_there = lender.is_there();
         lender.host = there.host;
         lender.spares.push((number, want));
+        if !was_there {
+            core.far.arrived.send_replace(());
+        }
         number
     };
     core.far.lent.notify_waiters();
