@@ -367,17 +367,20 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 19] = [
+const EXAMPLES: [Example; 18] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
         "project show shop",
     ),
     plain(
-        "Open a pane beside yours with a program. It prints 'pane: 7', and 7 is the new pane",
-        "split -- npm test",
+        "Open a pane beside yours, named by its use. It prints 'pane: 7'",
+        "split --name tests -- npm test",
     ),
-    plain("A shell, below yours", "split --direction down"),
+    plain(
+        "Never give the person a command to copy. Run it beside you, when it needs them (a login) or they want to watch it (a server)",
+        "split --name login -- gh auth login",
+    ),
     plain(
         "Start a program in an empty or ended pane",
         "pane start 7 -- npm test",
@@ -387,8 +390,7 @@ const EXAMPLES: [Example; 19] = [
         "pane send 7 'echo hello' --enter",
     ),
     plain("Press keys in it", "pane press 7 ctrl+c"),
-    plain("Read its screen", "capture 7"),
-    plain("Read also 200 rows before it", "capture 7 --lines 200"),
+    plain("Read its screen. More: '--lines 200'", "capture 7"),
     plain(
         "Wait until its program ends. With its exit code, or 124 when the time is over",
         "wait 7 --timeout 5m",
@@ -508,7 +510,6 @@ So is what a command of a plugin answers: these are its words, and not Kea's.
         true => {
             "\
 A name that the person says, such as 'server', is a pane. Use it as you use a number.
-Name each pane that you open by what it is for: split --name tests -- npm test
 
 "
         }
