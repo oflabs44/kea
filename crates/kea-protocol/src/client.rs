@@ -19,7 +19,7 @@ use crate::state::{
     Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
-use crate::worker::{Exit, Size};
+use crate::worker::{Exit, ProgramId, Size};
 
 /// The versions of this build, for the link between a client and a server. Other links count
 /// their own.
@@ -379,9 +379,48 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
     },
+    /// Begins to copy files of the client's machine to the server, for a terminal there. When all are there, the server
+    /// pastes their paths, as `pane.drop` does. When the connection ends before that, nothing of them stays. Answer:
+    /// [`DropId`].
+    #[serde(rename = "drop.begin")]
+    BeginDrop {
+        pane: PaneName,
+        /// The program that the person meant. When the pane has another one, nothing is copied or pasted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<ProgramId>,
+        files: Vec<DropFile>,
+    },
+    /// The next bytes of these files, one file right after the other. The client waits for the answer before it sends
+    /// more. Answer: [`crate::worker::Done`]. That to the last bytes says that the paths are pasted.
+    #[serde(rename = "drop.piece")]
+    SendDrop {
+        drop: u64,
+        /// In Base64, at most [`DROP_PIECE`] before that.
+        bytes: String,
+    },
     /// A method from a newer client.
     #[serde(other)]
     Unknown,
+}
+
+/// The most bytes of the files of one drop together, and the most files.
+pub const MOST_DROPPED: u64 = 100 << 20;
+pub const MOST_DROPPED_FILES: usize = 100;
+/// So many bytes come at once: a quarter of a second at 2 Mbit/s, for the keys that wait behind them.
+pub const DROP_PIECE: usize = 64 << 10;
+
+/// A file that comes to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropFile {
+    /// Without a folder. The server chooses where it goes.
+    pub name: String,
+    pub size: u64,
+}
+
+/// The number of a drop, chosen by the server. It counts for one connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropId {
+    pub drop: u64,
 }
 
 /// The most rows in one [`Earlier`], and the most bytes of its output: a quarter of a second at 2 Mbit/s. So

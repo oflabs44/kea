@@ -3,16 +3,18 @@
 //! answers stop the reading of requests, and the streams drop output ([`crate::streams`]). A command
 //! that waits for a worker runs beside that, and its answer comes when it is done.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
-    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, Draws, Earlier, EditorRoom, Event,
-    FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece, RequestId,
-    StreamId, Tell, encode_answer,
+    self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
+    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece,
+    RequestId, StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -28,6 +30,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until};
 
 use crate::core::{Core, Phase, Takes};
+use crate::dropped::{self, Copying};
 use crate::editor::Editor;
 use crate::engine::Terminal;
 use crate::messages::{CALLER, Caller};
@@ -56,6 +59,8 @@ const MOST_WAITS: usize = 1 << 20;
 
 /// So many panes can one client show, because each can keep some output for it.
 const MOST_STREAMS: usize = 256;
+/// So many drops of one client can be on their way at once.
+const MOST_DROPS: usize = 16;
 
 /// What the client gets without asking.
 enum Subscription {
@@ -96,6 +101,10 @@ struct Connection {
     streams: Shows,
     /// The picker that is open. Its rows wake the connection as a stream does.
     pick: Option<Pick>,
+    /// The files that the client copies here, by the number of the drop. One is not here while a piece of it is written.
+    drops: HashMap<u64, Copying>,
+    /// The highest number of a drop.
+    last_drop: u64,
     /// As the client said it. A command line has none.
     look: Option<Look>,
     alive: Alive,
@@ -209,6 +218,10 @@ enum Finished {
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
     Earlier(RequestId, Result<Earlier, Refusal>),
+    /// Files that a client copies here can come now.
+    BeginDrop(RequestId, Result<Copying, Refusal>),
+    /// A piece of them is on the disk. The drop comes back until all are there.
+    Dropped(RequestId, u64, Result<Option<Copying>, Refusal>),
     /// The same for an editor.
     AttachEditor {
         id: RequestId,
@@ -284,6 +297,8 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         subscription: Subscription::None,
         streams: Shows::default(),
         pick: None,
+        drops: HashMap::new(),
+        last_drop: 0,
         look: None,
         alive: Alive::default(),
         is_window: false,
@@ -845,6 +860,22 @@ impl Connection {
             Finished::Command(id, called) => self.done(id, called),
             Finished::Commands(id, commands) => self.done(id, Ok(commands)),
             Finished::Earlier(id, earlier) => self.done(id, earlier),
+            Finished::BeginDrop(id, begun) => {
+                let begun = begun.map(|copying| {
+                    self.last_drop += 1;
+                    self.drops.insert(self.last_drop, copying);
+                    let drop = self.last_drop;
+                    DropId { drop }
+                });
+                self.done(id, begun)
+            }
+            Finished::Dropped(id, drop, dropped) => {
+                let done = dropped.map(|copying| {
+                    self.drops.extend(copying.map(|copying| (drop, copying)));
+                    Done {}
+                });
+                self.done(id, done)
+            }
             Finished::Attach(id, attach, found) => {
                 let attached = match self.stage {
                     Stage::Talks => found.and_then(|()| self.attach(attach)),
@@ -1055,6 +1086,46 @@ impl Connection {
                 tokio::spawn(async move {
                     let earlier = commands::earlier(&core, stream, picture, part, rows).await;
                     let _ = tell.send(Finished::Earlier(id, earlier)).await;
+                });
+                Ok(())
+            }
+            Ask::BeginDrop {
+                pane,
+                program,
+                files,
+            } => {
+                if self.drops.len() >= MOST_DROPS {
+                    let why = "too many files are on their way already";
+                    return self.refuse(Some(id), Reason::NoRoom, why);
+                }
+                let pane = match core.numbered(pane).and_then(|pane| commands::named(&pane)) {
+                    Ok(pane) => pane,
+                    Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+                };
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let begun = dropped::begin(core, pane, program, files).await;
+                    let _ = tell.send(Finished::BeginDrop(id, begun)).await;
+                });
+                Ok(())
+            }
+            Ask::SendDrop { drop, bytes } => {
+                let Some(copying) = self.drops.remove(&drop) else {
+                    let why = "no drop with this number waits for a piece";
+                    return self.refuse(Some(id), Reason::InvalidParams, why);
+                };
+                // A wrong piece ends the drop.
+                let bytes = BASE64_STANDARD.decode(bytes).ok();
+                let Some(bytes) = bytes.filter(|bytes| bytes.len() <= DROP_PIECE) else {
+                    let why = "a piece is Base64 of at most 64 KiB";
+                    return self.refuse(Some(id), Reason::InvalidParams, why);
+                };
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let dropped = dropped::piece(core, copying, bytes).await;
+                    let _ = tell.send(Finished::Dropped(id, drop, dropped)).await;
                 });
                 Ok(())
             }

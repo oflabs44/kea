@@ -13,9 +13,13 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kea_client::{Connection, Role};
+use kea_protocol::client::{Ask, DropFile, PaneName};
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
+use kea_protocol::worker::ProgramId;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, Way, eventually};
+use crate::client::{Client, Home, Server, Way, eventually};
 use crate::screens::{capture, home, shows, signal};
 use crate::streams::{View, block_on, earlier, numbers, open, size};
 use crate::workers::tab;
@@ -914,4 +918,121 @@ fn a_command_that_was_lost_on_the_way_is_not_done_again() {
         "{why}"
     );
     assert_eq!(near.tried().len(), 1);
+}
+
+/// What is in `dropped` on the far machine, without the numbers.
+fn dropped(far: &Home) -> Vec<PathBuf> {
+    let around = far.folder().join("dropped");
+    let all = fs::read_dir(around).into_iter().flatten();
+    all.map(|one| one.unwrap().path()).collect()
+}
+
+#[test]
+fn files_of_this_machine_come_to_a_pane_of_another_one_whole_or_not_at_all() {
+    let (far, server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let script = r#"stty raw -echo; echo ready; exec cat > "$0heard""#;
+    let pane = tab(&far, script);
+    shows(&far, pane, "ready");
+    let to = pane.to_string();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = near.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    // Of more than one piece, and one of none.
+    let content: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    let (image, empty) = (file("it's an image.png", &content), file("empty", b""));
+    fn drops<'a>(to: &'a str, files: &[&'a str]) -> Vec<&'a str> {
+        [&["pane", "drop", to, "--from-here"], files].concat()
+    }
+    let heard = || fs::read_to_string(far.path.join("heard")).unwrap_or_default();
+
+    let large = file("large", b"");
+    let whole = fs::File::options().write(true).open(&large).unwrap();
+    whole.set_len((100 << 20) + 1).unwrap();
+    let folder = near.path.to_str().unwrap();
+    let gone = format!("{image}.gone");
+    for (bad, says) in [
+        (&large[..], "at most 100 MB"),
+        (folder, "is no file"),
+        (&gone, "cannot be read"),
+    ] {
+        let (_, _, why) = near.fails(&drops(&to, &[&image, bad]));
+        assert!(why.contains(says), "{why}");
+    }
+    // Without `--from-here`, the path is one of the other machine.
+    assert_eq!(near.fails(&["pane", "drop", &to, "image.png"]).1, "usage");
+
+    // The server does not believe the names and sizes of a client.
+    let mut client = server.connect().greeted(kea_protocol::client::VERSIONS);
+    let begin = |client: &mut Client, program: Option<u64>, name: &str, size: u64| {
+        client.ask(&Ask::BeginDrop {
+            pane: PaneName::Id(PaneId(pane)),
+            program: program.map(ProgramId),
+            files: vec![DropFile {
+                name: name.to_owned(),
+                size,
+            }],
+        })
+    };
+    for name in ["..", "../a", "/etc/a", "", "a\nb"] {
+        assert_eq!(
+            begin(&mut client, None, name, 1),
+            Err(Reason::InvalidParams),
+            "{name:?}"
+        );
+    }
+    assert_eq!(begin(&mut client, None, "a", u64::MAX), Err(Reason::NoRoom));
+    assert_eq!(
+        begin(&mut client, Some(1 << 40), "a", 1),
+        Err(Reason::Ended)
+    );
+    assert_eq!(dropped(&far), [] as [PathBuf; 0]);
+    // Nor does one whose program ends meanwhile.
+    let ends = tab(&far, "echo ready; read line; exit 3");
+    shows(&far, ends, "ready");
+    let begun = client.ask(&Ask::BeginDrop {
+        pane: PaneName::Id(PaneId(ends)),
+        program: None,
+        files: vec![DropFile {
+            name: "a".to_owned(),
+            size: 3,
+        }],
+    });
+    let drop = begun.unwrap()["drop"].as_u64().unwrap();
+    far.run(&["pane", "send", &ends.to_string(), "", "--enter"]);
+    far.kea(&["wait", &ends.to_string()]);
+    let bytes = "YWJj".to_owned();
+    assert!(client.ask(&Ask::SendDrop { drop, bytes }).is_err());
+    assert_eq!(dropped(&far), [] as [PathBuf; 0]);
+    // One that breaks off leaves nothing.
+    let drop = begin(&mut client, None, "a", 9).unwrap()["drop"]
+        .as_u64()
+        .unwrap();
+    let bytes = "YWJj".to_owned();
+    client.ask(&Ask::SendDrop { drop, bytes }).unwrap();
+    let half = dropped(&far);
+    assert!(half.len() == 1 && half[0].extension().is_some(), "{half:?}");
+    std::mem::drop(client);
+    eventually("the half file is gone", || dropped(&far).is_empty());
+    assert_eq!(heard(), "");
+
+    // The same names twice, and nothing is written over.
+    for _ in 0..2 {
+        near.run(&drops(&to, &[&image, &empty]));
+    }
+    let all = dropped(&far);
+    assert_eq!(all.len(), 4, "{all:?}");
+    for folder in &all {
+        let image = folder.join("it's an image.png");
+        match image.exists() {
+            true => assert!(fs::read(image).unwrap() == content),
+            false => assert_eq!(fs::read(folder.join("empty")).unwrap(), b""),
+        }
+    }
+    eventually("the paths", || heard().matches("/empty").count() == 2);
+    let heard = heard();
+    let first = heard.split("/it\\'s\\ an\\ image.png ").next().unwrap();
+    assert!(all.contains(&PathBuf::from(first)), "{heard}");
 }

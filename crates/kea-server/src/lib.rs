@@ -248,6 +248,7 @@ pub fn run(config: Config) -> io::Result<()> {
     let places = MOST_CLIENTS.min(sys::most_open_files()?.saturating_sub(OWN_FILES));
     let machine = file::machine(&folder)?;
     let mut state = file::load(&folder)?;
+    dropped::clear_parts(&folder);
     // Before the engine makes a new mark.
     deaths::count(&folder, &mut state);
     let socket = folder.join("socket");
@@ -285,6 +286,7 @@ pub fn run(config: Config) -> io::Result<()> {
         far::connect(&core);
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
+        tokio::spawn(dropped::tidy(core.clone()));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();
         let listener = tokio::net::UnixListener::from_std(listener)?;

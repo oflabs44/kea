@@ -1390,7 +1390,7 @@ pub async fn editor_to_show(
     Ok((pane, editor, nvim))
 }
 
-fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
+pub fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
     let read = match pane {
         PaneName::Id(id) => Some(PaneRef::Id(*id)),
         PaneName::Text(own) => PaneRef::read(own.clone().into()),

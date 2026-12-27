@@ -37,6 +37,7 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How do agents drive the app, and learn how? | Kea v1: `src/commands.rs`, `src/control.rs`, `src/skill.rs`. Rex: `rex skill show`, its CLI and Server API docs |
 | How do keys, sequences, and settings work? | Rex: Key Sequences, Key Modes, Configuration File. Kea v1: `src/hints.rs`, `src/settings.rs` |
 | How do programs report status, and resume? | Rex docs: Program Status Protocol, Program Resume Protocol. Kea v1: `status.rs`, `resume.rs` in `crates/serve/src/` on `kea-serve` |
+| How do dropped files reach a terminal on another machine? | Adapt, from Rex: `rex api describe com.superlogical.terminal.upload_begin`. The same way, but the bytes come over the one connection of Kea, and all files of a drop are said at once |
 | How does Rex reach another machine, and forward ports? | Rex docs: the Server section |
 | How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
 

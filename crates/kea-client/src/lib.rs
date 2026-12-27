@@ -6,6 +6,7 @@
 //! server of this machine, or over SSH to one of another [`Machine`].
 
 mod copy;
+pub mod dropped;
 mod keys;
 pub mod look;
 mod machine;

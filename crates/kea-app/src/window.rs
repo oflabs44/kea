@@ -48,7 +48,7 @@ use crate::footer::{self, Marks, Says, Words};
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
-use crate::link::{Answer, Ended, Server, Wake, Want, Work, about, clean};
+use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::new_project::{NewProject, Wrote};
@@ -179,6 +179,8 @@ pub struct Window {
     left: Option<On<QuestionId>>,
     /// The terminal under files that somebody drags from another program.
     dragged_over: Option<On<PaneId>>,
+    /// The files that go to other machines now.
+    copying: Vec<Copying>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
     /// Text that an input method has not finished. Empty: none.
@@ -310,6 +312,18 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
     let project = now.projects.iter().find(|now| now.id == project)?;
     let tab = project.tabs.get(at).or(project.tabs.last())?;
     Some(tab.id)
+}
+
+/// Files that go to a pane of another machine.
+struct Copying {
+    pane: On<PaneId>,
+    /// For the person.
+    says: String,
+    /// On the clock of the window.
+    since: f64,
+    /// For [`SLOW`]. Mostly it is over before.
+    is_slow: bool,
+    percent: watch::Receiver<u64>,
 }
 
 /// Whether one pane fills the tab. This is of the window alone, as the shown tab is.
@@ -508,6 +522,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     let shown = s.shown;
     let ended = s.order.settle(now);
     let mut is_new = s.settle() || ended.is_some();
+    is_new |= s.look_at_copies(now);
     while let Ok(read) = s.changes.keys.try_recv() {
         s.take_keys(read);
         is_new = true;
@@ -1074,6 +1089,7 @@ impl Window {
             opens: None,
             half_line: None,
             dragged_over: None,
+            copying: Vec::new(),
             left: None,
             entered: None,
             composed: String::new(),
@@ -2039,12 +2055,7 @@ impl Window {
         }
         if pane.machine != HERE {
             // The paths mean nothing there, or another file.
-            let name = &self.machines[pane.machine.0].name;
-            let why = format!("Kea cannot copy files to {name} yet, so nothing was pasted.");
-            if let Some(running) = self.running.iter().find(|running| running.id == pane) {
-                running.trouble()(why);
-            }
-            return;
+            return self.copy_files(pane, files.to_vec(), tx.clock());
         }
         let files = files
             .iter()
@@ -2052,6 +2063,50 @@ impl Window {
         let mut args = about(pane.id);
         args.insert("files".to_owned(), files.map(|file| json!(file)).collect());
         self.call("pane.drop", pane.machine, Some(pane), args);
+    }
+
+    /// The server there pastes the paths that they have there, when all of them came.
+    fn copy_files(&mut self, pane: On<PaneId>, files: Vec<PathBuf>, now: f64) {
+        let machine = &self.machines[pane.machine.0];
+        let Some(running) = self.running.iter().find(|running| running.id == pane) else {
+            return;
+        };
+        let what = match &files[..] {
+            [one] => one.file_name().unwrap_or_default().display().to_string(),
+            all => format!("{} files", all.len()),
+        };
+        let (tell, percent) = watch::channel(0);
+        let copies = Copies {
+            pane: pane.id,
+            program: running.program,
+            files,
+            there: machine.name.clone(),
+            percent: tell,
+            failed: running.trouble(),
+        };
+        if machine.link.want(Want::Copy(copies)) {
+            self.copying.push(Copying {
+                pane,
+                says: format!("Copying {} to {}…", clean(&what), machine.name),
+                since: now,
+                is_slow: false,
+                percent,
+            });
+        }
+    }
+
+    /// True: a pane says something else about the files on their way.
+    fn look_at_copies(&mut self, now: f64) -> bool {
+        let mut is_new = false;
+        self.copying.retain_mut(|one| {
+            let has_changed = one.percent.has_changed();
+            one.percent.mark_unchanged();
+            let was_slow = std::mem::replace(&mut one.is_slow, now >= one.since + SLOW);
+            is_new |= was_slow != one.is_slow || !matches!(has_changed, Ok(false));
+            // The sender goes at the end.
+            has_changed.is_ok()
+        });
+        is_new
     }
 
     /// Somebody clicked this tab, or a pane in it.
@@ -4167,7 +4222,12 @@ impl Window {
     /// What stands at the bottom of a pane.
     fn notice<'a>(&'a self, running: Option<&'a Running>, is_active: bool) -> Option<Cow<'a, str>> {
         let waits = self.order.says().filter(|_| is_active).map(Cow::from);
-        waits.or_else(|| running.and_then(|running| running.notice(is_active)))
+        let copies = running.and_then(|running| {
+            let mut copying = self.copying.iter();
+            let one = copying.find(|one| one.pane == running.id && one.is_slow)?;
+            Some(format!("{} {} %", one.says, *one.percent.borrow()).into())
+        });
+        (waits.or(copies)).or_else(|| running.and_then(|running| running.notice(is_active)))
     }
 
     /// What a pane needs to draw itself. `shows`: that of the window.
@@ -4331,6 +4391,8 @@ pub mod tests {
         /// Of the commands that the server did not answer.
         waits: Vec<oneshot::Sender<Result<Map<String, Value>, Refused>>>,
         now: f64,
+        /// The files for the second machine.
+        copies: Vec<Copies>,
     }
 
     const SIDE: f32 = sidebar::WIDTH;
@@ -4414,6 +4476,7 @@ pub mod tests {
                 editors: Vec::new(),
                 waits: Vec::new(),
                 now: 0.0,
+                copies: Vec::new(),
             }
         }
 
@@ -4568,7 +4631,7 @@ pub mod tests {
                 match want {
                     Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
                     Want::Edit(pane, reader) => self.editors.push((pane.0, *reader)),
-                    Want::Pick(_) => {}
+                    Want::Pick(_) | Want::Copy(_) => {}
                     Want::Call {
                         command,
                         args,
@@ -7170,6 +7233,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 match want {
                     Want::Show(_, reader) => readers.push(*reader),
                     Want::Edit(..) | Want::Pick(_) => {}
+                    Want::Copy(copies) => self.copies.push(copies),
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
                         called.push(name(command));
@@ -7186,7 +7250,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     };
 
     #[test]
-    fn dropped_files_go_to_the_terminal_under_them_and_no_path_goes_to_another_machine() {
+    fn dropped_files_go_to_the_terminal_under_them_and_to_another_machine_as_a_copy() {
         let files = || vec!["/a b/it's.png".into(), "/c.txt".into()];
         // Rune finds the element in one frame, and calls it in the next.
         let frames = |fake: &mut Fake| (0..2).for_each(|_| fake.frame());
@@ -7214,11 +7278,24 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         frames(&mut fake);
         assert_eq!(fake.called(), []);
         assert!(!fake.other_called().1.contains(&"pane.drop"));
-        // The pane takes the text at the next look.
-        fake.frame();
-        let all = fake.window.elements();
-        let mut texts = all.iter().filter_map(|one| one.text.as_deref());
-        assert!(texts.any(|text| text.contains("cannot copy files to pc")));
+        let copies = fake.copies.pop().unwrap();
+        assert_eq!((copies.pane, copies.program), (PaneId(2), ProgramId(102)));
+        assert_eq!(copies.files, files());
+        let says = |fake: &Fake, text: &str| {
+            let all = fake.window.elements();
+            let mut texts = all.iter().filter_map(|one| one.text.as_deref());
+            texts.any(|one| one.contains(text))
+        };
+        // Mostly it is over in a moment.
+        assert!(!says(&fake, "Copying"));
+        fake.now += 1.0;
+        copies.percent.send_replace(40);
+        frames(&mut fake);
+        assert!(says(&fake, "Copying 2 files to pc… 40 %"));
+        (copies.failed)("the disk is full".to_owned());
+        drop(copies.percent);
+        frames(&mut fake);
+        assert!(!says(&fake, "Copying") && says(&fake, "the disk is full"));
     }
 
     /// The state with a new tab can come after the word to show it.
