@@ -47,7 +47,7 @@ The first command answers with the number of the project and its small folder.
 - `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.
 - `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
 - The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
-- Claude Code can ask whether you trust the folder. Kea does not answer that for you.
+- Claude Code can ask whether you trust the folder. Kea does not answer that for you. To be asked only once for all new projects, start `claude` once in your folder for projects (`~/kea`) and say yes there: [that counts for the folders below it](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust), but not for a Git repository. So a project whose first folder is a repository asks once for that one.
 - **When the agent does not start,** the project is there all the same, with an empty pane. The window says why in that pane. The command says it in `agent_failed` and `why`, and ends with code 1.
 - With `--on`, or in the box for another machine, the agent runs there. A Kea there from before this refuses, and makes no project.
 
