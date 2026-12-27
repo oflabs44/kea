@@ -24,12 +24,11 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// For tests: a shorter [`LIMIT`], in milliseconds, and all that is counted in it is shorter too. It
 /// can never make it longer.
 const SHORTER: &str = "KEA_LOGIN_LIMIT";
-/// How many times the [`LIMIT`] a later read may take: 30 seconds. Nobody waits for it, and a busy
-/// machine is why the first one can fail.
-const AGAIN: u32 = 6;
+/// How many times the [`LIMIT`] a later read may take: 3 minutes. Nobody waits for it. A busy machine
+/// is why the first one can fail, or a password manager that waits for a yes of the person.
+const AGAIN: u32 = 36;
 /// The pause after each failure, in the same unit: 5 seconds, because most trouble is short, then 30
-/// seconds, and then always 5 minutes. So a shell that always hangs runs for a tenth of the time at
-/// most.
+/// seconds, and then always 5 minutes. So a shell that always hangs runs for less than half of the time.
 const PAUSES: [u32; 3] = [1, 6, 60];
 /// Far more than the system lets a program have.
 const MOST: usize = 8 << 20;
