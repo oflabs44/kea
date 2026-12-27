@@ -28,7 +28,7 @@ pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
     Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
     PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
-    ToMachine,
+    ToMachine, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -86,6 +86,8 @@ pub enum Error {
     NoServer,
     /// No address of a machine led to its server. Nothing was done.
     Unreachable(String),
+    /// `ssh` was not let in. Nothing was done.
+    SignInRefused(String),
     /// Another Kea answers in the place of the one that was there before. Nothing was done.
     WrongMachine(String),
     /// The server must be updated.
@@ -133,6 +135,15 @@ impl Error {
         }
     }
 
+    /// The server there does not know what was asked, or is too old for this program.
+    pub fn is_too_old(&self) -> bool {
+        match self {
+            Error::ServerTooOld(_) => true,
+            Error::Refused(refused) => refused.reason == Reason::UnknownMessage,
+            _ => false,
+        }
+    }
+
     /// Only an update of one side helps.
     fn needs_update(&self) -> bool {
         matches!(self, Error::ServerTooOld(_) | Error::ServerTooNew(_))
@@ -143,7 +154,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NoServer => write!(f, "no Kea server runs"),
-            Error::Unreachable(why) | Error::WrongMachine(why) => write!(f, "{why}"),
+            Error::Unreachable(why) | Error::SignInRefused(why) | Error::WrongMachine(why) => {
+                write!(f, "{why}")
+            }
             Error::ServerTooOld(theirs) => {
                 write!(f, "the Kea server is too old for this program: {theirs}")
             }

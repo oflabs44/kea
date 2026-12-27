@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
     ALIVE_EVERY, ALIVE_MISSED, Connections, Event, FromClient, FromMachine, MachineLink, Tell,
-    ToMachine,
+    ToMachine, same_host,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::MachineId;
@@ -20,13 +20,13 @@ use kea_protocol::state::There;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, Semaphore, oneshot};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout, timeout_at};
 
 use crate::connection;
 use crate::core::{Core, Phase};
 use crate::login::State;
-use crate::{Lent, sys};
+use crate::{Lent, NoLend, sys};
 
 /// The longest pause between two tries.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
@@ -38,6 +38,12 @@ const MOST_USED: usize = 32;
 const NEXT: Duration = Duration::from_secs(10);
 /// How long after a use the next connection is still expected.
 const EXPECTED: Duration = Duration::from_secs(15);
+/// So many lent connections wait at a machine, so that a second use right after one need not wait for a sign-in.
+const SPARES: usize = 2;
+/// The pause after a try that can have asked the person, or that cannot help. Somebody who wants the machine ends it.
+const QUIET: Duration = Duration::from_secs(60 * 60);
+/// A machine that lent nothing for so long is forgotten.
+const FORGET: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long the other server has to say that it begins.
 const BEGINS: Duration = Duration::from_secs(5);
 
@@ -63,6 +69,8 @@ struct Out {
     /// Its Kea, once it was met.
     machine: Option<MachineId>,
     task: AbortHandle,
+    /// Somebody wants it now.
+    wake: Arc<Notify>,
 }
 
 struct Lender {
@@ -75,7 +83,16 @@ struct Lender {
 
 impl Lender {
     fn is_there(&self) -> bool {
-        !self.spares.is_empty() || self.used > 0 || matches!(self.last, Last::Used(_))
+        let expects = matches!(self.last, Last::Used(at) if at.elapsed() < EXPECTED);
+        !self.spares.is_empty() || self.used > 0 || expects
+    }
+
+    /// Of one that is not there.
+    fn away_since(&self) -> u64 {
+        match self.last {
+            Last::Used(at) => now().saturating_sub(at.elapsed().as_secs()),
+            Last::Lost(since) => since,
+        }
     }
 }
 
@@ -118,13 +135,12 @@ impl Far {
 
     fn says(&self, name: &str, link: MachineLink, machine: Option<&MachineId>) {
         if let Some(out) = self.lock().out.get_mut(name) {
-            out.link = match (out.link, link) {
-                // Since the first loss.
-                (MachineLink::Away { since }, MachineLink::Away { .. }) => {
-                    MachineLink::Away { since }
-                }
-                (_, link) => link,
-            };
+            // Away since the first loss.
+            let still_away = matches!(out.link, MachineLink::Away { .. })
+                && matches!(link, MachineLink::Away { .. });
+            if !still_away {
+                out.link = link;
+            }
             out.machine = machine.cloned().or(out.machine.take());
         }
     }
@@ -137,7 +153,9 @@ fn now() -> u64 {
 
 /// Stays connected to the machines that the settings name now, and to no others.
 pub fn connect(core: &Arc<Core>) {
-    let names = (core.others.machines)();
+    let Some(names) = (core.others.machines)() else {
+        return;
+    };
     let mut inner = core.far.lock();
     inner.out.retain(|name, out| {
         let stays = names.contains(name);
@@ -147,10 +165,14 @@ pub fn connect(core: &Arc<Core>) {
         stays
     });
     for name in names {
-        inner.out.entry(name.clone()).or_insert_with(|| Out {
-            link: MachineLink::Connecting,
-            machine: None,
-            task: tokio::spawn(stay(core.clone(), name)).abort_handle(),
+        inner.out.entry(name.clone()).or_insert_with(|| {
+            let wake = Arc::new(Notify::new());
+            Out {
+                link: MachineLink::Connecting,
+                machine: None,
+                task: tokio::spawn(stay(core.clone(), name, wake.clone())).abort_handle(),
+                wake,
+            }
         });
     }
 }
@@ -166,54 +188,106 @@ fn agent(core: &Core) -> Option<OsString> {
     found.map(|(_, value)| value.clone().into())
 }
 
-/// Lends one connection after the other to this machine, for as long as the server runs.
-async fn stay(core: Arc<Core>, name: String) {
+/// Keeps connections lent to this machine, for as long as the server runs.
+async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
     let places = Arc::new(Semaphore::new(MOST_USED));
+    // Each one ends when it is used (`true`) or lost.
+    let mut spares = JoinSet::new();
+    // When it was reached, until something fails.
+    let mut reached: Option<Instant> = None;
     let mut tried: u32 = 0;
     loop {
-        let Ok(place) = places.clone().acquire_owned().await else {
-            return;
-        };
-        let own = There {
-            machine: core.machine.clone(),
-            host: sys::host_name(),
-            pane: None,
-            name: None,
-        };
-        let began = Instant::now();
-        let lent = async {
-            let Lent { machine, begun } =
-                (core.others.lends)(name.clone(), own, agent(&core)).await?;
-            if machine == core.machine {
-                return Ok(None);
+        let mut lost = false;
+        while let Some(ended) = spares.try_join_next() {
+            match ended {
+                Ok(true) => tried = 0,
+                _ => lost = true,
             }
-            core.far.says(&name, MachineLink::Connected, Some(&machine));
-            let (stream, keep) = begun.await?;
-            Ok::<_, String>(Some((machine, stream, keep)))
-        };
-        match lent.await {
-            Ok(None) => return core.far.says(&name, MachineLink::Itself, None),
-            Ok(Some((machine, stream, keep))) => {
-                tried = 0;
-                let serve = connection::serve_back(core.clone(), stream, machine, name.clone());
-                tokio::spawn(async move {
-                    serve.await;
-                    drop((keep, place));
-                });
+        }
+        let failed = if lost {
+            NoLend::Away
+        } else if spares.len() < SPARES {
+            match lend(&core, &name, &places, &mut spares).await {
+                Ok(Reached::Other) => {
+                    reached.get_or_insert_with(Instant::now);
+                    continue;
+                }
+                Ok(Reached::Itself) => return core.far.says(&name, MachineLink::Itself, None),
+                Err(why) => why,
             }
-            // Nobody is told: a machine that sleeps is no error.
-            Err(_) => {
-                core.far
-                    .says(&name, MachineLink::Away { since: now() }, None);
-                if began.elapsed() >= LIVES {
-                    tried = 0;
+        } else if let Some(Ok(true)) = spares.join_next().await {
+            tried = 0;
+            continue;
+        } else {
+            NoLend::Away
+        };
+        // Not the time of the try: one that hangs is no good connection.
+        if reached.take().is_some_and(|at| at.elapsed() >= LIVES) {
+            tried = 0;
+        }
+        // Nobody is told: a machine that sleeps is no error.
+        let link = match failed {
+            NoLend::Away => {
+                if spares.is_empty() {
+                    let since = now();
+                    core.far.says(&name, MachineLink::Away { since }, None);
                 }
                 let pause = Duration::from_millis(500).saturating_mul(1 << tried.min(10));
                 sleep(pause.min(LONGEST_PAUSE)).await;
                 tried = tried.saturating_add(1);
+                continue;
             }
+            NoLend::SignInRefused(why) => MachineLink::SignInRefused { why },
+            NoLend::TooOld => MachineLink::TooOld,
+        };
+        core.far.says(&name, link, None);
+        tokio::select! {
+            () = wake.notified() => {}
+            () = sleep(QUIET) => {}
         }
     }
+}
+
+/// Which Kea a try reached.
+enum Reached {
+    Other,
+    /// The entry of the settings leads to this one.
+    Itself,
+}
+
+/// Lends one more connection, which `spares` waits on.
+async fn lend(
+    core: &Arc<Core>,
+    name: &str,
+    places: &Arc<Semaphore>,
+    spares: &mut JoinSet<bool>,
+) -> Result<Reached, NoLend> {
+    let place = places.clone().acquire_owned().await;
+    let place = place.map_err(|_| NoLend::Away)?;
+    let own = There {
+        machine: core.machine.clone(),
+        host: sys::host_name(),
+        pane: None,
+        name: None,
+    };
+    let Lent { machine, begun } = (core.others.lends)(name.to_owned(), own, agent(core)).await?;
+    if machine == core.machine {
+        return Ok(Reached::Itself);
+    }
+    core.far.says(name, MachineLink::Connected, Some(&machine));
+    let (core, name) = (core.clone(), name.to_owned());
+    spares.spawn(async move {
+        let Ok((stream, keep)) = begun.await else {
+            return false;
+        };
+        let serve = connection::serve_back(core, stream, machine, name);
+        tokio::spawn(async move {
+            serve.await;
+            drop((keep, place));
+        });
+        true
+    });
+    Ok(Reached::Other)
 }
 
 /// A connection that another server lent to this one, until somebody takes it or it is lost.
@@ -333,24 +407,26 @@ pub async fn join(
         lent.as_mut().enable();
         let spare = {
             let mut inner = core.far.lock();
-            let found = inner.lenders.iter_mut().find(|(id, lender)| match machine {
-                Some(machine) => *id == machine,
-                None => lender.host.eq_ignore_ascii_case(name),
+            if let Some(out) = inner.out.get(name) {
+                out.wake.notify_waiters();
+            }
+            // One that is gone can have the same host name, such as a Kea that was set up anew.
+            let found = inner.lenders.iter_mut().find(|(id, lender)| {
+                lender.is_there()
+                    && match machine {
+                        Some(machine) => *id == machine,
+                        None => same_host(&lender.host, name),
+                    }
             });
             let Some((id, lender)) = found else {
                 return Err("none");
             };
-            match lender.spares.pop() {
-                Some((_, spare)) => {
-                    lender.last = Last::Used(Instant::now());
-                    lender.used += 1;
-                    Some((id.clone(), spare))
-                }
-                None => match lender.last {
-                    Last::Used(at) if lender.used > 0 || at.elapsed() < EXPECTED => None,
-                    _ => return Err("none"),
-                },
-            }
+            // Without a spare, the next one is on its way.
+            lender.spares.pop().map(|(_, spare)| {
+                lender.last = Last::Used(Instant::now());
+                lender.used += 1;
+                (id.clone(), spare)
+            })
         };
         let Some((machine, spare)) = spare else {
             match timeout_at(until, lent).await {
@@ -381,18 +457,27 @@ pub async fn join(
 
 pub fn connections(core: &Arc<Core>) -> Connections {
     connect(core);
-    let inner = core.far.lock();
-    let to = inner.out.iter().map(|(name, out)| ToMachine {
-        name: name.clone(),
-        machine: out.machine.clone(),
-        link: out.link,
+    let mut inner = core.far.lock();
+    inner.lenders.retain(|_, lender| {
+        lender.is_there() || now().saturating_sub(lender.away_since()) < FORGET.as_secs()
+    });
+    let to = inner.out.iter().map(|(name, out)| {
+        // Whoever looks may have just unlocked their keys.
+        out.wake.notify_waiters();
+        ToMachine {
+            name: name.clone(),
+            machine: out.machine.clone(),
+            link: out.link.clone(),
+        }
     });
     let from = inner.lenders.iter().map(|(machine, lender)| FromMachine {
         machine: machine.clone(),
         host: lender.host.clone(),
-        link: match lender.last {
-            Last::Lost(since) if !lender.is_there() => MachineLink::Away { since },
-            _ => MachineLink::Connected,
+        link: match lender.is_there() {
+            true => MachineLink::Connected,
+            false => MachineLink::Away {
+                since: lender.away_since(),
+            },
         },
     });
     Connections {

@@ -406,6 +406,7 @@ impl Machine {
             Ok(Err(Error::Ended(_))) => {
                 return Err(match ssh.failed(address, &buffer).await {
                     Failed::NoServer => Error::NoServer,
+                    Failed::SignIn(why) => Error::SignInRefused(why),
                     Failed::Other(why) => Error::Unreachable(why),
                 });
             }
@@ -449,6 +450,8 @@ impl Machine {
         }
         let is_wrong = |(_, e): &(String, Error)| matches!(e, Error::WrongMachine(_));
         let (all, any) = (failed.iter().all(is_wrong), failed.iter().any(is_wrong));
+        let refused = |(_, e): &(String, Error)| matches!(e, Error::SignInRefused(_));
+        let refused = failed.iter().any(refused);
         let mut why: String = (failed.iter())
             .map(|(address, error)| format!("\n  {address}: {error}"))
             .collect();
@@ -470,6 +473,7 @@ impl Machine {
         }
         match all {
             true => Error::WrongMachine(format!("this is not the {} from before:{why}", self.name)),
+            false if refused => Error::SignInRefused(format!("cannot reach {}:{why}", self.name)),
             false => Error::Unreachable(format!("cannot reach {}:{why}", self.name)),
         }
     }

@@ -226,6 +226,13 @@ pub enum Role {
     Unknown,
 }
 
+/// Whether two names are of one host: what is before the first dot, without looking at capitals. macOS says
+/// `Name.local` where Kea says `Name`.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let first = |name: &str| name.split('.').next().unwrap_or_default().to_owned();
+    first(one).eq_ignore_ascii_case(&first(other))
+}
+
 /// The connections between a server and those of other machines.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connections {
@@ -253,7 +260,7 @@ pub struct FromMachine {
     pub link: MachineLink,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MachineLink {
     /// The first try.
@@ -263,6 +270,13 @@ pub enum MachineLink {
     Away {
         since: u64,
     },
+    /// `ssh` was not let in, and says why. Each try can ask the person for their key, so the next one is on use, when
+    /// the list is asked for, or an hour later.
+    SignInRefused {
+        why: String,
+    },
+    /// The Kea there does not know this yet. Tried again as after a refused sign-in.
+    TooOld,
     /// The entry of the settings leads to this Kea, and nothing is tried any more.
     Itself,
 }

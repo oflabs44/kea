@@ -561,8 +561,10 @@ impl Connection {
         // A program of a pane could say that it is another machine, and a caller of one could go on to a third.
         let chain = CALLER.sync_scope(self.caller.clone(), Caller::chain);
         let local = |model: &Model| chain.iter().any(|id| model.pane_of_process(*id).is_some());
-        if matches!(self.caller, Caller::Machine(..)) && matches!(ask, Ask::Join { .. })
+        // Also one that may only send, or has not said its pane yet.
+        if matches!(self.caller, Caller::Machine(..))
             || self.unnamed.is_some()
+            || !matches!(self.agreement, Agreement::Agreed { .. })
             || matches!(ask, Ask::Lend(_)) && self.core.look(local)
         {
             let why =

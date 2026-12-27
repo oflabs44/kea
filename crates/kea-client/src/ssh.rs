@@ -78,6 +78,8 @@ pub struct Ssh {
 pub enum Failed {
     /// `kea connect` found no server.
     NoServer,
+    /// `ssh` reached the machine and was not let in.
+    SignIn(String),
     Other(String),
 }
 
@@ -158,6 +160,11 @@ impl Ssh {
             true => "it said nothing".to_owned(),
             false => all.join("\n"),
         };
+        // Only the words of `ssh` itself: a network that says no has no bracket after it.
+        let refused = ["Permission denied (", "Too many authentication failures"];
+        if code == Some(Some(SSH_FAILED)) && refused.iter().any(|words| said.contains(words)) {
+            return Failed::SignIn(all);
+        }
         Failed::Other(match code {
             // `ssh` can have said something too, such as a warning.
             Some(Some(NO_SERVER)) if self.start == Start::Never => return Failed::NoServer,
