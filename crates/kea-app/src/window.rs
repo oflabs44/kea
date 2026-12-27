@@ -116,8 +116,8 @@ pub struct Window {
     /// The person's own folder, for the footer.
     home: Option<PathBuf>,
     pub shortcuts: Kept<Keys>,
-    /// The same for the box of a new project, by its machine.
-    pub drafts_of_projects: HashMap<At, Wrote>,
+    /// The same for the box of a new project, with its machine.
+    pub draft_of_project: Option<(At, Wrote)>,
     /// What somebody wrote in the card and did not save, by its place. It goes with the window.
     pub drafts: HashMap<comment::Place, String>,
     /// The person looks at the comments that go out, or chose an agent just now.
@@ -1020,7 +1020,7 @@ impl Window {
         Window {
             shortcuts,
             drafts: HashMap::new(),
-            drafts_of_projects: HashMap::new(),
+            draft_of_project: None,
             sends: None,
             wrong_key: None,
             changes,
@@ -3262,7 +3262,7 @@ impl Window {
                     let project = project.machine.on(project.id.id);
                     let blocks = sidebar::blocks(&self.machines);
                     let block = blocks.iter().find(|block| block.has(project));
-                    let head = block.map_or(project, |block| block.head());
+                    let head = block.map_or(project, |block| block.turns(&self.folded));
                     self.folded.turn_here(head, team);
                 }
             }
@@ -6484,7 +6484,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), []);
         fake.system_key(Enter);
         fake.system_key(Enter);
-        let args = json!({ "name": "shop", "goal": "socks", "folder": [] });
+        let args = json!({ "name": "shop", "goal": "socks" });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
         // Refused for a folder: the box stays with all that was written, and the keys go there. "Create project" is
         // two further.
@@ -6496,6 +6496,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
         let tab = json!({ "project": 1, "app": "empty" });
         assert_eq!(fake.called(), [("tab.new", tab)]);
+    }
+
+    #[test]
+    fn a_box_with_only_a_name_sends_only_that_and_can_be_left_while_it_waits() {
+        use rune::Key::{Enter, Escape};
+        let mut fake = Fake::empty();
+        fake.has(vec![]);
+        fake.called();
+        fake.system_key(Enter);
+        fake.writes("shop");
+        fake.system_key(Enter);
+        assert_eq!(fake.called(), [("project.new", json!({ "name": "shop" }))]);
+        fake.system_key(Escape);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
     }
 
     #[test]

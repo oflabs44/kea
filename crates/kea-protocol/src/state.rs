@@ -79,6 +79,9 @@ pub struct There {
     /// The project of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
+    /// Whose that project is, when it is a place for guests. Then `project` is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_of: Option<Guest>,
 }
 
 /// A project of another machine, as that one says it.
@@ -594,6 +597,13 @@ pub struct Project {
     pub notes_folder: Option<Text>,
     #[serde(flatten)]
     pub owner: Owner,
+}
+
+impl Project {
+    /// A place for guests without a pane. It is there only for its tasks.
+    pub fn is_empty_guest_place(&self) -> bool {
+        self.owner != Owner::Here {} && self.tabs.is_empty() && self.hidden.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

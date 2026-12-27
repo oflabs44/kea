@@ -466,8 +466,20 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
     }
     let project = own.remove("project").zip(own.remove("project_name"));
     let project = project.map(|(id, name)| json!({ "id": id, "name": name }));
+    let owner = own
+        .remove("project_machine")
+        .zip(own.remove("project_host"));
+    // A helper of a project of another machine says that one, so that what it starts there goes to the project.
+    let (project, guest_of) = match (project, owner) {
+        (Some(project), Some((machine, host))) => {
+            let guest_of = json!({ "machine": machine, "host": host, "project": project });
+            (None, Some(guest_of))
+        }
+        (project, _) => (project, None),
+    };
     let there = [
         ("project", project),
+        ("guest_of", guest_of),
         ("machine", own.remove("machine")),
         ("host", own.remove("host")),
         ("pane", pane),

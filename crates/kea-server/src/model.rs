@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_protocol::frame::MAX_JSON;
+use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout, Life,
@@ -212,10 +213,7 @@ impl Model {
             ProjectRef::Id(id) => project.id == *id,
             ProjectRef::Name(name) => project.name == *name,
         };
-        // By a name, a project of this machine counts before a place for guests of another one.
-        let own = |project: &Arc<Project>| is(project) && project.owner == Owner::Here {};
-        let found = self.projects.iter().position(own);
-        match found.or_else(|| self.projects.iter().position(is)) {
+        match self.projects.iter().position(is) {
             Some(at) => Ok(at),
             None => refuse(Reason::NoSuchProject, "there is no such project"),
         }
@@ -228,6 +226,7 @@ impl Model {
 
     pub fn new_project(&mut self, name: String, folders: Vec<Text>) -> ProjectId {
         let id = ProjectId(self.id());
+        self.free(&name);
         self.projects.push(Arc::new(Project {
             id,
             name,
@@ -242,9 +241,22 @@ impl Model {
         id
     }
 
-    /// The place here for what this project of another machine starts, made when there is none. It goes with its
-    /// last pane.
-    pub fn guest_place(&mut self, of: Guest) -> ProjectId {
+    /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
+    pub fn free(&mut self, name: &str) {
+        let has = |project: &Arc<Project>| project.name == name && project.owner != Owner::Here {};
+        if let Some(at) = self.projects.iter().position(has) {
+            let other = self.numbered(name, |_| true);
+            Arc::make_mut(&mut self.projects[at]).name = other;
+        }
+    }
+
+    /// Where a pane of another machine starts something without a word of a project. For a guest of a project of this
+    /// machine (`here`), that is the project itself. For any other, it is the place for its project, made when there
+    /// is none.
+    pub fn guest_place(&mut self, of: Guest, here: &MachineId) -> ProjectId {
+        if of.machine == *here {
+            return of.project.id;
+        }
         let is_theirs = |project: &&Arc<Project>| {
             matches!(&project.owner, Owner::Guest { guest_of }
                 if (&guest_of.machine, guest_of.project.id) == (&of.machine, of.project.id))
@@ -252,25 +264,23 @@ impl Model {
         if let Some(found) = self.projects.iter().find(is_theirs) {
             return found.id;
         }
-        let id = self.new_project(of.project.name.clone(), Vec::new());
+        // The project of the same work can be on both machines. The window shows the name in `of`.
+        let id = self.new_project(self.numbered(&of.project.name, |_| true), Vec::new());
         let new = self.projects.last_mut().expect("it was just made");
         Arc::make_mut(new).owner = Owner::Guest { guest_of: of };
         id
     }
 
-    /// Takes away this place for guests when it has nothing left, as `project remove` would. Any other project stays.
+    /// Takes away this place for guests when it has nothing left. Any other project stays.
     pub fn leave_guest_place(&mut self, id: ProjectId) {
         let is_used = |project: &Project| {
             let mut workers = self.workers.iter();
-            !project.tabs.is_empty()
-                || !project.hidden.is_empty()
+            !project.is_empty_guest_place()
                 || workers.any(|worker| worker.project == Some(id) && worker.has_others())
-                // They would go with it, and somebody still waits for them.
-                || (self.tasks.iter()).any(|task| task.project == id && !tasks::is_done(task))
+                // They would go with it, and somebody still waits for them, or did not read the report yet.
+                || (self.tasks.iter()).any(|task| task.project == id && tasks::is_wanted(task))
         };
-        let is_left = |project: &Arc<Project>| {
-            project.id == id && matches!(project.owner, Owner::Guest { .. }) && !is_used(project)
-        };
+        let is_left = |project: &Arc<Project>| project.id == id && !is_used(project);
         if let Some(at) = self.projects.iter().position(is_left) {
             self.projects.remove(at);
         }
@@ -285,16 +295,25 @@ impl Model {
             "" => "Folder",
             name => name,
         };
-        // With room for the number.
-        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
         let name = match name.bytes().all(|b| b.is_ascii_digit()) {
             // Only digits are an ID.
             true => format!("Folder {name}"),
             false => name.to_owned(),
         };
-        let is_free = |name: &String| self.projects.iter().all(|project| project.name != *name);
+        // A place for guests makes room for it.
+        self.numbered(&name, |project| project.owner == Owner::Here {})
+    }
+
+    /// This name, with a number when another one of these projects has it.
+    fn numbered(&self, name: &str, counts: impl Fn(&Project) -> bool) -> String {
+        // With room for the number.
+        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
+        let is_free = |name: &String| {
+            let mut projects = self.projects.iter();
+            !projects.any(|project| project.name == *name && counts(project))
+        };
         let numbered = (2..).map(|number| format!("{name} {number}"));
-        let mut names = std::iter::once(name.clone()).chain(numbered);
+        let mut names = std::iter::once(name.to_owned()).chain(numbered);
         names.find(is_free).expect("there is always a next number")
     }
 

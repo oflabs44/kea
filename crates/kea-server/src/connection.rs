@@ -254,6 +254,7 @@ pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId,
         pane: None,
         name: None,
         project: None,
+        guest_of: None,
     };
     let caller = Caller::Machine(there, Level::Message);
     run(core, stream, caller, Some(machine)).await;
@@ -906,14 +907,16 @@ impl Connection {
 
     fn says_caller(&mut self, mut there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
-        let host = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
-        if !(1..=64).contains(&there.host.len())
-            || !there.host.bytes().all(host)
-            || there.host.starts_with('-')
-        {
+        let is_host = |host: &str| {
+            let is_fine = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+            (1..=64).contains(&host.len()) && host.bytes().all(is_fine) && !host.starts_with('-')
+        };
+        let owner = there.guest_of.as_ref();
+        if !is_host(&there.host) || owner.is_some_and(|owner| !is_host(&owner.host)) {
             return refuse("`host` is no name of a machine");
         }
-        if let Some(project) = &mut there.project {
+        let owner = there.guest_of.as_mut().map(|owner| &mut owner.project);
+        for project in there.project.as_mut().into_iter().chain(owner) {
             // It has the name of a folder, so it can be any text.
             project.name = harmless(&project.name).chars().take(100).collect();
         }

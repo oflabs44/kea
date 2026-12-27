@@ -48,6 +48,12 @@ pub fn is_done(task: &Task) -> bool {
     matches!(task.state, TaskState::Done { .. })
 }
 
+/// Whether somebody can still need it: it is not done, or so short ago that a line of it can be on its way to a giver
+/// that was away.
+pub fn is_wanted(task: &Task) -> bool {
+    !is_done(task) || now() < task.since + OWED_FOR
+}
+
 /// What the person must do for it.
 fn for_person(state: &TaskState) -> Option<&str> {
     match state {
@@ -321,6 +327,7 @@ async fn carry(core: Arc<Core>, owed: Owed) {
                 pane: owed.by,
                 name: None,
                 project: None,
+                guest_of: None,
             },
             text: owed.text.clone(),
         };
@@ -889,7 +896,9 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
     let there = Caller::there().filter(|there| there.pane.is_some());
     // Without a project, a pane of another machine means the place for its own.
     let place = match (&args.project, Caller::guest()) {
-        (None, Some(guest)) => Some(core.act(|draft| Ok(draft.model.guest_place(guest)))?),
+        (None, Some(guest)) => {
+            Some(core.act(|draft| Ok(draft.model.guest_place(guest, &core.machine)))?)
+        }
         _ => None,
     };
     let project = args.project.or(place.map(ProjectRef::Id));

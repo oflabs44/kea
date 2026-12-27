@@ -2,7 +2,7 @@
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
 use kea_client::theme::Rgb;
-use kea_client::{Giver, ProjectId, Task, TaskState, WaitsFor};
+use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
 use serde_json::{Map, json};
 
@@ -748,7 +748,15 @@ impl Window {
         let machine = &self.machines[id.machine.0];
         let mut projects = machine.server.last().into_iter().flat_map(|w| &w.projects);
         let project = projects.find(|project| project.id == task.project);
-        let project = project.map_or("", |project| &project.name[..]);
+        let project = match (&task.giver, project) {
+            // That of the one that gave it: a place for guests can have a number, and is not shown without a pane.
+            (Giver::There { from_there }, None) => from_there.project.as_ref().map(|one| &one.name),
+            (_, project) => project.map(|project| match &project.owner {
+                Owner::Guest { guest_of } => &guest_of.project.name,
+                Owner::Here {} => &project.name,
+            }),
+        };
+        let project = project.map_or("", |name| &name[..]);
         match self.machines.len() {
             1 => project.to_owned(),
             _ => format!("{project}, {}", machine.name),

@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Guest, Label, Message, MessageState, PaneId, ProjectId, Task, There};
+use kea_protocol::state::{
+    FarProject, Guest, Label, Message, MessageState, Owner, PaneId, ProjectId, Task, There,
+};
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -93,15 +95,17 @@ impl Caller {
         Caller::level().is_some_and(|level| level < Level::Control)
     }
 
-    /// The project of another machine that the caller works for, when it is a pane of one.
+    /// The project that the caller works for, when it is a pane of another machine. For a helper it is that of its
+    /// owner, which can be this machine.
     pub fn guest() -> Option<Guest> {
         let there = Caller::there()?;
         there.pane?;
-        Some(Guest {
+        let own = there.project.map(|project| Guest {
             machine: there.machine,
             host: there.host,
-            project: there.project?,
-        })
+            project,
+        });
+        there.guest_of.or(own)
     }
 
     /// Of a caller of another machine.
@@ -507,10 +511,14 @@ fields! {
         machine: String,
         /// The name of this machine
         host: String,
-        /// The project of your pane
+        /// The project of your pane, or the one of another machine that it helps
         project: Option<ProjectId>,
         /// Its name
         project_name: Option<String>,
+        /// Which Kea has that project, when it is another one
+        project_machine: Option<String>,
+        /// The name of that machine
+        project_host: Option<String>,
         /// Which Kea sent the message of `answer`
         asked_machine: Option<String>,
         /// And from which pane there
@@ -570,7 +578,17 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         });
         let project = pane.and_then(|pane| model.project_with(pane).ok());
         let project = project.map(|at| &model.projects[at]);
-        let project = project.map(|project| (project.id, project.name.clone()));
+        let project = project.map(|project| match &project.owner {
+            Owner::Here {} => (project.id, project.name.clone(), None),
+            Owner::Guest { guest_of } => {
+                let FarProject { id, name } = guest_of.project.clone();
+                let on = (
+                    String::from(guest_of.machine.clone()),
+                    guest_of.host.clone(),
+                );
+                (id, name, Some(on))
+            }
+        });
         (
             pane,
             pane.and_then(|pane| model.name_of(pane)),
@@ -579,8 +597,12 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         )
     });
     let (machine, asked_pane) = asked.transpose()?.unzip();
-    let (project, project_name) = project.unzip();
+    let on = project.as_ref().and_then(|(.., on)| on.clone());
+    let (project_machine, project_host) = on.unzip();
+    let (project, project_name) = project.map(|(id, name, _)| (id, name)).unzip();
     Ok(Owned {
+        project_machine,
+        project_host,
         project,
         project_name,
         pane,

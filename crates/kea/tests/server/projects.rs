@@ -84,4 +84,11 @@ fn an_agent_hears_of_its_project_and_an_older_one_gets_its_folder() {
     let notes = home.call(&["project", "notes", "shop"]);
     assert_eq!(notes["notes_folder"], json!(home.path.join("kea/shop-2")));
     assert_eq!(home.call(&["project", "notes", "shop"]), notes);
+    // One that somebody took away is not said as if it were there.
+    fs::remove_file(home.path.join("kea/shop-2/README.md")).unwrap();
+    fs::remove_dir(home.path.join("kea/shop-2")).unwrap();
+    assert_eq!(
+        home.fails(&["project", "notes", "shop"]).1,
+        "invalid_params"
+    );
 }

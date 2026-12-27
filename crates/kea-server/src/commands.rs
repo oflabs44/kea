@@ -2413,6 +2413,11 @@ async fn project_notes(
         Ok::<_, Refusal>((project.id, project.name.clone(), has))
     })?;
     if let Some(notes_folder) = has {
+        folder_is_there(&notes_folder).await.map_err(|mut gone| {
+            let path = path_of(&notes_folder);
+            gone.why += &format!(". To make it again, empty: mkdir -p '{}'", path.display());
+            gone
+        })?;
         return Ok(NotesFolder { notes_folder }.into());
     }
     let made = make_notes(&core, name, String::new()).await?;
@@ -2594,7 +2599,9 @@ fn without_paths(pane: &mut Pane) {
 }
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {
-    draft.model.project(&args.project)?.name = args.name;
+    let id = draft.model.project(&args.project)?.id;
+    draft.model.free(&args.name);
+    draft.model.project(&ProjectRef::Id(id))?.name = args.name;
     Ok(Nothing {})
 }
 
@@ -2839,11 +2846,11 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         env: args.env,
         task: args.task,
     };
-    let guest = Caller::guest();
+    let (guest, here) = (Caller::guest(), core.machine.clone());
     open(core, opening, Model::remove, |draft, runs| {
         let project = match (args.project, guest) {
             (Some(project), _) => project,
-            (None, Some(guest)) => ProjectRef::Id(draft.model.guest_place(guest)),
+            (None, Some(guest)) => ProjectRef::Id(draft.model.guest_place(guest, &here)),
             (None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
         };
         let folder = match args.folder {

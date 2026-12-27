@@ -253,6 +253,13 @@ impl Block<'_> {
         at.on(project.id)
     }
 
+    /// What its row turns: the head, or the member that it was folded with, before its owner was there.
+    pub fn turns(&self, folded: &Folded) -> On<ProjectId> {
+        let mut all = self.members.iter().map(|(at, _, one)| at.on(one.id));
+        let is_folded = all.find(|one| folded.projects.contains(one));
+        is_folded.unwrap_or_else(|| self.head())
+    }
+
     pub fn has(&self, project: On<ProjectId>) -> bool {
         (self.members.iter()).any(|(at, _, one)| at.on(one.id) == project)
     }
@@ -326,7 +333,7 @@ fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded)
     };
     for block in blocks(machines) {
         let (first, _, project) = block.members[0];
-        let id = block.head();
+        let id = block.turns(folded);
         // The project itself, or what a guest says of the one that is not there.
         let (name, under) = match block.owner {
             // One of this machine needs no name.
@@ -1522,6 +1529,17 @@ mod tests {
         machines[1] = machine("mac", owned('a', Work::default()));
         let removed = ["shop @ mac, removed", "tests @ pc"];
         assert_eq!(places(&machines), [first, removed].concat());
+        // What was folded without its owner stays so when that comes.
+        let mut folded = Folded::default();
+        folded.turn(At(0).on(ProjectId(1)));
+        machines[1] = machine("mac", mac.clone());
+        let count = |folded: &Folded| rows(&machines, None, folded).len();
+        assert_eq!(count(&folded), 3);
+        let blocks = blocks(&machines);
+        let shop = blocks.iter().find(|block| block.members.len() == 2);
+        let turns = shop.unwrap().turns(&folded);
+        folded.turn(turns);
+        assert_eq!(count(&folded), 5);
         // With one machine alone, no name of a machine is anywhere.
         let alone = [machine("mac", mac)];
         assert_eq!(places(&alone), ["shop", "lead"]);

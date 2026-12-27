@@ -280,6 +280,7 @@ async fn lend(
         pane: None,
         name: None,
         project: None,
+        guest_of: None,
     };
     let Lent { machine, begun } = (core.others.lends)(name.to_owned(), own, agent(core)).await?;
     if machine == core.machine {

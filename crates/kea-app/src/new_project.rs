@@ -348,9 +348,15 @@ fn refused(refused: &Refused, machine: Option<&str>) -> (Wrong, String) {
 }
 
 impl Window {
-    /// Opens the box, with what was written the last time for this machine.
+    /// Opens the box, with what was written the last time.
     pub fn new_project(&mut self, machine: At, tx: &mut Tx) {
-        let kept = self.drafts_of_projects.remove(&machine);
+        let kept = self.draft_of_project.take().map(|(at, mut words)| {
+            // The folders are of the other machine.
+            if at != machine {
+                words.folders.clear();
+            }
+            words
+        });
         self.composed.clear();
         self.hear(Hears::NewProject(Box::new(NewProject::new(
             machine,
@@ -408,18 +414,13 @@ impl Window {
         }
     }
 
-    /// Escape and a click beside it. What was written stays.
+    /// Escape and a click beside it. What was written stays. A project that the server still makes simply appears.
     pub fn leave_new(&mut self) {
-        let is_sent = (self.new_dialog()).is_some_and(|one| matches!(one.sends, Sends::Making(_)));
-        if !is_sent {
-            self.hear(Hears::Leader(Leader::Ended));
-        }
+        self.hear(Hears::Leader(Leader::Ended));
     }
 
     pub fn keep_project(&mut self, dialog: NewProject) {
-        if let Some((machine, words)) = dialog.keep() {
-            self.drafts_of_projects.insert(machine, words);
-        }
+        self.draft_of_project = dialog.keep();
     }
 
     /// A key while the box has them. `true`: it is not for a field.
@@ -449,7 +450,7 @@ impl Window {
         let Some(dialog) = self.new_dialog() else {
             return;
         };
-        if matches!(dialog.sends, Sends::Making(_)) {
+        if matches!(dialog.sends, Sends::Making(_)) && spot != Spot::Cancel {
             return;
         }
         let machine = dialog.machine;
@@ -488,12 +489,16 @@ impl Window {
             dialog.at = Spot::Name;
             return self.focus_new(tx);
         }
+        let (goal, folders) = (dialog.words.goal.text.trim(), &dialog.words.folders);
+        // An older Kea knows only the name.
         let args = [
-            ("name", json!(name)),
-            ("goal", json!(dialog.words.goal.text.trim())),
-            ("folder", json!(dialog.words.folders)),
+            ("name", Some(json!(name))),
+            ("goal", (!goal.is_empty()).then(|| json!(goal))),
+            ("folder", (!folders.is_empty()).then(|| json!(folders))),
         ];
-        let args = Map::from_iter(args.map(|(name, value)| (name.to_owned(), value)));
+        let args = args.into_iter();
+        let args = args.filter_map(|(name, value)| Some((name.to_owned(), value?)));
+        let args = Map::from_iter(args);
         let answer = self.call("project.new", machine, None, args);
         let lost = || Sends::Failed(Wrong::Other, "Not connected.".to_owned());
         if let Some(dialog) = self.new_dialog() {
@@ -559,15 +564,17 @@ impl Window {
             dialog.sends = Sends::Failed(Wrong::Folders, why.to_owned());
             return;
         }
+        let mut wrong = None;
         for path in paths {
             let folder = path.to_str().filter(|_| path.is_dir());
             match folder {
                 Some(folder) => dialog.add(folder.to_owned()),
-                None => {
-                    let why = format!("{} is not a folder.", path.display());
-                    dialog.sends = Sends::Failed(Wrong::Folders, clean(&why));
-                }
+                None => wrong = Some(format!("{} is not a folder.", path.display())),
             }
+        }
+        // After all: a folder that is fine takes the last error away.
+        if let Some(why) = wrong {
+            dialog.sends = Sends::Failed(Wrong::Folders, clean(&why));
         }
     }
 }
