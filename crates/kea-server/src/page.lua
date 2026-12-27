@@ -9,7 +9,8 @@ local group = api.nvim_create_augroup('kea_page', {})
 -- In bytes, and in matches.
 local MOST_TEXT, MOST_FOUND = 2097152, 2000
 
--- By window and buffer: whoever turned it on wants to see this file so. It outlives the server.
+-- By window and buffer: whether it shows as a page (true) or as its source (false). nil: nobody decided yet. It
+-- outlives the server.
 kept.pages = kept.pages or {}
 -- By window, what the server has of a page that shows:
 -- - `buf`, `lines`, and `tick`: the text that the window has.
@@ -27,8 +28,30 @@ local function tell(win, ...)
   pcall(vim.rpcnotify, channel, 'kea_page', win, ...)
 end
 
-local function can_be(buf)
-  return vim.bo[buf].filetype == 'markdown' and api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) <= MOST_TEXT
+-- A comparison is of two sources, line by line.
+local function can_be(win, buf)
+  return not vim.wo[win].diff
+    and vim.bo[buf].filetype == 'markdown'
+    and api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) <= MOST_TEXT
+end
+
+local function decide(win, buf, is_page)
+  kept.pages[win] = kept.pages[win] or {}
+  kept.pages[win][buf] = is_page
+end
+
+-- What a file is at first: a page. But what one writes begins as its source: a new or an empty file, and one that
+-- another window shows so.
+local function begins(win, buf)
+  if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].filetype ~= 'markdown' then
+    return
+  end
+  local is_text = vim.bo[buf].buftype == '' and vim.uv.fs_stat(api.nvim_buf_get_name(buf)) ~= nil
+  local is_empty = api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) <= 1
+  local is_source = vim.iter(vim.fn.win_findbuf(buf)):any(function(other)
+    return other ~= win and (kept.pages[other] or {})[buf] == false
+  end)
+  decide(win, buf, is_text and not is_empty and not is_source and can_be(win, buf))
 end
 
 -- Where the cursor goes from a byte that nobody sees: on in the same direction. nil: it can stay.
@@ -390,9 +413,15 @@ end
 
 -- Which windows show a page now.
 local function look()
+  for _, win in pairs(M.shown()) do
+    local buf = api.nvim_win_get_buf(win)
+    if (kept.pages[win] or {})[buf] == nil then
+      begins(win, buf)
+    end
+  end
   for win, page in pairs(pages) do
     local is_there = api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == page.buf
-    if not is_there or not (kept.pages[win] or {})[page.buf] or not can_be(page.buf) then
+    if not is_there or not (kept.pages[win] or {})[page.buf] or not can_be(win, page.buf) then
       close(win)
     end
   end
@@ -401,7 +430,7 @@ local function look()
       kept.pages[win] = nil
     else
       local buf = api.nvim_win_get_buf(win)
-      if files[buf] and not pages[win] and api.nvim_buf_is_loaded(buf) and can_be(buf) then
+      if files[buf] and not pages[win] and api.nvim_buf_is_loaded(buf) and can_be(win, buf) then
         local row = api.nvim_win_call(win, vim.fn.winline) - 1
         local at = api.nvim_win_get_cursor(win)
         -- No other page has this number, so what the window says of another file counts for nothing here.
@@ -424,21 +453,34 @@ function M.turn_page(pane, on)
   if on == vim.NIL or on == nil then
     on = pages[win] == nil
   end
-  if on and not can_be(buf) then
+  if on and not can_be(win, buf) then
     local is_markdown = vim.bo[buf].filetype == 'markdown'
-    error(is_markdown and 'this file is too large for a page' or 'only a Markdown file can be read as a page', 0)
+    error(is_markdown and 'this file is too large for a page, or is compared with another one' or 'only a Markdown file can be read as a page', 0)
   end
-  kept.pages[win] = kept.pages[win] or {}
-  kept.pages[win][buf] = on or nil
+  decide(win, buf, on)
   look()
   return on
+end
+
+-- A file came into this window. At a line, such as a search hit, one wants to see that line of the source.
+function M.page_opened(win, at_line)
+  if at_line then
+    decide(win, api.nvim_win_get_buf(win), false)
+  end
+  look()
+end
+
+-- After a restart, a file is open at the line from before, which nobody asked for.
+function M.page_again(win)
+  kept.pages[win] = nil
+  look()
 end
 
 -- Whoever changes the text sees its source, at the same place.
 local function leaves()
   local win = api.nvim_get_current_win()
+  decide(win, api.nvim_win_get_buf(win), false)
   if pages[win] then
-    kept.pages[win][pages[win].buf] = nil
     look()
   end
 end
@@ -502,9 +544,9 @@ function M.page_follow(win, path)
   end
   M.turn_to(file, vim.NIL)
   local buf = api.nvim_win_get_buf(win)
-  if can_be(buf) then
+  if can_be(win, buf) then
     goes_to_part()
-    kept.pages[win][buf] = true
+    decide(win, buf, true)
     look()
   end
 end

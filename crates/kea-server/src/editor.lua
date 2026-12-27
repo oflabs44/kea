@@ -493,6 +493,7 @@ function M.open(pane, file, line, own_folder, column, number)
     error(err, 0)
   end
   tell()
+  M.page_opened(win, line ~= vim.NIL)
   return vim.w[win].kea_swap or vim.NIL
 end
 
@@ -501,7 +502,8 @@ function M.turn_to(file, line, column)
   -- So that Ctrl+O leads back, also in the same file.
   vim.cmd("normal! m'")
   local win = api.nvim_get_current_win()
-  if name_of(win) ~= file then
+  local is_new = name_of(win) ~= file
+  if is_new then
     -- A link can lead to a text that is open and not saved. To read it again would lose that, so Neovim refuses it.
     local buf = vim.fn.bufexists(file) == 1 and vim.fn.bufadd(file)
     if buf and is_unsaved(buf) then
@@ -517,6 +519,9 @@ function M.turn_to(file, line, column)
     go_to_place(line, column)
   end
   tell()
+  if is_new then
+    M.page_opened(win, line ~= vim.NIL)
+  end
 end
 
 -- Draws the window of `pane`, also in a tab page that is not the current one. Neovim sends the lines
@@ -2452,6 +2457,7 @@ function M.go_back(pane, view)
     end
   end
   goes()
+  M.page_again(win)
   -- oil.nvim fills its list later, and says when.
   if vim.startswith(api.nvim_buf_get_name(buf), 'oil://') and not vim.b[buf].oil_ready then
     api.nvim_create_autocmd('User', {

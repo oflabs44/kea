@@ -8,6 +8,7 @@ use kea_nvim::page::{Ahead, Page, PageLine};
 use kea_nvim::screen::Screen;
 
 use crate::card::{sees, window};
+use crate::client::eventually;
 use crate::editor::Editors;
 use crate::pictures::Window;
 use crate::streams::{block_on, open};
@@ -81,7 +82,6 @@ fn editors(folder: &Path) -> (Editors, PathBuf, String) {
 fn the_keys_go_by_the_lines_of_the_page_and_never_rest_on_what_nobody_sees() {
     on_each(|folder| {
         let (editors, file, pane) = editors(folder);
-        assert_eq!(editors.home.call(&["editor", "page", &pane])["page"], true);
         block_on(async {
             let connection = open(&editors.home).await;
             let mut window = window(&connection, &pane).await;
@@ -135,7 +135,6 @@ fn a_link_opens_a_file_of_the_project_as_a_page_and_no_other() {
         .unwrap();
         fs::write(editors.home.path.join("secret.md"), "# Secret\n").unwrap();
         std::os::unix::fs::symlink("../secret.md", file.with_file_name("out.md")).unwrap();
-        editors.home.call(&["editor", "page", &pane]);
         block_on(async {
             let connection = open(&editors.home).await;
             let mut window = window(&connection, &pane).await;
@@ -218,10 +217,10 @@ fn a_new_window_gets_the_page_again_and_another_pane_of_the_file_keeps_its_sourc
             let new = ["pane", "edit", &pane, file, "--direction", "right"];
             editors.home.call(&new)["pane"].to_string()
         };
+        let turn = |to: &str| editors.home.call(&["editor", "page", &pane, "--to", to]);
+        turn("source");
         let other = beside("a.md");
-        editors
-            .home
-            .call(&["editor", "page", &pane, "--to", "page"]);
+        turn("page");
         block_on(async {
             for _ in 0..2 {
                 let connection = open(&editors.home).await;
@@ -298,5 +297,60 @@ fn a_file_that_is_open_opens_in_a_second_pane_without_an_error() {
         let other = editors.home.call(&new)["pane"].to_string();
         let said = editors.home.call(&["editor", "messages", &other]);
         assert_eq!(said["text"], "", "{said}");
+    });
+}
+
+#[test]
+fn a_file_opens_as_a_page_but_as_its_source_at_a_line_and_when_one_writes_it() {
+    on_each(|folder| {
+        let (editors, file, pane) = editors(folder);
+        let is_page = |pane: &str| {
+            // Turned twice, it is what it was.
+            editors.home.call(&["editor", "page", pane]);
+            editors.home.call(&["editor", "page", pane])["page"] == true
+        };
+        let open_new = |name: &str, more: &[&str]| {
+            let file = file.with_file_name(name);
+            let new = ["pane", "edit", &pane, file.to_str().unwrap()];
+            editors.home.call(&[&new[..], more].concat())["pane"].to_string()
+        };
+        assert!(is_page(&pane));
+
+        // The same pane goes to other files, as from a picker, and what the person chose for one stays.
+        let turns_to = |name: &str, more: &[&str]| {
+            let file = file.with_file_name(name);
+            let edit = ["pane", "edit", &pane, file.to_str().unwrap(), "--reuse"];
+            let used = editors.home.call(&[&edit[..], more].concat())["pane"].to_string();
+            assert_eq!(used, pane);
+        };
+        fs::write(file.with_file_name("b.md"), TEXT).unwrap();
+        turns_to("b.md", &[]);
+        assert!(is_page(&pane));
+        editors
+            .home
+            .call(&["editor", "page", &pane, "--to", "source"]);
+        turns_to("a.md", &[]);
+        assert!(is_page(&pane));
+        turns_to("a.md", &["--line", "3"]);
+        assert!(is_page(&pane), "it was a page already");
+        turns_to("b.md", &[]);
+        assert!(!is_page(&pane));
+
+        // After a restart, nobody asked for the line where it was.
+        editors
+            .home
+            .call(&["editor", "page", &pane, "--to", "page"]);
+        editors.home.call(&["editor", "restart", &pane]);
+        eventually("the page again", || is_page(&pane));
+
+        fs::write(file.with_file_name("hit.md"), TEXT).unwrap();
+        fs::write(file.with_file_name("empty.md"), "").unwrap();
+        for (name, more) in [
+            ("hit.md", &["--line", "3"][..]),
+            ("empty.md", &[]),
+            ("new.md", &[]),
+        ] {
+            assert!(!is_page(&open_new(name, more)), "{name}");
+        }
     });
 }
