@@ -1719,7 +1719,10 @@ impl Window {
 
     /// What was read before this has the old value, and the file is read again now.
     pub fn write_setting(&self, setting: &Setting, new: &str) -> Result<(), String> {
-        Settings::set(&self.changes.profile, setting, new)?;
+        // No test writes into the home of the one who runs it.
+        if !cfg!(test) {
+            Settings::set(&self.changes.profile, setting, new)?;
+        }
         while self.changes.settings.try_recv().is_ok() {}
         Ok(())
     }
@@ -6712,6 +6715,39 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             panic!("it says nothing")
         };
         assert_eq!(says, "'pi' was not found on this machine.");
+        // The next box begins with that choice, and one without a project changes nothing.
+        let next = |fake: &mut Fake, keys: &[rune::Key]| {
+            fake.window.update(|s, tx| s.new_project(HERE, tx));
+            fake.writes("socks");
+            for key in keys {
+                fake.system_key(key.clone());
+            }
+            fake.system_key(Enter);
+            let args = fake.called().remove(0).1;
+            fake.refuses();
+            fake.window.state.hears = Hears::Leader(Leader::Ended);
+            args
+        };
+        let pi = json!({ "name": "socks", "agent": "pi", "model": "openai/o" });
+        assert_eq!(next(&mut fake, &[]), pi);
+        let claude = json!({ "name": "socks", "agent": "claude" });
+        assert_eq!(next(&mut fake, &[Tab, Tab, Tab, Left]), claude);
+        assert_eq!(next(&mut fake, &[]), pi);
+        // As after a restart, from a file with a word that is gone.
+        let gone = "[new_project]\nagent = 'gone'\nclaude_model = 'gone'\npi_model = 'gone'";
+        let profile = Profile::choose(Some("no-such-window".into())).unwrap();
+        fake.window.state.settings.now = Settings::read(gone, &profile).unwrap();
+        assert_eq!(next(&mut fake, &[]), claude);
+        for (agent, is) in [("pi", json!("pi")), ("none", Value::Null)] {
+            let setting = Setting::named("new_project.agent").unwrap();
+            fake.window
+                .state
+                .settings
+                .now
+                .change(setting, agent)
+                .unwrap();
+            assert_eq!(next(&mut fake, &[])["agent"], is);
+        }
     }
 
     #[test]

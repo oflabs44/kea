@@ -1,6 +1,6 @@
 # The settings of the window
 
-They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `main`, unless you start Kea with another one. The file is yours: Kea never writes it by itself, only when you change a setting. Without it, everything has its default.
+They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `main`, unless you start Kea with another one. The file is yours: Kea writes it only when you change a setting, and when you make a project with another agent or model than the last time ([`new_project`](#all-of-them-with-their-defaults)). Without it, everything has its default.
 
 - **A change applies about a second after you save the file**, in the whole window.
 - **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
@@ -86,6 +86,16 @@ link = true
 # The same for a Pi in a pane, which sends them to its model. It needs `kea guide pi`. A change counts from the next
 # start of Pi: one that runs goes on as before.
 link = true
+
+[new_project]
+# What the box "New project" begins with. The window writes your last choice here when the project is made: the agent
+# ("claude", "pi", or "none"), and for each agent its own model. A word that the box does not know, such as a model
+# that is gone, counts as the default. `kea project new` does not look here.
+agent = "claude"
+# "default" (Claude's own), "opus", "sonnet", "haiku", or "fable".
+claude_model = "default"
+# "default" (Pi's own), or a model as "provider/id".
+pi_model = "default"
 
 [status_bar]
 show = true

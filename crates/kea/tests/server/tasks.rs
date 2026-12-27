@@ -158,6 +158,10 @@ fn a_way_that_is_not_there_is_refused_and_changes_nothing() {
     let shop = || home.run(&["project", "show", "shop"]).to_string();
     let panes = || shop().matches("\"folder\"").count();
     let before = panes();
+    // In a pane, a new tab is in the project of that pane.
+    asks(&home, lead, "opens", "tab new --name prices")();
+    assert_eq!(panes(), before + 1);
+    let before = panes();
     let (lead, id) = (lead.to_string(), id.to_string());
     for open in [&["split", &lead][..], &["tab", "new", "shop"]] {
         let (_, reason, _) = home.fails(&[open, &["--task", &id]].concat());

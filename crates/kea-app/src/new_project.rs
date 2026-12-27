@@ -1,7 +1,8 @@
 //! The box "New project": a name, what it is for, its folders, and the agent that starts in it. It makes the project on
 //! one machine, the one that the person chose it for.
 
-use kea_client::{Harness, PaneId, Refused};
+use kea_client::look::{AGENTS, CLAUDE_MODELS, OWN_DEFAULT, Setting, word};
+use kea_client::{Harness, PaneId, Refused, Settings};
 use rune::{
     El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
 };
@@ -27,12 +28,8 @@ const WIDEST: f32 = 480.0;
 /// Around the box.
 const AIR: f32 = 16.0;
 
-/// The models of Claude by the short names that Claude Code itself resolves, so no version is written here.
-const CLAUDE_MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 /// Without `--model`.
-const OWN_DEFAULT: &str = "Its own default";
-/// What the box offers. `None`: the empty pane, which asks what goes in it.
-const AGENTS: [Option<Harness>; 3] = [Some(Harness::Claude), Some(Harness::Pi), None];
+const SAYS_DEFAULT: &str = "Its own default";
 
 pub struct NewProject {
     pub machine: At,
@@ -47,23 +44,55 @@ pub struct Wrote {
     name: TextEdit,
     goal: TextEdit,
     folders: Vec<String>,
+    /// `None`: the empty pane, which asks what goes in it.
     agent: Option<Harness>,
-    /// One of [`CLAUDE_MODELS`]. `None`: its own default.
-    claude_model: Option<&'static str>,
+    /// One of [`CLAUDE_MODELS`].
+    claude_model: &'static str,
     /// Pi has models of many providers, so one writes it. Empty: its own default.
     pi_model: TextEdit,
 }
 
-impl Default for Wrote {
-    fn default() -> Wrote {
+impl Wrote {
+    /// Nothing, with the last choice of the agent and its model. A word that is not known, such as a model that is
+    /// gone, is the default.
+    fn new(settings: &Settings) -> Wrote {
+        let last = &settings.new_project;
+        let agent = AGENTS.iter().find(|word| **word == last.agent);
+        let model = CLAUDE_MODELS
+            .iter()
+            .find(|word| **word == last.claude_model);
+        let pi_model = Some(&last.pi_model[..]).filter(|model| *model != OWN_DEFAULT);
         Wrote {
             name: TextEdit::default(),
             goal: TextEdit::default(),
             folders: Vec::new(),
-            agent: Some(Harness::Claude),
-            claude_model: None,
-            pi_model: TextEdit::default(),
+            agent: Harness::from_word(agent.unwrap_or(&AGENTS[0])),
+            claude_model: model.unwrap_or(&OWN_DEFAULT),
+            pi_model: TextEdit::new(pi_model.unwrap_or_default()),
         }
+    }
+
+    /// The model for this agent. `None`: its own default.
+    fn model(&self, agent: Harness) -> Option<&str> {
+        let model = match agent {
+            Harness::Claude => self.claude_model,
+            Harness::Pi => self.pi_model.text.trim(),
+        };
+        Some(model).filter(|model| !model.is_empty() && *model != OWN_DEFAULT)
+    }
+
+    /// The settings with this choice. The other agent keeps its model.
+    fn choice(&self) -> Vec<(&'static str, String)> {
+        let agent = self.agent.map_or("none", Harness::word);
+        let model = self.agent.map(|agent| {
+            let name = match agent {
+                Harness::Claude => "new_project.claude_model",
+                Harness::Pi => "new_project.pi_model",
+            };
+            (name, self.model(agent).unwrap_or(OWN_DEFAULT).to_owned())
+        });
+        let agent = ("new_project.agent", agent.to_owned());
+        std::iter::once(agent).chain(model).collect()
     }
 }
 
@@ -276,12 +305,9 @@ impl NewProject {
                 theme.line
             }
         };
-        let agents = AGENTS.map(|agent| {
-            (
-                agent,
-                agent.map_or("None".to_owned(), |agent| said(agent.word())),
-            )
-        });
+        let agents = AGENTS
+            .iter()
+            .map(|word| (Harness::from_word(word), said(word)));
         let agent = one_of(
             agents,
             self.words.agent,
@@ -291,8 +317,10 @@ impl NewProject {
         );
         let model = self.words.agent.map(|agent| match agent {
             Harness::Claude => {
-                let models = CLAUDE_MODELS.map(|model| (Some(model), said(model)));
-                let models = std::iter::once((None, OWN_DEFAULT.to_owned())).chain(models);
+                let models = CLAUDE_MODELS.iter().map(|model| match *model {
+                    OWN_DEFAULT => (OWN_DEFAULT, SAYS_DEFAULT.to_owned()),
+                    model => (model, said(model)),
+                });
                 let now = self.words.claude_model;
                 one_of(models, now, edge(Spot::Model), theme, |s, model, tx| {
                     s.choose_in_new(Spot::Model, |words| words.claude_model = model, tx)
@@ -303,7 +331,7 @@ impl NewProject {
             Harness::Pi => {
                 let field = input("new-model", &self.words.pi_model)
                     .label("Model")
-                    .placeholder(format!("{OWN_DEFAULT}, or provider/id"), rgb(theme.quiet))
+                    .placeholder(format!("{SAYS_DEFAULT}, or provider/id"), rgb(theme.quiet))
                     .single_line()
                     .max_len(200)
                     .on_edit_opt(|s: &mut Window| s.new_words().map(|words| &mut words.pi_model))
@@ -456,7 +484,7 @@ impl Window {
         self.composed.clear();
         self.hear(Hears::NewProject(Box::new(NewProject::new(
             machine,
-            kept.unwrap_or_default(),
+            kept.unwrap_or_else(|| Wrote::new(&self.settings.now)),
         ))));
         self.go_to(Spot::Name);
         self.focus_new(tx);
@@ -572,14 +600,13 @@ impl Window {
         }
         match spot {
             Spot::Agent => {
-                let turn = |words: &mut Wrote| words.agent = beside(&AGENTS, words.agent, by);
+                let all: Vec<_> = AGENTS.iter().map(|word| Harness::from_word(word)).collect();
+                let turn = |words: &mut Wrote| words.agent = beside(&all, words.agent, by);
                 self.choose_in_new(spot, turn, tx);
             }
             Spot::Model => {
                 let turn = |words: &mut Wrote| {
-                    let models = CLAUDE_MODELS.map(Some);
-                    let all: Vec<_> = std::iter::once(None).chain(models).collect();
-                    words.claude_model = beside(&all, words.claude_model, by);
+                    words.claude_model = beside(CLAUDE_MODELS, words.claude_model, by);
                 };
                 self.choose_in_new(spot, turn, tx);
             }
@@ -659,10 +686,7 @@ impl Window {
         };
         let words = &dialog.words;
         let (goal, folders) = (words.goal.text.trim(), &words.folders);
-        let model = words.agent.and_then(|agent| match agent {
-            Harness::Claude => words.claude_model,
-            Harness::Pi => Some(words.pi_model.text.trim()).filter(|model| !model.is_empty()),
-        });
+        let model = words.agent.and_then(|agent| words.model(agent));
         // An older Kea knows only the name.
         let args = [
             ("name", Some(json!(name))),
@@ -694,8 +718,9 @@ impl Window {
         match ended {
             None => return false,
             Some(Ended::Did(result)) => {
-                let agent = dialog.words.agent;
+                let (agent, choice) = (dialog.words.agent, dialog.words.choice());
                 self.hears = Hears::Leader(Leader::Ended);
+                self.remember(choice);
                 if let Some(agent) = agent {
                     self.go_to_agent(agent, machine, &result, tx);
                     return true;
@@ -729,6 +754,19 @@ impl Window {
             }
         }
         true
+    }
+
+    /// The next box begins with this, also after a restart. Only what is new goes into the file.
+    fn remember(&mut self, choice: Vec<(&'static str, String)>) {
+        for (name, new) in choice {
+            let setting = Setting::named(name).expect("it is in the list of the settings");
+            if word(&setting.of(&self.settings.now)) == new {
+                continue;
+            }
+            // A file that cannot be written, or has a fault, is no trouble for the project. This window knows it.
+            let _ = self.write_setting(setting, &new);
+            let _ = self.settings.now.change(setting, &new);
+        }
     }
 
     /// The project is there, with a tab for the agent. When that did not start, its pane is empty and says why, as

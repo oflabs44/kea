@@ -115,6 +115,35 @@ impl Default for Pi {
     }
 }
 
+/// What the box for a new project begins with: the last choice there. Only words, because a model can be gone, or come
+/// from another Kea: a word that the box does not know must not make the whole file wrong.
+#[derive(Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NewProject {
+    /// One of [`AGENTS`].
+    pub agent: String,
+    /// One of [`CLAUDE_MODELS`].
+    pub claude_model: String,
+    pub pi_model: String,
+}
+
+/// The words of the agents, and the one for the empty pane.
+pub const AGENTS: &[&str] = &["claude", "pi", "none"];
+/// The agent takes its own model.
+pub const OWN_DEFAULT: &str = "default";
+/// The short names that Claude Code itself resolves, so no version is written here.
+pub const CLAUDE_MODELS: &[&str] = &[OWN_DEFAULT, "opus", "sonnet", "haiku", "fable"];
+
+impl Default for NewProject {
+    fn default() -> NewProject {
+        NewProject {
+            agent: AGENTS[0].to_owned(),
+            claude_model: OWN_DEFAULT.to_owned(),
+            pi_model: OWN_DEFAULT.to_owned(),
+        }
+    }
+}
+
 impl Default for Font {
     fn default() -> Font {
         Font {
@@ -193,6 +222,9 @@ pub enum Takes {
     Fonts,
     Theme,
     Folder,
+    /// The last choice in a box, which the window writes. One of these, or without any of them a model of Pi. A file
+    /// with another word is right all the same.
+    Last(&'static [&'static str]),
 }
 
 const fn setting(
@@ -347,6 +379,28 @@ pub const ALL: &[Setting] = &[
         Takes::Folder,
         "Where each new project of this machine gets a small folder with a README for its goal, decisions, and notes",
     ),
+    // The last ones, because they have no row on the page of the settings.
+    setting(
+        "new_project.agent",
+        Group::Window,
+        "Agent of a new project",
+        Takes::Last(AGENTS),
+        "What the box for a new project begins with: your last choice there",
+    ),
+    setting(
+        "new_project.claude_model",
+        Group::Window,
+        "Its model with Claude",
+        Takes::Last(CLAUDE_MODELS),
+        "The model that the box begins with for Claude: your last choice there",
+    ),
+    setting(
+        "new_project.pi_model",
+        Group::Window,
+        "Its model with Pi",
+        Takes::Last(&[]),
+        "The model that the box begins with for Pi: your last choice there",
+    ),
 ];
 
 impl fmt::Display for Takes {
@@ -358,6 +412,8 @@ impl fmt::Display for Takes {
             Takes::Fonts => write!(f, "a font, or several with commas between them"),
             Takes::Theme => write!(f, "the name of a theme: see 'kea theme list'"),
             Takes::Folder => write!(f, "a whole path, or one that begins with '~/'"),
+            Takes::Last([]) => write!(f, "'default', or a model as 'provider/id'"),
+            Takes::Last(names) => write!(f, "one of {}", names.join(", ")),
         }
     }
 }
@@ -374,6 +430,7 @@ impl Takes {
             Takes::Theme => value.as_str().is_some_and(|name| check_name(name).is_ok()),
             Takes::Folder => (value.as_str())
                 .is_some_and(|path| path.starts_with('/') || path == "~" || path.starts_with("~/")),
+            Takes::Last(_) => (value.as_str()).is_some_and(|name| !name.contains(char::is_control)),
             Takes::Switch | Takes::One(_) => true,
         }
     }
@@ -384,7 +441,8 @@ impl Takes {
             Takes::Number(..) => Value::from(word.parse::<f64>().ok()?),
             Takes::Switch => Value::from(word.parse::<bool>().ok()?),
             Takes::One(names) => Value::from(*names.iter().find(|name| **name == word)?),
-            Takes::Fonts | Takes::Theme | Takes::Folder => Value::from(word),
+            Takes::Last(names) if !names.is_empty() && !names.contains(&word) => return None,
+            Takes::Fonts | Takes::Theme | Takes::Folder | Takes::Last(_) => Value::from(word),
         };
         self.allows(&value).then_some(value)
     }

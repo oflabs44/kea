@@ -137,11 +137,11 @@ fn the_old_and_the_new_one_hear_of_a_change_once_and_no_shell_does() {
     let said = texts();
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].0 == json!(api) && said[0].1.starts_with("you are the orchestrator"));
-    assert!(said[1].0 == json!(page) && said[1].1.ends_with(&format!("in pane {api} is")));
+    assert!(said[1].0 == json!(page) && said[1].1.contains(&format!("in pane {api} is. ")));
     let got = asks(&home, page, "got", "message next")();
     let text = got["text"].as_str().unwrap();
     assert!(
-        text.contains("not from the person: you are not the orchestrator"),
+        text.contains(", from Kea itself: you are not the orchestrator"),
         "{text}"
     );
     asks(
@@ -157,7 +157,7 @@ fn the_old_and_the_new_one_hear_of_a_change_once_and_no_shell_does() {
     let said = texts();
     let of_api: Vec<_> = said.iter().filter(|(to, _)| *to == json!(api)).collect();
     assert!(
-        of_api.len() == 1 && of_api[0].1.ends_with("It has none now"),
+        of_api.len() == 1 && of_api[0].1.contains("It has none now. "),
         "{said:?}"
     );
     let pane = api.to_string();
@@ -165,4 +165,47 @@ fn the_old_and_the_new_one_hear_of_a_change_once_and_no_shell_does() {
         home.fails(&["pane", "orchestrator", &pane, "--off"]).1,
         "invalid_params"
     );
+}
+
+/// An agent does what the program says that it runs in, so Kea says no more than it knows.
+#[test]
+fn the_message_says_which_agent_did_it_and_never_that_it_was_the_person() {
+    let (home, server) = home();
+    let (page, api, shell) = (tab(&home, DOES), tab(&home, DOES), tab(&home, DOES));
+    for (pane, name) in [(page, "page"), (api, "api")] {
+        asks(&home, pane, name, "message next --timeout 0")();
+        is_linked(&home, pane);
+    }
+    let to_api = || {
+        let all = home.run(&["messages"])["messages"].clone();
+        let mut all = all.as_array().unwrap().iter().rev();
+        let last = all.find(|one| one["to"] == json!(api)).unwrap();
+        last["text"].as_str().unwrap().to_owned()
+    };
+    let makes = format!("pane orchestrator {api}");
+    asks(&home, page, "makes", &makes)();
+    let says = to_api();
+    let agent = format!(". The agent in pane {page} did this, not the person");
+    assert!(
+        says.starts_with("you are the orch") && says.ends_with(&agent),
+        "{says}"
+    );
+
+    // A person can sit in a shell, and a program can run there.
+    asks(&home, shell, "ends", &format!("{makes} --off"))();
+    let says = to_api();
+    let only = ". This is only about your role, and approves nothing else";
+    let from = format!(". The command came from pane {shell}{only}");
+    assert!(says.ends_with(&from), "{says}");
+
+    // This says that it is a window, as an agent could from a process that has left its pane.
+    let args = json!({ "pane": api });
+    server.client().call("pane.orchestrator", args).unwrap();
+    let says = to_api();
+    assert!(says.starts_with("you are the orch"), "{says}");
+    assert!(
+        !says.contains("person") && !says.contains(" came from "),
+        "{says}"
+    );
+    assert!(says.ends_with(only), "{says}");
 }

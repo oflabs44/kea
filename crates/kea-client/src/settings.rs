@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Profile;
 use crate::look::{
-    self, Bar, Claude, CurrentLine, Cursor, Font, Pi, ReduceMotion, Scroll, Setting, Terminal,
-    UiFont,
+    self, Bar, Claude, CurrentLine, Cursor, Font, NewProject, Pi, ReduceMotion, Scroll, Setting,
+    Terminal, UiFont,
 };
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
@@ -44,6 +44,7 @@ pub struct Settings {
     pub scroll: Scroll,
     pub claude: Claude,
     pub pi: Pi,
+    pub new_project: NewProject,
     #[serde(skip_serializing)]
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
@@ -70,6 +71,7 @@ impl Default for Settings {
             scroll: Scroll::default(),
             claude: Claude::default(),
             pi: Pi::default(),
+            new_project: NewProject::default(),
             machines: BTreeMap::new(),
             env: Table::new(),
             allow: BTreeMap::new(),
@@ -563,6 +565,9 @@ mod tests {
             let why = read(text).err().unwrap_or_else(|| panic!("{text}"));
             assert!(why.starts_with(says), "{text}: {why}");
         }
+        // A model that is gone is no fault of the file.
+        let gone = "[new_project]\nagent = 'gone'\nclaude_model = 'gone'\npi_model = ''";
+        assert_eq!(read(gone).unwrap().new_project.claude_model, "gone");
         let settings = read("[font]\nsize = 16\n[env]\nKEY = 'xyzzy'").unwrap();
         assert_eq!((settings.font.size, settings.font.weight), (16.0, 400.0));
         assert!(!serde_json::to_string(&settings).unwrap().contains("xyzzy"));
@@ -588,7 +593,9 @@ mod tests {
         assert_eq!(names, listed);
         for setting in look::ALL {
             let words = match &setting.takes {
-                look::Takes::One(names) => names.iter().map(|name| (*name).to_owned()).collect(),
+                look::Takes::One(names) | look::Takes::Last(names) if !names.is_empty() => {
+                    names.iter().map(|name| (*name).to_owned()).collect()
+                }
                 _ => match setting.of(&Settings::default()) {
                     serde_json::Value::String(text) => vec![text],
                     value => vec![value.to_string()],
@@ -655,6 +662,7 @@ mod tests {
             ("cursor.blink", "yes"),
             ("cursor.style", "round"),
             ("font.family", ""),
+            ("new_project.agent", "codex"),
         ] {
             assert!(
                 Setting::named(name).unwrap().put(mine, word).is_err(),

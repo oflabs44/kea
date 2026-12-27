@@ -320,14 +320,17 @@ impl Saved {
             let names = first.there.as_ref().map_or(String::new(), name_of);
             return Some((last, said(first, &names)));
         }
-        for more in waiting.take_while(|more| more.is_of_kea()) {
+        // Who changed a role is in the text of that line, so it does not come with one about a task.
+        let about_role = first.about_role;
+        for more in waiting.take_while(|more| more.is_of_kea() && more.about_role == about_role) {
             last = more.id;
             text += &format!("\n{}", more.text);
         }
-        Some((
-            last,
-            format!("Kea message {last}, not from the person: {text}"),
-        ))
+        let from = match about_role {
+            true => "from Kea itself",
+            false => "not from the person",
+        };
+        Some((last, format!("Kea message {last}, {from}: {text}")))
     }
 
     fn find(&self, id: u64) -> Result<&Message, Refusal> {

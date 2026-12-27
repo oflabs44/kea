@@ -44,10 +44,10 @@ The first command answers with the number of the project and its small folder.
 
 **With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
 
-- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with Claude, and "None" gives the list of an empty pane.
+- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.
 - `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
 - The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
-- Claude Code can ask whether you trust the folder. Kea does not answer that for you.
+- Claude Code can ask whether you trust the folder. Kea does not answer that for you. To be asked only once for all new projects, start `claude` once in your folder for projects (`~/kea`) and say yes there: [that counts for the folders below it](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust), but not for a Git repository. So a project whose first folder is a repository asks once for that one.
 - **When the agent does not start,** the project is there all the same, with an empty pane. The window says why in that pane. The command says it in `agent_failed` and `why`, and ends with code 1.
 - With `--on`, or in the box for another machine, the agent runs there. A Kea there from before this refuses, and makes no project.
 
@@ -76,6 +76,8 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 One agent of a project can be its **orchestrator**: it leads the work, gives larger parts to helpers, and owns the result. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
 
+**Where a helper opens:** in its own tab, in the background: `kea tab new --name prices --task 28 -- claude '…'`. In a pane of Kea, that is the project of the pane. Your view and your keys stay where they are, and in the sidebar the helper stands below the one that gave its task. Beside the orchestrator, with `split`, only when you should watch, or ask for it. Helpers that change code at the same time each get a worktree of their own, with `--folder`.
+
 ```sh
 kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own
 kea pane orchestrator 7 --off    # the project has none
@@ -87,7 +89,7 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
 - **A helper** is an agent with a task from another one, also when that task is done. It hears which task, who gave it, on which machine, and that it stays a helper when you talk to it: it does what you say, and tells the other agent. The newest open task counts, or else the newest one that is done. When the pane that gave the task is closed, it is no helper any more.
 - **An orchestrator that has an open task of another agent,** such as one of another project, stays the orchestrator, and hears both.
-- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing.
+- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing. It is from Kea itself. When an agent did it, it says which one, and that it was not you. When the command came from another pane or another machine, it says that. From the window it says nothing of who did it: a window only says of itself that it is one, and an agent could say the same. Unless an agent did it, it also says that it approves nothing else.
 
 ## Agents that write to each other
 
