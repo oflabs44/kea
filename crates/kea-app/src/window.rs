@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use kea_client::dropped;
 use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
@@ -1018,6 +1019,9 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
                     s.complain(INPUT_DROPPED, tx.clock());
                 } else if !text.is_empty() {
                     s.does(Did::Paste(text.to_owned()), tx);
+                } else if let Some(image) = content.image() {
+                    let pane = before.and_then(|(pane, ..)| pane);
+                    s.paste_image(pane, image.png().to_vec(), tx.clock());
                 }
             });
         }
@@ -2055,7 +2059,16 @@ impl Window {
         }
         if pane.machine != HERE {
             // The paths mean nothing there, or another file.
-            return self.copy_files(pane, files.to_vec(), tx.clock());
+            let says = match files {
+                [one] => one.file_name().unwrap_or_default().display().to_string(),
+                all => format!("{} files", all.len()),
+            };
+            return self.copy_to(
+                pane,
+                dropped::What::Files(files.to_vec()),
+                &says,
+                tx.clock(),
+            );
         }
         let files = files
             .iter()
@@ -2065,21 +2078,31 @@ impl Window {
         self.call("pane.drop", pane.machine, Some(pane), args);
     }
 
-    /// The server there pastes the paths that they have there, when all of them came.
-    fn copy_files(&mut self, pane: On<PaneId>, files: Vec<PathBuf>, now: f64) {
+    /// An image of the clipboard, which has no text. Its server makes a file of it and pastes the path, as for dropped
+    /// files. `pane`: the one with the keys at the press. `None`: another one was to get them, and nobody knew which.
+    fn paste_image(&mut self, pane: Option<On<PaneId>>, bytes: Vec<u8>, now: f64) {
+        let Some(pane) = pane else {
+            return self.complain(INPUT_DROPPED, now);
+        };
+        if !matches!(self.what(pane), Some(What::Terminal(_))) {
+            return self.complain("An image can only be pasted into a terminal.", now);
+        }
+        let name = format!("screenshot-{}.png", crate::footer::time());
+        self.copy_to(pane, dropped::What::Image { name, bytes }, "the image", now);
+    }
+
+    /// The server of the pane pastes the paths that the files have there, when all of them came. `says`: what they are,
+    /// for the person.
+    fn copy_to(&mut self, pane: On<PaneId>, what: dropped::What, says: &str, now: f64) {
         let machine = &self.machines[pane.machine.0];
         let Some(running) = self.running.iter().find(|running| running.id == pane) else {
             return;
-        };
-        let what = match &files[..] {
-            [one] => one.file_name().unwrap_or_default().display().to_string(),
-            all => format!("{} files", all.len()),
         };
         let (tell, percent) = watch::channel(0);
         let copies = Copies {
             pane: pane.id,
             program: running.program,
-            files,
+            what,
             there: machine.name.clone(),
             percent: tell,
             failed: running.trouble(),
@@ -2087,7 +2110,7 @@ impl Window {
         if machine.link.want(Want::Copy(copies)) {
             self.copying.push(Copying {
                 pane,
-                says: format!("Copying {} to {}…", clean(&what), machine.name),
+                says: format!("Copying {} to {}…", clean(says), machine.name),
                 since: now,
                 is_slow: false,
                 percent,
@@ -7280,7 +7303,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(!fake.other_called().1.contains(&"pane.drop"));
         let copies = fake.copies.pop().unwrap();
         assert_eq!((copies.pane, copies.program), (PaneId(2), ProgramId(102)));
-        assert_eq!(copies.files, files());
+        assert!(matches!(&copies.what, dropped::What::Files(all) if *all == files()));
         let says = |fake: &Fake, text: &str| {
             let all = fake.window.elements();
             let mut texts = all.iter().filter_map(|one| one.text.as_deref());
@@ -7525,6 +7548,49 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         }
         fake.frame();
         assert_eq!(typed_here(&mut fake), "");
+    }
+
+    #[test]
+    fn an_image_without_text_goes_to_the_pane_that_had_the_keys_and_to_no_other() {
+        let png = [
+            &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..],
+            &[0, 0, 0, 2, 0, 0, 0, 3],
+        ]
+        .concat();
+        let image = |text: &str| {
+            let image = rune::ClipboardImage::from_png(png.clone()).unwrap();
+            rune::ClipboardContent::new(text).with_image(image)
+        };
+        // With text too, late, and as it should be.
+        for (text, goes_away) in [("words", false), ("", true), ("", false)] {
+            let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+            fake.other_called();
+            presses_paste(&mut fake);
+            let asked = fake.window.take_clipboard_read_requests();
+            if goes_away {
+                let there = HERE.on(TabId(10));
+                fake.window.update(|s, tx| s.click(there, None, tx));
+                fake.frame();
+            }
+            for one in asked {
+                fake.window.complete_clipboard_read(one.id, image(text));
+            }
+            fake.frame();
+            fake.called();
+            fake.other_called();
+            let copies = fake.copies.pop();
+            if !text.is_empty() || goes_away {
+                assert!(copies.is_none(), "{text}");
+                continue;
+            }
+            let copies = copies.unwrap();
+            assert_eq!((copies.pane, copies.program), (PaneId(1), ProgramId(101)));
+            let dropped::What::Image { name, bytes } = copies.what else {
+                panic!("no image");
+            };
+            assert!(name.starts_with("screenshot-") && name.ends_with(".png"));
+            assert_eq!(bytes, png);
+        }
     }
 
     #[test]

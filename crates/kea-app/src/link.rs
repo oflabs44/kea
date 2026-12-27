@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kea_client::dropped::What;
 use kea_client::{
     Command, Connection, Error, FooterWord, Look, Machine, MachineId, Notification, PaneId,
     PaneName, PaneStatus, PluginView, ProgramId, Project, Question, Refused, Role, StateCopy,
@@ -176,13 +177,13 @@ pub enum Want {
     },
 }
 
-/// Files of this machine that a person dropped on a terminal of another one.
+/// What a person dropped or pasted on a terminal, and what its machine does not have as a file yet.
 pub struct Copies {
     pub pane: PaneId,
     /// The one that the pane had at the drop.
     pub program: ProgramId,
-    pub files: Vec<PathBuf>,
-    /// The name of the other machine.
+    pub what: What,
+    /// The name of the machine of the pane.
     pub there: String,
     /// How much is there. It goes at the end, also after a failure.
     pub percent: watch::Sender<u64>,
@@ -558,7 +559,7 @@ async fn copy(connection: Connection, copies: Copies, wake: Wake) {
     let Copies {
         pane,
         program,
-        files,
+        what,
         there,
         percent,
         failed,
@@ -569,7 +570,7 @@ async fn copy(connection: Connection, copies: Copies, wake: Wake) {
         }
     };
     let to = (PaneName::Id(pane), Some(program));
-    if let Err(why) = kea_client::dropped::copy(&connection, to, files, &there, says).await {
+    if let Err(why) = kea_client::dropped::copy(&connection, to, what, &there, says).await {
         failed(why);
     }
     drop(percent);
@@ -822,7 +823,7 @@ mod tests {
         let copies = Copies {
             pane: PaneId(1),
             program: ProgramId(1),
-            files: vec![file.clone()],
+            what: What::Files(vec![file.clone()]),
             there: "pc".to_owned(),
             percent: watch::Sender::new(0),
             failed: Box::new(move |why| hears_why.send(why).unwrap()),
