@@ -10,13 +10,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    Colours, EARLIER_ROWS, Earlier, EditorRoom, PICK_TEXT, PaneName, PickRow, PickState, Query,
+    Colours, EARLIER_ROWS, Earlier, EditorRoom, Level, PICK_TEXT, PaneName, PickRow, PickState,
+    Query,
 };
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Content, Direction, EditorView, Holds, Label, Life, PaneId, Project, ProjectId,
-    ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
+    Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Pane, PaneId,
+    Project, ProjectId, ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
@@ -1626,6 +1627,9 @@ async fn editor_colours(core: Arc<Core>, args: EditorColours) -> Result<Answer<N
     let (pane, editor) = the_editor_of(&core, &args.pane).await?;
     let gets = args.get == Some(true);
     let is_agent = || {
+        if Caller::there().is_some() {
+            return true;
+        }
         let mut chain = Caller::chain().into_iter();
         core.look(|model| chain.any(|process| model.pane_of_process(process).is_some()))
     };
@@ -2409,15 +2413,49 @@ fn path_of(folder: &Text) -> PathBuf {
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
     let projects = (draft.model.projects.iter())
-        .map(|p| (**p).clone())
+        .map(|p| shown((**p).clone()))
         .collect();
     Ok(Projects { projects })
 }
 
 fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Refusal> {
     let at = draft.model.position(&args.project)?;
-    let project = (*draft.model.projects[at]).clone();
+    let project = shown((*draft.model.projects[at]).clone());
     Ok(ShownProject { project })
+}
+
+/// What a limited machine sees: not the comments, which quote lines of files, and below `read` only names and
+/// status.
+fn shown(mut project: Project) -> Project {
+    let Some(level) = Caller::level().filter(|_| Caller::is_limited()) else {
+        return project;
+    };
+    project.comments.clear();
+    if level < Level::Read {
+        project.folders.clear();
+        let tabs = project.tabs.iter_mut();
+        let panes = tabs.flat_map(|tab| panes_in(&mut tab.layout));
+        let hidden = project.hidden.iter_mut().map(|hidden| &mut hidden.pane);
+        panes.into_iter().chain(hidden).for_each(without_paths);
+    }
+    project
+}
+
+fn panes_in(layout: &mut Layout) -> Vec<&mut Pane> {
+    match layout {
+        Layout::Pane(pane) => vec![pane],
+        Layout::Split { parts, .. } => (parts.iter_mut())
+            .flat_map(|part| panes_in(&mut part.layout))
+            .collect(),
+    }
+}
+
+fn without_paths(pane: &mut Pane) {
+    let none = || Text::Utf8(String::new());
+    pane.folder = none();
+    if let Content::Editor(editor) = &mut pane.content {
+        (editor.file, editor.root) = (none(), None);
+    }
 }
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {

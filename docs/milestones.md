@@ -142,11 +142,11 @@ Much later, by Oladayo on 26 December 2026: a panel for agents that Kea draws it
 
 ## F. Machines that work together
 
-Servers as clients of each other, messages between panes with a receipt, the three access levels, and granting access in the app.
+Servers as clients of each other, messages between panes with a receipt, and a way to limit what another machine may do. Kea asks for no permission ([decision 17](decisions/17-no-permissions-between-your-machines.md)).
 
 **You can try:** an orchestrator on the Mac asks one on the PC for its state and gets the answer.
 
-**Done when:** an agent with the default level cannot read a screen or type on the other machine through Kea, and a message to a sleeping machine is reported as not delivered.
+**Done when:** an agent starts a worker on the other machine, gives it work, and hears that it is done, with no line in any settings; an agent of a limited machine cannot read a screen or type through Kea; and a message to a sleeping machine is reported as not delivered.
 
 ## G. Your daily tool
 

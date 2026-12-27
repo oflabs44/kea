@@ -477,8 +477,26 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
             State::Broken(why) => PluginState::Broken { why: why.clone() },
         },
     });
-    let plugins = plugins.collect();
+    let mut plugins: Vec<Shown> = plugins.collect();
+    // A limited machine hears no paths, and no text that a plugin chose.
+    if Caller::is_limited() {
+        plugins.iter_mut().for_each(without_details);
+    }
     Ok(All { plugins }.into())
+}
+
+/// Name, about, and where it is off stay.
+fn without_details(plugin: &mut Shown) {
+    plugin.folder = Text::Utf8(String::new());
+    plugin.may.clear();
+    plugin.footer.clear();
+    match &mut plugin.state {
+        PluginState::Starting { why } => *why = None,
+        PluginState::Running => {}
+        PluginState::Faulty { why }
+        | PluginState::LastGood { why }
+        | PluginState::Broken { why } => why.clear(),
+    }
 }
 
 fn may(needs: &Needs) -> Vec<String> {

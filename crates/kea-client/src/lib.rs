@@ -25,9 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
-    EditorRoom, Field, Highlight, Kind, Look, MOST_COPIED, PaneName, PickRow, PickSource,
-    PickState, Picked, Plugin, PluginState, Register, Role,
+    Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
+    Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
+    PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
+    ToMachine, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -40,8 +41,8 @@ pub use kea_protocol::state::{
     Doubt, Editor, EditorView, FooterWord, HiddenPane, Holds, Label, Layout, Level, Life, Need,
     Notification, NotificationState, Pane, PaneId, PaneStatus, Part, Places, PluginView, Position,
     Project, ProjectId, Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection,
-    Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, Truth,
-    View, WaitsFor, Watch, Worker, WorkerState, with_worker,
+    Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There,
+    Truth, View, WaitsFor, Watch, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -52,10 +53,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
-pub use machine::{Contact, Link, Machine, Start, Status};
+pub use machine::{Contact, Lent, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
-pub use settings::{Settings, Variables};
+pub use settings::{Allows, Settings, Variables, name_of};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared};
 
@@ -85,6 +86,8 @@ pub enum Error {
     NoServer,
     /// No address of a machine led to its server. Nothing was done.
     Unreachable(String),
+    /// `ssh` was not let in. Nothing was done.
+    SignInRefused(String),
     /// Another Kea answers in the place of the one that was there before. Nothing was done.
     WrongMachine(String),
     /// The server must be updated.
@@ -132,6 +135,15 @@ impl Error {
         }
     }
 
+    /// The server there does not know what was asked, or is too old for this program.
+    pub fn is_too_old(&self) -> bool {
+        match self {
+            Error::ServerTooOld(_) => true,
+            Error::Refused(refused) => refused.reason == Reason::UnknownMessage,
+            _ => false,
+        }
+    }
+
     /// Only an update of one side helps.
     fn needs_update(&self) -> bool {
         matches!(self, Error::ServerTooOld(_) | Error::ServerTooNew(_))
@@ -142,7 +154,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::NoServer => write!(f, "no Kea server runs"),
-            Error::Unreachable(why) | Error::WrongMachine(why) => write!(f, "{why}"),
+            Error::Unreachable(why) | Error::SignInRefused(why) | Error::WrongMachine(why) => {
+                write!(f, "{why}")
+            }
             Error::ServerTooOld(theirs) => {
                 write!(f, "the Kea server is too old for this program: {theirs}")
             }
@@ -238,10 +252,21 @@ impl Connection {
         self.shared.shows.subscribe()
     }
 
+    /// Which machines are connected with the server.
+    pub async fn connections(&self) -> Result<Connections, Error> {
+        self.ask(Ask::Connections {}).await
+    }
+
     /// Every command of the server.
     pub async fn commands(&self) -> Result<Vec<Command>, Error> {
         let commands: Commands = self.ask(Ask::ListCommands {}).await?;
         Ok(commands.commands)
+    }
+
+    /// Says that this program runs in a pane of another machine than the server. Before all else.
+    pub async fn calls_from(&self, there: There) -> Result<(), Error> {
+        let _: Done = self.ask(Ask::Caller(there)).await?;
+        Ok(())
     }
 
     /// The command is done also when this is dropped, unless the connection ends first.

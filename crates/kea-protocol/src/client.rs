@@ -16,7 +16,7 @@ use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
     FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
-    Question, QuestionId, Seen, TabId, Task, Worker,
+    Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, Size};
@@ -43,6 +43,30 @@ pub const TELL_AFTER: u64 = 16 << 10;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(1);
 /// After so many of these times without a single byte, the other side is gone.
 pub const ALIVE_MISSED: u32 = 5;
+
+/// What a pane of another machine may do here. Each level has all of those before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Names, status, and messages.
+    Message,
+    /// Also the screen of a pane.
+    Read,
+    /// Everything: typing, starting, and ending. What a machine has when the person limited nothing.
+    #[default]
+    Control,
+}
+
+impl Level {
+    /// As the settings have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Message => "message",
+            Level::Read => "read",
+            Level::Control => "control",
+        }
+    }
+}
 
 /// The number of a stream, chosen by the client. It counts for one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -202,10 +226,86 @@ pub enum Role {
     Unknown,
 }
 
+/// Whether two names are of one host: what is before the first dot, without looking at capitals. macOS says
+/// `Name.local` where Kea says `Name`.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let first = |name: &str| name.split('.').next().unwrap_or_default().to_owned();
+    first(one).eq_ignore_ascii_case(&first(other))
+}
+
+/// The connections between a server and those of other machines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connections {
+    /// Those that it makes, to the machines of its settings.
+    pub to: Vec<ToMachine>,
+    /// The machines that made one to it, since it runs.
+    pub from: Vec<FromMachine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToMachine {
+    /// The name in the settings.
+    pub name: String,
+    /// Its Kea, once it was met.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    pub link: MachineLink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromMachine {
+    pub machine: MachineId,
+    /// The name that it says it has.
+    pub host: String,
+    pub link: MachineLink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MachineLink {
+    /// The first try.
+    Connecting,
+    Connected,
+    /// Lost, or not reached, since then: seconds since 1970.
+    Away {
+        since: u64,
+    },
+    /// `ssh` was not let in, and says why. Each try can ask the person for their key, so the next one is on use, when
+    /// the list is asked for, or an hour later.
+    SignInRefused {
+        why: String,
+    },
+    /// The Kea there does not know this yet. Tried again as after a refused sign-in.
+    TooOld,
+    /// The entry of the settings leads to this Kea, and nothing is tried any more.
+    Itself,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Ask {
+    /// The client says that it runs in a pane of another machine. From then on it may do what the settings of this
+    /// machine allow that one. Once for a connection. Answer: [`crate::worker::Done`].
+    #[serde(rename = "connection.caller")]
+    Caller(There),
     /// Answer: [`Commands`].
+    /// A server lends this connection to the one that it called: that one can use it backwards, see [`Ask::Join`].
+    /// It says which machine it is. Nothing else is asked on it. Answer: [`crate::worker::Done`].
+    #[serde(rename = "connection.lend")]
+    Lend(There),
+    /// Takes a connection that the machine with this name or ID lent to this server. After the answer
+    /// ([`crate::worker::Done`]), the bytes of this connection are those of that machine's server: a new
+    /// connection to it, which begins with the hello.
+    #[serde(rename = "connection.join")]
+    Join {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<MachineId>,
+    },
+    /// Which machines are connected with this server. It also reads the machines of its settings again. Answer:
+    /// [`Connections`].
+    #[serde(rename = "connection.list")]
+    Connections {},
     #[serde(rename = "commands.list")]
     ListCommands {},
     /// Answer: [`Command`].
@@ -362,6 +462,10 @@ pub enum Tell {
     /// The client is still there. From the first one on, the server says the same, and expects more.
     #[serde(rename = "connection.alive")]
     Alive {},
+    /// The answer to [`Event::Begin`]: the last frame on a lent connection. Then it is a new connection to
+    /// the server of the sender.
+    #[serde(rename = "connection.begun")]
+    Begun {},
     /// From a newer client, or it makes no sense. Skip it.
     #[serde(other)]
     Unknown,
@@ -476,6 +580,9 @@ pub enum Event {
     /// The server is still there.
     #[serde(rename = "connection.alive")]
     Alive {},
+    /// On a lent connection: somebody here uses it now. Answer: [`Tell::Begun`].
+    #[serde(rename = "connection.begin")]
+    Begin {},
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,

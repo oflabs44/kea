@@ -21,10 +21,12 @@ mod editor;
 mod ending;
 mod engine;
 mod environment;
+mod far;
 mod file;
 mod launch;
 mod launchd;
 mod layers;
+mod levels;
 mod link;
 mod login;
 mod mark;
@@ -51,11 +53,16 @@ mod sys;
 mod tasks;
 mod watch;
 
+use kea_protocol::client::Level;
+use kea_protocol::hello::MachineId;
+use kea_protocol::state::There;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -93,6 +100,7 @@ pub struct Config {
     pub binary: PathBuf,
     pub begun: Begun,
     pub more: More,
+    pub others: Others,
     /// The file that `more` reads. It is only shown.
     pub settings: PathBuf,
     /// Whether a Claude Code in a pane may connect to this server, or why nobody knows it.
@@ -102,6 +110,50 @@ pub struct Config {
 /// Adds the variables that the person wants in every pane to the login environment. It is asked at each
 /// start of a program, and can also say what is wrong with them.
 pub type More = Box<dyn Fn(&Environment) -> (Environment, Option<String>) + Send + Sync>;
+
+/// What the settings say of other machines. The binary reads them, because the server has no TOML.
+pub struct Others {
+    pub allows: Allows,
+    /// What `--on` takes to reach a machine of the settings from here.
+    pub name: Names,
+    /// The machines that this server stays connected to, as the settings say now.
+    pub machines: Machines,
+    pub lends: Lends,
+}
+
+/// `None`: the settings cannot be read, so the connections stay as they are.
+pub type Machines = Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
+
+pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, NoLend>> + Send>>;
+
+/// Why no connection was lent.
+pub enum NoLend {
+    /// The machine was not reached, or the connection was lost.
+    Away,
+    /// `ssh` was not let in, with what it said.
+    SignInRefused(String),
+    /// The Kea there does not know how.
+    TooOld,
+}
+
+/// Connects to the machine with this name of the settings, and lends the connection to the server there. The second
+/// argument says which machine this is, and the third which program keeps the keys of the person.
+pub type Lends = Box<dyn Fn(String, There, Option<OsString>) -> Later<Lent> + Send + Sync>;
+
+/// A connection that another server has now.
+pub struct Lent {
+    /// Its Kea.
+    pub machine: MachineId,
+    /// Comes when somebody there uses it: the connection, and what must live as long.
+    pub begun: Later<(tokio::net::UnixStream, Box<dyn Send>)>,
+}
+
+/// The name of the machine of the settings that was met as this Kea.
+pub type Names = Box<dyn Fn(&MachineId) -> Option<String> + Send + Sync>;
+
+/// What a caller of this other machine may do here, as the settings say now, or said when they could last be read. An
+/// error says that they never could, and then it has only [`Level::Message`](kea_protocol::client::Level).
+pub type Allows = Box<dyn Fn(&MachineId) -> Result<Level, String> + Send + Sync>;
 
 /// What a server of this program can do, without one.
 pub fn commands() -> Vec<Command> {
@@ -152,6 +204,7 @@ pub fn run(config: Config) -> io::Result<()> {
         binary,
         begun,
         more,
+        others,
         settings,
         claude,
     } = config;
@@ -176,7 +229,13 @@ pub fn run(config: Config) -> io::Result<()> {
     starter.link_kea()?;
     let login = Login::new(home, begun, more);
     let messages = messages::Messages::load(&starter.folder);
-    let core = Arc::new(Core::new(state, starter, login, settings, messages)?);
+    let core = Arc::new(Core::new(
+        state,
+        starter,
+        login,
+        (settings, others),
+        messages,
+    )?);
     let listener = listen(&socket)?;
     // Whoever started it can have closed the output.
     let _ = writeln!(io::stdout(), "Kea listens on {}", socket.display());
@@ -191,6 +250,7 @@ pub fn run(config: Config) -> io::Result<()> {
         plugin::start(&core);
         tokio::spawn(watch::run(core.clone()));
         tokio::spawn(watch::agents(core.clone()));
+        far::connect(&core);
         tokio::spawn(launchd::tidy(left));
         // Now, so that the first program seldom waits for it.
         core.login.refresh();

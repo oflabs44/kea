@@ -38,7 +38,7 @@ pub async fn follow(mut line: Line, json: bool) -> Result<(), Failure> {
             Line::There(link) => link,
         };
         line = tokio::select! {
-            back = crate::cli::again(link, lost) => Line::There(back?),
+            back = crate::cli::again(*link, lost) => Line::There(Box::new(back?)),
             () = follower.output.closed() => return Ok(()),
         };
     }

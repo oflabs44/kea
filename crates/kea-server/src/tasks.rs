@@ -142,6 +142,7 @@ fn line(
         Err(_) => String::new(),
     };
     messages::post(saved, model, |id| Message {
+        there: None,
         id,
         from: None,
         name: None,

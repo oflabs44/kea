@@ -184,3 +184,24 @@ action = "pick.files"
 ```
 
 An older Kea refuses a file with something that it does not know, so first update each window that reads the file.
+
+## Other machines
+
+```toml
+[machines.pc]
+addresses = ["oflabs-pc"]
+connect = false   # default: true
+```
+
+See `kea machine --help`. The server of this machine stays connected to each one over SSH, so that the other can use `--on` this machine [without SSH of its own](agents.md#agents-on-two-machines). `connect = false` switches that off. A change counts at the next `kea machine list` or restart of the server. An older Kea does not know `connect` and cannot read such a file.
+
+## What another machine may do
+
+Everything: Kea asks for no permission between your machines. These lines, in the settings of the machine that is called, give one less:
+
+```toml
+[allow]
+"0123456789abcdef0123456789abcdef" = "read"
+```
+
+The key is the ID of the other Kea, as `kea machine list` shows it. `message` is names, status, and messages. `read` adds the screens of panes and every file that an editor has open (`editor read`). `control` is all, as without a line. It counts for [agents in panes there](agents.md#agents-on-two-machines), and for all that comes back over a connection that this machine made, at their next request.

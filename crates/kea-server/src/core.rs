@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::Begun;
+use crate::Others;
 use crate::claude::Claude;
 use crate::commands;
 use crate::editor::{self, Editor};
@@ -91,6 +92,8 @@ pub struct Core {
     pub home: PathBuf,
     /// The file with the variables of the person.
     pub settings: PathBuf,
+    pub others: Others,
+    pub far: crate::far::Far,
     claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
@@ -151,7 +154,7 @@ impl Core {
         loaded: Loaded,
         starter: Starter,
         login: Login,
-        settings: PathBuf,
+        (settings, others): (PathBuf, Others),
         messages: Messages,
     ) -> io::Result<Core> {
         let Loaded {
@@ -179,6 +182,8 @@ impl Core {
             begun: login.begun,
             home: login.home.clone(),
             settings,
+            others,
+            far: Default::default(),
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),

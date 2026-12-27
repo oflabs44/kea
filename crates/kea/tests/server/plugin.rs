@@ -13,6 +13,7 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, eventually};
+use crate::remote::Near;
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -1622,4 +1623,48 @@ esac
         .fails(&["pane", "capture", &other, "--picture", "page.png"])
         .2;
     assert!(why.contains("only a view"), "{why}");
+}
+
+/// The machine of the test is also the other one.
+#[test]
+fn a_program_of_a_plugin_is_no_person_on_another_machine() {
+    let home = home_with_node();
+    let near = Near::new(&home, &["pc"]);
+    let path = near.path.display();
+    let startup = format!("export PATH=\"{path}/bin:$PATH\" XDG_CONFIG_HOME=\"{path}/config\"\n");
+    fs::write(home.path.join(".bash_profile"), startup).unwrap();
+    let config = near.path.join(format!("config/kea-{}", home.profile()));
+    fs::create_dir_all(&config).unwrap();
+    fs::copy(
+        near.path.join("config/kea-near/settings.toml"),
+        config.join("settings.toml"),
+    )
+    .unwrap();
+    let _server = serve_with_login(&home);
+    // The person limited both callers of this test.
+    let id = home
+        .path
+        .join(format!("state/kea-{}/machine", home.profile()));
+    let id = fs::read_to_string(id).unwrap();
+    let limited = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(&limited).unwrap();
+    let allow = format!(
+        "[allow]\n\"{}\" = \"message\"\n\"0123456789abcdef0123456789abcdef\" = \"message\"\n",
+        id.trim()
+    );
+    fs::write(limited.join("settings.toml"), allow).unwrap();
+    let line = "kea server show --on pc --json";
+    let code = format!("export const run = async (_, {{ run }}) => (await run({line:?})).errors;");
+    let folder = write(&home, "tool", &["run"], &code);
+    ask_for(&home, "tool", "run", json!([line]));
+    home.call(&["plugin", "add", &folder]);
+    let said = home.call(&["tool", "run"])["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(said.contains("not_allowed"), "{said}");
+    // And one that may only send hears no folder of a plugin.
+    let (mut client, _) = crate::machines::far_client(&_server);
+    let all = json!(client.call("plugin.list", json!({})).unwrap().result).to_string();
+    assert!(all.contains("\"tool\"") && !all.contains(&folder), "{all}");
 }

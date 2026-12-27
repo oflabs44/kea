@@ -62,10 +62,11 @@ Built in:
                  'kea worker --help'
 
 Options:
-  --on <machine>    Do it on another machine of your settings, over SSH. The
-                    number of a pane is then one of that machine, also inside a
-                    pane of Kea, and must be given. A path must be a whole one
-                    of that machine. See 'kea machine --help'
+  --on <machine>    Do it on another machine: over SSH, or over a connection
+                    that it made to this one. The number of a pane is then one
+                    of that machine, also inside a pane of Kea, and must be
+                    given. A path must be a whole one of that machine. See
+                    'kea machine --help'
   --profile <name>  Which Kea: each has its own server and state. Without it:
                     KEA_PROFILE, or else 'dev'
   --json            Print the result, or the error, as JSON
@@ -299,6 +300,45 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     }
 }
 
+/// What the server reads of other machines in the settings.
+fn others(profile: &Profile) -> kea_server::Others {
+    let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
+    let (machines, lends) = (profile.clone(), profile.clone());
+    kea_server::Others {
+        // A wrong file has no machines: `kea machine list` says why.
+        machines: Box::new(move || {
+            let all = kea_client::Machine::all(&machines).ok()?;
+            let on = all.iter().filter(|machine| machine.connects());
+            Some(on.map(|machine| machine.name().to_owned()).collect())
+        }),
+        lends: Box::new(move |name, own, agent| {
+            let machine = kea_client::Machine::named(&lends, &name);
+            Box::pin(async move {
+                let mut machine = machine.ok().flatten().ok_or(kea_server::NoLend::Away)?;
+                if let Some(agent) = agent {
+                    machine.uses_agent(agent);
+                }
+                let lent = machine.lend(own).await.map_err(no_lend)?;
+                Ok(kea_server::Lent {
+                    machine: lent.machine().clone(),
+                    begun: Box::pin(async move { lent.begun().await.map_err(no_lend) }),
+                })
+            })
+        }),
+        allows: Box::new(move |machine| allows.level(machine)),
+        name: Box::new(move |machine| kea_client::name_of(&names, machine)),
+    }
+}
+
+fn no_lend(error: kea_client::Error) -> kea_server::NoLend {
+    use kea_server::NoLend;
+    match error {
+        kea_client::Error::SignInRefused(why) => NoLend::SignInRefused(why),
+        error if error.is_too_old() => NoLend::TooOld,
+        _ => NoLend::Away,
+    }
+}
+
 /// The server of a profile, run by this same program.
 fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String> {
     let variables = Variables::new(profile.clone());
@@ -310,6 +350,7 @@ fn server(profile: &Profile, begun: Begun) -> Result<kea_server::Config, String>
             .map_err(|e| format!("cannot find the program 'kea' itself: {e}"))?,
         begun,
         more: Box::new(move |login| variables.add_to(login)),
+        others: others(profile),
         settings: profile.settings()?,
         claude: Settings::of(profile).map(|settings| settings.claude.link),
     })

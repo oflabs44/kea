@@ -235,6 +235,7 @@ impl Home {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
+            .env_remove("KEA_STARTED")
             .env_remove("KEA_BIN")
             .current_dir(&self.path)
             .stdin(Stdio::null());

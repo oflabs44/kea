@@ -17,6 +17,9 @@ use crate::look::{
     self, Bar, Claude, CurrentLine, Cursor, Font, Pi, ReduceMotion, Scroll, Setting, Terminal,
     UiFont,
 };
+use kea_protocol::client::Level;
+use kea_protocol::hello::MachineId;
+
 use crate::machine::{From, Machine};
 use crate::theme::SHIPPED;
 
@@ -43,6 +46,9 @@ pub struct Settings {
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
     env: Table,
+    /// Which machines the person limited, by the ID of their Kea.
+    #[serde(skip_serializing)]
+    allow: BTreeMap<String, Level>,
 }
 
 impl Default for Settings {
@@ -63,6 +69,7 @@ impl Default for Settings {
             pi: Pi::default(),
             machines: BTreeMap::new(),
             env: Table::new(),
+            allow: BTreeMap::new(),
         }
     }
 }
@@ -95,11 +102,13 @@ impl Settings {
             *place = value;
         }
         let new = serde_json::from_value(all).map_err(failed)?;
-        // These two are not in the JSON.
+        // These are not in the JSON.
         let (machines, env) = (mem::take(&mut self.machines), mem::take(&mut self.env));
+        let allow = mem::take(&mut self.allow);
         *self = Settings {
             machines,
             env,
+            allow,
             ..new
         };
         Ok(())
@@ -207,6 +216,8 @@ struct Entry {
     addresses: Vec<String>,
     kea: Option<String>,
     profile: Option<String>,
+    /// `false`: the server here does not stay connected to it.
+    connect: Option<bool>,
 }
 
 /// Every machine of the settings, by its name. An error is for a person, and names the file.
@@ -223,6 +234,54 @@ fn of_file<T>(
     let path = profile.settings()?;
     let text = text_of(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     read(&text).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// What a caller of another machine may do here: all, or less where `[allow]` says so.
+pub struct Allows {
+    profile: Profile,
+    /// The last good ones. `None`: the file could never be read.
+    good: Mutex<Option<BTreeMap<String, Level>>>,
+}
+
+impl Allows {
+    pub fn new(profile: Profile) -> Allows {
+        let good = Mutex::default();
+        let allows = Allows { profile, good };
+        // So that there are good ones when the file breaks before the first call.
+        let _ = allows.of(None);
+        allows
+    }
+
+    /// Reads the file each time, so a change counts at once. A file that is wrong changes nothing.
+    pub fn level(&self, machine: &MachineId) -> Result<Level, String> {
+        self.of(Some(machine))
+    }
+
+    fn of(&self, machine: Option<&MachineId>) -> Result<Level, String> {
+        let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrong = match of_file(&self.profile, parse) {
+            Ok(settings) => {
+                *good = Some(settings.allow);
+                None
+            }
+            Err(why) => Some(why),
+        };
+        match (&*good, wrong) {
+            (None, Some(why)) => Err(why),
+            (allow, _) => {
+                let id = machine.map(|machine| String::from(machine.clone()));
+                let level = id.and_then(|id| allow.as_ref()?.get(&id).copied());
+                Ok(level.unwrap_or_default())
+            }
+        }
+    }
+}
+
+/// The machine of the settings that was met as this Kea: what `--on` takes to reach it.
+pub fn name_of(profile: &Profile, id: &MachineId) -> Option<String> {
+    let mut all = machines(profile).unwrap_or_default().into_iter();
+    let met = all.find(|machine| machine.identity().is_ok_and(|met| met.as_ref() == Some(id)));
+    met.map(|machine| machine.name)
 }
 
 /// What the person wants in the environment of every pane, from `[env]`.
@@ -325,6 +384,10 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
         kea: None,
         profile: profile.clone(),
         from: From::Name,
+        caller: None,
+        connects: false,
+        through: None,
+        agent: None,
     }))
 }
 
@@ -339,6 +402,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             addresses,
             kea,
             profile: theirs,
+            connect,
         } = entry;
         if addresses.is_empty() {
             return wrong(".addresses", "it needs at least one address");
@@ -369,6 +433,10 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             kea,
             profile: theirs,
             from: From::Settings,
+            caller: None,
+            connects: connect.unwrap_or(true),
+            through: None,
+            agent: None,
         })
     };
     settings.machines.into_iter().map(machine).collect()

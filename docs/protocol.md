@@ -497,6 +497,37 @@ The server closes the connection when the first frame is no good hello, when non
 - **The client compares `machine` with the one that it remembers**, before it sends anything after its hello. Another one gets nothing.
 - **A request whose answer did not come can have been done.** On this machine, a socket that closed with something unread in it says that nothing was done. `ssh` can have read it and passed it on, so there it says nothing.
 
+#### Who calls
+
+A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane` and `name`, both optional. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` or `KEA_STARTED` is set (the server sets the second for every program that it starts), it says so without a pane. A server that does not know `pane.own` is older: then a program without these two is a person, and another one is told to restart it. For an answer from `tmux` in a pane, `pane.own` takes `KEA_PANE` as `own`. An older `kea` sends no caller, so it is a person: a limit holds when both machines have this version. A client that says nothing is a person, and may do all.
+
+- **From then on, this connection has the level** that the settings of the called machine give that ID: `control`, and so everything, unless the person limited it to `message` or `read`. What needs more is refused with `not_allowed`, and the text has the line that limits it. Input, a paste, and a new size need `control`. The table is in `kea-server/src/levels.rs`: what it does not name needs `control`.
+- **It is a new method**, because a server that skips it would let the pane do everything. An older server refuses it, and then the command asks nothing more.
+- **Below `control` it sees no comments**, which quote lines of files: not in `project.list`, `project.show`, `state.get`, or the events. Below `read`, the first two also have no folders, no open file, and no root of an editor. `plugin.list` has only the name, about, off, and the kind of the state.
+- **`read` shows the screens of panes, and with `editor read` every file that an editor has open**, also what is not saved.
+- **It is taken once**, and not from a program in a pane of the server itself.
+- **It can start a server** there, as a person's command does. Not over a lent connection, which has one.
+- The server does not check that it is true. SSH already let the client do everything, so this is a guard against mistakes.
+
+#### The way back
+
+A server stays connected to each machine of its settings (`connect = false` in an entry switches that off), so that the other one needs no way of its own. It is a client there as any other, with the role `server`, and starts no server.
+
+1. It runs `ssh … kea connect --no-start`, says hello, and asks `connection.lend` with `machine`, `host`, and no `pane`. The answer is `{}`. From then on, only `connection.alive` goes both ways, each second.
+2. A command there with `--on` this machine asks its own server `connection.join`, with `name` and, when it met the machine before, `machine`. The name is a host name. The server takes a lent connection of that Kea, and sends the notification `connection.begin` on it.
+3. The lender answers `connection.begun`, its last frame there. Then the server answers `connection.join` with `{}`, and passes bytes on in both directions. So the command says hello again, to the server of the other machine, and goes on as over SSH.
+4. The lender serves that connection itself, and lends the next one at once.
+
+- **What comes backwards is a caller of another machine, always**: also a person in a usual terminal, and also without `connection.caller`. Its level is that of the Kea that it was lent to. `connection.caller` can add its pane and host, but not another `machine`. It is never a window.
+- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. Two wait at the other server, so a second use right after one does not wait for a sign-in. When both are taken, a use waits up to 10 seconds for the next. At most 32 are used at once.
+- **A host name counts up to its first dot**, and capitals do not: `Name.local` is `name`.
+- **Which way `--on` takes:** a lent connection when there is one, else SSH. The error names both.
+- A caller of another machine can neither lend nor join, also one that may do all, and a program in a pane cannot lend.
+- **After a loss, or a machine that is not reached,** the lender tries again, with pauses of 0.5, 1, 2 and so on, up to 60 seconds. They begin anew after a connection that was used, or one that was there for 10 seconds.
+- **After a refused sign-in** (`ssh` ends with 255 and says `Permission denied (` or `Too many authentication failures`) it does not try by itself: each try can ask the person for their key. It tries again when somebody uses the machine with `--on`, asks for `connection.list`, or an hour later. The same for a Kea there that is too old. **Not told apart:** a program that keeps keys and waits for the person, without an answer, is a try that timed out.
+- A server from before refuses `connection.lend` with `unknown_message`, and a command then uses SSH.
+- A machine that lent nothing for a day is forgotten.
+
 #### Is the other side still there?
 
 Neither SSH nor TCP notices soon that the network is gone. So a client from another machine sends the notification `connection.alive` when it had nothing else to send for 1 second. From the first one on, the server does the same.
@@ -524,6 +555,10 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 
 | `method` | `params` | `result` |
 | --- | --- | --- |
+| `connection.caller` | `machine`, `host`, `pane` and `name`, the last two optional | `{}`. See [who calls](#who-calls) |
+| `connection.lend` | `machine`, `host` | `{}`, and then [the way back](#the-way-back) |
+| `connection.join` | `name`, `machine`, optional | `{}`, and then the bytes of the other server |
+| `connection.list` | | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected`, `away` with `since` (seconds since 1970), `sign_in_refused` with `why`, `too_old`, or `itself` |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
@@ -1149,12 +1184,13 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 ### Messages between agents
 
 - **`message.send`** gives `text` (16 KiB at most) to the agent in `pane`. It waits 3 seconds at most for the agent to take it, and gives the number of the `message` and its `state`: `waiting`, `taken`, or `not_delivered`, when the program of the pane ended. When the server stops meanwhile, it is `waiting`, and the next server has it. With `answer`, it answers a message that came from that pane to the own one.
+- **From another machine**, the message has `there` (the caller above) in the place of `from`. The first line has the number of the pane and never its name, which stands in the quoted part. Its line for the answer is `send --on <name> <pane> --answer <id>`: the name of a machine of the settings that was met as that Kea, else its host name. With `answer`, the far server takes the number as it is, because it is one of the other machine: the answering client first asks its own server (`pane.own` with `answer`) who sent that message, and sends nothing when the target is another Kea or pane. The same `text` and `answer` from the same far pane to the same pane within 10 minutes is the first message, unless that one was not delivered: the `state` is `already_sent`, and a notice says so.
 - **`message.list`** gives those that wait, and the last 100 others, each with the start of its text. With `message`, only that one, whole.
 - **`message.next`** is for the link in an agent, and only at its prompt. It waits a minute at most, or `timeout`, and gives the oldest `message` that waits and the `text` to put in. Lines of Kea about tasks that follow each other come together, with the number of the last one. It changes nothing. **`message.taken`** says that it is in the conversation, with those that came with it. When the link ends between the two, the message comes again with the same number. Both are only for the link: the process that asked first, for as long as it lives. Any other program in the pane, such as a tool of the agent, is refused with `no_link`.
-- **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, also over `--on` and in `tmux`, the message is from "an unknown program".
+- **The server finds the pane of the caller itself:** from the process at the other end of the socket up through its parents, to the program of a pane. A process that is younger than its child or its connection got a number that was given away again, and ends the search. Without a pane, such as for a person over `--on` and in `tmux`, the message is from "an unknown program".
 - **The first line of `text` is the server's.** Each line of the sender begins with `> `, and characters that end a line or hide are replaced.
 - **`no_link`:** no agent there ever asked with `message.next`, or it ended. A link asks once at its start with a `timeout` of 0, also when its agent works. Kea types nothing in its place.
-- 32 can wait for one pane, and 60 can go from one pane to another within an hour. So two agents that only answer each other stop.
+- 32 can wait for one pane, and 60 can go from one pane to another within an hour, also from a pane of another machine. So two agents that only answer each other stop.
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
 - They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken-` with the time in seconds, says so in its log, and starts without the messages and the tasks.
 
@@ -1253,6 +1289,7 @@ These come next to the first four of the [list](#reasons), `version`, `no_termin
 | 125 | `plugin` | There is no such plugin, or it does not run, or its command failed. The text says which, with the file and line |
 | 126 | `not_your_task` | Another pane gave the task, and another one does it |
 | 127 | `task_state` | The task is in a state that has no such way |
+| 128 | `not_allowed` | The settings of this machine do not allow that to the machine of the caller |
 
 ### Choices that can grow
 
