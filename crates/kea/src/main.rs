@@ -62,12 +62,11 @@ Built in:
                  'kea worker --help'
 
 Options:
-  --on <machine>    Do it on another machine of your settings, over SSH. The
-                    number of a pane is then one of that machine, also inside a
-                    pane of Kea, and must be given. A path must be a whole one
-                    of that machine. From a pane, you may only see names and
-                    send messages there, unless the settings of that machine
-                    allow more. See 'kea machine --help'
+  --on <machine>    Do it on another machine: over SSH, or over a connection
+                    that it made to this one. The number of a pane is then one
+                    of that machine, also inside a pane of Kea, and must be
+                    given. A path must be a whole one of that machine. See
+                    'kea machine --help'
   --profile <name>  Which Kea: each has its own server and state. Without it:
                     KEA_PROFILE, or else 'dev'
   --json            Print the result, or the error, as JSON
@@ -303,7 +302,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 
 /// What the server reads of other machines in the settings.
 fn others(profile: &Profile) -> kea_server::Others {
-    let (allows, names) = (profile.clone(), profile.clone());
+    let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
     let (machines, lends) = (profile.clone(), profile.clone());
     kea_server::Others {
         // A wrong file has no machines: `kea machine list` says why.
@@ -326,7 +325,7 @@ fn others(profile: &Profile) -> kea_server::Others {
                 })
             })
         }),
-        allows: Box::new(move |machine| kea_client::allows(&allows, machine)),
+        allows: Box::new(move |machine| allows.level(machine)),
         name: Box::new(move |machine| kea_client::name_of(&names, machine)),
     }
 }

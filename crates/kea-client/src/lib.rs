@@ -56,7 +56,7 @@ pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
 pub use machine::{Contact, Lent, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
-pub use settings::{Settings, Variables, allows, name_of};
+pub use settings::{Allows, Settings, Variables, name_of};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared};
 

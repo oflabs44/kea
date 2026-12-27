@@ -1,5 +1,5 @@
-//! What a pane of another machine may do here. One table says the level of each command and of each request, and the
-//! settings of this machine say the level of the other one. A guard against mistakes, not a wall.
+//! What a caller of another machine may do here. It may do all, until the person limits its machine in the settings of
+//! this one. One table says the level that each command and each request needs. A guard against mistakes, not a wall.
 
 use kea_protocol::client::{Ask, Level};
 

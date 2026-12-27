@@ -36,12 +36,24 @@ machine, so it needs no SSH of its own. Its host name is the name, and it is a
 caller of another machine, also a person there: the levels below count. A change
 of the machines counts at the next 'kea machine list', or a restart of the server.
 
-A program in a pane that uses '--on' may, on the other machine, see names and
-status and send messages. The person allows more in the settings there, by the
-ID that the refusal names: 'read' adds the screens of panes, 'control' all else.
+A program in a pane may do on the other machine what it does here. You limit a
+machine in the settings of the one that it calls, by the ID of its Kea:
+'message' is names, status, and messages, 'read' also the screens of panes.
 
   [allow]
   \"0123456789abcdef0123456789abcdef\" = \"read\"
+
+A worker on another machine, from a pane here:
+
+  kea project list --on pc
+  kea task new 'Prices' --project 3 --on pc           prints task 7
+  kea split 12 --task 7 --on pc -- claude '<what>'    12: a pane of that project
+  kea capture 14 --on pc                              its screen
+  kea task show 7 --on pc                             its state and report
+
+Nothing tells you that the task is done. Put into <what> that it runs, when it is:
+kea send --on <your host name> <your pane> 'task 7 is done'. The host name is
+what 'hostname' prints here, and the pane is in $KEA_PANE.
 
 A name that is not in the settings goes to 'ssh' as it is, so '--on' takes any
 name that works with 'ssh'. 'forget' takes such a name too, and 'list' shows

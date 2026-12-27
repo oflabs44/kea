@@ -58,12 +58,12 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 `kea send --on pc 7 "Which port does the API use?"` reaches the agent in pane 7 of the other machine. It reads who wrote it, the pane and the machine, and the command that answers, such as `"$KEA_BIN" send --on mac 3 --answer 14 -`. That `mac` is the name of a machine in its settings that it met as yours, or else your host name, which `ssh` must know there. Both machines need this version of Kea.
 
 - **One machine need not reach the other by SSH.** The server of a machine stays connected to each machine in its settings, and the other one uses that connection for `--on`. There, the name is your host name. `kea machine list` says what is connected. `connect = false` in an entry switches it off.
-- **What comes back that way has the level of an agent**, also you at a terminal there.
-- **An agent over there sees names and status and can send messages.** It cannot read a screen or type, sees no folders or open files, and `messages` shows it only its own. **This holds when both machines have this version.**
-- **You allow more** in the settings of the machine that is called, by the ID of the other Kea, which the refusal names: `[allow]`, then `"<id>" = "read"` (also screens, and each file that an editor has open) or `"control"` (all). It counts at once. An older Kea does not know `[allow]` and cannot read such a file.
-- **You at a terminal, and the window, may do all** over SSH, as before.
+- **An agent over there can do what it does at home:** start a worker, type into it, read its screen. There is no question and no line to write. So files and screens can go from one machine to the other, also between work and personal.
+- **To give a machine less,** write its ID in the settings of the machine that is called: `[allow]`, then `"<id>" = "message"` (names, status, messages: it sees no folders, and `messages` shows it only its own) or `"read"` (also screens, and each file that an editor has open). `kea machine list` has the IDs. It counts at once. A file with a mistake changes nothing: the last good one holds. An older Kea does not know `[allow]` and cannot read such a file. **A limit holds when both machines have this version.**
 - **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
-- This is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
+- A limit is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
+
+**A worker on another machine:** `task new <title> --project <id> --on pc`, then `split <a pane there> --task <n> --on pc -- claude '…'`. `task show --on pc` and `capture --on pc` look at it. A task knows only panes of its own machine, so **nothing tells the orchestrator that it is done**: put into what the worker is asked to run `"$KEA_BIN" send --on <your host name> <your pane> 'task 7 is done'` at the end. `kea machine --help` has each line.
 
 ## Claude Code hears it by itself
 

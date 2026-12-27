@@ -2424,10 +2424,10 @@ fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Re
     Ok(ShownProject { project })
 }
 
-/// What a pane of another machine sees: never the comments, which quote lines of files, and below `read` only names
-/// and status.
+/// What a limited machine sees: not the comments, which quote lines of files, and below `read` only names and
+/// status.
 fn shown(mut project: Project) -> Project {
-    let Some(level) = Caller::level() else {
+    let Some(level) = Caller::level().filter(|_| Caller::is_limited()) else {
         return project;
     };
     project.comments.clear();

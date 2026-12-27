@@ -46,7 +46,7 @@ pub struct Settings {
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
     env: Table,
-    /// What a pane of another machine may do here, by the ID of its Kea.
+    /// Which machines the person limited, by the ID of their Kea.
     #[serde(skip_serializing)]
     allow: BTreeMap<String, Level>,
 }
@@ -236,12 +236,45 @@ fn of_file<T>(
     read(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
-/// What a pane of this other machine may do here, from `[allow]`. The file is read each time.
-pub fn allows(profile: &Profile, machine: &MachineId) -> Result<Level, String> {
-    let id = String::from(machine.clone());
-    of_file(profile, |text| {
-        Ok(parse(text)?.allow.get(&id).copied().unwrap_or_default())
-    })
+/// What a caller of another machine may do here: all, or less where `[allow]` says so.
+pub struct Allows {
+    profile: Profile,
+    /// The last good ones. `None`: the file could never be read.
+    good: Mutex<Option<BTreeMap<String, Level>>>,
+}
+
+impl Allows {
+    pub fn new(profile: Profile) -> Allows {
+        let good = Mutex::default();
+        let allows = Allows { profile, good };
+        // So that there are good ones when the file breaks before the first call.
+        let _ = allows.of(None);
+        allows
+    }
+
+    /// Reads the file each time, so a change counts at once. A file that is wrong changes nothing.
+    pub fn level(&self, machine: &MachineId) -> Result<Level, String> {
+        self.of(Some(machine))
+    }
+
+    fn of(&self, machine: Option<&MachineId>) -> Result<Level, String> {
+        let mut good = self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        let wrong = match of_file(&self.profile, parse) {
+            Ok(settings) => {
+                *good = Some(settings.allow);
+                None
+            }
+            Err(why) => Some(why),
+        };
+        match (&*good, wrong) {
+            (None, Some(why)) => Err(why),
+            (allow, _) => {
+                let id = machine.map(|machine| String::from(machine.clone()));
+                let level = id.and_then(|id| allow.as_ref()?.get(&id).copied());
+                Ok(level.unwrap_or_default())
+            }
+        }
+    }
 }
 
 /// The machine of the settings that was met as this Kea: what `--on` takes to reach it.

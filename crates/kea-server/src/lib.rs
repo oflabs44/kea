@@ -140,8 +140,8 @@ pub struct Lent {
 /// The name of the machine of the settings that was met as this Kea.
 pub type Names = Box<dyn Fn(&MachineId) -> Option<String> + Send + Sync>;
 
-/// What a pane of this other machine may do here, as the settings say now. An error says what is wrong with them, and
-/// then it has only [`Level::Message`](kea_protocol::client::Level).
+/// What a caller of this other machine may do here, as the settings say now, or said when they could last be read. An
+/// error says that they never could, and then it has only [`Level::Message`](kea_protocol::client::Level).
 pub type Allows = Box<dyn Fn(&MachineId) -> Result<Level, String> + Send + Sync>;
 
 /// What a server of this program can do, without one.

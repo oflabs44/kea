@@ -68,6 +68,12 @@ fn two_machines(far: &Home) -> (Near<'_>, Server, u64, u64) {
     (near, server, pane, agent)
 }
 
+/// The ID of the Kea of the near machine, after its server began.
+fn id_of(near: &Near) -> String {
+    let id = fs::read_to_string(near.path.join("state/kea-near/machine")).unwrap();
+    id.trim().to_owned()
+}
+
 fn allow(far: &Home, id: &str, level: &str) {
     let folder = far.path.join(format!(".config/kea-{}", far.profile()));
     fs::create_dir_all(&folder).unwrap();
@@ -82,6 +88,7 @@ fn allow(far: &Home, id: &str, level: &str) {
 fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     let (far, _server) = home();
     let (near, _near_server, pane, agent) = two_machines(&far);
+    allow(&far, &id_of(&near), "message");
     let takes = asks(&far, agent, "takes", "message next");
     is_linked(&far, agent);
     let send = format!("send --on pc {agent} 'which port?'");
@@ -110,7 +117,10 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     // The far one knows the near machine by its host name, and runs the command as it stands.
     let config = far.path.join(format!(".config/kea-{}", far.profile()));
     fs::create_dir_all(&config).unwrap();
-    let settings = format!("[machines.\"{host}\"]\naddresses = [\"back\"]\nprofile = \"near\"\n");
+    let id = id_of(&near);
+    let settings = format!(
+        "[machines.\"{host}\"]\naddresses = [\"back\"]\nprofile = \"near\"\n[allow]\n\"{id}\" = \"message\"\n"
+    );
     fs::write(config.join("settings.toml"), settings).unwrap();
     let back = near.back();
     let near_takes = near_next(&near, pane);
@@ -147,20 +157,21 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
 }
 
 #[test]
-fn a_pane_of_another_machine_does_only_what_its_level_allows() {
+fn a_machine_that_the_person_limited_does_only_that() {
     let (far, _server) = home();
     let (near, _near_server, pane, agent) = two_machines(&far);
     let capture = format!("capture --on pc {agent}");
     let types = format!("pane send --on pc {agent} true");
+    let id = id_of(&near);
+    allow(&far, &id, "message");
     // Also without `KEA_PANE`, as all of these: the server here finds the pane by the process.
     let (code, _, errors) = near_asks(&near, pane, "one", &capture);
     let (reason, why) = error(&errors);
     assert_eq!((code, &*reason), (1, "not_allowed"), "{why}");
     let line = why.split("under [allow]: ").nth(1).unwrap();
-    let id = line.split('"').nth(1).unwrap();
-    assert_eq!(line, format!("\"{id}\" = \"read\""));
+    assert_eq!(line, format!("\"{id}\" = \"message\""), "{why}");
 
-    allow(&far, id, "read");
+    allow(&far, &id, "read");
     let (code, _, errors) = near_asks(&near, pane, "two", &capture);
     assert_eq!(code, 0, "{errors}");
     let (_, _, errors) = near_asks(&near, pane, "three", &types);
@@ -170,8 +181,16 @@ fn a_pane_of_another_machine_does_only_what_its_level_allows() {
         "{why}"
     );
 
-    allow(&far, id, "control");
-    let (code, _, errors) = near_asks(&near, pane, "four", &types);
+    // A file that is wrong changes nothing: the last good one holds.
+    let folder = far.path.join(format!(".config/kea-{}", far.profile()));
+    fs::write(folder.join("settings.toml"), "[allow").unwrap();
+    let (code, _, errors) = near_asks(&near, pane, "four", &capture);
+    assert_eq!(code, 0, "{errors}");
+    let (code, _, errors) = near_asks(&near, pane, "five", &types);
+    assert_eq!(code, 1, "{errors}");
+
+    fs::remove_file(folder.join("settings.toml")).unwrap();
+    let (code, _, errors) = near_asks(&near, pane, "six", &types);
     assert_eq!(code, 0, "{errors}");
 }
 
@@ -261,7 +280,9 @@ fn near_next(near: &Near, pane: u64) -> impl Fn() -> String {
 fn the_command_of_a_task_that_waits_has_the_level_of_its_pane() {
     let (far, _server) = home();
     let (near, _near_server, pane, agent) = two_machines(&far);
+    allow(&far, &id_of(&near), "message");
     let folder = near.path.display();
+    // The task is of this machine.
     let (code, task, errors) = near_asks(&near, pane, "new", "task new Prices");
     assert_eq!(code, 0, "{errors}");
     let task = task["task"].to_string();
@@ -307,8 +328,10 @@ fn a_far_caller_gets_no_paths_and_no_comments() {
             "quote": "let secret = 1;", "text": "why?", "state": "open"
         }]);
     });
+    let id = "0123456789abcdef0123456789abcdef";
+    allow(&far, id, "message");
     let server = far.serve();
-    let (mut client, id) = far_client(&server);
+    let (mut client, _) = far_client(&server);
     let shown = client.call("project.list", json!({})).unwrap().result;
     let shown = json!(shown).to_string();
     let folder = far.path.to_str().unwrap();
@@ -321,6 +344,9 @@ fn a_far_caller_gets_no_paths_and_no_comments() {
     );
     assert_eq!(client.state().projects[1].comments, []);
     assert_eq!(client.subscribe(None).changed[1].comments, []);
+    allow(&far, id, "control");
+    let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
+    assert!(shown.contains("secret"), "{shown}");
 }
 
 /// The server here runs on after an update, and does not know `pane.own`. A person goes on.
@@ -418,11 +444,23 @@ fn said_by(out: &Output) -> String {
 }
 
 #[test]
-fn whoever_comes_backwards_has_only_the_level_of_its_machine() {
+fn whoever_comes_backwards_has_the_level_of_its_machine() {
     let (far, _server) = home();
     let back = Back::new(&far);
     let pane = back.near_pane().to_string();
-    // A person there, with no claim at all.
+    let list = back.near.kea(&["--json", "machine", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    // The one there.
+    let id = list["machines"][0]["identity"].as_str().unwrap().to_owned();
+    // The person there, with no claim at all, and no line in any settings.
+    let out = back.there(&["capture", &pane]);
+    assert!(out.status.success(), "{}", said_by(&out));
+    let out = back.there(&["pane", "send", &pane, "true"]);
+    assert!(out.status.success(), "{}", said_by(&out));
+    back.near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n[allow]\n\"{id}\" = \"message\"\n",
+        far.profile()
+    ));
     let out = back.there(&["capture", &pane]);
     let why = said_by(&out);
     assert!(
@@ -430,17 +468,71 @@ fn whoever_comes_backwards_has_only_the_level_of_its_machine() {
         "{why}"
     );
     assert!(back.there(&["agents"]).status.success());
-    let line = why.split("under [allow]: ").nth(1).unwrap();
-    let id = line.split('"').nth(1).unwrap();
-    back.near.settings(&format!(
-        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n[allow]\n\"{id}\" = \"read\"\n",
-        far.profile()
-    ));
-    let out = back.there(&["capture", &pane]);
-    assert!(out.status.success(), "{}", said_by(&out));
-    let out = back.there(&["pane", "send", &pane, "true"]);
-    let why = said_by(&out);
-    assert!(why.contains("needs the level 'control'"), "{why}");
+}
+
+/// The whole way of an orchestrator here with a worker there, with no line in any settings.
+#[test]
+fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let first = tab(&far, DOES);
+    let (code, list, errors) = near_asks(near, pane, "projects", "project list --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let project = list["projects"][0]["id"].clone();
+    let new = format!("task new Prices --project {project} --on pc");
+    let (code, task, errors) = near_asks(near, pane, "new", &new);
+    assert_eq!(code, 0, "{errors}");
+    let task = task["task"].clone();
+    let mark = far.mark();
+    let split = format!("split {first} --task {task} --on pc --json -- sh -c '{DOES}' {mark}");
+    let (code, split, errors) = near_asks(near, pane, "split", &split);
+    assert_eq!(code, 0, "{errors}");
+    let worker = split["pane"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{split} {errors}"));
+    assert_ne!(worker, first, "{split}");
+
+    let takes = asks(&far, worker, "takes", "message next");
+    is_linked(&far, worker);
+    let send = format!("send --on pc {worker} 'Do it, and tell me'");
+    let (code, _, errors) = near_asks(near, pane, "work", &send);
+    assert_eq!(code, 0, "{errors}");
+    let text = takes()["text"].as_str().unwrap().to_owned();
+    assert!(text.ends_with("\n> Do it, and tell me"), "{text}");
+
+    // As the orchestrator writes it into what it asks for: its own `$KEA_PANE`.
+    let file = near.path.join("own");
+    let echo = format!("echo \"$KEA_PANE\" >'{}'", file.display());
+    near.kea(&["pane", "send", &pane.to_string(), &echo, "--enter"]);
+    let mut own = String::new();
+    eventually("the near pane says which it is", || {
+        own = fs::read_to_string(&file).unwrap_or_default();
+        own.ends_with('\n')
+    });
+    let own = own.trim_end();
+    let near_takes = near_next(near, pane);
+    let no_ssh = far.path.join("no-ssh");
+    let done = format!(
+        "export PATH=\"{}:$PATH\"; \"$KEA_BIN\" task done {task} && \"$KEA_BIN\" send --on {} {own} 'task {task} is done' --json",
+        no_ssh.display(),
+        back.host
+    );
+    let done = in_far_pane(&far, worker, "done", &done);
+    assert!(done.contains("\"message\":"), "{done}");
+    let text = near_takes();
+    assert!(text.contains("is done"), "{text}");
+    let show = format!("task show {task} --on pc");
+    let (code, shown, errors) = near_asks(near, pane, "show", &show);
+    assert_eq!(
+        (code, &shown["task"]["state"]),
+        (0, &json!("done")),
+        "{shown} {errors}"
+    );
+    let capture = format!("capture {worker} --on pc");
+    let (code, _, errors) = near_asks(near, pane, "screen", &capture);
+    assert_eq!(code, 0, "{errors}");
 }
 
 #[test]

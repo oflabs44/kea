@@ -206,11 +206,6 @@ impl Place {
             Place::Here(socket) => return Ok(Line::Here(Connection::open(socket, role).await?)),
             Place::There(machine) => machine,
         };
-        // A pane may ask a server, and never start one: nothing would hold it to what it may do.
-        let start = match machine.caller() {
-            Some(_) => Start::Never,
-            None => start,
-        };
         let (connection, contact) = machine.connect(role.clone(), start).await?;
         if contact == Contact::First {
             let id = String::from(connection.identity().clone());
@@ -565,14 +560,7 @@ async fn attempts(
             Err(Failure::NoServer(why)) => {
                 match without_server(wanted, json, why.clone(), place)? {
                     Alone::Says(text) => return Ok(Done::said(text)),
-                    Alone::NeedsServer => {
-                        if matches!(place, Place::There(machine) if machine.caller().is_some()) {
-                            return Err(Failure::NoServer(format!(
-                                "{why}. A program in a pane starts none there{}",
-                                not_delivered(wanted)
-                            )));
-                        }
-                    }
+                    Alone::NeedsServer => {}
                 }
             }
             done => return done,

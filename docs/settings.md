@@ -197,9 +197,11 @@ See `kea machine --help`. The server of this machine stays connected to each one
 
 ## What another machine may do
 
+Everything: Kea asks for no permission between your machines. These lines, in the settings of the machine that is called, give one less:
+
 ```toml
 [allow]
 "0123456789abcdef0123456789abcdef" = "read"
 ```
 
-The key is the ID of the other Kea. `message` is what each one has without a line: names, status, and messages. `read` adds the screens of panes and every file that an editor has open (`editor read`), `control` all else. It counts for [agents in panes there](agents.md#agents-on-two-machines), and for all that comes [back over a connection that this machine made](agents.md#agents-on-two-machines), at their next request.
+The key is the ID of the other Kea, as `kea machine list` shows it. `message` is names, status, and messages. `read` adds the screens of panes and every file that an editor has open (`editor read`). `control` is all, as without a line. It counts for [agents in panes there](agents.md#agents-on-two-machines), and for all that comes back over a connection that this machine made, at their next request.

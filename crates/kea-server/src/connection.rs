@@ -877,20 +877,24 @@ impl Connection {
             return Ok(());
         }
         let (id, host) = (String::from(there.machine.clone()), &there.host);
-        let why = format!(
-            "this needs the level '{}' here, and a caller of {host} has '{}'. Only the person allows more, with this \
-             line in {}, under [allow]: \"{id}\" = \"{}\"{wrong}",
-            needed.name(),
-            has.name(),
-            self.core.settings.display(),
-            needed.name(),
-        );
+        let (needed, has) = (needed.name(), has.name());
+        let file = self.core.settings.display();
+        let why = match wrong {
+            None => format!(
+                "the person limited a caller of {host} to '{has}' on this machine, and this needs the level \
+                 '{needed}'. It is this line in {file}, under [allow]: \"{id}\" = \"{has}\""
+            ),
+            Some(wrong) => format!(
+                "a caller of {host} has only '{has}' here, and this needs the level '{needed}': the settings \
+                 of this machine cannot be read: {wrong}"
+            ),
+        };
         Err(Refusal::new(Reason::NotAllowed, why))
     }
 
     /// Comments quote lines of files.
     fn hide_comments(&self, projects: &mut [Project]) {
-        if matches!(self.caller, Caller::Machine(..)) {
+        if matches!(self.caller, Caller::Machine(_, level) if level < Level::Control) {
             projects
                 .iter_mut()
                 .for_each(|project| project.comments.clear());
@@ -1132,13 +1136,10 @@ impl Connection {
 }
 
 /// What a pane of this other machine may do, and what is wrong with the settings that say it.
-fn level_of(core: &Core, there: &There) -> (Level, String) {
+fn level_of(core: &Core, there: &There) -> (Level, Option<String>) {
     match (core.others.allows)(&there.machine) {
-        Ok(level) => (level, String::new()),
-        Err(why) => (
-            Level::Message,
-            format!(". The settings cannot be read: {why}"),
-        ),
+        Ok(level) => (level, None),
+        Err(why) => (Level::Message, Some(why)),
     }
 }
 

@@ -88,6 +88,11 @@ impl Caller {
             .flatten()
     }
 
+    /// Whether the caller is one of another machine that the person limited: it does not hear all.
+    pub fn is_limited() -> bool {
+        Caller::level().is_some_and(|level| level < Level::Control)
+    }
+
     /// Of a caller of another machine.
     pub fn level() -> Option<Level> {
         CALLER
@@ -671,8 +676,8 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
 
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     let mut saved = core.look(|model| core.messages.read(model));
-    // A pane of another machine hears of its own messages only: the others can have what is on this one.
-    if let Some(there) = Caller::there() {
+    // A limited machine hears of its own messages only: the others can have what is on this one.
+    if let Some(there) = Caller::there().filter(|_| Caller::is_limited()) {
         saved.messages.retain(|Kept { message, .. }| {
             let from = message.there.as_ref();
             from.is_some_and(|from| (&from.machine, from.pane) == (&there.machine, there.pane))

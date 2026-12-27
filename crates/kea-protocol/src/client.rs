@@ -49,11 +49,11 @@ pub const ALIVE_MISSED: u32 = 5;
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     /// Names, status, and messages.
-    #[default]
     Message,
     /// Also the screen of a pane.
     Read,
-    /// Everything: typing, starting, and ending.
+    /// Everything: typing, starting, and ending. What a machine has when the person limited nothing.
+    #[default]
     Control,
 }
 

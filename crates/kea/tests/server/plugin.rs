@@ -1641,6 +1641,18 @@ fn a_program_of_a_plugin_is_no_person_on_another_machine() {
     )
     .unwrap();
     let _server = serve_with_login(&home);
+    // The person limited both callers of this test.
+    let id = home
+        .path
+        .join(format!("state/kea-{}/machine", home.profile()));
+    let id = fs::read_to_string(id).unwrap();
+    let limited = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(&limited).unwrap();
+    let allow = format!(
+        "[allow]\n\"{}\" = \"message\"\n\"0123456789abcdef0123456789abcdef\" = \"message\"\n",
+        id.trim()
+    );
+    fs::write(limited.join("settings.toml"), allow).unwrap();
     let line = "kea server show --on pc --json";
     let code = format!("export const run = async (_, {{ run }}) => (await run({line:?})).errors;");
     let folder = write(&home, "tool", &["run"], &code);

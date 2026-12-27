@@ -478,8 +478,8 @@ async fn list(core: Arc<Core>, _: Nothing) -> Result<Answer<All>, Refusal> {
         },
     });
     let mut plugins: Vec<Shown> = plugins.collect();
-    // A pane of another machine hears no paths, and no text that a plugin chose.
-    if Caller::there().is_some() {
+    // A limited machine hears no paths, and no text that a plugin chose.
+    if Caller::is_limited() {
         plugins.iter_mut().for_each(without_details);
     }
     Ok(All { plugins }.into())
