@@ -15,7 +15,7 @@ use crate::shell;
 /// How long a program, and all that it started in its session, has to end by itself.
 const GRACE: Duration = Duration::from_secs(5);
 const ROUNDS: usize = 40;
-const PAUSE: Duration = Duration::from_millis(50);
+pub const PAUSE: Duration = Duration::from_millis(50);
 
 /// Which program is to end.
 #[derive(Clone, Copy)]

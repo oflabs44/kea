@@ -740,6 +740,25 @@ pub struct Terminal {
     pub state: Life,
     #[serde(default, skip_serializing_if = "ScreenState::is_on")]
     pub screen: ScreenState,
+    #[serde(default, skip_serializing_if = "After::is_nothing")]
+    pub after: After,
+}
+
+/// What comes into a pane when its program ends by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum After {
+    /// The pane shows what the program left, and how it ended.
+    #[default]
+    Nothing,
+    /// The shell of the user, once. Not while the pane is hidden: then it becomes `Nothing`.
+    Shell,
+}
+
+impl After {
+    pub fn is_nothing(&self) -> bool {
+        *self == After::Nothing
+    }
 }
 
 /// A pane with a window of a Neovim. All that have the same `program` share one Neovim, and what is

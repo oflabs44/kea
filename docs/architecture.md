@@ -50,7 +50,7 @@ Machine: pc
 
 ### Rules
 
-- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it. [Decision 7](decisions/7-empty-pane.md) has the reasons.
+- **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
@@ -398,7 +398,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 ## 9. Several machines
 
-- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project of another machine says so below its name, and what a project started on another machine stands below it. What a machine had when its connection ended stays there, dimmed, and one quiet row at the end says that it is not connected.
+- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project of another machine says so below its name, and what a project started on another machine stands below it. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end.
 - When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the machine of their pane.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.

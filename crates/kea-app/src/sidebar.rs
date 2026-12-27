@@ -54,6 +54,12 @@ static MACHINE: Icon = Icon::svg(
     "machine",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.25h12.5v6.5l-2 2H1.75zM5 13.75h6"/></svg>"#,
 );
+/// The same with a line through it: not connected. The screen is open beside the line, so that both are clear at 12
+/// points.
+static MACHINE_AWAY: Icon = Icon::svg(
+    "machine-away",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.25h7M12.25 2.25h2v6.5l-2 2H8.5M5 10.75H1.75v-8.5M5 13.75h6M13.75 1 2.25 14.5"/></svg>"#,
+);
 #[cfg(target_os = "macos")]
 static MAC: Icon = Icon::svg(
     "mac",
@@ -202,9 +208,66 @@ pub struct Row<'a> {
     /// What stands there when that has no room.
     pub short: Option<String>,
     /// A second line, with the sign of a machine: where it is, when that is not the machine of the person.
-    pub under: Option<Cow<'a, str>>,
+    pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
+}
+
+/// A machine, as a row names it.
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub struct Place<'a> {
+    /// `None`: this window does not have it.
+    at: Option<At>,
+    name: Cow<'a, str>,
+    trouble: Option<Trouble>,
+}
+
+/// What is wrong with the connection to a machine. Its sign is crossed out. The words are for a screen reader and the
+/// pointer.
+#[derive(Debug, Clone, PartialEq, Hash)]
+struct Trouble {
+    /// Such as "not connected".
+    said: String,
+    reason: Option<String>,
+}
+
+impl Trouble {
+    /// `is_slow` and `time`: as for [`listed`].
+    fn of(server: &Server, is_slow: bool, time: u64) -> Option<Trouble> {
+        let says = server.trouble()?;
+        if *server == Server::Connecting && !is_slow {
+            return None;
+        }
+        let mut rest = says.chars();
+        let first = rest.next().into_iter().flat_map(char::to_lowercase);
+        Some(Trouble {
+            said: first.chain(rest.clone()).collect(),
+            reason: server.reason(time),
+        })
+    }
+}
+
+impl Place<'_> {
+    /// Its name, and what is wrong, such as "pc, not connected".
+    fn said(&self) -> String {
+        match &self.trouble {
+            Some(trouble) => format!("{}, {}", self.name, trouble.said),
+            None => self.name.to_string(),
+        }
+    }
+
+    /// For the pointer.
+    fn help(&self) -> Option<String> {
+        let trouble = self.trouble.as_ref()?;
+        Some(trouble.reason.clone().unwrap_or_else(|| self.said()))
+    }
+
+    fn sign(&self) -> &'static Icon {
+        match self.trouble {
+            Some(_) => &MACHINE_AWAY,
+            None => &MACHINE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
@@ -312,25 +375,15 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
     blocks
 }
 
-/// The name of a machine, and what is wrong with its connection, such as "pc, not connected".
-fn said(machine: &Machine) -> String {
-    let Some(trouble) = machine.server.trouble() else {
-        return machine.name.clone();
-    };
-    let mut trouble = trouble.chars();
-    let first = trouble.next().into_iter().flat_map(char::to_lowercase);
-    let first = first.collect::<String>();
-    format!("{}, {first}{}", machine.name, trouble.as_str())
-}
-
-/// The rows of all machines. `focus`: the pane that has the keys.
-fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded) -> Vec<Row<'a>> {
+/// The rows of all machines. `focus`: the pane that has the keys. `place`: how a row names a machine.
+fn rows<'a>(
+    machines: &'a [Machine],
+    focus: Option<On<PaneId>>,
+    folded: &Folded,
+    place: impl Fn(At) -> Place<'a>,
+) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     let is_old = |at: At| machines[at.0].server.now().is_none();
-    let place = |at: At| match is_old(at) {
-        true => Cow::from(said(&machines[at.0])),
-        false => Cow::from(&machines[at.0].name),
-    };
     for block in blocks(machines) {
         let (first, _, project) = block.members[0];
         let id = block.turns(folded);
@@ -339,12 +392,26 @@ fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded)
             // One of this machine needs no name.
             Owned::Here => (&project.name, (first != HERE).then(|| place(first))),
             Owned::Away(guest) => {
-                let under = format!("{}, not connected", guest.host);
-                (&guest.project.name, Some(under.into()))
+                let is_it =
+                    |machine: &Machine| machine.hosts.iter().any(|host| host == short(&guest.host));
+                let known = machines.iter().position(is_it);
+                // One that is there is another Kea with the same name.
+                let known = known.filter(|at| machines[*at].server.trouble().is_some());
+                let unknown = || Place {
+                    at: None,
+                    name: Cow::from(&guest.host),
+                    trouble: Some(Trouble {
+                        said: "not connected".to_owned(),
+                        reason: Some(format!("This window does not know {}.", guest.host)),
+                    }),
+                };
+                let under = known.map_or_else(unknown, |at| place(At(at)));
+                (&guest.project.name, Some(under))
             }
             Owned::Removed(guest, at) => {
-                let under = format!("{}, removed", machines[at.0].name);
-                (&guest.project.name, Some(under.into()))
+                let place = place(at);
+                let name = format!("{}, removed", place.name).into();
+                (&guest.project.name, Some(Place { name, ..place }))
             }
         };
         let head = Row {
@@ -360,7 +427,9 @@ fn rows<'a>(machines: &'a [Machine], focus: Option<On<PaneId>>, folded: &Folded)
                 let hidden = project.hidden.iter().map(|hidden| &hidden.pane);
                 let panes: Vec<_> = project.tabs.iter().flat_map(shown).chain(hidden).collect();
                 is_current |= panes.iter().any(|pane| Some(at.on(pane.id)) == focus);
-                status.extend(urgent(&Teams::new(work), &panes));
+                // One that worked when the connection ended says nothing beside those that are there.
+                let known = urgent(&Teams::new(work), &panes);
+                status.extend(known.filter(|s| *s != ProgramStatus::Working || !is_old(at)));
                 all.extend(panes);
             }
             rows.push(Row {
@@ -628,18 +697,11 @@ pub fn machine() -> String {
     }
 }
 
-/// A machine that is not connected.
-pub struct Away {
-    at: At,
-    /// Its name, and what is wrong with its connection.
-    said: String,
-    reason: Option<String>,
-}
-
 /// What the sidebar lists.
 pub struct Listed<'a> {
     pub rows: Vec<Row<'a>>,
-    pub away: Vec<Away>,
+    /// The machines that are not connected and that no row names.
+    pub away: Vec<Place<'a>>,
 }
 
 /// `focus`: the pane that has the keys. `is_slow`: one that still connects says so. `time`: as
@@ -651,19 +713,23 @@ pub fn listed<'a>(
     is_slow: bool,
     time: u64,
 ) -> Listed<'a> {
-    let away = machines.iter().enumerate().filter_map(|(at, machine)| {
-        let server = &machine.server;
-        server.trouble()?;
-        (is_slow || *server != Server::Connecting).then(|| Away {
-            at: At(at),
-            said: said(machine),
-            reason: server.reason(time),
-        })
-    });
-    Listed {
-        rows: rows(machines, focus, folded),
-        away: away.collect(),
-    }
+    let place = |at: At| {
+        let machine = &machines[at.0];
+        Place {
+            at: Some(at),
+            name: Cow::from(&machine.name),
+            trouble: Trouble::of(&machine.server, is_slow, time),
+        }
+    };
+    let rows = rows(machines, focus, folded, place);
+    let is_named = |away: &Place| {
+        let mut names = rows.iter().filter_map(|row| row.under.as_ref());
+        names.any(|name| name.at == away.at)
+    };
+    let away = (0..machines.len()).map(|at| place(At(at)));
+    let away = away.filter(|place| place.trouble.is_some() && !is_named(place));
+    let away = away.collect();
+    Listed { rows, away }
 }
 
 /// What it draws, apart from the theme.
@@ -693,12 +759,9 @@ impl Sidebar<'_> {
             )
         });
         let rows: Vec<_> = rows.collect();
-        let away = self.listed.away.iter();
-        let away = away.map(|away| (away.at, &away.said, &away.reason));
-        let away: Vec<_> = away.collect();
         let TextStyle { size, family, .. } = theme.font;
         let version = (
-            (rows, away),
+            (rows, &self.listed.away),
             (self.page, self.needs_you),
             (size.to_bits(), family),
             &theme.colours,
@@ -845,13 +908,13 @@ pub fn sign_of_machine(at: At) -> &'static Icon {
     }
 }
 
-impl Away {
-    /// `above`: as for a row.
+impl Place<'_> {
+    /// As a row of its own. `above`: as for a row.
     fn view(&self, above: f32, theme: &Theme) -> El {
         row()
-            .key(format!("machine-{}", self.at.0))
-            .label(self.said.clone())
-            .help(self.reason.clone().unwrap_or_default())
+            .key(format!("machine-{}", self.at.unwrap_or(HERE).0))
+            .label(self.said())
+            .help(self.help().unwrap_or_default())
             .w_full()
             .h(above + ROW)
             .pt(above)
@@ -859,8 +922,8 @@ impl Away {
             .gap(STEP)
             .pl(EDGE)
             .pr(EDGE)
-            .child(icon(sign_of_machine(self.at), 16.0).color(rgb(theme.quiet)))
-            .child(named(&self.said, theme.font, theme.quiet))
+            .child(icon(self.sign(), 16.0).color(rgb(theme.quiet)))
+            .child(named(&self.name, theme.font, theme.quiet))
     }
 }
 
@@ -935,10 +998,11 @@ impl Row<'_> {
     /// `above`: more room, inside of it. Only a project follows a line.
     fn view(&self, above: f32, theme: &Theme, shimmer: Shimmer) -> El {
         let mut label = self.name.to_string();
+        let place = self.under.as_ref().map(Place::said);
         for more in [
             self.status.map(word),
             self.beside.as_deref(),
-            self.under.as_deref(),
+            place.as_deref(),
         ] {
             label.extend(more.map(|more| format!(", {more}")));
         }
@@ -1031,7 +1095,7 @@ impl Row<'_> {
         // Where it is, when that is not the machine of the person. Its sign stands below the name.
         let under = self.under.as_ref().map(|under| {
             let room = WIDTH - LINE - self.before() - EDGE;
-            on_machine(&MACHINE, under, theme)
+            on_machine(under.sign(), &under.name, theme)
                 .absolute(self.before(), above + UNDER)
                 .h(SECOND)
                 .max_w(room)
@@ -1042,8 +1106,12 @@ impl Row<'_> {
                 .children(beside),
         );
         let line = line.children(dot);
+        let line = match self.under.as_ref().and_then(Place::help) {
+            Some(help) => line.help(help),
+            None => line,
+        };
         match self.is_old {
-            // The line that says why it is dimmed is not.
+            // The name of its machine stays easy to read.
             true => el().w_full().child(line).children(under),
             false => line.children(under),
         }
@@ -1075,7 +1143,10 @@ impl Row<'_> {
         let room = WIDTH - LINE - before - EDGE - self.files.width();
         let rest = room - measure(&self.name, &[], font, None).0.ceil();
         let name = match self.status {
-            Some(ProgramStatus::Working) => shimmer.over(&self.name, font, theme.ink, room),
+            // Of a machine that is away, nobody knows if it still works.
+            Some(ProgramStatus::Working) if !self.is_old => {
+                shimmer.over(&self.name, font, theme.ink, room)
+            }
             _ => named(&self.name, font, color).group_color(rgb(theme.ink)),
         };
         (name, rest)
@@ -1130,7 +1201,8 @@ mod tests {
     /// The rows as short texts: what it is, its name, `*` when it is the current one, and its state.
     fn said(work: &Work, focus: u64, folded: &Folded) -> Vec<String> {
         let machines = [machine("mac", work.clone())];
-        let rows = rows(&machines, Some(HERE.on(PaneId(focus))), folded).into_iter();
+        let listed = listed(&machines, Some(HERE.on(PaneId(focus))), folded, true, 0);
+        let rows = listed.rows.into_iter();
         let said = rows.map(|row| {
             let is = match row.is {
                 Is::Open(_) => "v",
@@ -1427,14 +1499,15 @@ mod tests {
                     (
                         row.is,
                         row.is_current,
-                        row.under.clone().map(Cow::into_owned),
+                        row.under.as_ref().map(seen),
                         row.is_old,
                     )
                 })
                 .collect();
             let away = listed.away.into_iter();
-            let away: Vec<_> = away.map(|one| (one.said, one.reason)).collect();
-            (rows, away)
+            let away: Vec<_> = away.map(|one| (one.said(), seen(&one))).collect();
+            let mut help = listed.rows.iter().filter_map(|row| row.under.as_ref());
+            (rows, away, help.find_map(Place::help))
         };
         let tab = Is::Tab(HERE.on(TabId(10)), None, Team::None);
         let there = Is::Folded(At(1).on(ProjectId(1)));
@@ -1446,27 +1519,45 @@ mod tests {
                 (there, false, Some(under.to_owned()), is_old),
             ]
         };
-        let (rows, away) = said(&machines);
+        let (rows, away, help) = said(&machines);
         assert_eq!(rows, all("pc", false));
-        assert_eq!(away, []);
+        assert_eq!((away, help), (Vec::new(), None));
         machines[1].server = lost(&machines[1]);
-        let (rows, away) = said(&machines);
-        assert_eq!(rows, all("pc, not connected", true));
-        let [(name, Some(reason))] = &away[..] else {
-            panic!("{away:?}")
-        };
-        assert_eq!(name, "pc, not connected");
+        let (rows, away, help) = said(&machines);
+        // The sign says it, and the words are for the pointer.
+        assert_eq!(rows, all("(crossed) pc", true));
+        assert_eq!(away, []);
+        let help = help.unwrap();
         assert!(
-            reason.contains("2 min") && reason.contains("no route"),
-            "{reason}"
+            help.contains("2 min") && help.contains("no route"),
+            "{help}"
         );
+        // No row names it, so it has one of its own.
+        machines[1].server = Server::Away {
+            since: 1000,
+            why: "no route".to_owned(),
+            work: None,
+        };
+        let (rows, away, _) = said(&machines);
+        assert_eq!(rows, all("pc", true)[..2]);
+        let own = ("pc, not connected".to_owned(), "(crossed) pc".to_owned());
+        assert_eq!(away, [own]);
+    }
+
+    /// A machine as one sees it.
+    fn seen(place: &Place) -> String {
+        match place.trouble {
+            Some(_) => format!("(crossed) {}", place.name),
+            None => place.name.to_string(),
+        }
     }
 
     /// Each row as `name @ machine`, with what stands below the tabs of the project.
     fn places(machines: &[Machine]) -> Vec<String> {
-        let rows = rows(machines, None, &Folded::default()).into_iter();
+        let listed = listed(machines, None, &Folded::default(), true, 0);
+        let rows = listed.rows.into_iter();
         rows.map(|row| match row.under {
-            Some(under) => format!("{} @ {under}", row.name),
+            Some(under) => format!("{} @ {}", row.name, seen(&under)),
             None => row.name.into_owned(),
         })
         .collect()
@@ -1515,6 +1606,16 @@ mod tests {
         };
         let shop = HERE.on(ProjectId(1));
         assert_eq!(block(At(1).on(ProjectId(1))), Some((true, shop)));
+        // Folded, it says that its guest works, as long as anybody knows it.
+        let mut folded = Folded::default();
+        folded.turn(shop);
+        let says = |machines: &[Machine]| listed(machines, None, &folded, true, 0).rows[0].status;
+        let mut work = Work::clone(machines[1].server.last().unwrap());
+        work.statuses = vec![status(20, json!({ "state": "working" }))];
+        let mut both = [machine("mac", mac.clone()), machine("pc", work)];
+        assert_eq!(says(&both), Some(ProgramStatus::Working));
+        both[1].server = lost(&both[1]);
+        assert_eq!(says(&both), None);
         // The person sits at the other machine: each guest still says where it is.
         machines.reverse();
         assert_eq!(
@@ -1524,7 +1625,11 @@ mod tests {
         // The owner is not there, and then it is there without the project.
         let first = ["site", "server"];
         machines[1].server = Server::Connecting;
-        let away = ["shop @ mac-host, not connected", "tests @ pc"];
+        let away = ["shop @ (crossed) mac-host", "tests @ pc"];
+        assert_eq!(places(&machines), [first, away].concat());
+        // This is one of the machines of the window, which was never there. It has a name there.
+        machines[1].hosts.push("mac-host".to_owned());
+        let away = ["shop @ (crossed) mac", "tests @ pc"];
         assert_eq!(places(&machines), [first, away].concat());
         machines[1] = machine("mac", owned('a', Work::default()));
         let removed = ["shop @ mac, removed", "tests @ pc"];
@@ -1533,7 +1638,7 @@ mod tests {
         let mut folded = Folded::default();
         folded.turn(At(0).on(ProjectId(1)));
         machines[1] = machine("mac", mac.clone());
-        let count = |folded: &Folded| rows(&machines, None, folded).len();
+        let count = |folded: &Folded| listed(&machines, None, folded, true, 0).rows.len();
         assert_eq!(count(&folded), 3);
         let blocks = blocks(&machines);
         let shop = blocks.iter().find(|block| block.members.len() == 2);

@@ -28,10 +28,11 @@ use tokio::net::UnixStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::commands;
 use crate::core::Core;
 use crate::deaths::{Event, Takes};
 use crate::ending;
-use crate::engine::{self, News, Room, Terminal};
+use crate::engine::{self, Begins, News, Room, Terminal};
 use crate::launch;
 use crate::model::{Refusal, readable};
 use crate::streams::Stream;
@@ -91,8 +92,8 @@ impl From<Trouble> for Refusal {
 type Reply<T> = oneshot::Sender<Result<T, Trouble>>;
 
 enum Job {
-    /// Without a size, it gets no terminal.
-    Start(Box<Start>, Option<Size>, Reply<()>),
+    /// Without a screen, it gets no terminal.
+    Start(Box<Start>, Option<Begins>, Reply<()>),
     Ask(Ask, Reply<Answer<Unread>>),
     /// Waits until the program ended. One that the worker does not have has ended.
     End(ProgramId, oneshot::Sender<()>),
@@ -210,8 +211,8 @@ impl Link {
         (Link::new(give), said)
     }
 
-    pub async fn start(&self, start: Start, size: Option<Size>) -> Result<(), Trouble> {
-        self.give(|reply| Job::Start(Box::new(start), size, reply))
+    pub async fn start(&self, start: Start, screen: Option<Begins>) -> Result<(), Trouble> {
+        self.give(|reply| Job::Start(Box::new(start), screen, reply))
             .await
     }
 
@@ -546,6 +547,8 @@ impl Task {
         for program in ending.unwrap_or_default() {
             tokio::spawn(ending::finish(self.core.clone(), self.id.clone(), program));
         }
+        // They ended while no server was there.
+        shells_after(&self.core, &self.id);
         let mut talk = Talk {
             watch,
             watched: BTreeMap::new(),
@@ -612,6 +615,13 @@ impl Task {
     }
 }
 
+/// Starts the shells that come in the place of programs that ended. A pane that is asked for twice gets one.
+fn shells_after(core: &Arc<Core>, worker: &WorkerId) {
+    for pane in core.look(|model| model.wait_for_shell(worker)) {
+        tokio::spawn(commands::shell_after(core.clone(), pane));
+    }
+}
+
 /// A request without an answer.
 struct Open {
     since: Instant,
@@ -619,8 +629,8 @@ struct Open {
 }
 
 enum Pending {
-    /// Whether it has a terminal, too.
-    Start(ProgramId, bool, Reply<()>),
+    /// With its screen, when it has a terminal.
+    Start(ProgramId, Option<Begins>, Reply<()>),
     Forget(ProgramId, Reply<Answer<Unread>>),
     Ask(Reply<Answer<Unread>>),
     Resize(ProgramId, Size, Reply<Answer<Unread>>),
@@ -821,15 +831,14 @@ impl Talk<'_> {
                 let (reply, _) = oneshot::channel();
                 self.resize(program, size, reply)
             }
-            Job::Start(start, size, reply) => {
+            Job::Start(start, screen, reply) => {
                 let program = start.program;
                 let start = *start;
-                let has_screen = size.is_some();
-                let ask = match size {
-                    Some(size) => Ask::Start { start, size },
+                let ask = match &screen {
+                    Some(Begins { size, .. }) => Ask::Start { start, size: *size },
                     None => Ask::StartPlain { start },
                 };
-                (ask, Pending::Start(program, has_screen, reply))
+                (ask, Pending::Start(program, screen, reply))
             }
             Job::Ask(ask @ Ask::Forget { program }, reply) => {
                 (ask, Pending::Forget(program, reply))
@@ -977,6 +986,8 @@ impl Talk<'_> {
         match news {
             News::Output { at, bytes, .. } => streams.output(&terminal, *at, bytes),
             News::Size(size) => streams.size(&terminal, *size),
+            // No worker says it.
+            News::Before(_) => {}
             News::State { at: to, .. } | News::Cut { to } => streams.miss(&terminal, Some(*to)),
         }
     }
@@ -1001,6 +1012,7 @@ impl Talk<'_> {
                 }
                 core.streams.ended(&self.task.terminal(program), exit);
                 core.tell_end(self.task.terminal(program), exit);
+                shells_after(core, worker);
                 if let Some(ended) = self.programs.get_mut(&program) {
                     *ended = true;
                 }
@@ -1042,7 +1054,7 @@ impl Talk<'_> {
             return false;
         };
         match reply {
-            Pending::Start(program, has_screen, reply) => {
+            Pending::Start(program, screen, reply) => {
                 // An answer that makes no sense still says that it runs. The next list has more.
                 let started = answer.map(|answer| {
                     let pid = answer
@@ -1050,8 +1062,17 @@ impl Talk<'_> {
                         .map_or(0, |started| started.result.pid);
                     self.programs.insert(program, false);
                     // Before anybody knows that it runs, so that its screen can be read at once.
-                    if has_screen {
-                        let from = self.task.open_screen(program, None, Takes::Everything);
+                    if let Some(begins) = screen {
+                        let known = engine::Known {
+                            size: begins.size,
+                            end: Place(0),
+                        };
+                        let takes = Takes::Everything;
+                        let from = self.task.open_screen(program, Some(known), takes);
+                        if !begins.rows.is_empty() {
+                            let terminal = self.task.terminal(program);
+                            core.engine.tell(terminal, News::Before(begins), None);
+                        }
                         self.watch.push((program, from));
                     }
                     core.learn(|model| model.program_started(worker, program, pid));

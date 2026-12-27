@@ -98,6 +98,8 @@ pub enum News {
         size: Size,
         bytes: Vec<u8>,
     },
+    /// What a program left in the pane before this one. This one begins below it.
+    Before(Begins),
     /// What comes now is for this size.
     Size(Size),
     /// The output before this place is lost.
@@ -110,7 +112,7 @@ impl News {
         match self {
             News::Output { bytes, .. } => bytes.len(),
             // Seldom, and at most one for each terminal.
-            News::State { .. } | News::Size(_) | News::Cut { .. } => 0,
+            News::State { .. } | News::Before(_) | News::Size(_) | News::Cut { .. } => 0,
         }
     }
 
@@ -120,9 +122,17 @@ impl News {
             News::Output { at, bytes, .. } => Place(at.0 + bytes.len() as u64),
             News::State { at, .. } => *at,
             News::Cut { to } => *to,
-            News::Size(_) => place,
+            News::Before(_) | News::Size(_) => place,
         }
     }
+}
+
+/// What the screen of a new terminal begins with.
+#[derive(Clone)]
+pub struct Begins {
+    pub size: Size,
+    /// The rows that the program before it in the pane left, as output. Empty: there was none.
+    pub rows: Vec<u8>,
 }
 
 /// What a worker says about a terminal when a connection begins.
@@ -159,6 +169,7 @@ enum Reader {
     Earlier(Wanted, oneshot::Sender<Result<Option<Earlier>, String>>),
     Capture(How, oneshot::Sender<Result<Capture, String>>),
     Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
+    Leaves(oneshot::Sender<Result<Begins, String>>),
 }
 
 /// What somebody types into a terminal. Its bytes depend on what the program set.
@@ -276,6 +287,13 @@ impl Engine {
         self.give(terminal, Job::Read(Reader::Encode(typed, tell)));
         encoded.await.unwrap_or_else(|_| gone())
     }
+
+    /// What a program that ended leaves for the next one in its pane.
+    pub async fn leaves(&self, terminal: Terminal) -> Result<Begins, String> {
+        let (tell, left) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Leaves(tell)));
+        left.await.unwrap_or_else(|_| gone())
+    }
 }
 
 fn gone<T>() -> Result<T, String> {
@@ -356,6 +374,9 @@ enum Phase {
 enum Past {
     /// All that the worker kept.
     Has,
+    /// The same, below the rows of [`News::Before`]. The worker does not have those, so it needs a picture as soon
+    /// as there is some output.
+    HasMore,
     /// Nothing that was written until this moment, and no older picture either when it is to take
     /// nothing. The next server must not read that, so the worker needs a picture from after it.
     LeftOut { until: Time, takes: Takes },
@@ -692,6 +713,15 @@ impl Screens {
                 state.look_at_status(None);
             }
             // It comes again with each connection.
+            News::Before(Begins { rows, .. }) => {
+                self.guard.with(terminal, |calls| {
+                    for piece in rows.chunks(PIECE) {
+                        calls.next();
+                        state.screen.write(piece);
+                    }
+                });
+                state.past = Past::HasMore;
+            }
             News::Size(size) if size == state.size => {}
             News::Size(size) => {
                 let resized = self.guard.with(terminal, |_| {
@@ -796,7 +826,12 @@ impl State {
 
     /// Not while it leaves output out: such a picture would stand for output that is not in it yet.
     fn wants_picture(&self) -> bool {
-        matches!(self.past, Past::Has) && self.at.0.saturating_sub(self.kept.0) >= MUCH
+        let new = self.at.0.saturating_sub(self.kept.0);
+        match self.past {
+            Past::Has => new >= MUCH,
+            Past::HasMore => new > 0,
+            Past::LeftOut { .. } => false,
+        }
     }
 
     /// All that was to be left out is behind this screen. With a picture, that is so for the next
@@ -833,6 +868,9 @@ impl State {
             bytes,
             passes: matches!(self.past, Past::LeftOut { .. }),
         });
+        if let Past::HasMore = self.past {
+            self.past = Past::Has;
+        }
         true
     }
 
@@ -992,6 +1030,16 @@ impl State {
                     }
                 });
                 let _ = tell.send(encoded.map_err(|e| e.to_string()));
+            }
+            Reader::Leaves(tell) => {
+                let mut rows = Vec::new();
+                let fits = [Has::All, Has::ScreenOnly].into_iter().any(|has| {
+                    let leaves = |_: &_| self.screen.leaves(has, MOST_PICTURE, &mut rows);
+                    guard.with(terminal, leaves).is_ok()
+                });
+                let size = self.size;
+                let left = fits.then_some(Begins { size, rows });
+                let _ = tell.send(left.ok_or_else(|| "its rows are too large".to_owned()));
             }
         }
     }

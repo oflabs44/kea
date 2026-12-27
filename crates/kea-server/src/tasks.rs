@@ -69,17 +69,20 @@ fn for_person(state: &TaskState) -> Option<&str> {
 pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
     tasks.retain(|task| model.projects.iter().any(|own| own.id == task.project));
     for task in tasks {
-        task.no_agent = task
-            .pane()
-            .is_some_and(|pane| model.program_in(pane).is_none());
+        // A shell can go on in the pane, until an agent there says what it does.
+        let has_ended = |pane| {
+            let mut all = model.statuses.iter();
+            task.told == Told::Ended && all.all(|says| says.pane != pane)
+        };
+        let is_gone = |pane| model.program_in(pane).is_none() || has_ended(pane);
+        task.no_agent = task.pane().is_some_and(is_gone);
     }
 }
 
-/// As every client gets them with each change.
+/// As the state has them. [`Model::shown_tasks`] is what every client gets with each change.
 pub fn without_texts(tasks: &[Task]) -> Vec<Task> {
     let mut tasks = without_long_texts(tasks);
     for task in &mut tasks {
-        task.told = Told::Nothing;
         if let TaskState::Waits { on, .. } = &mut task.state
             && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
         {
@@ -109,6 +112,7 @@ impl Model {
     pub fn shown_tasks(&self) -> Vec<Task> {
         let mut tasks = self.tasks.to_vec();
         settle(&mut tasks, self);
+        tasks.iter_mut().for_each(|task| task.told = Told::Nothing);
         tasks
     }
 }
@@ -556,25 +560,47 @@ pub async fn look_at_agents(core: &Arc<Core>, times: (u64, u64), gone: &[u64]) -
                 continue;
             }
         }
-        let speak = move |saved: &mut Saved, model: &Model| {
-            let task = &saved.tasks[at(saved, id)?];
-            match silence(saved, model, task, times) {
-                Some(silence) if silence == found => break_silence(saved, model, id, silence),
-                _ => Ok(None),
-            }
-        };
-        // First the card, and then that it was said: a server that dies between the two says it again, in the same
-        // card. The other way round, nobody would ever hear it.
-        let card = core.look(|model| speak(&mut core.messages.read(model), model));
-        let card = card.ok().flatten();
-        let has_card = card.is_some();
-        tell_person(core, card).await;
-        // One that was not saved comes again with the next look.
-        if let Ok(late) = change(core, speak).await {
-            tell_person(core, late.filter(|_| !has_card)).await;
-        }
+        say_silence(core, id, found, times).await;
     }
     ended
+}
+
+/// The program of this pane ended, and a shell comes in its place. After that, no look finds that the agent is gone,
+/// so this does not wait for a second one.
+pub async fn agent_ended(core: &Arc<Core>, pane: PaneId) {
+    // Only for one that rests.
+    let times = (0, 0);
+    let all: Vec<_> = core.look(|model| {
+        let saved = core.messages.read(model);
+        let all = saved.tasks.iter().filter(|task| task.pane() == Some(pane));
+        all.filter(|task| silence(&saved, model, task, times) == Some(Silence::Ended))
+            .map(|task| task.id)
+            .collect()
+    });
+    for id in all {
+        say_silence(core, id, Silence::Ended, times).await;
+    }
+}
+
+/// Says it, when it is still so.
+async fn say_silence(core: &Arc<Core>, id: u64, found: Silence, times: (u64, u64)) {
+    let speak = move |saved: &mut Saved, model: &Model| {
+        let task = &saved.tasks[at(saved, id)?];
+        match silence(saved, model, task, times) {
+            Some(silence) if silence == found => break_silence(saved, model, id, silence),
+            _ => Ok(None),
+        }
+    };
+    // First the card, and then that it was said: a server that dies between the two says it again, in the same
+    // card. The other way round, nobody would ever hear it.
+    let card = core.look(|model| speak(&mut core.messages.read(model), model));
+    let card = card.ok().flatten();
+    let has_card = card.is_some();
+    tell_person(core, card).await;
+    // One that was not saved comes again with the next look.
+    if let Ok(late) = change(core, speak).await {
+        tell_person(core, late.filter(|_| !has_card)).await;
+    }
 }
 
 /// In place of the agent, the person hears of it.
@@ -869,6 +895,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             task.output = None;
         }
         (task.state, task.since, task.told) = (next, now(), Told::Nothing);
+    } else if task.told == Told::Ended {
+        // Its agent is back, and takes it again in the same pane.
+        task.told = Told::Nothing;
     }
     Ok(())
 }

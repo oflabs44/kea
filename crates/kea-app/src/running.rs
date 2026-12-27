@@ -6,6 +6,7 @@ use std::cell::Ref;
 
 use kea_client::{PaneId, ProgramId};
 
+use crate::choice::UNREAD;
 use crate::editor::Editor;
 use crate::editor::talk::Said;
 use crate::footer::Says;
@@ -30,6 +31,8 @@ pub struct Running {
     since: f64,
     /// It has been waiting for [`SLOW`].
     is_slow: bool,
+    /// When a key last came here, or the keys themselves, or its program ended. Only for [`Running::starts_shell`].
+    touched: f64,
 }
 
 pub enum What {
@@ -60,7 +63,20 @@ impl Running {
             waits: Waits::Screen,
             since: now,
             is_slow: false,
+            touched: now,
         }
+    }
+
+    /// Something happened here at which nobody could look yet.
+    pub fn touch(&mut self, now: f64) {
+        self.touched = now;
+    }
+
+    /// Whether this starts a shell in the place of the program that ended: Enter, after a pause. One without it was
+    /// meant for the program, or for the pane before.
+    pub fn starts_shell(&mut self, did: &Did, now: f64) -> bool {
+        let before = std::mem::replace(&mut self.touched, now);
+        matches!(did, Did::Key(kea_term::Key::ENTER)) && now >= before + UNREAD
     }
 
     /// Takes what is new, and says if there was something.
@@ -71,6 +87,9 @@ impl Running {
         };
         let is_new = new.is_some();
         if let Some((contact, trouble)) = new {
+            if contact != self.contact {
+                self.touched = now;
+            }
             self.contact = contact;
             if let Some(why) = trouble {
                 self.said().tell(&why, now);

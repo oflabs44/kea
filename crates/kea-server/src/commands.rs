@@ -16,15 +16,16 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane, PaneId,
-    Project, ProjectId, ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
+    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
+    PaneId, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
-use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
+use kea_protocol::worker::{Ask, Exit, Process, ProgramId, Size, Start};
 use kea_term::Wrapped;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::Begun;
 use crate::claude::{self, Claude};
@@ -32,8 +33,9 @@ use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
+use crate::engine::Begins;
 use crate::launch::{self, Lingering, Way};
-use crate::link::Trouble;
+use crate::link::{Link, Trouble};
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
@@ -112,7 +114,8 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "pane.start",
-        "Start a program in an empty pane. When it does not start, the pane stays empty",
+        "Start a program in a pane that is empty, or whose program ended. When it does not start, the \
+         pane stays as it was",
         pane_start,
     );
     all.add_work(
@@ -611,7 +614,7 @@ fields! {
     }
 
     struct PaneStart {
-        /// The empty pane
+        /// The pane: an empty one, or one whose program ended. What that one wrote stays above the new one
         pane: PaneRef,
         /// Show the view of this plugin in the pane. 'kea guide plugin' says how a plugin gets one
         view: Option<String>,
@@ -619,6 +622,8 @@ fields! {
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
+        /// When the program ends, the shell of the user goes on in the pane, without `env`. For a program that a person uses, because the pane then does not keep how it ended
+        shell_after: Option<bool>,
     }
 
     struct PaneEdit {
@@ -2675,6 +2680,9 @@ struct Opening {
     env: Option<Environment>,
     /// The task that its pane does.
     task: Option<u64>,
+    after: After,
+    /// `None`: an empty screen.
+    begins: Option<Begins>,
 }
 
 /// Starts a program in the pane that `place` gives. The pane is on disk before the program starts, so a
@@ -2682,7 +2690,7 @@ struct Opening {
 async fn open<R>(
     core: Arc<Core>,
     opening: Opening,
-    undo: fn(&mut Model, PaneId) -> Result<(), Refusal>,
+    undo: impl Fn(&mut Model, PaneId) -> Result<(), Refusal>,
     place: impl FnOnce(&mut Draft, Option<Runs>) -> Result<(PaneId, R), Refusal>,
 ) -> Result<Answer<R>, Refusal> {
     let Opening {
@@ -2691,7 +2699,13 @@ async fn open<R>(
         program,
         env,
         task,
+        after,
+        begins,
     } = opening;
+    if program.is_none() && after == After::Shell {
+        let why = "`shell_after` is for a `program`: without one, the pane has the shell at once";
+        return refuse(Reason::InvalidParams, why);
+    }
     if let Some(plugin) = view {
         if app.is_some() || program.is_some() || env.is_some() || task.is_some() {
             let why = "a pane with a `view` has no `app`, no `program`, no `env`, and no `task`";
@@ -2730,7 +2744,12 @@ async fn open<R>(
     let runs = Runs::Program {
         interactive: shell::is_interactive(&command, &args),
         command: command.clone(),
+        after,
     };
+    let begins = begins.unwrap_or_else(|| Begins {
+        size: first_size(),
+        rows: Vec::new(),
+    });
     let mut id = new_worker_id()?;
     let (pane, mut worker, new) = core.act(|draft| {
         let (pane, new) = place(draft, Some(runs))?;
@@ -2748,7 +2767,7 @@ async fn open<R>(
     let mut tries = 1;
     let mut refusal: Refusal = loop {
         core.settled().await;
-        match give(&core, pane, &worker, &command, &args, &env).await {
+        match give(&core, pane, &worker, (&command, &args), &env, &begins).await {
             Ok(()) => {
                 notices.extend(lingering_notice(&core).await);
                 return Ok(Answer {
@@ -2806,9 +2825,9 @@ async fn give(
     core: &Core,
     pane: PaneId,
     worker: &WorkerId,
-    command: &Text,
-    args: &[Text],
+    (command, args): (&Text, &[Text]),
     env: &Environment,
+    begins: &Begins,
 ) -> Result<(), Trouble> {
     let found = core.look(|model| match model.look(pane) {
         Ok((pane, _)) => match &pane.content {
@@ -2835,7 +2854,7 @@ async fn give(
         env,
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
-    link.start(start, Some(first_size())).await
+    link.start(start, Some(begins.clone())).await
 }
 
 async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusal> {
@@ -2845,6 +2864,8 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         program: args.program,
         env: args.env,
         task: args.task,
+        after: After::Nothing,
+        begins: None,
     };
     let (guest, here) = (Caller::guest(), core.machine.clone());
     open(core, opening, Model::remove, |draft, runs| {
@@ -2892,6 +2913,8 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         program: args.program,
         env: args.env,
         task: args.task,
+        after: After::Nothing,
+        begins: None,
     };
     open(core, opening, Model::remove, |draft, runs| {
         let old = draft.model.resolve(&args.pane)?;
@@ -2927,19 +2950,110 @@ fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> 
 }
 
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
+    let pane = core.look(|model| model.resolve(&args.pane))?;
     let opening = Opening {
         app: None,
         view: args.view,
         program: args.program,
         env: args.env,
         task: None,
+        after: match args.shell_after {
+            Some(true) => After::Shell,
+            Some(false) | None => After::Nothing,
+        },
+        begins: None,
     };
-    open(core, opening, Model::empty, |draft, runs| {
-        let pane = draft.model.resolve(&args.pane)?;
-        draft.model.fill(pane, runs)?;
+    start_in(core, pane, opening).await
+}
+
+/// The shell of the user comes in the place of a program that ended, in a pane that was started for that. Not in a
+/// hidden pane, where nobody waits for it. When none starts, the pane says how the program ended.
+pub async fn shell_after(core: Arc<Core>, pane: PaneId) {
+    let opening = Opening {
+        app: None,
+        view: None,
+        program: None,
+        env: None,
+        task: None,
+        after: After::Nothing,
+        begins: None,
+    };
+    if start_in(core.clone(), pane, opening).await.is_err() {
+        core.learn(|model| model.no_shell(pane));
+    }
+}
+
+/// Starts something in an empty pane, or in one whose program ended. Then the rows of that one stay above it.
+async fn start_in(
+    core: Arc<Core>,
+    pane: PaneId,
+    mut opening: Opening,
+) -> Result<Answer<Nothing>, Refusal> {
+    let Some((over, worker)) = core.look(|model| model.over_in(pane)) else {
+        return open(core, opening, Model::empty, |draft, runs| {
+            draft.model.fill(pane, runs, None)?;
+            Ok((pane, Nothing {}))
+        })
+        .await;
+    };
+    let program = over.program;
+    // The shell looks like a program that runs, so who gave a task to the one before hears it now or never.
+    if opening.program.is_none() && opening.view.is_none() {
+        tasks::agent_ended(&core, pane).await;
+    }
+    // Of one that is lost, the worker went too.
+    let worker = worker.filter(|_| matches!(over.state, Life::Ended(_)));
+    if let Some(worker) = &worker {
+        let left = core.engine.leaves((worker.clone(), program));
+        // Without its rows, the new one begins with an empty screen.
+        opening.begins = timeout(PATIENCE, left).await.ok().and_then(Result::ok);
+    }
+    let over = Terminal {
+        after: After::Nothing,
+        ..over
+    };
+    let undo = |model: &mut Model, pane| {
+        model.put_back(pane, &over);
+        Ok(())
+    };
+    let place = core.look(|model| {
+        let project = model.projects[model.project_with(pane).ok()?].id;
+        Some((project, model.look(pane).ok()?.0.folder.clone()))
+    });
+    let answer = open(core.clone(), opening, undo, |draft, runs| {
+        draft.model.fill(pane, runs, Some(program))?;
         Ok((pane, Nothing {}))
     })
-    .await
+    .await?;
+    if let Some(link) = worker.and_then(|worker| core.link(&worker)) {
+        tokio::spawn(leave(core, link, place, over));
+    }
+    Ok(answer)
+}
+
+/// Lets the worker forget a program that ended, after another one got its pane. When something that it started
+/// still runs, it gets a hidden pane instead, so that nothing runs where nobody sees it.
+async fn leave(core: Arc<Core>, link: Link, place: Option<(ProjectId, Text)>, over: Terminal) {
+    let program = over.program;
+    let until = Instant::now() + LEAVES;
+    loop {
+        match ending::running(&link, program).await {
+            Ok(left) if left.is_empty() => {
+                return drop(link.ask(Ask::Forget { program }).await);
+            }
+            // Such as a helper that ends a moment after its agent.
+            Ok(_) if Instant::now() < until => sleep(ending::PAUSE).await,
+            // Also when nobody knows.
+            Ok(_) | Err(Trouble::NoAnswer | Trouble::Refused(_)) => {
+                if let Some((project, folder)) = place {
+                    let _ = core.act(|draft| draft.model.hide_left(project, folder, over));
+                }
+                return;
+            }
+            // The programs went with the worker.
+            Err(Trouble::Gone | Trouble::NoWorker(_)) => return,
+        }
+    }
 }
 
 /// Opens a file in the Neovim of its folder, which starts when there is none. As for a terminal, the
@@ -3457,6 +3571,8 @@ async fn close_editor(
 /// kill them.
 const END: Duration = Duration::from_secs(12);
 const START: Duration = Duration::from_secs(5);
+/// So long after its end, what a program started can still end by itself.
+const LEAVES: Duration = Duration::from_secs(1);
 const REAL_PATH: Duration = Duration::from_secs(1);
 const SAVE: Duration = Duration::from_secs(5);
 

@@ -14,7 +14,7 @@ A new pane in the window starts nothing before the person has chosen. What is th
 ## Decision
 
 1. A split or a new tab in the window makes an empty pane at once. So one can lay out a tab first and fill it later. `kea split` and `kea tab new` without a program still start the shell.
-2. `pane.start` fills an empty pane, for the window and for an agent. It refuses a pane that is not empty, so of two that want it, one has it. When the program does not start, the pane stays, empty.
+2. `pane.start` fills an empty pane, for the window and for an agent. It refuses a pane that has something, so of two that want it, one has it. When the program does not start, the pane stays, empty. Since 27 December 2026 it also takes a pane whose program ended, [as the guide for agents says](../agents.md#when-an-agent-ends).
 3. Only a close ends an empty pane. Esc takes back a wrong text and nothing more.
 4. A letter chooses only after the person went to the pane. When the keys came there by themselves, because the pane that had them went, the first key is dropped, and so are letters in the half second after it. Else the rest of a word could start a program.
 
