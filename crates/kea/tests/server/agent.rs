@@ -120,6 +120,40 @@ fn text_and_keys_come_as_the_program_wants_them() {
     heard("modes", wanted);
 }
 
+#[test]
+fn dropped_files_come_as_one_paste_of_quoted_paths_or_not_at_all() {
+    let (home, _server) = home();
+    let pane = hears(&home, "drops", r"\033[?2004h").to_string();
+    let file = |name: &str| {
+        let path = home.path.join(name).to_str().unwrap().to_owned();
+        fs::write(&path, "x").unwrap();
+        path
+    };
+    let (image, other) = (file("it's an image.png"), file("b.txt"));
+    let missing = format!("{image}.gone");
+    let odd = file("a\nb");
+    for (bad, says) in [
+        (&missing, "image.png.gone is not there"),
+        (&odd, "ab has a character"),
+    ] {
+        let (code, reason, why) = home.fails(&["pane", "drop", &pane, &image, bad]);
+        assert_eq!((code, &*reason), (1, "invalid_params"));
+        assert!(why.contains(says), "{why}");
+    }
+    assert_eq!(home.fails(&["pane", "drop", &pane]).1, "usage");
+    home.run(&["pane", "drop", &pane, &image, &other]);
+    let folder = home.path.display();
+    let wanted = format!("\x1b[200~{folder}/it\\'s\\ an\\ image.png {folder}/b.txt\x1b[201~");
+    let read = || fs::read_to_string(home.path.join("drops")).unwrap_or_default();
+    eventually("the paths", || read().len() >= wanted.len());
+    assert_eq!(read(), wanted);
+    let empty = home.call(&["tab", "new", "shop"])["pane"].to_string();
+    assert_eq!(
+        home.fails(&["pane", "drop", &empty, &image]).1,
+        "no_terminal"
+    );
+}
+
 /// More than one argument can have.
 #[test]
 fn a_long_text_comes_from_the_standard_input() {

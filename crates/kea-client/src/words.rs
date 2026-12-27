@@ -200,6 +200,11 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
         }
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word, caller)?;
+        if is_paths(&field.kind) {
+            for word in positions.by_ref() {
+                set(&mut args, field, word, caller)?;
+            }
+        }
     }
     // `kea tab new shop`: the project need not be there, only for a pane of another machine, and still comes by
     // position.
@@ -321,13 +326,17 @@ fn variable(word: &OsStr) -> Result<(Text, Text), String> {
     }
 }
 
+fn is_paths(kind: &Kind) -> bool {
+    matches!(kind, Kind::List(kind) if **kind == Kind::Path)
+}
+
 fn set(
     args: &mut Map<String, Value>,
     field: &Field,
     word: &OsString,
     caller: &Caller,
 ) -> Result<(), String> {
-    if matches!(&field.kind, Kind::List(kind) if **kind == Kind::Path) {
+    if is_paths(&field.kind) {
         let one = Field {
             kind: Kind::Path,
             ..field.clone()
@@ -434,6 +443,7 @@ pub fn usage(command: &Command) -> String {
     for field in needed {
         match &field.kind {
             Kind::Keys => usage += &format!(" <{}>...", field.name),
+            kind if is_paths(kind) => usage += &format!(" <{}>...", field.name),
             Kind::Choice(values) => usage += &format!(" <{}>", values.join("|")),
             _ => usage += &format!(" <{}>", field.name),
         }

@@ -512,6 +512,25 @@ impl Argument for Folders {
     }
 }
 
+/// Files, at least one.
+pub struct Files(pub Vec<Text>);
+
+impl Argument for Files {
+    fn kind() -> Kind {
+        Kind::List(Box::new(Kind::Path))
+    }
+
+    fn read(value: Value) -> Option<Files> {
+        from_json(value)
+            .filter(|files: &Vec<Text>| !files.is_empty())
+            .map(Files)
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+}
+
 impl Argument for Lines {
     fn kind() -> Kind {
         Kind::Lines

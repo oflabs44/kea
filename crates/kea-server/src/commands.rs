@@ -54,8 +54,8 @@ use crate::registry::{
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
 use crate::{
-    comments, editor, ending, engine, environment, file, messages, notify, orchestrator, plugin,
-    questions, servers, setup, shell, tasks,
+    comments, dropped, editor, ending, engine, environment, file, messages, notify, orchestrator,
+    plugin, questions, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -281,6 +281,7 @@ pub fn all() -> Registry {
     questions::add(&mut all);
     comments::add(&mut all);
     messages::add(&mut all);
+    dropped::add(&mut all);
     notify::add(&mut all);
     tasks::add(&mut all);
     orchestrator::add(&mut all);
