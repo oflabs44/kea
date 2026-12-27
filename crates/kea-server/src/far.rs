@@ -275,6 +275,7 @@ async fn lend(
         host: sys::host_name(),
         pane: None,
         name: None,
+        project: None,
     };
     let Lent { machine, begun } = (core.others.lends)(name.to_owned(), own, agent(core)).await?;
     if machine == core.machine {

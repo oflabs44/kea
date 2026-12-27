@@ -320,6 +320,7 @@ async fn carry(core: Arc<Core>, owed: Owed) {
                 host: sys::host_name(),
                 pane: owed.by,
                 name: None,
+                project: None,
             },
             text: owed.text.clone(),
         };
@@ -886,8 +887,16 @@ fn step(
 async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
     let (title, about) = (title(args.title)?, text(args.about)?);
     let there = Caller::there().filter(|there| there.pane.is_some());
+    // Without a project, a pane of another machine means the place for its own.
+    let project = match (args.project, Caller::guest()) {
+        (None, Some(guest)) => {
+            let place = core.act(|draft| Ok(draft.model.guest_place(guest)))?;
+            Some(ProjectRef::Id(place))
+        }
+        (project, _) => project,
+    };
     let task = change_by(&core, move |saved, model, from| {
-        let project = match (&args.project, from) {
+        let project = match (&project, from) {
             (Some(project), _) => model.position(project)?,
             (None, Some(pane)) => model.project_with(pane)?,
             (None, None) => {

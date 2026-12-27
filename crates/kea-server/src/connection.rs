@@ -34,7 +34,7 @@ use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
-use crate::pick::{self, Pick};
+use crate::pick::{self, Pick, harmless};
 use crate::plugin::view;
 use crate::streams::{Next, Source, Stream};
 use crate::{commands, comments, levels, sys};
@@ -253,6 +253,7 @@ pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId,
         host: name,
         pane: None,
         name: None,
+        project: None,
     };
     let caller = Caller::Machine(there, Level::Message);
     run(core, stream, caller, Some(machine)).await;
@@ -911,6 +912,10 @@ impl Connection {
             || there.host.starts_with('-')
         {
             return refuse("`host` is no name of a machine");
+        }
+        let name = there.project.as_ref().map(|project| &project.name);
+        if name.is_some_and(|name| name.chars().count() > 100 || harmless(name) != *name) {
+            return refuse("the name of `project` is none");
         }
         if let Some(machine) = self.unnamed.take() {
             // Its pane and its host are what it says. Which Kea it is, is not.

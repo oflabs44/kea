@@ -430,7 +430,10 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
     if pane.is_none() && !in_pane {
         return Ok(None);
     }
+    let project = own.remove("project").zip(own.remove("project_name"));
+    let project = project.map(|(id, name)| json!({ "id": id, "name": name }));
     let there = [
+        ("project", project),
         ("machine", own.remove("machine")),
         ("host", own.remove("host")),
         ("pane", pane),

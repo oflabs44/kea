@@ -4017,6 +4017,7 @@ pub mod tests {
 
     pub fn project(id: u64, name: &str, tabs: Vec<Tab>) -> Project {
         Project {
+            owner: Default::default(),
             id: ProjectId(id),
             name: name.to_owned(),
             folders: Vec::new(),

@@ -494,8 +494,8 @@ fields! {
     }
 
     struct TabNew {
-        /// The project of the tab
-        project: ProjectRef,
+        /// The project of the tab. A pane of another machine can leave it out: the tab goes to a place for its own
+        project: Option<ProjectRef>,
         /// The name of the tab
         name: Option<String>,
         /// The name of the pane in it. No other pane of the project has it
@@ -2704,15 +2704,21 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         env: args.env,
         task: args.task,
     };
+    let guest = Caller::guest();
     open(core, opening, Model::remove, |draft, runs| {
+        let project = match (args.project, guest) {
+            (Some(project), _) => project,
+            (None, Some(guest)) => ProjectRef::Id(draft.model.guest_place(guest)),
+            (None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
+        };
         let folder = match args.folder {
             Some(folder) => folder,
             None => {
-                let project = draft.model.project(&args.project)?;
+                let project = draft.model.project(&project)?;
                 (project.folders.first().cloned()).unwrap_or_else(|| draft.home.clone())
             }
         };
-        let (tab, pane) = (draft.model).new_tab(&args.project, args.name, folder, runs)?;
+        let (tab, pane) = (draft.model).new_tab(&project, args.name, folder, runs)?;
         name(&mut draft.model, pane, args.pane_name)?;
         Ok((pane, NewTab { tab, pane }))
     })

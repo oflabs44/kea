@@ -311,6 +311,7 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
         host: "mac".to_owned(),
         pane: None,
         name: None,
+        project: None,
     };
     client.ask(&Ask::Caller(there)).unwrap();
     (client, id)
@@ -656,6 +657,7 @@ fn a_caller_of_another_machine_lends_nothing() {
         host: "victim".to_owned(),
         pane: None,
         name: None,
+        project: None,
     };
     let refused = client.ask(&Ask::Lend(victim)).unwrap_err();
     assert_eq!(refused, Reason::NotAllowed);
@@ -773,4 +775,44 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
     let all = near.kea(&["--json", "messages"]);
     let all: Value = serde_json::from_slice(&all.stdout).unwrap();
     assert_eq!(all["messages"].as_array().unwrap().len(), 1, "{all}");
+}
+
+/// A pane names no project: what it starts goes to one place for its own project, which goes with its last pane.
+#[test]
+fn a_pane_of_another_machine_starts_work_without_a_project_there() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let projects = || {
+        far.run(&["project", "list"])["projects"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let before = projects().len();
+    let (code, task, errors) = near_asks(near, pane, "task", "task new Prices --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let new = format!("tab new --task {} --on pc", task["task"]);
+    let (code, first, errors) = near_asks(near, pane, "first", &new);
+    assert_eq!(code, 0, "{errors}");
+    let (code, second, errors) = near_asks(near, pane, "second", "tab new --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let all = projects();
+    assert_eq!(all.len(), before + 1, "{all:?}");
+    let guest = &all[before];
+    assert_eq!(
+        (&guest["name"], &guest["guest_of"]["project"]["name"]),
+        (&json!("here"), &json!("here")),
+        "{guest}"
+    );
+    assert_eq!(guest["tabs"].as_array().unwrap().len(), 2, "{guest}");
+
+    // It stays for a task that is not done, and goes with the last pane after that.
+    far.run(&["task", "cancel", &task["task"].to_string()]);
+    for tab in [first, second] {
+        far.run(&["pane", "close", &tab["pane"].to_string()]);
+    }
+    eventually("the place is gone", || projects().len() == before);
 }

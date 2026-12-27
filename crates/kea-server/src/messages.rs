@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Label, Message, MessageState, PaneId, Task, There};
+use kea_protocol::state::{Guest, Label, Message, MessageState, PaneId, ProjectId, Task, There};
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -91,6 +91,17 @@ impl Caller {
     /// Whether the caller is one of another machine that the person limited: it does not hear all.
     pub fn is_limited() -> bool {
         Caller::level().is_some_and(|level| level < Level::Control)
+    }
+
+    /// The project of another machine that the caller works for, when it is a pane of one.
+    pub fn guest() -> Option<Guest> {
+        let there = Caller::there()?;
+        there.pane?;
+        Some(Guest {
+            machine: there.machine,
+            host: there.host,
+            project: there.project?,
+        })
     }
 
     /// Of a caller of another machine.
@@ -490,6 +501,10 @@ fields! {
         machine: String,
         /// The name of this machine
         host: String,
+        /// The project of your pane
+        project: Option<ProjectId>,
+        /// Its name
+        project_name: Option<String>,
         /// Which Kea sent the message of `answer`
         asked_machine: Option<String>,
         /// And from which pane there
@@ -528,7 +543,7 @@ fields! {
 
 async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     let chain = Caller::chain();
-    let (pane, name, asked) = core.look(|model| {
+    let (pane, name, asked, project) = core.look(|model| {
         let pane = chain.iter().find_map(|id| model.pane_of_process(*id));
         // In tmux in a pane, the system does not show the pane, and only the answer goes by what the program says.
         let said = args.own.as_ref().and_then(|own| model.resolve(own).ok());
@@ -547,10 +562,21 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
                 Refusal::new(Reason::InvalidParams, why)
             })
         });
-        (pane, pane.and_then(|pane| model.name_of(pane)), asked)
+        let project = pane.and_then(|pane| model.project_with(pane).ok());
+        let project = project.map(|at| &model.projects[at]);
+        let project = project.map(|project| (project.id, project.name.clone()));
+        (
+            pane,
+            pane.and_then(|pane| model.name_of(pane)),
+            asked,
+            project,
+        )
     });
     let (machine, asked_pane) = asked.transpose()?.unzip();
+    let (project, project_name) = project.unzip();
     Ok(Owned {
+        project,
+        project_name,
         pane,
         name,
         machine: String::from(core.machine.clone()),
