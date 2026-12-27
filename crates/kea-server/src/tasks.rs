@@ -2,22 +2,24 @@
 //! messages, and changed in the same way: see [`change`].
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Level, Message, MessageState, PaneId, ProjectId, Status, Task, TaskState, Told, WaitsFor,
-    Wanted, Watch,
+    Giver, Level, Message, MessageState, PaneId, ProjectId, Status, Task, TaskState, There, Told,
+    WaitsFor, Wanted, Watch,
 };
 use kea_protocol::text::Text;
+use serde::{Deserialize, Serialize};
+use tokio::time::sleep;
 
-use crate::core::Core;
+use crate::core::{Core, Phase};
 use crate::messages::{self, Caller, LONGEST, Saved, change};
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 use crate::watch::Waiting;
-use crate::{notify, sys};
+use crate::{FarLine, NotTold, far, notify, sys};
 
 /// Of all projects. With the longest titles, they still fit in one message with the largest state.
 const MOST_OPEN: usize = 300;
@@ -263,6 +265,97 @@ enum Silence {
     Ended,
 }
 
+/// How long a line waits for a giver of another machine.
+const OWED_FOR: u64 = 7 * 24 * 60 * 60;
+/// The pause after a try that did not arrive, at first and at most. A machine that lends a connection ends it.
+const PAUSE: Duration = Duration::from_secs(30);
+const LONGEST_OWED_PAUSE: Duration = Duration::from_secs(60 * 60);
+
+/// A line about a task for a giver of another machine that did not get it yet. It is saved.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Owed {
+    id: u64,
+    pub task: u64,
+    project: ProjectId,
+    title: String,
+    to: There,
+    /// The pane whose doing it is.
+    by: Option<PaneId>,
+    text: String,
+    since: u64,
+}
+
+/// Sends each owed line, also those from before a new start.
+pub async fn carry_owed(core: Arc<Core>) {
+    let mut changes = core.messages.changes();
+    let mut last = 0;
+    loop {
+        changes.borrow_and_update();
+        let saved = core.look(|model| core.messages.read(model));
+        let seen = last;
+        for one in saved.owed.into_iter().filter(|one| one.id > seen) {
+            last = last.max(one.id);
+            tokio::spawn(carry(core.clone(), one));
+        }
+        // The sender is in `core`.
+        let _ = changes.changed().await;
+    }
+}
+
+/// Until it arrived, never can, or has no sense any more.
+async fn carry(core: Arc<Core>, owed: Owed) {
+    let mut arrivals = core.far.arrivals();
+    let mut pause = PAUSE;
+    let failed = loop {
+        arrivals.borrow_and_update();
+        let saved = core.look(|model| core.messages.read(model));
+        // The task has another state by now.
+        if !saved.owed.iter().any(|one| one.id == owed.id) {
+            return;
+        }
+        let line = FarLine {
+            to: owed.to.clone(),
+            from: There {
+                machine: core.machine.clone(),
+                host: sys::host_name(),
+                pane: owed.by,
+                name: None,
+            },
+            text: owed.text.clone(),
+        };
+        match (core.others.tells)(line, far::agent(&core)).await {
+            Ok(()) => break false,
+            Err(NotTold::Never) => break true,
+            Err(NotTold::Later) if now() >= owed.since + OWED_FOR => break true,
+            Err(NotTold::Later) => {}
+        }
+        tokio::select! {
+            () = sleep(pause) => pause = (pause * 2).min(LONGEST_OWED_PAUSE),
+            _ = arrivals.changed() => pause = PAUSE,
+            () = core.reaches(Phase::Stopping) => return,
+        }
+    };
+    let id = owed.id;
+    let removed = change(&core, move |saved, _| {
+        saved.owed.retain(|one| one.id != id);
+        Ok(())
+    });
+    // One that was not saved comes again after the next start.
+    if removed.await.is_ok() && failed {
+        let unheard = Unheard {
+            task: owed.task,
+            project: owed.project,
+            level: Level::Info,
+            title: owed.title,
+            text: format!(
+                "Kea could not tell the agent on {} that gave it.",
+                owed.to.host
+            ),
+        };
+        tell_person(&core, [unheard]).await;
+    }
+}
+
 /// The pane that gave the task gets one line. When no agent there can hear it, the person does, but for what a dot in
 /// the window says. `by`: the pane whose doing it is. It counts as a message from there, so two agents that wake each
 /// other come to the same end as two that write to each other.
@@ -274,7 +367,7 @@ fn tell(
     by: Option<PaneId>,
 ) -> Result<Option<Unheard>, Refusal> {
     let task = &saved.tasks[at(saved, id)?];
-    let (from, project) = (task.from, task.project);
+    let (giver, project) = (task.giver.clone(), task.project);
     let (what, card) = match news {
         News::Done => (
             "is done".to_owned(),
@@ -311,7 +404,26 @@ fn tell(
     };
     let title = task.title.clone();
     let what = format!("task {id} {title:?} {what}");
-    if let Some(from) = from
+    if let Giver::There { from_there: to } = giver {
+        // Only the newest of a task counts.
+        saved.owed.retain(|one| one.task != id);
+        let owed = Owed {
+            id: saved.next,
+            task: id,
+            project,
+            title,
+            to,
+            by,
+            text: format!(
+                "{what}. More: \"$KEA_BIN\" task show {id}, with --on and the machine that this is from"
+            ),
+            since: now(),
+        };
+        saved.next += 1;
+        saved.owed.push(owed);
+        return Ok(None);
+    }
+    if let Some(from) = giver.pane()
         && saved.agent_in(from, model).is_some()
         && saved.count(by, from, now()).is_ok()
         && line(saved, model, from, id, &what).is_ok()
@@ -335,7 +447,13 @@ fn tell_others(
     news: News,
     caller: Option<PaneId>,
 ) -> Result<Option<Unheard>, Refusal> {
-    if saved.tasks[at(saved, id)?].from == caller {
+    let is_own = match saved.tasks[at(saved, id)?].giver {
+        Giver::Pane { from } => caller == Some(from),
+        Giver::Nobody {} => caller.is_none(),
+        // Their pane is none of here: see `change_by`.
+        Giver::There { .. } => false,
+    };
+    if is_own {
         return Ok(None);
     }
     let unheard = tell(saved, model, id, news, caller)?;
@@ -360,11 +478,15 @@ fn silence(
         return Some(Silence::Ended);
     }
     // For the person, the dot of the pane says the rest.
-    let hears = |from: &PaneId| *from != pane && saved.agent_in(*from, model).is_some();
-    let from = task.from.filter(hears)?;
+    // The one of this machine that hears, and none for a giver of another one.
+    let from = match task.giver {
+        Giver::Pane { from } if from != pane && saved.agent_in(from, model).is_some() => Some(from),
+        Giver::There { .. } => None,
+        Giver::Pane { .. } | Giver::Nobody {} => return None,
+    };
     let is_silent = matches!(task.state, TaskState::Working { .. }) && task.told != Told::Rests;
     // Who asked the one that gave the task can only wait for the answer.
-    if !is_silent || saved.has_asked(pane, from, task.since) {
+    if !is_silent || from.is_some_and(|from| saved.has_asked(pane, from, task.since)) {
         return None;
     }
     let says = says?;
@@ -623,10 +745,18 @@ async fn change_by<R: Send + 'static>(
     core: &Arc<Core>,
     by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
-    let chain = Caller::chain();
+    let (chain, there) = (Caller::chain(), Caller::there());
     change(core, move |saved, model| {
         settle(Arc::make_mut(&mut saved.tasks), model);
-        by(saved, model, caller(&chain, model))
+        let first = saved.next;
+        let result = by(saved, model, caller(&chain, model))?;
+        // Nobody hears of their own doing, also from another machine.
+        if let Some(there) = there {
+            saved.owed.retain(|one| {
+                one.id < first || (&one.to.machine, one.to.pane) != (&there.machine, there.pane)
+            });
+        }
+        Ok(result)
     })
     .await
 }
@@ -654,7 +784,7 @@ fn at(saved: &Saved, id: u64) -> Result<usize, Refusal> {
 }
 
 fn is_of(task: &Task, caller: Option<PaneId>) -> bool {
-    caller.is_none() || caller == task.from || caller == task.pane()
+    caller.is_none() || caller == task.giver.pane() || caller == task.pane()
 }
 
 /// The task, for the pane that gave it, the one that does it, and the person. This stops mistakes. It stops nobody who
@@ -668,9 +798,11 @@ fn own(saved: &mut Saved, id: u64, caller: Option<PaneId>) -> Result<&mut Task, 
     if is_of(task, caller) {
         return Ok(task);
     }
-    let gave = task
-        .from
-        .map_or("the person".to_owned(), |pane| format!("pane {}", pane.0));
+    let gave = match &task.giver {
+        Giver::Pane { from } => format!("pane {}", from.0),
+        Giver::There { from_there } => format!("an agent on {}", from_there.host),
+        Giver::Nobody {} => "the person".to_owned(),
+    };
     let how = match task.pane() {
         Some(PaneId(pane)) if !task.no_agent => {
             format!("and pane {pane} does it. Tell them: kea send")
@@ -745,7 +877,7 @@ fn step(
     let (old, before) = (task.state.clone(), task.pane());
     go(task, way, caller)?;
     if task.state != old {
-        let panes = [task.from, before, task.pane()];
+        let panes = [task.giver.pane(), before, task.pane()];
         saved.forget(id, &panes);
     }
     Ok(old)
@@ -753,6 +885,7 @@ fn step(
 
 async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
     let (title, about) = (title(args.title)?, text(args.about)?);
+    let there = Caller::there().filter(|there| there.pane.is_some());
     let task = change_by(&core, move |saved, model, from| {
         let project = match (&args.project, from) {
             (Some(project), _) => model.position(project)?,
@@ -767,13 +900,18 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             let why = "300 tasks are open already. End or cancel some: kea task list";
             return refuse(Reason::NoRoom, why);
         }
+        let giver = match (there, from) {
+            (Some(from_there), _) => Giver::There { from_there },
+            (None, Some(from)) => Giver::Pane { from },
+            (None, None) => Giver::Nobody {},
+        };
         let id = saved.next;
         saved.next += 1;
         Arc::make_mut(&mut saved.tasks).push(Task {
             id,
             project: model.projects[project].id,
             title,
-            from,
+            giver,
             since: now(),
             state: TaskState::Next,
             no_agent: false,
@@ -806,7 +944,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
                     "this runs in no pane of Kea, so no task is its own",
                 );
             };
-            tasks.retain(|task| [task.from, task.pane()].contains(&Some(own)));
+            tasks.retain(|task| [task.giver.pane(), task.pane()].contains(&Some(own)));
         }
         Ok(tasks)
     })?;
@@ -902,7 +1040,7 @@ async fn free(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal>
         let before = own(saved, id, caller)?.clone();
         step(saved, id, Way::Free, caller)?;
         stop(saved, model, &before, NOT_YOURS, caller);
-        match before.from == before.pane() {
+        match before.giver.pane() == before.pane() {
             true => Ok(None),
             false => tell_others(saved, model, id, News::Free, caller),
         }
@@ -1056,7 +1194,7 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     let report = text(args.report)?;
     let unheard = change_by(&core, move |saved, model, caller| {
-        let from = own(saved, args.task, caller)?.from;
+        let from = own(saved, args.task, caller)?.giver.pane();
         step(saved, args.task, Way::End { report }, caller)?;
         let wait = saved
             .tasks
@@ -1098,7 +1236,7 @@ async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusa
             return refuse(Reason::TaskState, why);
         }
         Arc::make_mut(&mut saved.tasks).retain(|task| task.id != id);
-        saved.forget(id, &[before.from, before.pane()]);
+        saved.forget(id, &[before.giver.pane(), before.pane()]);
         stop(saved, model, &before, "is cancelled", caller);
         Ok(())
     })

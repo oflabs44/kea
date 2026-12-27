@@ -2,7 +2,7 @@
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
 use kea_client::theme::Rgb;
-use kea_client::{ProjectId, Task, TaskState, WaitsFor};
+use kea_client::{Giver, ProjectId, Task, TaskState, WaitsFor};
 use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
 use serde_json::{Map, json};
 
@@ -779,9 +779,10 @@ impl Window {
         let teams = teams.map(|work| Teams::new(work));
         let group = Group::of(task);
         let (_, state) = GROUPS.into_iter().find(|(own, _)| *own == group)?;
-        let from = match task.from {
-            None => "You".to_owned(),
-            Some(pane) => called(teams.as_ref(), pane),
+        let from = match &task.giver {
+            Giver::Nobody {} => "You".to_owned(),
+            Giver::Pane { from } => called(teams.as_ref(), *from),
+            Giver::There { from_there } => format!("An agent on {}", from_there.host),
         };
         let passed = passed(task.since, self.time);
         let state = match group {

@@ -141,6 +141,9 @@ pub struct Saved {
     /// Shared, because each look for a message copies all of this while a key waits.
     #[serde(default)]
     pub tasks: Arc<Vec<Task>>,
+    /// Lines about tasks for givers of other machines that did not arrive yet.
+    #[serde(default)]
+    pub owed: Vec<tasks::Owed>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -175,6 +178,7 @@ impl Default for Saved {
             sent: Vec::new(),
             sent_there: Vec::new(),
             tasks: Arc::default(),
+            owed: Vec::new(),
         }
     }
 }
@@ -203,6 +207,7 @@ impl Saved {
 
     /// What waits for these panes about a task has no sense any more: the task has another state now.
     pub fn forget(&mut self, task: u64, panes: &[Option<PaneId>]) {
+        self.owed.retain(|one| one.task != task);
         self.messages.retain(|Kept { message, .. }| {
             message.task != Some(task)
                 || message.state != MessageState::Waiting

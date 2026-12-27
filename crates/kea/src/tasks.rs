@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{PaneId, Task, TaskState, Text, WaitsFor, Watch};
+use kea_client::{Giver, PaneId, Task, TaskState, Text, WaitsFor, Watch};
 
 use crate::cli::Side::{Left, Right};
 use crate::cli::{ago, caller, clean, columns, span};
@@ -61,7 +61,14 @@ pub fn list(tasks: Vec<Task>) -> String {
         [
             task.id.to_string(),
             task.project.0.to_string(),
-            or_none(task.from.map(|pane| pane.0)),
+            match &task.giver {
+                Giver::Pane { from } => from.0.to_string(),
+                Giver::There { from_there } => match from_there.pane {
+                    Some(pane) => format!("{}:{}", clean(&from_there.host), pane.0),
+                    None => clean(&from_there.host),
+                },
+                Giver::Nobody {} => "-".to_owned(),
+            },
             or_none(task.pane().map(|pane| pane.0)),
             since(task),
             clean(&task.title),
@@ -90,9 +97,18 @@ pub fn whole(task: Task, is_far: bool) -> String {
     let own = caller(is_far).pane;
     let own = own.and_then(|own| own.to_str()?.split('@').next()?.parse().ok());
     let id = task.id;
-    let from = match task.from {
-        Some(PaneId(pane)) => format!("pane {pane}, {NOT_THE_PERSON}"),
-        None => "the person, or a program in no pane".to_owned(),
+    let from = match &task.giver {
+        Giver::Pane { from } => format!("pane {}, {NOT_THE_PERSON}", from.0),
+        Giver::There { from_there } => {
+            let pane = from_there
+                .pane
+                .map_or(String::new(), |pane| format!("pane {} of ", pane.0));
+            format!(
+                "{pane}the machine {}, {NOT_THE_PERSON}",
+                clean(&from_there.host)
+            )
+        }
+        Giver::Nobody {} => "the person, or a program in no pane".to_owned(),
     };
     let mut said = format!(
         "task {id}: {}\nstate: {}, {}\nfrom: {from}\n",

@@ -87,7 +87,7 @@ impl<'a> Teams<'a> {
         // Of each pane the newest task, but one that is done only when none is open.
         let mut newest: HashMap<PaneId, (PaneId, &Task)> = HashMap::new();
         for task in &work.tasks {
-            let (Some(from), Some(by)) = (task.from, by(task)) else {
+            let (Some(from), Some(by)) = (task.giver.pane(), by(task)) else {
                 continue;
             };
             let old = newest.get(&by);

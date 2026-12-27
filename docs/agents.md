@@ -74,7 +74,7 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 - **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
 - A limit is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
 
-**A worker on another machine:** `"$KEA_BIN" machine --help` has each line, from a project there to the worker's message that it is done. A task knows only panes of its own machine, so **nothing tells the orchestrator by itself that it is done**: the worker is asked to send that. A project there without a pane gets one with `"$KEA_BIN" tab new <project> --on pc`.
+**A worker on another machine:** `"$KEA_BIN" machine --help` has each line, from a project there to the worker's message that it is done. The orchestrator [hears of its task as at home](tasks.md), such as when it is done. A project there without a pane gets one with `"$KEA_BIN" tab new <project> --on pc`.
 
 ## Claude Code hears it by itself
 

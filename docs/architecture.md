@@ -414,7 +414,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - Each server is the only owner of its projects. Nothing is merged or copied.
 - **A server stays connected to the machines of its settings, and the other one can use that connection backwards.** So a machine that takes no SSH from outside can still be answered, and asked first. What comes backwards is always a caller of another machine, also a person there. Each use has a connection of its own ([the protocol](protocol.md#the-way-back)). `connect = false` switches it off for a machine.
 - **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.** A message from another machine says the pane and machine, and the command that answers it. A machine that is away gets nothing, and the sender hears that.
-- Not built yet: tasks over two machines. The task of a worker on another machine is a task there, and it says with a message that it is done.
+- **The task of a worker on another machine is a task there.** Its giver is the pane here, and hears the same lines as messages ([tasks](tasks.md)). Not built yet: one list of the tasks of both machines.
 
 **Kea asks for no permission between the machines of a person.** An agent on one can do on the other what it can do at home: start a worker, type, read, and end, with no line in any settings ([decision 17](decisions/17-no-permissions-between-your-machines.md)).
 
