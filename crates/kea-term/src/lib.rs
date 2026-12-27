@@ -34,6 +34,10 @@ const IMAGES: u64 = 0;
 /// terminal in the middle of one only when it has them. Longer ones are images or very long titles.
 const MOST_UNFINISHED: usize = 1 << 20;
 
+/// The most text that a program can put into a clipboard, in bytes: what fits into a sequence of 1 MiB, which has it
+/// in base64.
+const MOST_COPIED: usize = (1 << 20) / 4 * 3;
+
 /// Cancels a sequence that is not finished.
 const CANCEL: u8 = 0x18;
 
@@ -145,6 +149,15 @@ struct Heard {
     status: Option<Reported>,
     /// Whether the window is light. `None`: nobody said it.
     is_light: Option<bool>,
+    copied: Copied,
+}
+
+/// What a program put into the clipboards of the person (OSC 52), the last text for each.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    pub clipboard: Option<String>,
+    /// What the middle button pastes on Linux.
+    pub selection: Option<String>,
 }
 
 /// The look of the window, for a program that asks for it.
@@ -565,6 +578,33 @@ impl Screen {
     fn answers(&mut self) -> Vec<u8> {
         // SAFETY: It is valid until `Drop`, and no callback runs now.
         std::mem::take(unsafe { &mut (*self.heard).answers })
+    }
+
+    /// From now on, [`Screen::copied`] has what the program copies. A program can never read a clipboard.
+    pub fn hear_copies(&mut self) -> Result<(), Error> {
+        let copy: unsafe extern "C" fn(ffi::Terminal, *mut c_void, *const ffi::ClipboardWrite) =
+            on_copy;
+        // Of the Kitty protocol (OSC 5522), which the server refuses. The library would keep up to 64 MiB of one.
+        let none = 0_usize;
+        for (option, value) in [
+            (ffi::TerminalOption::CLIPBOARD_WRITE, copy as *const c_void),
+            (
+                ffi::TerminalOption::CLIPBOARD_WRITE_MAX_BYTES,
+                (&raw const none).cast(),
+            ),
+        ] {
+            // SAFETY: As in `new`.
+            check("ghostty_terminal_set", unsafe {
+                ffi::ghostty_terminal_set(self.terminal.0, option, value)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Takes what the program copied since the last time.
+    pub fn copied(&mut self) -> Copied {
+        // SAFETY: It is valid until `Drop`, and no callback runs now.
+        std::mem::take(unsafe { &mut (*self.heard).copied })
     }
 
     /// The folder that the program reported (OSC 7), as it wrote it, such as `file://host/path`. Empty:
@@ -1351,6 +1391,33 @@ unsafe extern "C" fn on_prompt(
     }
 }
 
+/// The program sets a clipboard. What is empty, too long, or no text changes nothing.
+unsafe extern "C" fn on_copy(
+    _terminal: ffi::Terminal,
+    heard: *mut c_void,
+    write: *const ffi::ClipboardWrite,
+) {
+    // SAFETY: `write` is valid during the call, and `heard` as in `on_answer`.
+    let (write, heard) = unsafe { (&*write, &mut *heard.cast::<Heard>()) };
+    if write.contents_len == 0 {
+        return;
+    }
+    // SAFETY: It has `contents_len` entries during the call.
+    let data = unsafe { (*write.contents).data };
+    if !(1..=MOST_COPIED).contains(&data.len) {
+        return;
+    }
+    // SAFETY: It has `len` bytes during the call.
+    let Ok(text) = str::from_utf8(unsafe { std::slice::from_raw_parts(data.ptr, data.len) }) else {
+        return;
+    };
+    let to = match write.location {
+        ffi::ClipboardLocation::STANDARD => &mut heard.copied.clipboard,
+        _ => &mut heard.copied.selection,
+    };
+    *to = Some(text.to_owned());
+}
+
 /// Where formatted text goes.
 struct To<'a> {
     out: &'a mut Vec<u8>,
@@ -1386,6 +1453,50 @@ mod tests {
         let mut screen = Screen::new(10, 3).unwrap();
         screen.write(output.as_bytes());
         screen
+    }
+
+    #[test]
+    fn a_program_sets_the_clipboards_and_never_reads_or_clears_them() {
+        let heard = |output: &str| {
+            let mut screen = Screen::new(10, 3).unwrap();
+            screen.hear_copies().unwrap();
+            let answer = screen.write(output.as_bytes());
+            assert_eq!(answer, b"", "{output:.40}");
+            let Copied {
+                clipboard,
+                selection,
+            } = screen.copied();
+            assert_eq!(screen.copied(), Copied::default());
+            [clipboard, selection].map(Option::unwrap_or_default)
+        };
+        let both = |clipboard: &str, selection: &str| [clipboard, selection].map(str::to_owned);
+        assert_eq!(heard("\x1b]52;c;a2Vh\x07"), both("kea", ""));
+        assert_eq!(heard("\x1b]52;;a2Vh\x1b\\"), both("kea", ""));
+        assert_eq!(heard("\x1b]52;p;a2Vh\x07"), both("", "kea"));
+        assert_eq!(
+            heard("\x1b]52;c;a2Vh\x07\x1b]52;p;b25l\x07\x1b]52;c;dHdv\x07"),
+            both("two", "one")
+        );
+        for nothing in [
+            "\x1b]52;c;?\x07",
+            "\x1b]52;c;\x07",
+            "\x1b]52;c;!\x07",
+            // No UTF-8.
+            "\x1b]52;c;/w==\x07",
+        ] {
+            assert_eq!(heard(nothing), both("", ""), "{nothing}");
+        }
+        let long = |bytes: usize| format!("\x1b]52;c;{}\x07", "YWFh".repeat(bytes / 3));
+        assert_eq!(heard(&long(MOST_COPIED))[0].len(), MOST_COPIED);
+        assert_eq!(heard(&long(MOST_COPIED + 3)), both("", ""));
+
+        // Not by the Kitty protocol: the server tells the program that it cannot.
+        let mut screen = Screen::new(10, 3).unwrap();
+        screen.hear_copies().unwrap();
+        for part in ["write", "wdata:mime=dGV4dC9wbGFpbg==;a2Vh", "wdata"] {
+            screen.write(format!("\x1b]5522;type={part}\x1b\\").as_bytes());
+        }
+        assert_eq!(screen.copied(), Copied::default());
     }
 
     /// All that a terminal has and that a program or a person can see, on both screens.
