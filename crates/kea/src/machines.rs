@@ -154,11 +154,7 @@ fn connection(to: Option<&MachineLink>, from: Option<&MachineLink>) -> String {
         (Some(Connected), Some(Connected)) => "connected from here and from there".to_owned(),
         (Some(Connected), _) => "connected from here".to_owned(),
         (_, Some(Connected)) => "connected from there".to_owned(),
-        (Some(SignInRefused { why }), _) => {
-            // In one line of the table.
-            let why: Vec<_> = why.split_whitespace().collect();
-            format!("the sign-in was refused: {}", clean(&why.join(" ")))
-        }
+        (Some(SignInRefused { .. }), _) => "the sign-in was refused".to_owned(),
         (Some(TooOld), _) => "the Kea there is too old: update it".to_owned(),
         (Some(Itself), _) => "it is this Kea".to_owned(),
         (Some(Connecting), _) => "connecting".to_owned(),
@@ -177,12 +173,18 @@ fn list(
 ) -> Result<String, Failure> {
     let mut from: Vec<_> = server.from.iter().collect();
     let mut rows = Vec::new();
+    // Too long for the table.
+    let mut refused = Vec::new();
     for machine in machines {
         let id = machine
             .identity()
             .map_err(Failure::Other)?
             .map(String::from);
         let to = server.to.iter().find(|one| one.name == machine.name());
+        if let Some(MachineLink::SignInRefused { why }) = to.map(|one| &one.link) {
+            let why: Vec<_> = why.lines().map(clean).collect();
+            refused.push((machine.name().to_owned(), why.join("\n")));
+        }
         let theirs = from.iter().position(|one| match &id {
             Some(id) => String::from(one.machine.clone()) == *id,
             None => same_host(&one.host, machine.name()),
@@ -209,7 +211,8 @@ fn list(
     }
     if json {
         let machines = rows.into_iter().map(|(name, addresses, id, connection)| -> Value {
-            json!({ "name": name, "addresses": addresses, "identity": id, "connection": connection })
+            let why = refused.iter().find(|(of, _)| *of == name).map(|(_, why)| why);
+            json!({ "name": name, "addresses": addresses, "identity": id, "connection": connection, "why": why })
         });
         let machines: Vec<_> = machines.collect();
         return Ok(format!("{}\n", json!({ "machines": machines })));
@@ -224,5 +227,9 @@ fn list(
         let id = id.unwrap_or_else(|| "not met yet".to_owned());
         [name, id, connection, addresses.join(", ")]
     }));
-    Ok(columns(&lines, [Side::Left; 4]))
+    let mut said = columns(&lines, [Side::Left; 4]);
+    for (name, why) in refused {
+        said += &format!("\nThe sign-in to {name} was refused:\n{why}\n");
+    }
+    Ok(said)
 }

@@ -695,16 +695,19 @@ fn a_refused_sign_in_is_not_tried_again_until_somebody_looks() {
     let list = || {
         let out = near.kea(&["--json", "machine", "list"]);
         let list: Value = serde_json::from_slice(&out.stdout).unwrap();
-        list["machines"][0]["connection"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        list["machines"][0].clone()
     };
     eventually("it says so", || {
         let said = list();
-        said.starts_with("the sign-in was refused: ")
-            && said.contains("Permission denied (publickey)")
+        said["connection"] == "the sign-in was refused"
+            && (said["why"].as_str())
+                .is_some_and(|why| why.contains("Permission denied (publickey)"))
     });
+    let table = near.kea(&["machine", "list"]).stdout;
+    let table = String::from_utf8(table).unwrap();
+    let (table, why) = table.split_once("\n\n").unwrap();
+    assert!(!table.contains("publickey"), "{table}");
+    assert!(why.contains("Permission denied (publickey)"), "{why}");
     std::thread::sleep(Duration::from_secs(1));
     near.tried();
     std::thread::sleep(Duration::from_secs(3));
