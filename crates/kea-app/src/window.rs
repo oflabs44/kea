@@ -990,7 +990,8 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Some(Typed::Text(_)) if press.is_repeat && s.asks() => {}
         Some(Typed::Paste) => {
             // The clipboard can be late, and the person elsewhere by then.
-            let to = |s: &Window| (s.focus(), s.empty.is_some());
+            let program = |s: &Window| s.focus().and_then(|pane| s.program_in(pane));
+            let to = move |s: &Window| (s.focus(), s.empty.is_some(), program(s));
             let (machine, before) = (s.shown.machine(), (!s.order.waits()).then(|| to(s)));
             tx.read_clipboard(move |s: &mut Window, content, tx| {
                 let text = content.text();
@@ -2919,6 +2920,10 @@ impl Window {
     /// Whether a key that somebody still holds does nothing in the pane that has the keys.
     fn ignores(&self, does: Option<InList>) -> bool {
         let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
+        // It was for the program that ended.
+        if running.is_some_and(|running| matches!(running.contact(), Contact::Over(_))) {
+            return true;
+        }
         let Some(What::Editor(editor)) = running.map(|running| &running.what) else {
             return false;
         };
@@ -7185,9 +7190,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(typed_here(&mut fake), "");
     }
 
-    #[test]
-    fn a_paste_whose_clipboard_is_late_goes_to_no_other_pane() {
-        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+    fn presses_paste(fake: &mut Fake) {
         fake.window.update(|s, tx| {
             let mods = match cfg!(target_os = "macos") {
                 true => rune::Mods::LOGO | rune::Mods::CMD,
@@ -7196,6 +7199,12 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let key = rune::Key::Command('v');
             assert!(on_key(s, &KeyEvent { key, mods }, tx));
         });
+    }
+
+    #[test]
+    fn a_paste_whose_clipboard_is_late_goes_to_no_other_pane() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        presses_paste(&mut fake);
         let asked = fake.window.take_clipboard_read_requests();
         assert_eq!(asked.len(), 1);
         fake.window
@@ -7332,6 +7341,14 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.did(json!({}));
         assert_eq!(typed_last(&mut fake), "make");
 
+        // One that was held since the program ran, where the first repeat comes late.
+        let mut fake = Fake::empty();
+        fills_ended(&mut fake);
+        has_program(&mut fake, ended.clone(), true);
+        fake.waits_for(1.0);
+        fake.gets(rune::Key::Enter, true);
+        assert_eq!(fake.called(), []);
+
         // A server from before cannot do it, and hears nothing.
         let mut fake = Fake::empty();
         has_program(&mut fake, ended, true);
@@ -7360,6 +7377,22 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.types("pwd");
             assert_eq!(typed_last(&mut fake), "pwd");
         }
+    }
+
+    #[test]
+    fn the_shell_after_an_agent_gets_no_late_paste_that_was_for_the_agent() {
+        let agent = json!({ "program": 5, "command": "claude", "state": { "running": { "pid": 1 } }, "after": "shell" });
+        let shell = json!({ "program": 6, "command": "zsh", "state": { "running": { "pid": 2 } } });
+        let mut fake = Fake::empty();
+        has_program(&mut fake, agent, false);
+        presses_paste(&mut fake);
+        let asked = fake.window.take_clipboard_read_requests();
+        has_program(&mut fake, shell, false);
+        for one in asked {
+            fake.window.complete_clipboard_read(one.id, "make\n".into());
+        }
+        fake.frame();
+        assert_eq!(typed_last(&mut fake), "");
     }
 
     #[test]

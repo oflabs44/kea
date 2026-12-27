@@ -420,10 +420,22 @@ impl Model {
     }
 
     /// Another program has the pane now, and something that this one started still runs. So it gets a hidden pane,
-    /// where a person finds it and can end it.
-    pub fn hide_left(&mut self, id: PaneId, over: Terminal) -> Result<(), Refusal> {
-        let (place, pane) = self.find(id)?;
-        let (at, folder) = (place.project(), pane.folder.clone());
+    /// where a person finds it and can end it. The pane of before can be closed by now.
+    pub fn hide_left(
+        &mut self,
+        project: ProjectId,
+        folder: Text,
+        over: Terminal,
+    ) -> Result<(), Refusal> {
+        let at = self.position(&ProjectRef::Id(project))?;
+        // A new list of the worker can have brought it back already.
+        if self
+            .terminals(at)
+            .iter()
+            .any(|(_, id, _)| *id == over.program)
+        {
+            return Ok(());
+        }
         let mut pane = self.new_pane(folder, None);
         pane.content = Content::Terminal(over);
         let hidden = &mut Arc::make_mut(&mut self.projects[at]).hidden;
@@ -1656,7 +1668,9 @@ impl Model {
             // Nothing is left to end.
             Life::Ending => self.remove_all(pane),
             Life::Restarting { .. } => self.set(pane, Life::StartingAgain),
-            Life::Ended(_) | Life::Lost | Life::StartingAgain => {}
+            // Nobody starts one any more, and a pane that waits for it takes no Enter.
+            Life::Ended(_) => self.no_shell(pane),
+            Life::Lost | Life::StartingAgain => {}
         }
     }
 
@@ -2625,6 +2639,43 @@ mod tests {
             let (_, _, life) = model.terminals(0)[0];
             assert_eq!(life, expected, "{state:?}, {is_new}");
         }
+    }
+
+    /// Such as when the computer goes off between the end of an agent and its shell: else the pane waits for ever.
+    #[test]
+    fn no_shell_is_awaited_from_a_worker_that_is_gone() {
+        let mut model = Model {
+            next_id: 1,
+            projects: Vec::new(),
+            workers: Vec::new(),
+            statuses: Vec::new(),
+            person: Person::default(),
+            before: BTreeMap::new(),
+            questions: Vec::new(),
+            notifications: Arc::default(),
+            tasks: Arc::default(),
+            footer: Vec::new(),
+            views: Vec::new(),
+        };
+        let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
+        let runs = Runs::Program {
+            command: Text::Utf8("claude".to_owned()),
+            interactive: false,
+            after: After::Shell,
+        };
+        let folder = Text::Utf8("/".to_owned());
+        let (_, pane) = model.new_tab(&shop, None, folder, Some(runs)).ok().unwrap();
+        let id = WorkerId::try_from("0123abcd".to_owned()).ok().unwrap();
+        let worker = model.worker_for(pane, id).ok().unwrap();
+        let (_, program, _) = model.terminals(0)[0];
+        model.program_ended(&worker, program, Exit::Code(0));
+        assert_eq!(model.wait_for_shell(&worker), [pane]);
+        model.worker_gone(&worker);
+        let (over, _) = model.over_in(pane).unwrap();
+        assert_eq!(
+            (over.state, over.after),
+            (Life::Ended(Exit::Code(0)), After::Nothing)
+        );
     }
 
     /// Such a tab must still be allowed, or its panes could not be closed.

@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Client, Home, Server, eventually};
 use crate::messages::{DOES, asks, is_linked};
 use crate::notify::list;
 use crate::screens::home;
@@ -567,6 +567,50 @@ fn an_agent_that_rests_is_asked_first_and_then_its_lead_hears_it_once() {
     ends(&of("rests"), &[]);
     does(&home, rests, &format!("task take {task}"));
     eventually("it is asked again", || !lines(&home, rests).is_empty());
+}
+
+/// The agent has no link here, as Codex: nothing but its end says that it is gone, and the shell comes at once.
+#[test]
+fn the_giver_hears_of_an_agent_that_ended_also_when_a_shell_goes_on_there() {
+    let (home, server) = home();
+    drop(server);
+    let server = serve_faster(&home, 100);
+    let mut client = server.client();
+    let lead = agent(&home);
+    let made = home.run(&["split", &lead.to_string(), "--app", "empty"]);
+    let pane = made["pane"].as_u64().unwrap();
+    let runs = json!({"pane": pane, "program": ["sh", "-c", DOES], "shell_after": true});
+    client.call("pane.start", runs).unwrap();
+    let new = asks(&home, lead, "new", "task new 'Prices'")();
+    let task = new["task"].as_u64().unwrap();
+    asks(&home, pane, "take", &format!("task take {task}"))();
+    home.run(&["pane", "send", &pane.to_string(), "exit 0", "--enter"]);
+    eventually("the lead hears of it", || !lines(&home, lead).is_empty());
+    looks_go_by();
+    ends(&lines(&home, lead), &["is not done, and its agent ended"]);
+    // The shell there does not do it, so another one can take it.
+    assert_eq!(state(&home, task)["no_agent"], true);
+    let in_window = |client: &mut Client| client.subscribe(None).tasks.unwrap()[0].no_agent;
+    assert!(in_window(&mut server.client()));
+    // Until an agent there says what it does, or takes it again.
+    says(&home, pane, "idle");
+    eventually("it goes on there", || !in_window(&mut server.client()));
+    let mut window = server.client();
+    window.subscribe(None);
+    says(&home, pane, "clear");
+    eventually("the window hears that it left", || {
+        let tasks = window.changed().tasks;
+        tasks.is_some_and(|tasks| tasks[0].no_agent)
+    });
+    let back = format!("\"$KEA_BIN\" task take {task}");
+    home.run(&["pane", "send", &pane.to_string(), &back, "--enter"]);
+    eventually("it is back", || !in_window(&mut server.client()));
+    home.run(&["pane", "end", &pane.to_string()]);
+    eventually("it ended too", || in_window(&mut server.client()));
+    let other = agent(&home);
+    does(&home, other, &format!("task take {task}"));
+    let now = state(&home, task);
+    assert_eq!((&now["pane"], now.get("no_agent")), (&json!(other), None));
 }
 
 #[test]

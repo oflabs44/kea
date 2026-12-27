@@ -19,7 +19,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 ## When an agent ends
 
-- **One that you open from the list of a new pane goes on as your shell,** in the same folder and below its last lines. So you can type the `claude --resume …` that it printed. The sign, the name, and the status are then those of a terminal, but a name that you gave stays. This holds for each entry of `new_pane` with a program.
+- **One that you open from the list of a new pane goes on as your shell,** in the same folder and below its last lines. So you can type the `claude --resume …` that it printed. The sign, the name, and the status are then those of a terminal, but a name that you gave stays. Who gave the agent a task hears that it ended. This holds for each entry of `new_pane` with a program.
 - **What a command starts stays ended,** such as `kea split -- claude` or `kea tab new --task … -- claude`: its exit code counts, and who gave the task hears of it.
 - **A pane whose program ended says how, at the bottom.** Enter opens a shell there. Enter counts only when no key came for half a second, so one that was meant for the program starts nothing. From the command line: `kea pane start 7`, or `kea pane start 7 -- claude --resume …`.
 - **An editor** goes with its pane when you quit Neovim, and a view has no program. A pane of another machine does the same as one here, when the Kea there is from 27 December 2026 or later.

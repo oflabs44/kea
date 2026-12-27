@@ -2997,6 +2997,10 @@ async fn start_in(
         .await;
     };
     let program = over.program;
+    // The shell looks like a program that runs, so who gave a task to the one before hears it now or never.
+    if opening.program.is_none() && opening.view.is_none() {
+        tasks::agent_ended(&core, pane).await;
+    }
     // Of one that is lost, the worker went too.
     let worker = worker.filter(|_| matches!(over.state, Life::Ended(_)));
     if let Some(worker) = &worker {
@@ -3012,20 +3016,24 @@ async fn start_in(
         model.put_back(pane, &over);
         Ok(())
     };
+    let place = core.look(|model| {
+        let project = model.projects[model.project_with(pane).ok()?].id;
+        Some((project, model.look(pane).ok()?.0.folder.clone()))
+    });
     let answer = open(core.clone(), opening, undo, |draft, runs| {
         draft.model.fill(pane, runs, Some(program))?;
         Ok((pane, Nothing {}))
     })
     .await?;
     if let Some(link) = worker.and_then(|worker| core.link(&worker)) {
-        tokio::spawn(leave(core, link, pane, over));
+        tokio::spawn(leave(core, link, place, over));
     }
     Ok(answer)
 }
 
 /// Lets the worker forget a program that ended, after another one got its pane. When something that it started
 /// still runs, it gets a hidden pane instead, so that nothing runs where nobody sees it.
-async fn leave(core: Arc<Core>, link: Link, pane: PaneId, over: Terminal) {
+async fn leave(core: Arc<Core>, link: Link, place: Option<(ProjectId, Text)>, over: Terminal) {
     let program = over.program;
     let until = Instant::now() + LEAVES;
     loop {
@@ -3035,10 +3043,12 @@ async fn leave(core: Arc<Core>, link: Link, pane: PaneId, over: Terminal) {
             }
             // Such as a helper that ends a moment after its agent.
             Ok(_) if Instant::now() < until => sleep(ending::PAUSE).await,
-            // Also when nobody knows. A pane that is gone has no project to put it in, and then the next list of
-            // the worker brings it back.
+            // Also when nobody knows.
             Ok(_) | Err(Trouble::NoAnswer | Trouble::Refused(_)) => {
-                return drop(core.act(|draft| draft.model.hide_left(pane, over)));
+                if let Some((project, folder)) = place {
+                    let _ = core.act(|draft| draft.model.hide_left(project, folder, over));
+                }
+                return;
             }
             // The programs went with the worker.
             Err(Trouble::Gone | Trouble::NoWorker(_)) => return,

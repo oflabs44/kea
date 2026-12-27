@@ -1248,6 +1248,16 @@ fn what_an_ended_program_left_running_is_never_lost_sight_of(way: Way) {
     client.call("pane.end", json!({"pane": left})).unwrap();
     assert!(client.state().projects[0].hidden.is_empty());
     assert!(is_running(life(&mut client, pane)));
+
+    // Also when somebody closes the new shell before that.
+    let made = ["tab", "new", "shop", "--", "sh", "-c", script];
+    let pane = home.run(&made)["pane"].as_u64().unwrap();
+    eventually("it ended", || !is_running(life(&mut client, pane)));
+    client.call("pane.start", json!({"pane": pane})).unwrap();
+    client.call("pane.end", json!({"pane": pane})).unwrap();
+    eventually("what is left has a pane", || {
+        client.state().projects[0].hidden.len() == 1
+    });
 }
 
 fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {

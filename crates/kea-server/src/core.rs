@@ -460,8 +460,10 @@ impl Core {
             })
             .collect();
         current.changed = changed;
-        // A project tells which tasks have no agent.
-        let same_tasks = same_projects && model.tasks == current.model.tasks;
+        // A project and what the agents say tell which tasks have no agent.
+        let same_tasks = same_projects
+            && model.statuses == current.model.statuses
+            && model.tasks == current.model.tasks;
         if !same_tasks && model.shown_tasks() != current.model.shown_tasks() {
             current.tasks_changed = revision;
         }
