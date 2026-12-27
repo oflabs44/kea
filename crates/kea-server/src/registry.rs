@@ -468,6 +468,33 @@ impl Argument for Rows {
 /// Lines of a file.
 pub struct Lines(pub String);
 
+/// Several folders, or none. One text is one, as `kea` sent it before.
+pub struct Folders(pub Vec<Text>);
+
+impl Argument for Folders {
+    const OPTIONAL: bool = true;
+
+    fn kind() -> Kind {
+        Kind::List(Box::new(Kind::Path))
+    }
+
+    fn read(value: Value) -> Option<Folders> {
+        match value {
+            Value::Null => Some(Folders(Vec::new())),
+            Value::Array(_) => from_json(value).map(Folders),
+            one => from_json(one).map(|one| Folders(vec![one])),
+        }
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+
+    fn missing() -> Option<Folders> {
+        Some(Folders(Vec::new()))
+    }
+}
+
 impl Argument for Lines {
     fn kind() -> Kind {
         Kind::Lines

@@ -74,7 +74,11 @@ impl Naming {
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
                 Hears::Name(naming) => Some(&mut naming.typed),
-                Hears::Leader(_) | Hears::Panel(_) | Hears::Comment(_) | Hears::Field(..) => None,
+                Hears::Leader(_)
+                | Hears::Panel(_)
+                | Hears::Comment(_)
+                | Hears::Field(..)
+                | Hears::NewProject(_) => None,
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
                 let is_escape = event.key == Key::Escape;
@@ -109,7 +113,14 @@ impl Window {
                     typed.focused = false;
                 }
             }
-            Hears::Leader(_) | Hears::Panel(_) => {}
+            Hears::NewProject(dialog) => self.keep_project(*dialog),
+            // The box that waits for a folder from it.
+            Hears::Panel(mut panel) => {
+                if let Some(dialog) = panel.waiting_project() {
+                    self.keep_project(dialog);
+                }
+            }
+            Hears::Leader(_) => {}
         }
     }
 

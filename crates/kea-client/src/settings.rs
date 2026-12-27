@@ -30,6 +30,8 @@ use crate::theme::SHIPPED;
 pub struct Settings {
     /// Its name. Whether there is one is not checked here.
     pub theme: String,
+    /// Where the small folder of a new project goes. Of the machine of the project.
+    pub project_folder: String,
     pub line_height: f64,
     pub current_line: CurrentLine,
     pub reduce_motion: ReduceMotion,
@@ -55,6 +57,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: SHIPPED[0].0.to_owned(),
+            project_folder: "~/kea".to_owned(),
             line_height: 1.618,
             current_line: CurrentLine::All,
             reduce_motion: ReduceMotion::System,
@@ -87,6 +90,15 @@ impl Settings {
         table(text)?;
         read(text, profile, Path::new(""))?;
         Ok(settings)
+    }
+
+    /// [`Settings::project_folder`] as a whole path.
+    pub fn project_folder(&self, home: &Path) -> Result<PathBuf, String> {
+        let written = &self.project_folder;
+        match written.strip_prefix('~') {
+            Some(below) => Ok(home.join(below.trim_start_matches('/'))),
+            None => Ok(PathBuf::from(written)),
+        }
     }
 
     pub fn has_machines(&self) -> bool {

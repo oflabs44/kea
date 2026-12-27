@@ -76,6 +76,46 @@ pub struct There {
     /// The name of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Label>,
+    /// The project of that pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<FarProject>,
+    /// Whose that project is, when it is a place for guests. Then `project` is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_of: Option<Guest>,
+}
+
+/// A project of another machine, as that one says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarProject {
+    pub id: ProjectId,
+    pub name: String,
+}
+
+/// Whose a project is. In a message it is the field `guest_of`, or nothing: an older program reads each one as its
+/// own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Owner {
+    /// A place for what a project of another machine started here.
+    Guest {
+        guest_of: Guest,
+    },
+    Here {},
+}
+
+impl Default for Owner {
+    fn default() -> Owner {
+        Owner::Here {}
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guest {
+    pub machine: MachineId,
+    /// The host name of the machine, only to show it.
+    pub host: String,
+    /// The one that owns the work, with its name when the place was made.
+    pub project: FarProject,
 }
 
 /// A text from a program in one pane to the agent in another one.
@@ -551,6 +591,19 @@ pub struct Project {
     /// The process that holds its programs. `None`: it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerId>,
+    /// Its small folder, with the README for its goal, decisions, and notes. It is none of its folders.
+    /// `None`: a project from before, or one that was made of a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_folder: Option<Text>,
+    #[serde(flatten)]
+    pub owner: Owner,
+}
+
+impl Project {
+    /// A place for guests without a pane. It is there only for its tasks.
+    pub fn is_empty_guest_place(&self) -> bool {
+        self.owner != Owner::Here {} && self.tabs.is_empty() && self.hidden.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

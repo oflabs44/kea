@@ -21,6 +21,7 @@ mod leader;
 mod link;
 mod machine;
 mod naming;
+mod new_project;
 mod notices;
 mod order;
 mod page;

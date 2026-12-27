@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_client::{
-    Command, Connection, Error, FooterWord, Look, Machine, Notification, PaneId, PaneName,
-    PaneStatus, PluginView, Project, Question, Refused, Role, StateCopy, Status, TabId, Task, Text,
+    Command, Connection, Error, FooterWord, Look, Machine, MachineId, Notification, PaneId,
+    PaneName, PaneStatus, PluginView, Project, Question, Refused, Role, StateCopy, Status, TabId,
+    Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -75,9 +76,17 @@ pub enum End {
     NeedsUpdate,
 }
 
+/// Without the places for guests that have no pane: they are there only for the reports of their tasks.
+fn shown(projects: &[Project]) -> Vec<Project> {
+    let shown = projects.iter().filter(|one| !one.is_empty_guest_place());
+    shown.cloned().collect()
+}
+
 /// What there is on the machine.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Work {
+    /// Which Kea it is. A place for guests elsewhere names it.
+    pub machine: Option<MachineId>,
     pub projects: Vec<Project>,
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
@@ -462,7 +471,8 @@ impl Follower {
                         return Ok(error);
                     }
                     self.says(Server::Known(Arc::new(Work {
-                        projects: self.copy.projects().to_vec(),
+                        machine: Some(connection.identity().clone()),
+                        projects: shown(self.copy.projects()),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),

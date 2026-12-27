@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Label, Message, MessageState, PaneId, Task, There};
+use kea_protocol::state::{
+    FarProject, Guest, Label, Message, MessageState, Owner, PaneId, ProjectId, Task, There,
+};
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -91,6 +93,19 @@ impl Caller {
     /// Whether the caller is one of another machine that the person limited: it does not hear all.
     pub fn is_limited() -> bool {
         Caller::level().is_some_and(|level| level < Level::Control)
+    }
+
+    /// The project that the caller works for, when it is a pane of another machine. For a helper it is that of its
+    /// owner, which can be this machine.
+    pub fn guest() -> Option<Guest> {
+        let there = Caller::there()?;
+        there.pane?;
+        let own = there.project.map(|project| Guest {
+            machine: there.machine,
+            host: there.host,
+            project,
+        });
+        there.guest_of.or(own)
     }
 
     /// Of a caller of another machine.
@@ -406,7 +421,13 @@ pub async fn change<R: Send + 'static>(
         drop(current);
         // Not under the lock: it can have many long texts.
         drop(old);
-        core.learn(|model| model.tasks = tasks);
+        core.learn(|model| {
+            // Only what had a task: another command can have made a place just now, for its first one.
+            let before = std::mem::replace(&mut model.tasks, tasks);
+            for task in before.iter() {
+                model.leave_guest_place(task.project);
+            }
+        });
         all.changes.send_replace(());
         Ok(result)
     });
@@ -490,6 +511,14 @@ fields! {
         machine: String,
         /// The name of this machine
         host: String,
+        /// The project of your pane, or the one of another machine that it helps
+        project: Option<ProjectId>,
+        /// Its name
+        project_name: Option<String>,
+        /// Which Kea has that project, when it is another one
+        project_machine: Option<String>,
+        /// The name of that machine
+        project_host: Option<String>,
         /// Which Kea sent the message of `answer`
         asked_machine: Option<String>,
         /// And from which pane there
@@ -528,7 +557,7 @@ fields! {
 
 async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     let chain = Caller::chain();
-    let (pane, name, asked) = core.look(|model| {
+    let (pane, name, asked, project) = core.look(|model| {
         let pane = chain.iter().find_map(|id| model.pane_of_process(*id));
         // In tmux in a pane, the system does not show the pane, and only the answer goes by what the program says.
         let said = args.own.as_ref().and_then(|own| model.resolve(own).ok());
@@ -547,10 +576,35 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
                 Refusal::new(Reason::InvalidParams, why)
             })
         });
-        (pane, pane.and_then(|pane| model.name_of(pane)), asked)
+        let project = pane.and_then(|pane| model.project_with(pane).ok());
+        let project = project.map(|at| &model.projects[at]);
+        let project = project.map(|project| match &project.owner {
+            Owner::Here {} => (project.id, project.name.clone(), None),
+            Owner::Guest { guest_of } => {
+                let FarProject { id, name } = guest_of.project.clone();
+                let on = (
+                    String::from(guest_of.machine.clone()),
+                    guest_of.host.clone(),
+                );
+                (id, name, Some(on))
+            }
+        });
+        (
+            pane,
+            pane.and_then(|pane| model.name_of(pane)),
+            asked,
+            project,
+        )
     });
     let (machine, asked_pane) = asked.transpose()?.unzip();
+    let on = project.as_ref().and_then(|(.., on)| on.clone());
+    let (project_machine, project_host) = on.unzip();
+    let (project, project_name) = project.map(|(id, name, _)| (id, name)).unzip();
     Ok(Owned {
+        project_machine,
+        project_host,
+        project,
+        project_name,
         pane,
         name,
         machine: String::from(core.machine.clone()),

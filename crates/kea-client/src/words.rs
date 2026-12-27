@@ -201,6 +201,15 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
         set(&mut args, field, word, caller)?;
     }
+    // `kea tab new shop`: the project need not be there, only for a pane of another machine, and still comes by
+    // position.
+    if command.name == "tab.new"
+        && !args.contains_key("project")
+        && let Some(field) = command.args.iter().find(|field| field.name == "project")
+        && let Some(word) = positions.next()
+    {
+        set(&mut args, field, word, caller)?;
+    }
     // `kea pick files main` in a pane looks in the project of that pane.
     let is_somewhere = ["project", "folder", "pane"]
         .iter()
@@ -318,6 +327,18 @@ fn set(
     word: &OsString,
     caller: &Caller,
 ) -> Result<(), String> {
+    if matches!(&field.kind, Kind::List(kind) if **kind == Kind::Path) {
+        let one = Field {
+            kind: Kind::Path,
+            ..field.clone()
+        };
+        let mut read = Map::new();
+        set(&mut read, &one, word, caller)?;
+        let all = args.entry(&field.name).or_insert_with(|| json!([]));
+        let all = all.as_array_mut().expect("only this fills it");
+        all.extend(read.remove(&field.name));
+        return Ok(());
+    }
     let several = match &field.kind {
         Kind::Environment => Some(variable(word).map(|pair| json!(pair))),
         Kind::List(kind) if **kind == Kind::Action => {

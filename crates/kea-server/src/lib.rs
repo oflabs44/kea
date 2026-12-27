@@ -32,6 +32,7 @@ mod login;
 mod mark;
 mod messages;
 mod model;
+mod notes;
 mod notify;
 mod nvim;
 mod person;
@@ -111,9 +112,11 @@ pub struct Config {
 /// start of a program, and can also say what is wrong with them.
 pub type More = Box<dyn Fn(&Environment) -> (Environment, Option<String>) + Send + Sync>;
 
-/// What the settings say of other machines. The binary reads them, because the server has no TOML.
+/// What the settings say that the server needs. The binary reads them, because the server has no TOML.
 pub struct Others {
     pub allows: Allows,
+    /// Where the small folder of a new project goes, as the settings say now.
+    pub place: Place,
     /// What `--on` takes to reach a machine of the settings from here.
     pub name: Names,
     /// The machines that this server stays connected to, as the settings say now.
@@ -145,6 +148,8 @@ pub enum NotTold {
     /// It was refused, such as for a pane without an agent.
     Never,
 }
+
+pub type Place = Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
 
 /// `None`: the settings cannot be read, so the connections stay as they are.
 pub type Machines = Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>;

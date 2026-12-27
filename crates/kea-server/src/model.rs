@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_protocol::frame::MAX_JSON;
+use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    Agent, Axis, Content, Direction, Editor, FooterWord, HiddenPane, Label, Layout, Life, Pane,
-    PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState, Seen, Tab,
-    TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
+    Agent, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane, Label, Layout, Life,
+    Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId, Reported, ScreenState,
+    Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -26,6 +27,7 @@ use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
+use crate::tasks;
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -224,6 +226,7 @@ impl Model {
 
     pub fn new_project(&mut self, name: String, folders: Vec<Text>) -> ProjectId {
         let id = ProjectId(self.id());
+        self.free(&name);
         self.projects.push(Arc::new(Project {
             id,
             name,
@@ -232,8 +235,55 @@ impl Model {
             hidden: Vec::new(),
             comments: Vec::new(),
             worker: None,
+            notes_folder: None,
+            owner: Owner::Here {},
         }));
         id
+    }
+
+    /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
+    pub fn free(&mut self, name: &str) {
+        let has = |project: &Arc<Project>| project.name == name && project.owner != Owner::Here {};
+        if let Some(at) = self.projects.iter().position(has) {
+            let other = self.numbered(name, |_| true);
+            Arc::make_mut(&mut self.projects[at]).name = other;
+        }
+    }
+
+    /// Where a pane of another machine starts something without a word of a project. For a guest of a project of this
+    /// machine (`here`), that is the project itself. For any other, it is the place for its project, made when there
+    /// is none.
+    pub fn guest_place(&mut self, of: Guest, here: &MachineId) -> ProjectId {
+        if of.machine == *here {
+            return of.project.id;
+        }
+        let is_theirs = |project: &&Arc<Project>| {
+            matches!(&project.owner, Owner::Guest { guest_of }
+                if (&guest_of.machine, guest_of.project.id) == (&of.machine, of.project.id))
+        };
+        if let Some(found) = self.projects.iter().find(is_theirs) {
+            return found.id;
+        }
+        // The project of the same work can be on both machines. The window shows the name in `of`.
+        let id = self.new_project(self.numbered(&of.project.name, |_| true), Vec::new());
+        let new = self.projects.last_mut().expect("it was just made");
+        Arc::make_mut(new).owner = Owner::Guest { guest_of: of };
+        id
+    }
+
+    /// Takes away this place for guests when it has nothing left. Any other project stays.
+    pub fn leave_guest_place(&mut self, id: ProjectId) {
+        let is_used = |project: &Project| {
+            let mut workers = self.workers.iter();
+            !project.is_empty_guest_place()
+                || workers.any(|worker| worker.project == Some(id) && worker.has_others())
+                // They would go with it, and somebody still waits for them, or did not read the report yet.
+                || (self.tasks.iter()).any(|task| task.project == id && tasks::is_wanted(task))
+        };
+        let is_left = |project: &Arc<Project>| project.id == id && !is_used(project);
+        if let Some(at) = self.projects.iter().position(is_left) {
+            self.projects.remove(at);
+        }
     }
 
     /// A free name for a project of this folder: that of the folder, with a number when another project has it.
@@ -245,16 +295,25 @@ impl Model {
             "" => "Folder",
             name => name,
         };
-        // With room for the number.
-        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
         let name = match name.bytes().all(|b| b.is_ascii_digit()) {
             // Only digits are an ID.
             true => format!("Folder {name}"),
             false => name.to_owned(),
         };
-        let is_free = |name: &String| self.projects.iter().all(|project| project.name != *name);
+        // A place for guests makes room for it.
+        self.numbered(&name, |project| project.owner == Owner::Here {})
+    }
+
+    /// This name, with a number when another one of these projects has it.
+    fn numbered(&self, name: &str, counts: impl Fn(&Project) -> bool) -> String {
+        // With room for the number.
+        let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
+        let is_free = |name: &String| {
+            let mut projects = self.projects.iter();
+            !projects.any(|project| project.name == *name && counts(project))
+        };
         let numbered = (2..).map(|number| format!("{name} {number}"));
-        let mut names = std::iter::once(name.clone()).chain(numbered);
+        let mut names = std::iter::once(name.to_owned()).chain(numbered);
         names.find(is_free).expect("there is always a next number")
     }
 
@@ -545,15 +604,18 @@ impl Model {
 
     /// Takes a pane away, wherever it is.
     pub fn remove(&mut self, id: PaneId) -> Result<(), Refusal> {
-        match self.find(id)?.0 {
-            Place::Tab(..) => self.take_out(&[(id, Closed::Ended)]),
+        let place = self.find(id)?.0;
+        let project = self.projects[place.project()].id;
+        match place {
+            Place::Tab(..) => self.take_out(&[(id, Closed::Ended)])?,
             Place::Hidden(at, hidden_at) => {
                 Arc::make_mut(&mut self.projects[at])
                     .hidden
                     .remove(hidden_at);
-                Ok(())
             }
         }
+        self.leave_guest_place(project);
+        Ok(())
     }
 
     // ---- Editors ----
@@ -1796,6 +1858,9 @@ impl Model {
             if !names.insert(&project.name) {
                 return refuse(Reason::NameTaken, "another project has this name");
             }
+            if let Some(folder) = &project.notes_folder {
+                check_folder(folder)?;
+            }
             let mut folders = HashSet::new();
             for folder in &project.folders {
                 check_folder(folder)?;
@@ -2418,6 +2483,8 @@ mod tests {
                 hidden: Vec::new(),
                 comments: Vec::new(),
                 worker: None,
+                notes_folder: None,
+                owner: Owner::Here {},
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

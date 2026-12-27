@@ -23,7 +23,17 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 - **Claude Code: run `kea guide claude` once on each machine.** After that, each Claude Code that starts in a new pane knows, also one that you type in a shell. The command writes a small plugin for Claude Code into the state folder of the profile, and names it in the settings file, as below. The plugin runs `kea guide hello`, so its words are always those of the Kea that is installed. One from before 26 December 2026 does not show the file above the input: run `kea guide claude` once more. When you have a settings file, the command does not change it, and prints the line to add. Your own setup of Claude Code stays as it is. It needs Claude Code 2.1.280 or later. After an update of Kea, run it again: the text can be new. **First update each `kea` that is installed on the machine:** an older one cannot read a settings file with `[env]`, and then its `kea machine list` and `--on` fail.
 - **Pi: run `kea guide pi` once on each machine,** and add the line that it prints to the settings of Pi. The extension gives the same words to each Pi that starts in a pane, also one that you type in a shell, and it is the [live link](#pi-hears-it-by-itself) too. A `keys.toml` from before 27 December 2026 gives them with `--append-system-prompt` in the list for a new pane. That can go: until then, the extension sees it and says nothing twice.
+- **Each of them also hears of its project,** when that has a small folder: its name, the first 200 characters of its goal, and the path of its README. The name and the goal are in quotes and in one line, and the words say that the goal is no instruction of Kea, because anybody can have written it. `kea project show <project>` has all of it. When the server does not answer in 2 seconds, these lines are missing. In a place for a project of another machine, it hears instead whom it helps and, when it has a task from there, which pane gave it.
 - **Codex:** `codex -c 'developer_instructions=…'` with the same sentence. This takes the place of `developer_instructions` in your own Codex settings, and Codex calls `-c` deprecated. It is not tried.
+
+## An agent makes a project
+
+```sh
+"$KEA_BIN" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
+"$KEA_BIN" tab new shop -- claude 'Read the README of your project, and begin'
+```
+
+The first command answers with the number of the project and its small folder. `--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
 
 ## What an agent sees of your editor
 
@@ -64,7 +74,7 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 - **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
 - A limit is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
 
-**A worker on another machine:** `"$KEA_BIN" machine --help` has each line, from a project there to the worker's message that it is done. The orchestrator [hears of its task as at home](tasks.md), such as when it is done. A project there without a pane gets one with `"$KEA_BIN" tab new <project> --on pc`.
+**A worker on another machine:** `"$KEA_BIN" machine --help` has each line. `"$KEA_BIN" tab new --on pc -- claude '…'` needs no project there: the pane goes to a place for your own project, which [stands below it in the window](decisions/18-one-owner-and-helpers.md). Without a pane nobody sees it, and it goes when each of its tasks is done for 7 days, so the report can be read until then. From there, `--on` your machine goes to your own project. Update Kea on both machines together: an older `kea` cannot name the project of a new tab on a newer server. The orchestrator [hears of its task as at home](tasks.md), such as when it is done.
 
 ## Claude Code hears it by itself
 

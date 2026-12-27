@@ -45,15 +45,15 @@ machine in the settings of the one that it calls, by the ID of its Kea:
 A worker on another machine, from a pane here. 'pc' is a NAME of
 '\"$KEA_BIN\" machine list', and the numbers are what the commands print:
 
-  \"$KEA_BIN\" project list --on pc
-  \"$KEA_BIN\" tab new 3 --on pc
-  \"$KEA_BIN\" task new 'Prices' --project 3 --on pc
-  \"$KEA_BIN\" split 12 --task 7 --on pc -- claude 'Run \"$KEA_BIN\" task show, and do it'
+  \"$KEA_BIN\" task new 'Prices' --on pc
+  \"$KEA_BIN\" tab new --task 7 --on pc -- claude 'Run \"$KEA_BIN\" task show, and do it'
   \"$KEA_BIN\" send --on pc 14 '<more work>'
   \"$KEA_BIN\" capture 14 --on pc
   \"$KEA_BIN\" task show 7 --on pc
 
-3 is a project there. 'tab new' gives it a pane, when it has none to split (12).
+They go to a place there for your own project, and stand below it in the window.
+Name the folder of the work with '--folder <whole path>' of 'tab new': without
+one it is the home folder there. For a project of that machine, add '--project'.
 A new agent that gets no text waits at an empty prompt, so give it one, as above.
 You hear of the task as at home, such as when it is done: a line comes to the
 agent in your pane. It needs the link that '\"$KEA_BIN\" guide claude' or 'pi' sets up.

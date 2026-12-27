@@ -10,6 +10,8 @@ pub enum Action {
     Focus(Direction),
     Close,
     NewTab,
+    /// Opens the box for a new project.
+    NewProject,
     /// Opens the panel with the folders of the machine, to make a project from one.
     OpenFolder,
     NextTab,
@@ -185,6 +187,7 @@ pub const COMMANDS: &[Command] = &[
     command("pane.close", "Close this pane", Action::Close),
     command("panel.hidden", "Bring back a hidden pane", Action::Hidden),
     command("tab.new", "New tab", Action::NewTab),
+    command("project.new", "New project", Action::NewProject),
     command(
         "project.open",
         "Open a folder as a project",

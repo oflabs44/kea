@@ -296,8 +296,9 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
     place.child(bar).child(list)
 }
 
-/// The window without a project: what it says, and the one row that opens a folder of this machine. `name`: of the
-/// machine, when the window has several. `has_keys`: nothing is over it, so Enter takes the row. `size`: of the place.
+/// The window without a project: what it says, and the buttons for a new project and for a folder of this machine.
+/// `name`: of the machine, when the window has several. `has_keys`: nothing is over it, so Enter takes the first
+/// button. `size`: of the place.
 pub fn start(
     machine: At,
     name: Option<&str>,
@@ -312,10 +313,13 @@ pub fn start(
     };
     let (says, height) = words(says, theme.question, theme.ink, width - 2.0 * INSIDE);
     let is = if has_keys { Is::Chosen } else { Is::Ready };
-    let opens = button("Open a folder", Rank::Main, is, theme)
+    let new = button("New project", Rank::Main, is, theme)
+        .key("new-project-here")
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.new_project(machine, tx));
+    let opens = button("Open a folder", Rank::Other, Is::Ready, theme)
         .key("open-folder")
-        .ml(INSIDE)
         .on_press(move |s: &mut Window, tx: &mut Tx| s.open_folder(machine, tx));
+    let buttons = row().ml(INSIDE).gap(GAP).child(new).child(opens);
     let top = ((h - height - UNDER - button::HEIGHT) / 2.0)
         .floor()
         .max(MARGIN);
@@ -326,7 +330,7 @@ pub fn start(
         .pt(top)
         .child(says.mx(INSIDE).mb(UNDER))
         .items_start()
-        .child(opens)
+        .child(buttons)
 }
 
 /// A row of the list: the key, a sign, and what it opens.

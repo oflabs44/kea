@@ -45,6 +45,7 @@ leader = "space"
 "q" = "pick.list"
 "b" = "sidebar.toggle"
 "o" = "project.fold"
+"P" = "project.new"
 
 # Keys that work at once, without the leader. Programs do not get them any more. Such as:
 # "ctrl+shift+t" = "tab.new"

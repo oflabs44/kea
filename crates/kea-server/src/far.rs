@@ -246,9 +246,13 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
             NoLend::SignInRefused(why) => MachineLink::SignInRefused { why },
             NoLend::TooOld => MachineLink::TooOld,
         };
+        // Before anybody can see it: who looks right then wakes it too.
+        let woken = wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
         core.far.says(&name, link, None);
         tokio::select! {
-            () = wake.notified() => {}
+            () = woken => {}
             () = sleep(QUIET) => {}
         }
     }
@@ -275,6 +279,8 @@ async fn lend(
         host: sys::host_name(),
         pane: None,
         name: None,
+        project: None,
+        guest_of: None,
     };
     let Lent { machine, begun } = (core.others.lends)(name.to_owned(), own, agent(core)).await?;
     if machine == core.machine {
