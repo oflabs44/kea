@@ -1651,4 +1651,8 @@ fn a_program_of_a_plugin_is_no_person_on_another_machine() {
         .unwrap()
         .to_owned();
     assert!(said.contains("not_allowed"), "{said}");
+    // And one that may only send hears no folder of a plugin.
+    let (mut client, _) = crate::machines::far_client(&_server);
+    let all = json!(client.call("plugin.list", json!({})).unwrap().result).to_string();
+    assert!(all.contains("\"tool\"") && !all.contains(&folder), "{all}");
 }

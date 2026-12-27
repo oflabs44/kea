@@ -192,4 +192,4 @@ An older Kea refuses a file with something that it does not know, so first updat
 "0123456789abcdef0123456789abcdef" = "read"
 ```
 
-The key is the ID of the other Kea. `message` is what each one has without a line: names, status, and messages. `read` adds the screens of panes, `control` all else. It counts for [agents in panes there](agents.md#agents-on-two-machines), at their next request.
+The key is the ID of the other Kea. `message` is what each one has without a line: names, status, and messages. `read` adds the screens of panes and every file that an editor has open (`editor read`), `control` all else. It counts for [agents in panes there](agents.md#agents-on-two-machines), at their next request.

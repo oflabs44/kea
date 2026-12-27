@@ -10,6 +10,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 | `KEA_GUIDE` | The command that prints the guide for agents, as a shell takes it: `/…/bin/kea guide` |
 | `KEA_PANE` | The pane and its worker, such as `5@3fa9c1d2`. A command without a pane takes this one. A Neovim has none, because several panes can share it |
 | `KEA_PROFILE` | The profile of the server |
+| `KEA_STARTED` | `1`. The server started this program, so [on another machine](#agents-on-two-machines) it is no person, also without a pane |
 | `PATH` | That of your login shell, with the folder of `KEA_BIN` first. It has only `kea` in it |
 | `TERM`, `COLORTERM`, `TERM_PROGRAM` | `xterm-256color`, `truecolor`, and `kea` |
 
@@ -56,10 +57,10 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 `kea send --on pc 7 "Which port does the API use?"` reaches the agent in pane 7 of the other machine. It reads who wrote it, the pane and the machine, and the command that answers, such as `"$KEA_BIN" send --on mac 3 --answer 14 -`. That `mac` is the name of a machine in its settings that it met as yours, or else your host name, which `ssh` must know there. Both machines need this version of Kea.
 
-- **An agent over there sees names and status and can send messages.** It cannot read a screen or type, and `messages` shows it only its own.
-- **You allow more** in the settings of the machine that is called, by the ID of the other Kea, which the refusal names: `[allow]`, then `"<id>" = "read"` (also screens) or `"control"` (all). It counts at once. An older Kea does not know `[allow]` and cannot read such a file.
+- **An agent over there sees names and status and can send messages.** It cannot read a screen or type, sees no folders or open files, and `messages` shows it only its own. **This holds when both machines have this version.**
+- **You allow more** in the settings of the machine that is called, by the ID of the other Kea, which the refusal names: `[allow]`, then `"<id>" = "read"` (also screens, and each file that an editor has open) or `"control"` (all). It counts at once. An older Kea does not know `[allow]` and cannot read such a file.
 - **You at a terminal, and the window, may do all**, as before.
-- **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice.
+- **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
 - This is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
 
 ## Claude Code hears it by itself

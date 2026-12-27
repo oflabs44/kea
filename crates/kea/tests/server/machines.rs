@@ -3,12 +3,17 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::net::UnixListener;
 use std::process::Stdio;
 use std::time::Duration;
 
+use kea_protocol::client::{Ask, FromClient};
+use kea_protocol::frame;
+use kea_protocol::rpc::{Reason, Refused};
+use kea_protocol::state::There;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Client, Home, Server, eventually};
 use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::home;
@@ -124,7 +129,8 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     // The same again, as after a connection that was lost, is the same message.
     let (code, again, errors) = near_asks(&near, pane, "again", &send);
     assert_eq!((code, &again["message"]), (0, &json!(1)), "{errors}");
-    assert!(errors.contains("It was not sent again"), "{errors}");
+    assert_eq!(again["state"], "already_sent", "{errors}");
+    assert!(errors.contains("was not sent again"), "{errors}");
 
     // It hears of its own messages only, not of what agents there say to each other.
     far.run(&["send", &agent.to_string(), "a secret of this machine"]);
@@ -271,4 +277,78 @@ fn the_command_of_a_task_that_waits_has_the_level_of_its_pane() {
         said.contains("\"error\"")
     });
     assert!(said.contains(r#""reason":"not_allowed""#), "{said}");
+}
+
+/// A client as a pane of another machine is one, at the level `message`.
+pub fn far_client(server: &Server) -> (Client, &'static str) {
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut client = server.client();
+    let there = There {
+        machine: id.to_owned().try_into().unwrap(),
+        host: "mac".to_owned(),
+        pane: None,
+        name: None,
+    };
+    client.ask(&Ask::Caller(there)).unwrap();
+    (client, id)
+}
+
+#[test]
+fn a_far_caller_gets_no_paths_and_no_comments() {
+    let (far, server) = home();
+    far.call(&["project", "new", "api", "--folder", &far.mark()]);
+    far.call(&["tab", "new", "api"]);
+    server.kill();
+    far.change_state(|state| {
+        state["projects"][1]["comments"] = json!([{
+            "id": 1, "file": "/secret.rs", "first": 1, "last": 1,
+            "quote": "let secret = 1;", "text": "why?", "state": "open"
+        }]);
+    });
+    let server = far.serve();
+    let (mut client, id) = far_client(&server);
+    let shown = client.call("project.list", json!({})).unwrap().result;
+    let shown = json!(shown).to_string();
+    let folder = far.path.to_str().unwrap();
+    assert!(shown.contains("api") && !shown.contains(folder), "{shown}");
+    allow(&far, id, "read");
+    let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
+    assert!(
+        shown.contains(folder) && !shown.contains("secret"),
+        "{shown}"
+    );
+    assert_eq!(client.state().projects[1].comments, []);
+    assert_eq!(client.subscribe(None).changed[1].comments, []);
+}
+
+/// The server here runs on after an update, and does not know `pane.own`. A person goes on.
+#[test]
+fn a_person_reaches_another_machine_past_an_older_server_here() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    fs::create_dir_all(near.path.join("state/kea-near")).unwrap();
+    let listener = UnixListener::bind(near.path.join("state/kea-near/socket")).unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let hello = br#"{"versions":{"version":1,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"0"}"#;
+        while let Ok(Some(frame)) = frame::read(&mut stream, &mut Vec::new()) {
+            let answer = match FromClient::decode(frame).unwrap() {
+                FromClient::Hello(_) => {
+                    let len = u32::try_from(hello.len() + 1).unwrap().to_be_bytes();
+                    [&len[..], &[1], hello].concat()
+                }
+                FromClient::Request { id, .. } => Refused {
+                    id: Some(id),
+                    reason: Reason::UnknownCommand,
+                    cause: None,
+                    why: "no command has this name".to_owned(),
+                }
+                .encode()
+                .unwrap(),
+                other => panic!("{other:?}"),
+            };
+            stream.write_all(&answer).unwrap();
+        }
+    });
+    near.run(&["project", "list"]);
 }

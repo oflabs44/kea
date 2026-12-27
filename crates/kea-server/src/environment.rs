@@ -196,6 +196,8 @@ pub fn for_program(base: &Environment, starter: &Starter) -> Environment {
         ("COLORTERM", "truecolor".to_owned()),
         ("TERM_PROGRAM", "kea".to_owned()),
         ("KEA_PROFILE", starter.profile.clone()),
+        // No person started it, also without a pane: 'kea --on' says so to the other machine.
+        ("KEA_STARTED", "1".to_owned()),
     ];
     let ours = ours.map(|(name, value)| (Text::Utf8(name.to_owned()), Text::Utf8(value)));
     let kept = base.0.iter().filter(|(name, _)| !is_foreign(name)).cloned();

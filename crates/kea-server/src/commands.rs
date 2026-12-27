@@ -10,13 +10,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    Colours, EARLIER_ROWS, Earlier, EditorRoom, PICK_TEXT, PaneName, PickRow, PickState, Query,
+    Colours, EARLIER_ROWS, Earlier, EditorRoom, Level, PICK_TEXT, PaneName, PickRow, PickState,
+    Query,
 };
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Agent, Asked, Content, Direction, EditorView, Holds, Label, Life, PaneId, Project, ProjectId,
-    ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
+    Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Pane, PaneId,
+    Project, ProjectId, ScreenState, Selection, TabId, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process, ProgramId, Size, Start};
@@ -2423,12 +2424,38 @@ fn project_show(draft: &mut Draft, args: ProjectShow) -> Result<ShownProject, Re
     Ok(ShownProject { project })
 }
 
-/// Names and status go to a pane of another machine, and comments quote lines of files.
+/// What a pane of another machine sees: never the comments, which quote lines of files, and below `read` only names
+/// and status.
 fn shown(mut project: Project) -> Project {
-    if Caller::there().is_some() {
-        project.comments.clear();
+    let Some(level) = Caller::level() else {
+        return project;
+    };
+    project.comments.clear();
+    if level < Level::Read {
+        project.folders.clear();
+        let tabs = project.tabs.iter_mut();
+        let panes = tabs.flat_map(|tab| panes_in(&mut tab.layout));
+        let hidden = project.hidden.iter_mut().map(|hidden| &mut hidden.pane);
+        panes.into_iter().chain(hidden).for_each(without_paths);
     }
     project
+}
+
+fn panes_in(layout: &mut Layout) -> Vec<&mut Pane> {
+    match layout {
+        Layout::Pane(pane) => vec![pane],
+        Layout::Split { parts, .. } => (parts.iter_mut())
+            .flat_map(|part| panes_in(&mut part.layout))
+            .collect(),
+    }
+}
+
+fn without_paths(pane: &mut Pane) {
+    let none = || Text::Utf8(String::new());
+    pane.folder = none();
+    if let Content::Editor(editor) = &mut pane.content {
+        (editor.file, editor.root) = (none(), None);
+    }
 }
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {

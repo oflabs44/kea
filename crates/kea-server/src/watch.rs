@@ -59,20 +59,7 @@ impl Times {
 /// What `task.show` and `task.list` add to a task whose command runs now and then. It is not saved, because it changes
 /// with each look.
 #[derive(Default)]
-pub struct Watches {
-    looks: Mutex<BTreeMap<u64, Look>>,
-    /// The commands that run now, each by the process that leads its session, with its task.
-    runs: Mutex<BTreeMap<u32, u64>>,
-}
-
-/// A command that runs, as long as this is there.
-struct Runs<'a>(&'a Watches, u32);
-
-impl Drop for Runs<'_> {
-    fn drop(&mut self) {
-        self.0.runs().remove(&self.1);
-    }
-}
+pub struct Watches(Mutex<BTreeMap<u64, Look>>);
 
 #[derive(Default)]
 struct Look {
@@ -83,17 +70,7 @@ struct Look {
 
 impl Watches {
     fn all(&self) -> MutexGuard<'_, BTreeMap<u64, Look>> {
-        self.looks.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn runs(&self) -> MutexGuard<'_, BTreeMap<u32, u64>> {
-        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The task whose command a program comes from. `chain`: [`Caller::chain`](crate::messages::Caller::chain).
-    pub fn task_of(&self, chain: &[u32]) -> Option<u64> {
-        let runs = self.runs();
-        chain.iter().find_map(|process| runs.get(process).copied())
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn add_to(&self, task: &mut Task) {
@@ -205,7 +182,7 @@ async fn follow(core: Arc<Core>, times: Times, places: Arc<Semaphore>, waiting: 
             } => {
                 let folder = PathBuf::from(OsString::from(folder.clone()));
                 let place = places.acquire().await;
-                let (ended, output) = look(&core, id, run, folder, times.runs).await;
+                let (ended, output) = look(&core, run, folder, times.runs).await;
                 drop(place);
                 if let Some(look) = core.watches.all().get_mut(&id) {
                     look.output = output;
@@ -262,13 +239,7 @@ enum Ended {
 
 /// Runs the command once, with the environment of the login shell, as a program in a new pane has it. It and its group
 /// end when this is dropped, and also when somebody kills the server.
-async fn look(
-    core: &Core,
-    task: u64,
-    run: &str,
-    folder: PathBuf,
-    limit: Duration,
-) -> (Ended, Option<String>) {
+async fn look(core: &Core, run: &str, folder: PathBuf, limit: Duration) -> (Ended, Option<String>) {
     let (login, _) = core.login.get().await;
     let env = environment::for_program(&login, &core.starter)
         .0
@@ -287,11 +258,6 @@ async fn look(
         Ok(child) => child,
         Err(e) => return (Ended::CannotRun, Some(format!("cannot run it: {e}"))),
     };
-    // Before the next await, so also before this server hears from the command.
-    let _runs = child.id().map(|process| {
-        core.watches.runs().insert(process, task);
-        Runs(&core.watches, process)
-    });
     let watch = child.stdin.take();
     let mut from = child.stdout.take().expect("it is a pipe");
     let mut said = Vec::new();

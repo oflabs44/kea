@@ -389,18 +389,37 @@ async fn asks_own(
         Err(Error::NoServer) => return Ok(None),
         connection => connection?,
     };
-    let args = answer.map(|answer| ("answer".to_owned(), json!(answer)));
-    let asked = connection
-        .call("pane.own".to_owned(), Map::from_iter(args))
-        .await?;
+    let mut args = Map::new();
+    if let Some(answer) = answer {
+        args.insert("answer".to_owned(), json!(answer));
+        if let Ok(own) = std::env::var("KEA_PANE") {
+            args.insert("own".to_owned(), json!(own));
+        }
+    }
+    let asked = connection.call("pane.own".to_owned(), args).await?;
     Ok(Some(asked.result))
 }
 
 /// What `--on` says to the other machine of who calls. `None`: a person, outside of Kea. The server here finds the
-/// pane by the process, also that of a command which it runs for a task or a plugin. `KEA_PANE` only makes it stricter, where the server cannot know, such as in `tmux`.
+/// pane by the process. `KEA_PANE` only makes it stricter, where the server cannot know, such as in `tmux`.
 async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
-    let in_pane = std::env::var_os("KEA_PANE").is_some();
-    let Some(mut own) = asks_own(profile, None).await? else {
+    // Also in a pane: in an editor, for a task, or for a plugin, the server started it.
+    let in_pane = ["KEA_PANE", "KEA_STARTED"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    let own = match asks_own(profile, None).await {
+        // A server from before an update does not know the command.
+        Err(Error::Refused(refused)) if refused.reason == Reason::UnknownCommand => {
+            if in_pane {
+                let why = "the server here is older than this program, and cannot say which pane calls. Restart it \
+                           with 'kea server stop', then 'kea server start'. The programs go on";
+                return Err(Failure::Other(why.to_owned()));
+            }
+            return Ok(None);
+        }
+        own => own?,
+    };
+    let Some(mut own) = own else {
         if in_pane {
             let why = format!(
                 "no server runs here that can say which pane calls. Start it with: kea server start --profile {}",
@@ -411,8 +430,7 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
         return Ok(None);
     };
     let pane = own.remove("pane");
-    let unattended = own.get("unattended") == Some(&json!(true));
-    if pane.is_none() && !in_pane && !unattended {
+    if pane.is_none() && !in_pane {
         return Ok(None);
     }
     let there = [

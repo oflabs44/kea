@@ -17,7 +17,7 @@ use kea_protocol::client::{
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, ProjectId, TabId, There};
+use kea_protocol::state::{PaneId, Position, Project, ProjectId, TabId, There};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -765,17 +765,10 @@ impl Connection {
 
     /// Whether this client may do what needs this level. One of this machine may do everything.
     fn allowed(&self, needed: Level) -> Result<(), Refusal> {
-        let Caller::Machine(there) = &self.caller else {
+        let Caller::Machine(there, _) = &self.caller else {
             return Ok(());
         };
-        let allows = (self.core.others.allows)(&there.machine);
-        let (has, wrong) = match allows {
-            Ok(has) => (has, String::new()),
-            Err(why) => (
-                Level::Message,
-                format!(". The settings cannot be read: {why}"),
-            ),
-        };
+        let (has, wrong) = level_of(&self.core, there);
         if has >= needed {
             return Ok(());
         }
@@ -791,6 +784,15 @@ impl Connection {
         Err(Refusal::new(Reason::NotAllowed, why))
     }
 
+    /// Comments quote lines of files.
+    fn hide_comments(&self, projects: &mut [Project]) {
+        if matches!(self.caller, Caller::Machine(..)) {
+            projects
+                .iter_mut()
+                .for_each(|project| project.comments.clear());
+        }
+    }
+
     fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
         let host = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
@@ -803,10 +805,10 @@ impl Connection {
         // A program of a pane here is what the system says it is.
         let chain = CALLER.sync_scope(self.caller.clone(), Caller::chain);
         let local = |model: &Model| chain.iter().any(|id| model.pane_of_process(*id).is_some());
-        if matches!(self.caller, Caller::Machine(_)) || self.core.look(local) {
+        if matches!(self.caller, Caller::Machine(..)) || self.core.look(local) {
             return refuse("this connection has its caller already");
         }
-        self.caller = Caller::Machine(there);
+        self.caller = Caller::Machine(there, Level::Message);
         Ok(Done {})
     }
 
@@ -816,6 +818,10 @@ impl Connection {
             return self.refuse(Some(id), Reason::Version, why);
         }
         let core = self.core.clone();
+        // Once for each request, so that the settings count at once.
+        if let Caller::Machine(there, level) = &mut self.caller {
+            *level = level_of(&core, there).0;
+        }
         if let Err(refusal) = self.allowed(levels::of_ask(&ask)) {
             return self.done(id, Err::<Done, _>(refusal));
         }
@@ -871,7 +877,11 @@ impl Connection {
                 let called = CALLER.scope(self.caller.clone(), called).await;
                 self.done(id, called)
             }
-            Ask::GetState {} => self.done(id, Ok(core.state())),
+            Ask::GetState {} => {
+                let mut state = core.state();
+                self.hide_comments(&mut state.projects);
+                self.done(id, Ok(state))
+            }
             Ask::Subscribe { after } => {
                 self.done(id, Ok(Done {}))?;
                 self.revisions.borrow_and_update();
@@ -991,7 +1001,8 @@ impl Connection {
     }
 
     fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
-        let changed = self.core.since(after.as_ref());
+        let mut changed = self.core.since(after.as_ref());
+        self.hide_comments(&mut changed.changed);
         self.subscription = Subscription::From(changed.position.clone());
         self.write(Event::Changed(changed).encode())
     }
@@ -1001,6 +1012,17 @@ impl Connection {
         let frame = frame.map_err(io::Error::other)?;
         self.out.push(frame);
         Ok(())
+    }
+}
+
+/// What a pane of this other machine may do, and what is wrong with the settings that say it.
+fn level_of(core: &Core, there: &There) -> (Level, String) {
+    match (core.others.allows)(&there.machine) {
+        Ok(level) => (level, String::new()),
+        Err(why) => (
+            Level::Message,
+            format!(". The settings cannot be read: {why}"),
+        ),
     }
 }
 
