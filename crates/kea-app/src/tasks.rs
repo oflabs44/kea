@@ -13,7 +13,7 @@ use crate::editor::page::part;
 use crate::footer::{ago, passed};
 use crate::layout::{self, EDGE, LINE, OVER, Rect, SIGN as LOOKS, STEP, TITLE};
 use crate::link::{Answer, Ended, clean};
-use crate::machine::{At, Machine, On};
+use crate::machine::{At, HERE, Machine, On};
 use crate::order::Did;
 use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
@@ -635,9 +635,7 @@ impl Window {
         let is_mixed = self.only(page).is_none();
         let theme = &self.theme;
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
-        let teams: Vec<_> = (self.machines.iter())
-            .map(|machine| machine.server.last().map(|work| Teams::new(work)))
-            .collect();
+        let teams = Teams::new(&self.machines);
         let mut parts = Vec::new();
         let line = || el().w_full().h(LINE).fill(rgb(theme.line));
         for (group, name, own) in groups {
@@ -646,7 +644,7 @@ impl Window {
             let mut rows = vec![head.sticky_top(0.0)];
             for (id, task) in page.shown(*group, own) {
                 let at = Spot::Task(id);
-                let who = who(teams[id.machine.0].as_ref(), task);
+                let who = who(Some(&teams), id.machine, task);
                 let title = text(task.title.clone()).font(theme.font);
                 let title = title.color(rgb(theme.ink)).min_w(0.0).truncate();
                 // The switch says it when there is only one.
@@ -783,13 +781,12 @@ impl Window {
         let (id, task) = self.chosen_task()?;
         let room = (width - 2.0 * EDGE).min(LONGEST).floor();
         let says = |says: String, color| text(says).font(theme.font).color(rgb(color));
-        let teams = self.machines[id.machine.0].server.last();
-        let teams = teams.map(|work| Teams::new(work));
+        let teams = Teams::new(&self.machines);
         let group = Group::of(task);
         let (_, state) = GROUPS.into_iter().find(|(own, _)| *own == group)?;
         let from = match &task.giver {
             Giver::Nobody {} => "You".to_owned(),
-            Giver::Pane { from } => called(teams.as_ref(), *from),
+            Giver::Pane { from } => called(Some(&teams), id.machine.on(*from)),
             Giver::There { from_there } => format!("An agent on {}", from_there.host),
         };
         let passed = passed(task.since, self.time);
@@ -800,7 +797,7 @@ impl Window {
         let facts = [
             ("State", Some(state)),
             ("Waits for", self.wanted(id, task)),
-            ("Agent", who(teams.as_ref(), task)),
+            ("Agent", who(Some(&teams), id.machine, task)),
             ("From", Some(from)),
             ("Project", Some(self.project_of(id, task))),
         ];
@@ -960,23 +957,23 @@ impl Tasks {
 }
 
 /// The name of a pane, as the sidebar has it.
-fn called(teams: Option<&Teams>, pane: kea_client::PaneId) -> String {
+fn called(teams: Option<&Teams>, pane: On<kea_client::PaneId>) -> String {
     let name = teams.and_then(|teams| teams.called(pane));
     name.unwrap_or_else(|| "a closed pane".to_owned())
 }
 
 /// Who does it, or did it. `None`: nobody yet.
-fn who(teams: Option<&Teams>, task: &Task) -> Option<String> {
+fn who(teams: Option<&Teams>, machine: At, task: &Task) -> Option<String> {
     Some(match task.by() {
-        Some(pane) if task.no_agent => format!("{}, no agent", called(teams, pane)),
-        Some(pane) => called(teams, pane),
+        Some(pane) if task.no_agent => format!("{}, no agent", called(teams, machine.on(pane))),
+        Some(pane) => called(teams, machine.on(pane)),
         None if Group::of(task) == Group::Done => "a closed pane".to_owned(),
         None => return None,
     })
 }
 
 fn height(task: &Task) -> f32 {
-    match who(None, task) {
+    match who(None, HERE, task) {
         Some(_) => ROW,
         None => LOW_ROW,
     }
