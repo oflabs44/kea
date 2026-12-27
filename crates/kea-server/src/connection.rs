@@ -15,7 +15,7 @@ use kea_protocol::client::{
     StreamId, Tell, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
-use kea_protocol::hello::{Agreement, Hello, Role};
+use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{PaneId, Position, Project, ProjectId, TabId, There};
 use kea_protocol::worker::{Done, Size};
@@ -100,6 +100,17 @@ struct Connection {
     look: Option<Look>,
     alive: Alive,
     is_window: bool,
+    /// Of a connection that came backwards, until its caller said its pane: the only Kea that it can be.
+    unnamed: Option<MachineId>,
+}
+
+/// What becomes of a connection when its talk is over.
+enum After {
+    Ends,
+    /// The server of this machine lent it to us.
+    Lends(There),
+    /// Its bytes go to and from this connection from now on.
+    Joins(crate::far::Use),
 }
 
 /// Whether the client is still there. Only one that says so itself is asked for it: one on this
@@ -226,12 +237,29 @@ struct Slow {
 /// Serves a client until it goes, or until it says something after which nobody knows where the
 /// next frame starts.
 pub async fn serve(core: Arc<Core>, stream: UnixStream) {
-    let (tell, done) = mpsc::channel(SLOW);
     let process = (stream.peer_cred().ok()).and_then(|peer| peer.pid()?.try_into().ok());
     let caller = process.map_or(Caller::Unknown, |process| Caller::Process {
         process,
         came: sys::starts_now(),
     });
+    run(core, stream, caller, None).await;
+}
+
+/// Serves what comes backwards over a connection that this server lent to the one with this name. It is a caller of
+/// that machine from its first byte on, and nothing that it says makes it more.
+pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId, name: String) {
+    let there = There {
+        machine: machine.clone(),
+        host: name,
+        pane: None,
+        name: None,
+    };
+    let caller = Caller::Machine(there, Level::Message);
+    run(core, stream, caller, Some(machine)).await;
+}
+
+async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Option<MachineId>) {
+    let (tell, done) = mpsc::channel(SLOW);
     let (reader, writer) = stream.into_split();
     let mut connection = Connection {
         slow: Slow {
@@ -257,23 +285,45 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
         look: None,
         alive: Alive::default(),
         is_window: false,
+        unnamed,
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
-    if matches!(greeted, Ok(Ok(()))) {
-        let windows = usize::from(connection.is_window);
-        connection
-            .core
-            .windows
-            .fetch_add(windows, Ordering::Relaxed);
-        // An error says only that the client is gone or makes no sense. Both end here.
-        let _ = connection.talk().await;
-        connection
-            .core
-            .windows
-            .fetch_sub(windows, Ordering::Relaxed);
+    if !matches!(greeted, Ok(Ok(()))) {
+        return;
     }
+    let windows = usize::from(connection.is_window);
+    connection
+        .core
+        .windows
+        .fetch_add(windows, Ordering::Relaxed);
+    // An error says only that the client is gone or makes no sense. Both end here.
+    let after = connection.talk().await;
+    connection
+        .core
+        .windows
+        .fetch_sub(windows, Ordering::Relaxed);
     connection.detach_all();
     connection.core.forgets_look(connection.id);
+    let Connection {
+        core,
+        reader,
+        writer,
+        buffer,
+        ..
+    } = connection;
+    let Ok(mut stream) = reader.reunite(writer) else {
+        return;
+    };
+    match after {
+        Ok(After::Lends(there)) => crate::far::keep(&core, stream, buffer, there).await,
+        Ok(After::Joins(mut used)) => {
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut stream, &mut used.stream) => {}
+                () = core.reaches(Phase::Closed) => {}
+            }
+        }
+        Ok(After::Ends) | Err(_) => {}
+    }
 }
 
 /// Tells a client that the server has no place for it.
@@ -297,7 +347,8 @@ impl Connection {
             return Err(io::ErrorKind::InvalidData.into());
         };
         self.agreement = client::VERSIONS.agree(hello.versions);
-        self.is_window = hello.role == client::Role::App;
+        // A window is where the person sits, and this caller is on another machine.
+        self.is_window = hello.role == client::Role::App && self.unnamed.is_none();
         let hello = Hello {
             versions: client::VERSIONS,
             role: Role::Server,
@@ -307,7 +358,7 @@ impl Connection {
         self.write(hello.encode())
     }
 
-    async fn talk(&mut self) -> io::Result<()> {
+    async fn talk(&mut self) -> io::Result<After> {
         loop {
             // Answers never wait for the output of a terminal, except for one frame.
             if self.out.waits() == 0
@@ -327,7 +378,7 @@ impl Connection {
                 && self.waits.is_empty()
                 && self.streams.turns.is_empty()
             {
-                return Ok(());
+                return Ok(After::Ends);
             }
             let mut revisions = self.revisions.clone();
             let is_subscribed = matches!(self.subscription, Subscription::From(_));
@@ -398,7 +449,24 @@ impl Connection {
                 }
             };
             match message {
-                Ok(message) => self.hear(message).await?,
+                Ok(message) => {
+                    let after = match message {
+                        Ok(FromClient::Request {
+                            id,
+                            ask: ask @ (Ask::Lend(_) | Ask::Join { .. }),
+                        }) => self.hands_over(id, ask).await?,
+                        message => {
+                            self.hear(message).await?;
+                            After::Ends
+                        }
+                    };
+                    if !matches!(after, After::Ends) {
+                        self.writer
+                            .write_all(&self.out.bytes[self.out.written..])
+                            .await?;
+                        return Ok(after);
+                    }
+                }
                 // A client can say that it asks nothing more, and still wait for answers.
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     self.stage = Stage::OnlyListens;
@@ -488,6 +556,41 @@ impl Connection {
         }
     }
 
+    /// A request after which this connection is no longer one of a client.
+    async fn hands_over(&mut self, id: RequestId, ask: Ask) -> io::Result<After> {
+        // A program of a pane could say that it is another machine, and a caller of one could go on to a third.
+        let chain = CALLER.sync_scope(self.caller.clone(), Caller::chain);
+        let local = |model: &Model| chain.iter().any(|id| model.pane_of_process(*id).is_some());
+        if matches!(self.caller, Caller::Machine(..)) && matches!(ask, Ask::Join { .. })
+            || self.unnamed.is_some()
+            || matches!(ask, Ask::Lend(_)) && self.core.look(local)
+        {
+            let why =
+                "only a server of another machine lends a connection, and only one here takes it";
+            self.refuse(Some(id), Reason::NotAllowed, why)?;
+            return Ok(After::Ends);
+        }
+        match ask {
+            Ask::Lend(there) => {
+                self.done(id, Ok(Done {}))?;
+                Ok(After::Lends(there))
+            }
+            Ask::Join { name, machine } => {
+                match crate::far::join(&self.core, &name, machine.as_ref()).await {
+                    Ok(used) => {
+                        self.done(id, Ok(Done {}))?;
+                        Ok(After::Joins(used))
+                    }
+                    Err(why) => {
+                        self.refuse(Some(id), Reason::Stopped, why)?;
+                        Ok(After::Ends)
+                    }
+                }
+            }
+            _ => Ok(After::Ends),
+        }
+    }
+
     // ---- Streams ----
 
     fn listen(&mut self, tell: Tell) {
@@ -545,7 +648,8 @@ impl Connection {
                 self.look = Some(look);
             }
             Tell::Alive {} => self.alive.begin(),
-            Tell::Unknown => {}
+            // Only on a lent connection: see `far.rs`.
+            Tell::Begun {} | Tell::Unknown => {}
         }
     }
 
@@ -774,7 +878,7 @@ impl Connection {
         }
         let (id, host) = (String::from(there.machine.clone()), &there.host);
         let why = format!(
-            "this needs the level '{}' here, and a pane of {host} has '{}'. Only the person allows more, with this \
+            "this needs the level '{}' here, and a caller of {host} has '{}'. Only the person allows more, with this \
              line in {}, under [allow]: \"{id}\" = \"{}\"{wrong}",
             needed.name(),
             has.name(),
@@ -802,6 +906,12 @@ impl Connection {
         {
             return refuse("`host` is no name of a machine");
         }
+        if let Some(machine) = self.unnamed.take() {
+            // Its pane and its host are what it says. Which Kea it is, is not.
+            let there = There { machine, ..there };
+            self.caller = Caller::Machine(there, Level::Message);
+            return Ok(Done {});
+        }
         // A program of a pane here is what the system says it is.
         let chain = CALLER.sync_scope(self.caller.clone(), Caller::chain);
         let local = |model: &Model| chain.iter().any(|id| model.pane_of_process(*id).is_some());
@@ -826,6 +936,12 @@ impl Connection {
             return self.done(id, Err::<Done, _>(refusal));
         }
         match ask {
+            // They do not get here: see `hands_over`.
+            Ask::Lend(_) | Ask::Join { .. } => Ok(()),
+            Ask::Connections {} => {
+                let connections = crate::far::connections(&core);
+                self.done(id, Ok(connections))
+            }
             Ask::Caller(there) => {
                 let said = self.says_caller(there);
                 self.done(id, said)

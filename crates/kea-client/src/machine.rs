@@ -1,22 +1,27 @@
 //! Another machine: its addresses, which Kea it is, and the way to it.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kea_protocol::client::Role;
+use kea_protocol::client::{
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Event, FromServer, RequestId, Role, Tell,
+};
+use kea_protocol::frame::TooLong;
 use kea_protocol::hello::{Hello, MachineId};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::There;
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 use crate::ssh::{Failed, Ssh};
 use crate::task::Carrier;
-use crate::{Connection, Error, Expects, Profile, greet, settings};
+use crate::{Connection, Error, Expects, Profile, first, greet, settings};
 
 /// How long an address has until the server there says hello.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -95,6 +100,12 @@ pub struct Machine {
     pub(crate) from: From,
     /// The pane that this program runs in, which each new connection says. `None`: a person.
     pub(crate) caller: Option<Box<There>>,
+    /// Whether the server here stays connected to it.
+    pub(crate) connects: bool,
+    /// The socket of the server here, which may have a connection from that machine.
+    pub(crate) through: Option<PathBuf>,
+    /// The `SSH_AUTH_SOCK` for `ssh`, when that of this process is not the person's.
+    pub(crate) agent: Option<OsString>,
 }
 
 /// Where a machine is from.
@@ -129,6 +140,21 @@ impl Machine {
     /// Each connection from now on says that this program runs in that pane.
     pub fn calls_from(&mut self, there: There) {
         self.caller = Some(Box::new(there));
+    }
+
+    /// From now on, a connection that this machine made to the server of this socket is taken first.
+    pub fn through(&mut self, socket: PathBuf) {
+        self.through = Some(socket);
+    }
+
+    /// The program that keeps the keys of the person.
+    pub fn uses_agent(&mut self, socket: OsString) {
+        self.agent = Some(socket);
+    }
+
+    /// Whether the server here stays connected to it.
+    pub fn connects(&self) -> bool {
+        self.connects
     }
 
     pub fn name(&self) -> &str {
@@ -263,6 +289,15 @@ impl Machine {
         start: Start,
         expected: Option<&MachineId>,
     ) -> Result<Met, Error> {
+        let back = match &self.through {
+            Some(socket) => self.back(socket, role.clone(), expected).await,
+            None => Back::NotAsked,
+        };
+        let no_back = match back {
+            Back::Met(met) => return Ok(*met),
+            Back::NotAsked => None,
+            Back::None(why) => Some(why),
+        };
         let mut left = self.addresses.iter();
         let mut tries = JoinSet::new();
         let mut failed = Vec::new();
@@ -270,7 +305,7 @@ impl Machine {
         // The others end with `tries`.
         loop {
             if left.len() == 0 && tries.is_empty() {
-                return Err(self.no_way(failed));
+                return Err(self.no_way(failed, no_back));
             }
             tokio::select! {
                 () = sleep_until(next), if left.len() > 0 => {
@@ -295,6 +330,66 @@ impl Machine {
                 }
             }
         }
+    }
+
+    /// Over a connection that the machine made to the server here.
+    async fn back(&self, socket: &Path, role: Role, expected: Option<&MachineId>) -> Back {
+        match timeout(LIMIT_WITH_START, self.join(socket, role, expected)).await {
+            Ok(Ok(met)) => Back::Met(Box::new(met)),
+            // No server here, or one from before an update.
+            Ok(Err(Error::NoServer)) => Back::NotAsked,
+            Ok(Err(Error::Refused(refused))) if refused.reason == Reason::UnknownMessage => {
+                Back::NotAsked
+            }
+            Ok(Err(error)) => Back::None(error.to_string()),
+            Err(_) => Back::None("it did not answer".to_owned()),
+        }
+    }
+
+    async fn join(
+        &self,
+        socket: &Path,
+        role: Role,
+        expected: Option<&MachineId>,
+    ) -> Result<Met, Error> {
+        let mut stream = UnixStream::connect(socket)
+            .await
+            .map_err(|_| Error::NoServer)?;
+        let mut buffer = Vec::new();
+        greet(&mut stream, &mut buffer, role.clone(), Expects::Hello).await?;
+        let ask = Ask::Join {
+            name: self.name.clone(),
+            machine: expected.cloned(),
+        };
+        request(&mut stream, &mut buffer, ask).await?;
+        // The server there says nothing before our hello.
+        let Hello { machine, .. } = greet(&mut stream, &mut buffer, role, Expects::Hello).await?;
+        if expected.is_some_and(|right| machine != *right) {
+            return Err(Error::Unreachable("it is another Kea".to_owned()));
+        }
+        Ok(Met {
+            stream,
+            buffer,
+            carrier: Carrier::Back,
+            machine,
+        })
+    }
+
+    /// Connects over SSH and lends the connection to the server there, which it says to be `own`. It starts no server
+    /// there.
+    pub async fn lend(&self, own: There) -> Result<Lent, Error> {
+        let known = self.identity().map_err(Error::Unreachable)?;
+        let role = Role::Server {
+            machine: own.machine.clone(),
+        };
+        let mut met = self.meet(role, Start::Never, known.as_ref()).await?;
+        if known.is_none() {
+            self.remember(&met.machine)?;
+        }
+        if met.machine != own.machine {
+            request(&mut met.stream, &mut met.buffer, Ask::Lend(own)).await?;
+        }
+        Ok(Lent { met })
     }
 
     async fn over(&self, address: &str, role: Role, start: Start) -> Result<Met, Error> {
@@ -323,7 +418,7 @@ impl Machine {
         Ok(Met {
             stream,
             buffer,
-            ssh,
+            carrier: Carrier::Ssh(ssh),
             machine,
         })
     }
@@ -345,7 +440,7 @@ impl Machine {
 
     /// One error for all addresses. An update helps whatever the others said. It is only then "wrong" when no
     /// address can still turn out to be the right one.
-    fn no_way(&self, mut failed: Vec<(String, Error)>) -> Error {
+    fn no_way(&self, mut failed: Vec<(String, Error)>, no_back: Option<String>) -> Error {
         if let Some(at) = failed.iter().position(|(_, e)| e.needs_update()) {
             return failed.swap_remove(at).1;
         }
@@ -364,6 +459,9 @@ impl Machine {
                 self.name
             );
         }
+        if let Some(no_back) = no_back {
+            why += &format!("\n  a connection from there to here: {no_back}");
+        }
         if matches!(self.from, From::Name) {
             why += &format!(
                 "\n'{}' is in no settings file, so ssh got it as it is. See 'kea machine --help'",
@@ -381,16 +479,92 @@ impl Machine {
 struct Met {
     stream: UnixStream,
     buffer: Vec<u8>,
-    ssh: Ssh,
+    carrier: Carrier,
     machine: MachineId,
+}
+
+/// What the server here had for another machine.
+enum Back {
+    Met(Box<Met>),
+    /// No server here can be asked.
+    NotAsked,
+    /// It has no connection from there, and why.
+    None(String),
+}
+
+/// A connection that is lent to the server of another machine. When it is dropped, its `ssh` ends.
+pub struct Lent {
+    met: Met,
+}
+
+impl Lent {
+    /// Which Kea it was lent to.
+    pub fn machine(&self) -> &MachineId {
+        &self.met.machine
+    }
+
+    /// Waits until somebody there uses it. Then the stream is a connection from that server, and whoever holds it
+    /// holds the second value too.
+    pub async fn begun(mut self) -> Result<(UnixStream, Box<dyn Send>), Error> {
+        let Met {
+            stream,
+            buffer,
+            carrier,
+            ..
+        } = &mut self.met;
+        let mut alive = interval(ALIVE_EVERY);
+        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Turns and not time: while this process sleeps, nobody can be heard.
+        let mut missed = 0;
+        loop {
+            tokio::select! {
+                message = first(stream, buffer, Expects::Hello) => {
+                    missed = 0;
+                    if let FromServer::Event(Event::Begin {}) = message? {
+                        break;
+                    }
+                }
+                _ = alive.tick() => {
+                    missed += 1;
+                    if missed > ALIVE_MISSED {
+                        return Err(Error::Lost("it said nothing".to_owned()));
+                    }
+                    send(stream, Tell::Alive {}.encode()).await?;
+                }
+            }
+        }
+        send(stream, Tell::Begun {}.encode()).await?;
+        if let Carrier::Ssh(ssh) = carrier {
+            ssh.works();
+        }
+        Ok((self.met.stream, Box::new(self.met.carrier)))
+    }
+}
+
+async fn send(stream: &mut UnixStream, frame: Result<Vec<u8>, TooLong>) -> Result<(), Error> {
+    let frame = frame.map_err(|e| Error::Lost(e.to_string()))?;
+    Ok(stream.write_all(&frame).await?)
+}
+
+/// One request, before there is a task.
+async fn request(stream: &mut UnixStream, buffer: &mut Vec<u8>, ask: Ask) -> Result<(), Error> {
+    send(stream, ask.encode(&RequestId::Number(1))).await?;
+    loop {
+        match first(stream, buffer, Expects::Hello).await? {
+            FromServer::Answer { .. } => return Ok(()),
+            FromServer::Refused(refused) => return Err(Error::Refused(refused)),
+            _ => {}
+        }
+    }
 }
 
 impl Met {
     /// Only for the right one: from now on, something is sent.
     fn begin(mut self) -> Connection {
-        self.ssh.works();
-        let carrier = Carrier::Ssh(self.ssh);
-        Connection::begin(self.stream, self.buffer, carrier, self.machine)
+        if let Carrier::Ssh(ssh) = &mut self.carrier {
+            ssh.works();
+        }
+        Connection::begin(self.stream, self.buffer, self.carrier, self.machine)
     }
 }
 

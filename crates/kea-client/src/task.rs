@@ -156,6 +156,8 @@ pub enum Carrier {
     Socket,
     /// A program that passes everything on.
     Ssh(Ssh),
+    /// The server here, which passes everything on to one of another machine.
+    Back,
 }
 
 /// How long the last words may take when nobody has a handle any more. It reads nothing then, so the
@@ -218,7 +220,7 @@ impl Task {
             return;
         };
         let end = match &mut self.carrier {
-            Carrier::Socket => end,
+            Carrier::Socket | Carrier::Back => end,
             Carrier::Ssh(ssh) => {
                 // It can hang as the network does.
                 if matches!(end, End::Io(io::ErrorKind::TimedOut, _)) {
@@ -272,7 +274,7 @@ impl Task {
         let mut cannot_write: Option<io::Error> = None;
         // Neither SSH nor TCP notices soon that the network is gone. On this machine, a server that
         // ends closes the socket.
-        let is_far = matches!(self.carrier, Carrier::Ssh(_));
+        let is_far = matches!(self.carrier, Carrier::Ssh(_) | Carrier::Back);
         let mut alive = interval(ALIVE_EVERY);
         alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Any bytes count, and turns and not time: while this process sleeps, nobody can be heard.
@@ -511,7 +513,7 @@ impl Task {
                 }
             }
             // That it came is all, or it is from a newer server.
-            Event::Alive {} | Event::Unknown => {}
+            Event::Alive {} | Event::Begin {} | Event::Unknown => {}
         }
     }
 

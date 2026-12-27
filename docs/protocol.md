@@ -509,6 +509,22 @@ A command with `--on` that runs in a pane says so first on each connection, also
 - **It never starts a server** there.
 - The server does not check that it is true. SSH already let the client do everything, so this is a guard against mistakes.
 
+#### The way back
+
+A server stays connected to each machine of its settings (`connect = false` in an entry switches that off), so that the other one needs no way of its own. It is a client there as any other, with the role `server`, and starts no server.
+
+1. It runs `ssh … kea connect --no-start`, says hello, and asks `connection.lend` with `machine`, `host`, and no `pane`. The answer is `{}`. From then on, only `connection.alive` goes both ways, each second.
+2. A command there with `--on` this machine asks its own server `connection.join`, with `name` and, when it met the machine before, `machine`. The name is a host name. The server takes a lent connection of that Kea, and sends the notification `connection.begin` on it.
+3. The lender answers `connection.begun`, its last frame there. Then the server answers `connection.join` with `{}`, and passes bytes on in both directions. So the command says hello again, to the server of the other machine, and goes on as over SSH.
+4. The lender serves that connection itself, and lends the next one at once.
+
+- **What comes backwards is a caller of another machine, always**: also a person in a usual terminal, and also without `connection.caller`. Its level is that of the Kea that it was lent to. `connection.caller` can add its pane and host, but not another `machine`. It is never a window.
+- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. The next command waits up to 10 seconds for the next one, which takes one sign-in of `ssh`. At most 32 are used at once.
+- **Which way `--on` takes:** a lent connection when there is one, else SSH. The error names both.
+- A caller of another machine can neither lend nor join, and a program in a pane cannot lend.
+- After a loss, the lender tries again, with pauses of 0.5, 1, 2 and so on, up to 60 seconds. They begin anew after a connection that was used, or a try that lasted 10 seconds.
+- A server from before refuses `connection.lend` with `unknown_message`, and a command then uses SSH.
+
 #### Is the other side still there?
 
 Neither SSH nor TCP notices soon that the network is gone. So a client from another machine sends the notification `connection.alive` when it had nothing else to send for 1 second. From the first one on, the server does the same.
@@ -537,6 +553,9 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `method` | `params` | `result` |
 | --- | --- | --- |
 | `connection.caller` | `machine`, `host`, `pane` and `name`, the last two optional | `{}`. See [who calls](#who-calls) |
+| `connection.lend` | `machine`, `host` | `{}`, and then [the way back](#the-way-back) |
+| `connection.join` | `name`, `machine`, optional | `{}`, and then the bytes of the other server |
+| `connection.list` | | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected`, `away` with `since` (seconds since 1970), or `itself` |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |

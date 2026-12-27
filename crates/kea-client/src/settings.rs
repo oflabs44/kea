@@ -19,7 +19,6 @@ use crate::look::{
 };
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
-use kea_protocol::state::There;
 
 use crate::machine::{From, Machine};
 use crate::theme::SHIPPED;
@@ -217,6 +216,8 @@ struct Entry {
     addresses: Vec<String>,
     kea: Option<String>,
     profile: Option<String>,
+    /// `false`: the server here does not stay connected to it.
+    connect: Option<bool>,
 }
 
 /// Every machine of the settings, by its name. An error is for a person, and names the file.
@@ -243,16 +244,11 @@ pub fn allows(profile: &Profile, machine: &MachineId) -> Result<Level, String> {
     })
 }
 
-/// What `--on` takes to reach the machine that says it is this one: a machine of the settings that was met as this
-/// Kea, or else its host name.
-pub fn name_of(profile: &Profile, there: &There) -> String {
+/// The machine of the settings that was met as this Kea: what `--on` takes to reach it.
+pub fn name_of(profile: &Profile, id: &MachineId) -> Option<String> {
     let mut all = machines(profile).unwrap_or_default().into_iter();
-    let met = all.find(|machine| {
-        machine
-            .identity()
-            .is_ok_and(|id| id.as_ref() == Some(&there.machine))
-    });
-    met.map_or_else(|| there.host.clone(), |machine| machine.name)
+    let met = all.find(|machine| machine.identity().is_ok_and(|met| met.as_ref() == Some(id)));
+    met.map(|machine| machine.name)
 }
 
 /// What the person wants in the environment of every pane, from `[env]`.
@@ -356,6 +352,9 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
         profile: profile.clone(),
         from: From::Name,
         caller: None,
+        connects: false,
+        through: None,
+        agent: None,
     }))
 }
 
@@ -370,6 +369,7 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             addresses,
             kea,
             profile: theirs,
+            connect,
         } = entry;
         if addresses.is_empty() {
             return wrong(".addresses", "it needs at least one address");
@@ -401,6 +401,9 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             profile: theirs,
             from: From::Settings,
             caller: None,
+            connects: connect.unwrap_or(true),
+            through: None,
+            agent: None,
         })
     };
     settings.machines.into_iter().map(machine).collect()

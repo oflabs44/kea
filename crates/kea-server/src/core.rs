@@ -93,6 +93,7 @@ pub struct Core {
     /// The file with the variables of the person.
     pub settings: PathBuf,
     pub others: Others,
+    pub far: crate::far::Far,
     claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
@@ -182,6 +183,7 @@ impl Core {
             home: login.home.clone(),
             settings,
             others,
+            far: Default::default(),
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),

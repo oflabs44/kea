@@ -217,7 +217,7 @@ impl Place {
             say(&format!("{} is the Kea {id} from now on", machine.name()));
         }
         let link = Link::new(machine.clone(), role, connection);
-        Ok(Line::There(link))
+        Ok(Line::There(Box::new(link)))
     }
 
     fn is_far(&self) -> bool {
@@ -228,7 +228,7 @@ impl Place {
 /// A connection to the server. Only one to another machine can come back.
 pub enum Line {
     Here(Connection),
-    There(Link),
+    There(Box<Link>),
 }
 
 impl Line {
@@ -506,7 +506,9 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Call(words) => check_server(words)?,
         Wanted::Attach(words) => crate::attach::check(words, on.is_some())?,
         Wanted::Machines(wanted) => {
-            return crate::machines::run(&profile, wanted, json).map(Done::said);
+            return crate::machines::run(&profile, wanted, json)
+                .await
+                .map(Done::said);
         }
         Wanted::Settings(wanted) => {
             return crate::settings::run(&profile, wanted, json).map(Done::said);
@@ -527,6 +529,7 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
     let place = match on {
         Some(name) => {
             let mut machine = crate::machines::find(&profile, &name.to_string_lossy())?;
+            machine.through(profile.socket().map_err(Failure::Other)?);
             if let Some(there) = own_pane(&profile).await? {
                 machine.calls_from(there);
             }
@@ -537,7 +540,12 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
     let tried = attempts(&profile, &place, json, &wanted, until).await;
     tried.map_err(|failure| match (place, failure) {
         (Place::There(_), Failure::NoWay(no, why)) => {
-            Failure::NoWay(no, why + not_delivered(&wanted))
+            let why = match not_delivered(&wanted) {
+                "" => why,
+                // It can end with a full stop of its own.
+                said => why.trim_end_matches('.').to_owned() + said,
+            };
+            Failure::NoWay(no, why)
         }
         (_, failure) => failure,
     })
@@ -920,7 +928,7 @@ async fn wait(
             (Err(error), Line::There(link)) if error.is_lost() => (link, error),
             (called, _) => return called,
         };
-        line = Line::There(in_time(until, again(link, lost)).await?);
+        line = Line::There(Box::new(in_time(until, again(*link, lost)).await?));
     }
 }
 

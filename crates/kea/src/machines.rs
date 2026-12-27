@@ -1,8 +1,9 @@
-//! `kea machine`: the other machines of the settings. It needs no server and no connection.
+//! `kea machine`: the other machines of the settings. It works without a server, which only says what is connected.
 
 use std::ffi::OsString;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{Machine, Profile};
+use kea_client::{Connection, Connections, Machine, MachineLink, Profile, Role};
 use serde_json::{Value, json};
 
 use crate::cli::{Failure, Side, clean, columns};
@@ -27,6 +28,13 @@ $XDG_CONFIG_HOME:
   kea         Where 'kea' is there. Without it: on the PATH, or in ~/.local/bin,
               ~/.cargo/bin, /opt/homebrew/bin, or /usr/local/bin
   profile     The profile there. Without it: the same as here
+  connect     'false': the server here does not stay connected to it
+
+The server here stays connected to each machine, over the same SSH, and starts no
+server there. The other one can use that connection for its own '--on' this
+machine, so it needs no SSH of its own. Its host name is the name, and it is a
+caller of another machine, also a person there: the levels below count. A change
+of the machines counts at the next 'kea machine list', or a restart of the server.
 
 A program in a pane that uses '--on' may, on the other machine, see names and
 status and send messages. The person allows more in the settings there, by the
@@ -43,7 +51,8 @@ The first connection remembers which Kea it met, and says so. Later, another one
 is refused at every address before it is asked anything. A command that needs a
 server can still start one there, when none ran.
 
-  list        Shows the machines, their addresses, and which Kea each one is
+  list        Shows the machines, their addresses, which Kea each one is, and
+              whether it is connected
   forget      Forgets which Kea a machine was, such as when it has a new one. The
               next connection remembers the one that it meets then
 
@@ -80,10 +89,11 @@ impl Wanted {
     }
 }
 
-pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Failure> {
+pub async fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Failure> {
     match wanted {
         Wanted::List => list(
             &Machine::all(profile).map_err(Failure::Other)?,
+            &connections(profile).await,
             profile,
             json,
         ),
@@ -112,18 +122,79 @@ pub fn find(profile: &Profile, name: &str) -> Result<Machine, Failure> {
     }
 }
 
-fn list(machines: &[Machine], profile: &Profile, json: bool) -> Result<String, Failure> {
+/// What the server here says of its connections. Empty when none runs, or one from before an update.
+async fn connections(profile: &Profile) -> Connections {
+    let asked = async {
+        let socket = profile.socket().ok()?;
+        let server = Connection::open(&socket, Role::CommandLine).await.ok()?;
+        server.connections().await.ok()
+    };
+    asked.await.unwrap_or_default()
+}
+
+/// Of one machine, from here and from there: `connected from here`, or `away 5 min`.
+fn connection(to: Option<MachineLink>, from: Option<MachineLink>) -> String {
+    use MachineLink::{Away, Connected, Connecting, Itself};
+    match (to, from) {
+        (Some(Connected), Some(Connected)) => "connected from here and from there".to_owned(),
+        (Some(Connected), _) => "connected from here".to_owned(),
+        (_, Some(Connected)) => "connected from there".to_owned(),
+        (Some(Itself), _) => "it is this Kea".to_owned(),
+        (Some(Connecting), _) => "connecting".to_owned(),
+        (Some(Away { since }), _) | (_, Some(Away { since })) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(0, |now| now.as_secs());
+            match now.saturating_sub(since) {
+                seconds @ ..120 => format!("away {seconds} s"),
+                seconds @ ..7200 => format!("away {} min", seconds / 60),
+                seconds => format!("away {} h", seconds / 3600),
+            }
+        }
+        _ => "-".to_owned(),
+    }
+}
+
+fn list(
+    machines: &[Machine],
+    server: &Connections,
+    profile: &Profile,
+    json: bool,
+) -> Result<String, Failure> {
+    let mut from: Vec<_> = server.from.iter().collect();
     let mut rows = Vec::new();
     for machine in machines {
         let id = machine
             .identity()
             .map_err(Failure::Other)?
             .map(String::from);
-        rows.push((machine.name(), machine.addresses(), id));
+        let to = server.to.iter().find(|one| one.name == machine.name());
+        let theirs = from.iter().position(|one| match &id {
+            Some(id) => String::from(one.machine.clone()) == *id,
+            None => one.host.eq_ignore_ascii_case(machine.name()),
+        });
+        let theirs = theirs.map(|at| from.remove(at));
+        let name = machine.name().to_owned();
+        let addresses = machine.addresses().to_vec();
+        rows.push((
+            name,
+            addresses,
+            id,
+            connection(to.map(|one| one.link), theirs.map(|one| one.link)),
+        ));
+    }
+    // Those that are in no settings here: their host name is what '--on' takes.
+    for one in from {
+        let id = Some(String::from(one.machine.clone()));
+        rows.push((
+            clean(&one.host),
+            Vec::new(),
+            id,
+            connection(None, Some(one.link)),
+        ));
     }
     if json {
-        let machines = rows.into_iter().map(|(name, addresses, id)| -> Value {
-            json!({ "name": name, "addresses": addresses, "identity": id })
+        let machines = rows.into_iter().map(|(name, addresses, id, connection)| -> Value {
+            json!({ "name": name, "addresses": addresses, "identity": id, "connection": connection })
         });
         let machines: Vec<_> = machines.collect();
         return Ok(format!("{}\n", json!({ "machines": machines })));
@@ -133,10 +204,10 @@ fn list(machines: &[Machine], profile: &Profile, json: bool) -> Result<String, F
         let how = "See 'kea machine --help'";
         return Ok(format!("No machines are in {}. {how}.\n", path.display()));
     }
-    let mut lines = vec![["NAME", "IDENTITY", "ADDRESSES"].map(str::to_owned)];
-    lines.extend(rows.into_iter().map(|(name, addresses, id)| {
+    let mut lines = vec![["NAME", "IDENTITY", "CONNECTION", "ADDRESSES"].map(str::to_owned)];
+    lines.extend(rows.into_iter().map(|(name, addresses, id, connection)| {
         let id = id.unwrap_or_else(|| "not met yet".to_owned());
-        [name.to_owned(), id, addresses.join(", ")]
+        [name, id, connection, addresses.join(", ")]
     }));
-    Ok(columns(&lines, [Side::Left; 3]))
+    Ok(columns(&lines, [Side::Left; 4]))
 }

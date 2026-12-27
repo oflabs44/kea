@@ -30,6 +30,9 @@ pub fn of_ask(ask: &Ask) -> Level {
         | Ask::Earlier { .. }
         | Ask::AttachEditor { .. } => Level::Read,
         // It searches in the text of files.
-        Ask::OpenPick { .. } => Level::Control,
+        // A caller of another machine can do neither, whatever its level: see `connection.rs`.
+        Ask::OpenPick { .. } | Ask::Lend(_) | Ask::Join { .. } | Ask::Connections {} => {
+            Level::Control
+        }
     }
 }

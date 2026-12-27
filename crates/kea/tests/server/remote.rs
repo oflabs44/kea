@@ -66,7 +66,8 @@ impl Near<'_> {
         fs::create_dir_all(&places).unwrap();
         symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();
         near.settings(&format!(
-            "[machines.pc]\naddresses = {addresses:?}\nprofile = {:?}\n",
+            // Its server would connect on its own, and these tests count what `ssh` is asked.
+            "[machines.pc]\naddresses = {addresses:?}\nprofile = {:?}\nconnect = false\n",
             far.profile()
         ));
         near

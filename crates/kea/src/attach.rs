@@ -138,8 +138,8 @@ pub async fn run(mut line: Line, pane: PaneName) -> Result<Done, Error> {
             }
             (end, _) => break end,
         };
-        line = match attached.away(&mut signals, link, lost, &pane, &from).await {
-            Ok(link) => Line::There(link),
+        line = match attached.away(&mut signals, *link, lost, &pane, &from).await {
+            Ok(link) => Line::There(Box::new(link)),
             Err(end) => break end,
         };
     };

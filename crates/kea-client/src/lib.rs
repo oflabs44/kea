@@ -25,9 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use kea_protocol::client::{
-    Ask, Called, Cells, Changed, Colours, Command, Commands, Draws, EARLIER_ROWS, Earlier,
-    EditorRoom, Field, Highlight, Kind, Look, MOST_COPIED, PaneName, PickRow, PickSource,
-    PickState, Picked, Plugin, PluginState, Register, Role,
+    Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
+    Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
+    PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
+    ToMachine,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -52,7 +53,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
-pub use machine::{Contact, Link, Machine, Start, Status};
+pub use machine::{Contact, Lent, Link, Machine, Start, Status};
 pub use pick::Pick;
 pub use profile::{Profile, home};
 pub use settings::{Settings, Variables, allows, name_of};
@@ -236,6 +237,11 @@ impl Connection {
     /// The tab that a command wants the window to show.
     pub fn shows(&self) -> watch::Receiver<Option<TabId>> {
         self.shared.shows.subscribe()
+    }
+
+    /// Which machines are connected with the server.
+    pub async fn connections(&self) -> Result<Connections, Error> {
+        self.ask(Ask::Connections {}).await
     }
 
     /// Every command of the server.

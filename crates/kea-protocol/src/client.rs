@@ -226,6 +226,47 @@ pub enum Role {
     Unknown,
 }
 
+/// The connections between a server and those of other machines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connections {
+    /// Those that it makes, to the machines of its settings.
+    pub to: Vec<ToMachine>,
+    /// The machines that made one to it, since it runs.
+    pub from: Vec<FromMachine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToMachine {
+    /// The name in the settings.
+    pub name: String,
+    /// Its Kea, once it was met.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    pub link: MachineLink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FromMachine {
+    pub machine: MachineId,
+    /// The name that it says it has.
+    pub host: String,
+    pub link: MachineLink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MachineLink {
+    /// The first try.
+    Connecting,
+    Connected,
+    /// Lost, or not reached, since then: seconds since 1970.
+    Away {
+        since: u64,
+    },
+    /// The entry of the settings leads to this Kea, and nothing is tried any more.
+    Itself,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Ask {
@@ -234,6 +275,23 @@ pub enum Ask {
     #[serde(rename = "connection.caller")]
     Caller(There),
     /// Answer: [`Commands`].
+    /// A server lends this connection to the one that it called: that one can use it backwards, see [`Ask::Join`].
+    /// It says which machine it is. Nothing else is asked on it. Answer: [`crate::worker::Done`].
+    #[serde(rename = "connection.lend")]
+    Lend(There),
+    /// Takes a connection that the machine with this name or ID lent to this server. After the answer
+    /// ([`crate::worker::Done`]), the bytes of this connection are those of that machine's server: a new
+    /// connection to it, which begins with the hello.
+    #[serde(rename = "connection.join")]
+    Join {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<MachineId>,
+    },
+    /// Which machines are connected with this server. It also reads the machines of its settings again. Answer:
+    /// [`Connections`].
+    #[serde(rename = "connection.list")]
+    Connections {},
     #[serde(rename = "commands.list")]
     ListCommands {},
     /// Answer: [`Command`].
@@ -390,6 +448,10 @@ pub enum Tell {
     /// The client is still there. From the first one on, the server says the same, and expects more.
     #[serde(rename = "connection.alive")]
     Alive {},
+    /// The answer to [`Event::Begin`]: the last frame on a lent connection. Then it is a new connection to
+    /// the server of the sender.
+    #[serde(rename = "connection.begun")]
+    Begun {},
     /// From a newer client, or it makes no sense. Skip it.
     #[serde(other)]
     Unknown,
@@ -504,6 +566,9 @@ pub enum Event {
     /// The server is still there.
     #[serde(rename = "connection.alive")]
     Alive {},
+    /// On a lent connection: somebody here uses it now. Answer: [`Tell::Begun`].
+    #[serde(rename = "connection.begin")]
+    Begin {},
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,

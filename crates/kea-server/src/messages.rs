@@ -579,9 +579,23 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
     if text.trim().is_empty() || text.len() > LONGEST {
         return refuse(Reason::InvalidParams, "a message has 1 byte to 16 KiB");
     }
-    let to = core.look(|model| model.resolve(&pane))?;
+    let to = core.look(|model| {
+        let to = model.resolve(&pane)?;
+        model.look(to)?;
+        Ok::<_, Refusal>(to)
+    })?;
     let chain = Caller::chain();
     let there = Caller::there();
+    let no_way_back = there.as_ref().filter(|there| has_no_way_back(&core, there));
+    let no_way_back = no_way_back.map(|there| {
+        // It chose the name itself, and it is checked: see `says_caller`.
+        let host = &there.host;
+        format!(
+            "there is no way back from here to {host} now: no connection from it, and no machine of the settings \
+             here is known to lead there. If ssh here does not reach it, no answer can come. 'kea machine list' on \
+             {host} says what it connects to: this machine must be under [machines] there"
+        )
+    });
     let (id, again) = change(&core, move |saved, model| {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let since = now.map_or(0, |now| now.as_secs());
@@ -651,7 +665,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         )
     });
     let result = Sent { message: id, state };
-    let notices = notices.into_iter().collect();
+    let notices = notices.into_iter().chain(no_way_back).collect();
     Ok(Answer { result, notices })
 }
 
@@ -677,6 +691,14 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     };
     let messages = saved.messages.into_iter().map(short).collect();
     Ok(Listed { messages }.into())
+}
+
+/// Whether an answer from a pane here to this one of another machine has no known way: that machine lent no
+/// connection that is there now, and no machine of the settings was met as it.
+fn has_no_way_back(core: &Core, there: &There) -> bool {
+    there.pane.is_some()
+        && !core.far.is_from(&there.machine)
+        && (core.others.name)(&there.machine).is_none()
 }
 
 /// The pane that the caller runs in, and the agent: the process that started this command.
@@ -713,7 +735,9 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
         .await?;
     }
     let came = until(&core, |saved| {
-        saved.next_for(link.pane, |there| (core.others.name)(there))
+        saved.next_for(link.pane, |there| {
+            (core.others.name)(&there.machine).unwrap_or_else(|| there.host.clone())
+        })
     });
     let most = args.timeout.map_or(ASKS_AGAIN, |Time(time)| time);
     let came = timeout(most.min(ASKS_AGAIN), came).await.ok();

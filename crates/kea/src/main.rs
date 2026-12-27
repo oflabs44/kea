@@ -304,9 +304,30 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 /// What the server reads of other machines in the settings.
 fn others(profile: &Profile) -> kea_server::Others {
     let (allows, names) = (profile.clone(), profile.clone());
+    let (machines, lends) = (profile.clone(), profile.clone());
     kea_server::Others {
+        // A wrong file has no machines: `kea machine list` says why.
+        machines: Box::new(move || {
+            let all = kea_client::Machine::all(&machines).unwrap_or_default();
+            let on = all.iter().filter(|machine| machine.connects());
+            on.map(|machine| machine.name().to_owned()).collect()
+        }),
+        lends: Box::new(move |name, own, agent| {
+            let machine = kea_client::Machine::named(&lends, &name);
+            Box::pin(async move {
+                let mut machine = machine?.ok_or("it is not in the settings any more")?;
+                if let Some(agent) = agent {
+                    machine.uses_agent(agent);
+                }
+                let lent = machine.lend(own).await.map_err(|e| e.to_string())?;
+                Ok(kea_server::Lent {
+                    machine: lent.machine().clone(),
+                    begun: Box::pin(async move { lent.begun().await.map_err(|e| e.to_string()) }),
+                })
+            })
+        }),
         allows: Box::new(move |machine| kea_client::allows(&allows, machine)),
-        name: Box::new(move |there| kea_client::name_of(&names, there)),
+        name: Box::new(move |machine| kea_client::name_of(&names, machine)),
     }
 }
 

@@ -57,9 +57,11 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 `kea send --on pc 7 "Which port does the API use?"` reaches the agent in pane 7 of the other machine. It reads who wrote it, the pane and the machine, and the command that answers, such as `"$KEA_BIN" send --on mac 3 --answer 14 -`. That `mac` is the name of a machine in its settings that it met as yours, or else your host name, which `ssh` must know there. Both machines need this version of Kea.
 
+- **One machine need not reach the other by SSH.** The server of a machine stays connected to each machine in its settings, and the other one uses that connection for `--on`. There, the name is your host name. `kea machine list` says what is connected. `connect = false` in an entry switches it off.
+- **What comes back that way has the level of an agent**, also you at a terminal there.
 - **An agent over there sees names and status and can send messages.** It cannot read a screen or type, sees no folders or open files, and `messages` shows it only its own. **This holds when both machines have this version.**
 - **You allow more** in the settings of the machine that is called, by the ID of the other Kea, which the refusal names: `[allow]`, then `"<id>" = "read"` (also screens, and each file that an editor has open) or `"control"` (all). It counts at once. An older Kea does not know `[allow]` and cannot read such a file.
-- **You at a terminal, and the window, may do all**, as before.
+- **You at a terminal, and the window, may do all** over SSH, as before.
 - **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
 - This is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
 

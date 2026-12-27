@@ -154,7 +154,7 @@ profile = "dev"
 - **`kea`** is only for a place where Kea does not look. It looks on the PATH, which is short for a command over SSH, and then in `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - **The first connection remembers which Kea it met**, in the folder with the state. Another one is refused at every address before it is asked anything, so nobody types into the wrong machine. A command that needs a server can still start one there, when none ran. `kea machine forget <name>` is for a machine that really has a new Kea.
 
-**What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 are a guard against mistakes on top, for agents. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
+**What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **The way back opens one thing:** a machine that this server connects to can ask it things, at the level that the settings give its ID, by default names, status, and messages. That machine needs no key for that. **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The levels of section 9 are a guard against mistakes on top, for agents. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
 
 **No shared SSH connection** (`ControlMaster`): after a sleep, a dead one would hold up every new one. The price is that each command signs in again.
 
@@ -242,7 +242,7 @@ profile = "dev"
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
-| `kea machine list`, `kea machine forget pc` | The other machines of your settings, and which Kea each one is. Forgets that |
+| `kea machine list`, `kea machine forget pc` | The other machines, which Kea each one is, and whether it is connected. Forgets which Kea it was |
 | `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea theme list`, `set kea-light`, `print`, `check foggy` | The colours of the window of this machine: a file for each theme |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
@@ -409,8 +409,9 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 - A server can be a client of another server, with the same protocol. `kea agents --on pc` works from an agent on the Mac.
 - Each server is the only owner of its projects. Nothing is merged or copied.
+- **A server stays connected to the machines of its settings, and the other one can use that connection backwards.** So a machine that takes no SSH from outside can still be answered, and asked first. What comes backwards is always a caller of another machine, also a person there. Each use has a connection of its own ([the protocol](protocol.md#the-way-back)). `connect = false` switches it off for a machine.
 - **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.** A message from another machine says the pane and machine, and the command that answers it. A machine that is away gets nothing, and the sender hears that.
-- Not built yet: tasks over two machines, granting in the app, and a lasting connection between servers.
+- Not built yet: tasks over two machines, and granting in the app.
 
 | Level | Allows |
 | --- | --- |
@@ -418,7 +419,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 | **Read** | The screen of a pane |
 | **Control** | Typing, starting, and ending |
 
-These levels are for agents in panes of another machine, not for the person. The called server enforces them, and its settings say the level of each machine (`[allow]`, by the ID of its Kea). A command with `--on` in a pane says which machine and pane it is, as the server of that pane found it. There is no SSH key of its own for this ([decision 16](decisions/16-no-key-of-its-own-between-machines.md)): the two use the person's SSH.
+These levels are for agents in panes of another machine, and for whoever comes backwards over a connection that this server made, not for the person over SSH. The called server enforces them, and its settings say the level of each machine (`[allow]`, by the ID of its Kea). A command with `--on` in a pane says which machine and pane it is, as the server of that pane found it. There is no SSH key of its own for this ([decision 16](decisions/16-no-key-of-its-own-between-machines.md)): the two use the person's SSH.
 
 One machine is for work and one is personal. The default level must never copy files, screen content, or clipboard between them. As in section 6, this is a guard against mistakes, not a wall: an agent runs under your account and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane. What the server starts, also in an editor, for a task, or for a plugin, has `KEA_STARTED`, and counts as no person. **What it does not see:** a program that cleared its environment and left its pane, such as with `setsid`. **The levels hold from when both machines have this version:** an older `kea` says nothing of its pane, so it counts as a person.
 

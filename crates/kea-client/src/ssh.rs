@@ -93,6 +93,9 @@ impl Ssh {
             .stdin(theirs.try_clone()?)
             .stdout(theirs)
             .stderr(Stdio::piped());
+        if let Some(agent) = &machine.agent {
+            ssh.env("SSH_AUTH_SOCK", agent);
+        }
         let mut child = ssh.spawn()?;
         // With it goes the last copy of their end in this process.
         drop(ssh);

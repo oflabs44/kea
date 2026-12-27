@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use kea_protocol::client::{Ask, FromClient};
@@ -87,6 +87,8 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     let send = format!("send --on pc {agent} 'which port?'");
     let (code, sent, errors) = near_asks(&near, pane, "sent", &send);
     assert_eq!((code, &sent["message"]), (0, &json!(1)), "{errors}");
+    // The far one has nothing that leads back, and says so at once.
+    assert!(errors.contains("there is no way back"), "{errors}");
     let text = takes()["text"].as_str().unwrap().to_owned();
     let (head, _) = text.split_once('\n').unwrap();
     let host = head
@@ -351,4 +353,171 @@ fn a_person_reaches_another_machine_past_an_older_server_here() {
         }
     });
     near.run(&["project", "list"]);
+}
+
+/// A near server that stays connected to the far one, which has no way of its own back: its `ssh` fails.
+struct Back<'a> {
+    far: &'a Home,
+    near: Near<'a>,
+    _server: Server,
+    /// What `--on` takes there for the near machine.
+    host: String,
+}
+
+impl<'a> Back<'a> {
+    fn new(far: &'a Home) -> Back<'a> {
+        let no_ssh = far.path.join("no-ssh");
+        fs::create_dir_all(&no_ssh).unwrap();
+        fs::write(no_ssh.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(no_ssh.join("ssh"), mode).unwrap();
+        let near = Near::new(far, &["pc"]);
+        near.settings(&format!(
+            "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+            far.profile()
+        ));
+        let _server = near.serve();
+        let mut host = String::new();
+        eventually("the near machine is connected there", || {
+            let list = far.run(&["machine", "list"]);
+            let first = &list["machines"][0];
+            host = first["name"].as_str().unwrap_or_default().to_owned();
+            first["connection"] == "connected from there"
+        });
+        let back = Back {
+            far,
+            near,
+            _server,
+            host,
+        };
+        let list = back.near.kea(&["machine", "list"]);
+        let list = String::from_utf8(list.stdout).unwrap();
+        assert!(list.contains("connected from here"), "{list}");
+        back
+    }
+
+    /// A command there, of a person in a usual terminal: no pane says anything.
+    fn there(&self, args: &[&str]) -> Output {
+        let mut kea = self.far.command(env!("CARGO_BIN_EXE_kea"));
+        kea.env("PATH", self.far.path.join("no-ssh"));
+        kea.args(["--on", &self.host]).args(args).output().unwrap()
+    }
+
+    fn near_pane(&self) -> u64 {
+        let mark = self.far.mark();
+        let tab = self.near.kea(&[
+            "--json", "tab", "new", "here", "--", "sh", "-c", DOES, &mark,
+        ]);
+        let tab: Value = serde_json::from_slice(&tab.stdout).unwrap();
+        tab["pane"].as_u64().unwrap()
+    }
+}
+
+fn said_by(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn whoever_comes_backwards_has_only_the_level_of_its_machine() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let pane = back.near_pane().to_string();
+    // A person there, with no claim at all.
+    let out = back.there(&["capture", &pane]);
+    let why = said_by(&out);
+    assert!(
+        !out.status.success() && why.contains("needs the level 'read'"),
+        "{why}"
+    );
+    assert!(back.there(&["agents"]).status.success());
+    let line = why.split("under [allow]: ").nth(1).unwrap();
+    let id = line.split('"').nth(1).unwrap();
+    back.near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n[allow]\n\"{id}\" = \"read\"\n",
+        far.profile()
+    ));
+    let out = back.there(&["capture", &pane]);
+    assert!(out.status.success(), "{}", said_by(&out));
+    let out = back.there(&["pane", "send", &pane, "true"]);
+    let why = said_by(&out);
+    assert!(why.contains("needs the level 'control'"), "{why}");
+}
+
+#[test]
+fn an_agent_there_asks_first_and_gets_the_answer() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let pane = back.near_pane();
+    let agent = tab(&far, DOES);
+    let near_takes = near_next(&back.near, pane);
+    let no_ssh = far.path.join("no-ssh");
+    let ask = format!(
+        "PATH=\"{}:$PATH\" \"$KEA_BIN\" send --on {} {pane} 'which port?' --json",
+        no_ssh.display(),
+        back.host
+    );
+    let sent = in_far_pane(&far, agent, "ask", &ask);
+    assert!(sent.contains("\"message\":1"), "{sent}");
+    let text = near_takes();
+    let answer = format!("\"$KEA_BIN\" send --on pc {agent} --answer 1 -");
+    assert!(text.contains(&answer), "{text}");
+
+    let takes = asks(&far, agent, "takes", "message next");
+    is_linked(&far, agent);
+    // The near one answers over SSH, as before.
+    let line = format!("send --on pc {agent} --answer 1 8080");
+    let (code, _, errors) = near_asks(&back.near, pane, "answer", &line);
+    assert_eq!(code, 0, "{errors}");
+    // It has the way back.
+    assert!(!errors.contains("there is no way back"), "{errors}");
+    let (code, _, errors) = near_asks(&back.near, pane, "none", "send --on pc 99 hello");
+    let (reason, why) = error(&errors);
+    assert_eq!((code, &*reason), (1, "no_such_pane"), "{why}");
+    let text = takes()["text"].as_str().unwrap().to_owned();
+    assert!(text.ends_with("\n> 8080"), "{text}");
+}
+
+#[test]
+fn a_connection_that_breaks_comes_again() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    // One after the other, at once: each use has a connection of its own.
+    for _ in 0..2 {
+        let out = back.there(&["project", "list"]);
+        assert!(out.status.success(), "{}", said_by(&out));
+    }
+    // A use takes the connection, and the next one is what `ssh` in the folder is.
+    let list = || back.far.run(&["machine", "list"])["machines"][0]["connection"].to_string();
+    eventually("it is connected", || {
+        list().contains("connected from there")
+    });
+    back.near.host("pc", "exit 255");
+    eventually("the connection is gone", || {
+        back.near.signal_ssh("-KILL");
+        list().contains("away")
+    });
+    let out = back.there(&["send", "1", "hello"]);
+    let why = said_by(&out);
+    assert!(
+        why.contains("a connection from there to here: none")
+            && why.contains("cannot reach")
+            && why.contains("The message was not delivered"),
+        "{why}"
+    );
+    fs::remove_file(back.near.path.join("hosts/pc")).unwrap();
+    eventually("it comes again", || list().contains("connected from there"));
+    let out = back.there(&["project", "list"]);
+    assert!(out.status.success(), "{}", said_by(&out));
+}
+
+#[test]
+fn a_machine_that_is_switched_off_is_not_connected() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    let _near_server = near.serve();
+    let list = near.kea(&["--json", "machine", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["machines"][0]["connection"], "-", "{list}");
+    assert_eq!(near.tried(), [] as [String; 0]);
+    assert_eq!(far.run(&["machine", "list"])["machines"], json!([]));
 }
