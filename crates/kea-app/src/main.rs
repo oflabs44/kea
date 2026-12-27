@@ -48,7 +48,8 @@ use std::process::ExitCode;
 use kea_client::{PaneId, Profile};
 
 const HELP: &str = "\
-The window of Kea, with this machine and those of the settings. The servers must run.
+The window of Kea, with this machine and those of the settings. It starts the server of this machine with the
+'kea' beside it, if none runs. Those of other machines must run.
 
 Usage: kea-app [--profile <name>] [--on <machine>] [<pane>]
 

@@ -357,9 +357,16 @@ enum Clicked {
     Sent(On<PaneId>, Answer),
 }
 
+/// Also the name of the desktop entry and of its icon, and the ID of `Kea.app` (`justfile`, `Cargo.toml`). Kea v1
+/// has `dev.oflabs.kea`, and both can be installed.
+const APP_ID: &str = "dev.oflabs.kea.dev";
+
 /// Until the window closes. It begins with the tab that has this pane, or with the first one. `machine`: that
 /// of the pane, by its name in the settings. Without it, this one.
 pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Result<(), String> {
+    // On Linux, the desktop finds the name and the icon of a window by this: the name of the entry that
+    // `just install` writes.
+    rune::set_app_id(APP_ID);
     let mut spec = AppSpec::without_init("Kea", (1000.0, 660.0), view);
     spec.poll = Some(poll);
     spec.fonts = FONTS;

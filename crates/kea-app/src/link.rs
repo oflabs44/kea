@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,14 +33,19 @@ const PAUSE_HERE: Duration = Duration::from_secs(1);
 
 /// Where the server is.
 pub enum Way {
-    /// The socket.
-    Here(PathBuf),
+    /// The socket, and the `kea` that starts its server when the window opens.
+    Here {
+        socket: PathBuf,
+        kea: PathBuf,
+        profile: String,
+    },
     There(Machine),
 }
 
 /// The server of a machine as the window knows it. `Connecting` becomes one of the others. `Known` and
 /// `Silent` take turns, and become `Away` or `Over` when the connection ends. `Away` becomes `Known`, or
-/// `Over`, which is the end. The window never starts a server: one that is gone can be one that somebody ended.
+/// `Over`, which is the end. The window starts a server only as it opens: one that is gone later can be one that
+/// somebody ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Server {
     Connecting,
@@ -275,7 +281,14 @@ struct Closed;
 impl Follower {
     async fn run(mut self, way: Way) {
         let end = match way {
-            Way::Here(socket) => self.here(&socket).await,
+            Way::Here {
+                socket,
+                kea,
+                profile,
+            } => match self.meanwhile(start(&kea, &profile)).await {
+                Ok(not_started) => self.here(&socket, not_started).await,
+                Err(closed) => Err(closed),
+            },
             Way::There(machine) => self.there(&machine).await,
         };
         let Ok((end, why)) = end else { return };
@@ -296,7 +309,12 @@ impl Follower {
     }
 
     /// Again and again, but only to the Kea of before: in another one, the same numbers are other panes.
-    async fn here(&mut self, socket: &Path) -> Result<(End, String), Closed> {
+    /// `not_started`: why the start as the window opened failed. It says more than that no server runs.
+    async fn here(
+        &mut self,
+        socket: &Path,
+        mut not_started: Option<String>,
+    ) -> Result<(End, String), Closed> {
         let mut known = None;
         let mut since = footer::time();
         loop {
@@ -308,6 +326,7 @@ impl Follower {
                         let why = "another Kea runs on this machine now. Open a new window for it";
                         return Ok((End::AnotherKea, why.to_owned()));
                     }
+                    not_started = None;
                     let lost = self.follow(&connection).await?;
                     since = footer::time();
                     let says = "Lost the Kea server. The window connects again when it runs";
@@ -319,6 +338,10 @@ impl Follower {
             if let Some(end) = end(&error) {
                 return Ok((end, error.to_string()));
             }
+            let error = match (error, &not_started) {
+                (Error::NoServer, Some(why)) => Error::Unreachable(why.clone()),
+                (error, _) => error,
+            };
             away(&self.tell, &self.wake, since, &error);
             self.meanwhile(sleep(PAUSE_HERE)).await?;
         }
@@ -498,6 +521,21 @@ impl Follower {
     }
 }
 
+/// `kea server start`, which does nothing when a server runs. `Some`: why there is none.
+async fn start(kea: &Path, profile: &str) -> Option<String> {
+    let ran = tokio::process::Command::new(kea)
+        .args(["--profile", profile, "server", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .await;
+    match ran {
+        Ok(ran) if ran.status.success() => None,
+        Ok(ran) => Some(String::from_utf8_lossy(&ran.stderr).trim().to_owned()),
+        Err(e) => Some(format!("cannot run {}: {e}", kea.display())),
+    }
+}
+
 fn says(tell: &watch::Sender<Server>, wake: &Wake, now: Server) {
     let is_new = tell.send_if_modified(|before| {
         let is_new = *before != now;
@@ -581,7 +619,12 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("kea-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             let link = Link::open(
-                Way::Here(folder.join("socket")),
+                Way::Here {
+                    socket: folder.join("socket"),
+                    // There is none: the test brings the server.
+                    kea: folder.join("kea"),
+                    profile: "dev".to_owned(),
+                },
                 watch::channel(look(&Colours::of_kea())).1,
                 Arc::new(|| {}),
             )

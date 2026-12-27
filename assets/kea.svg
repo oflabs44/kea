@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Kea's app icon: a kea's head in profile, its hooked beak to the right. Original art. -->
+  <defs>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#1d2620"/>
+  <g clip-path="url(#tile)">
+    <!-- the orange of the kea's underwing, behind the neck -->
+    <path d="M100 760 C200 660 330 640 430 680 L470 924 L100 924 Z" fill="#e8692b"/>
+    <!-- head and neck -->
+    <path d="M280 924 C260 700 290 480 400 380 C480 310 600 300 670 360 C710 395 720 440 700 480 C630 530 610 680 640 924 Z" fill="#7a9a3f"/>
+    <!-- beak: long, narrow, and hooked down -->
+    <path d="M640 365 C730 340 810 380 830 470 C845 540 820 600 780 640 C790 580 780 530 740 505 C710 490 690 488 670 480 Z" fill="#d9d2c3"/>
+    <!-- eye -->
+    <circle cx="555" cy="425" r="38" fill="#1d2620"/>
+    <circle cx="567" cy="413" r="11" fill="#f4efe4"/>
+  </g>
+</svg>
