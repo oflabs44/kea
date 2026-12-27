@@ -9,6 +9,15 @@ Everything a person can do in Kea, an agent can do too, with the same commands.
 - [Plugins](docs/plugins.md): how to write one
 - [References](docs/references.md): the projects we learn from
 
+## Install
+
+After `mise trust && mise install` (below):
+
+- **Linux:** `mise exec -- just install` puts `kea` and `kea-app` into `~/.local/opt/kea/<version>`, points `~/.local/opt/kea/current` at it, and adds Kea to the app launcher. It restarts a server that runs; the programs in the panes go on. An open window stays the old version until you open it again. Old version folders stay.
+- **macOS:** `mise exec -- just bundle` makes `target/bundle/Kea.app`, signed with the certificate "Kea Local Signing" when the keychain has it. Kea v1 is also named `Kea.app`, so do not copy this one over it. To update, quit Kea, replace the app, run `Contents/MacOS/kea server stop` inside it, and open it again.
+
+The window starts the server of this machine if none runs. It gets the environment of your login shell for the programs in its panes, but the window itself has the short one of the desktop. So set `KEA_PROFILE`, `XDG_STATE_HOME`, or `XDG_CONFIG_HOME` for the whole desktop, not only in a shell's startup files.
+
 ## Build and run
 
 You need [mise](https://mise.jdx.dev). It installs the Rust, Zig, and `just` versions that `mise.toml` pins. The first build downloads the source of Ghostty's terminal library and builds it with Zig, which takes one to four minutes more. Zig downloads five packages for it (uucode, Highway, Wuffs, translate_c, and aro), checks them by the hashes in the library's `build.zig.zon` files, and keeps them in `~/.cache/zig`, outside this folder.
@@ -36,7 +45,7 @@ mise exec -- cargo run -p kea -- capture 3          # the screen of pane 3
 
 The editor has its own Neovim setup and does not touch yours. [The setup of the editor](docs/editor-setup.md) says where it is and what Kea sets. [The settings of the window](docs/settings.md) lists fonts, sizes, the cursor, and more. To try it with nothing from before, use another profile for the server and each command, such as `KEA_PROFILE=apart`.
 
-The window shows the projects, their tabs, and the panes of one tab. It begins with the first tab, or with the one that has the pane whose number you give. The server must run. Without a project, it has one row: Enter or a click opens a folder. The command panel has the same as "Open a folder as a project".
+The window shows the projects, their tabs, and the panes of one tab. It begins with the first tab, or with the one that has the pane whose number you give. It starts the server if none runs, with the `kea` beside it. Without a project, it has one row: Enter or a click opens a folder. The command panel has the same as "Open a folder as a project".
 
 ```sh
 mise exec -- cargo run --release -p kea-app -- 3

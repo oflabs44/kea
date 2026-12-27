@@ -10,6 +10,13 @@ publish.workspace = true
 # Prints how long each key takes to be drawn. See `src/timing.rs`.
 timing = ["dep:rune-objc"]
 
+# `just bundle`: Kea.app. The recipe puts `kea` beside the window.
+[package.metadata.rune.bundle]
+name = "Kea"
+id = "dev.oflabs.kea.dev"
+icon = "../../assets/kea.icns"
+category = "public.app-category.developer-tools"
+
 [lints]
 workspace = true
 

@@ -68,7 +68,14 @@ pub fn open(
         Ok(others) => (others, Others::Open),
         Err(_) => (Vec::new(), Others::Unknown),
     };
-    let link = Link::open(Way::Here(profile.socket()?), look.clone(), wake.clone())?;
+    // The `kea` beside this program: the folder that an installed app is in, or `target`.
+    let this = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    let here = Way::Here {
+        socket: profile.socket()?,
+        kea: this.with_file_name("kea"),
+        profile: profile.name().to_owned(),
+    };
+    let link = Link::open(here, look.clone(), wake.clone())?;
     let mut machines = vec![Machine::new(sidebar::machine(), link)];
     for other in others {
         let hosts: Vec<_> = other
