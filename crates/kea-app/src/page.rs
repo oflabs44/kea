@@ -141,7 +141,7 @@ fn stepped(setting: &Setting, now: &str, by: isize) -> Option<String> {
             Some(words[next].to_owned())
         }
         Takes::Switch => Some((by > 0).to_string()),
-        Takes::Fonts | Takes::Theme | Takes::Folder => None,
+        Takes::Fonts | Takes::Theme | Takes::Folder | Takes::Last(_) => None,
     }
 }
 
@@ -291,7 +291,8 @@ impl Window {
         };
         let now = word(&setting.of(&self.settings.now));
         match setting.takes {
-            Takes::Number(..) => {}
+            // One chooses that in its box.
+            Takes::Number(..) | Takes::Last(_) => {}
             Takes::Switch => self.turn(if now == "true" { -1 } else { 1 }),
             // After the last word comes the first.
             Takes::One(words) => match words.last() == Some(&&now[..]) {
@@ -650,6 +651,10 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                     s.set_setting(setting, &(!is_on).to_string());
                 })
                 .child(track.child(knob))
+        }
+        Takes::Last(_) => {
+            let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));
+            el().max_w(LONGEST).child(name.min_w(0.0).truncate())
         }
         Takes::Fonts | Takes::Theme | Takes::Folder => {
             let name = text(now.to_owned()).font(theme.font).color(rgb(theme.ink));

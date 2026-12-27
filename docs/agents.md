@@ -44,7 +44,7 @@ The first command answers with the number of the project and its small folder.
 
 **With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
 
-- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with Claude, and "None" gives the list of an empty pane.
+- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.
 - `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
 - The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
 - Claude Code can ask whether you trust the folder. Kea does not answer that for you.
@@ -87,7 +87,7 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
 - **A helper** is an agent with a task from another one, also when that task is done. It hears which task, who gave it, on which machine, and that it stays a helper when you talk to it: it does what you say, and tells the other agent. The newest open task counts, or else the newest one that is done. When the pane that gave the task is closed, it is no helper any more.
 - **An orchestrator that has an open task of another agent,** such as one of another project, stays the orchestrator, and hears both.
-- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing. It is from Kea itself. When an agent did it, it says which one, and that it was not you. When the command came from another pane or another machine, it says that. From the window it says nothing of who did it: a window only says of itself that it is one, and an agent could say the same.
+- **When you change it,** the old and the new one get one message each, when an agent with the link runs there. Nobody hears of their own doing. It is from Kea itself. When an agent did it, it says which one, and that it was not you. When the command came from another pane or another machine, it says that. From the window it says nothing of who did it: a window only says of itself that it is one, and an agent could say the same. Unless an agent did it, it also says that it approves nothing else.
 
 ## Agents that write to each other
 
