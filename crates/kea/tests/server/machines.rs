@@ -711,14 +711,14 @@ fn a_refused_sign_in_is_not_tried_again_until_somebody_looks() {
     eventually("it is tried again", || !near.tried().is_empty());
 }
 
-/// The far server, started again where no `ssh` of this machine can run: it tries one to reach a machine that lent it
-/// no connection.
+/// The far server, started again where `ssh` only leaves a note.
 fn without_ssh(far: &Home, server: Server) -> Server {
     let socket = server.socket.clone();
     server.kill();
     let folder = far.path.join("no-ssh-of-the-server");
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+    let ssh = "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/dialled\"\nexit 255\n";
+    fs::write(folder.join("ssh"), ssh).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
     fs::set_permissions(folder.join("ssh"), mode).unwrap();
     let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
@@ -761,6 +761,9 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
     fs::remove_file(near.path.join("hosts/pc")).unwrap();
     let text = near_takes();
     assert!(text.contains("is done"), "{text}");
+    // Its address is only what it said itself.
+    let dialled = far.path.join("no-ssh-of-the-server/dialled");
+    assert!(!dialled.exists(), "{:?}", fs::read_to_string(dialled));
     // It is not owed any more, so a new start sends nothing.
     let work = far
         .path

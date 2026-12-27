@@ -279,7 +279,8 @@ fn an_empty_list_is_never_good_without_an_answer_for_this_text() {
         }
         // It still works on the first text, and then on the next one.
         let (found, _) = editors.checks("a.late", &["--timeout", "0.3"]);
-        assert_eq!(said(&found), is("not_known working", 0));
+        // On a busy computer, the first list can be there already.
+        assert_eq!(said(&found).0, "not_known working");
         let (found, _) = editors.checks("a.late", &[]);
         assert_eq!(said(&found), is("settled", 1));
         editors.file("a.late", "good, and not bad, bad\n");

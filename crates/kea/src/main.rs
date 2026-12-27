@@ -342,6 +342,7 @@ fn others(profile: &Profile) -> kea_server::Others {
 }
 
 /// The line of a task for a pane of another machine: over a connection that it lent, else as `kea send --on`.
+/// The host name is what that machine says of itself, so no SSH goes there: only to a machine of the settings.
 async fn tell(
     profile: Profile,
     line: kea_server::FarLine,
@@ -349,13 +350,17 @@ async fn tell(
 ) -> Result<(), kea_server::NotTold> {
     use kea_client::{Machine, Reason, Role};
     use kea_server::NotTold;
-    let name = kea_client::name_of(&profile, &line.to.machine);
-    let name = name.unwrap_or_else(|| line.to.host.clone());
+    let known = kea_client::name_of(&profile, &line.to.machine);
+    let is_known = known.is_some();
+    let name = known.unwrap_or_else(|| line.to.host.clone());
     let found = Machine::named(&profile, &name).map_err(|_| NotTold::Later)?;
     let (Some(mut machine), Some(pane)) = (found, line.to.pane) else {
         return Err(NotTold::Never);
     };
     machine.through(profile.socket().map_err(|_| NotTold::Later)?);
+    if !is_known {
+        machine.never_dials();
+    }
     if let Some(agent) = agent {
         machine.uses_agent(agent);
     }
