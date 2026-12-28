@@ -263,7 +263,7 @@ impl Window {
     pub fn set_setting(&mut self, setting: &'static Setting, new: &str) {
         if let Takes::Theme = setting.takes {
             let folder = self.changes.profile.themes().unwrap_or_default();
-            if let Ok(colours) = theme::read(&folder, new).0 {
+            if let Ok(colours) = theme::read(&folder, new).colours {
                 self.set_theme(new.to_owned(), colours);
             }
             return;
@@ -346,7 +346,7 @@ impl Window {
 
     /// `at`: its place. `buttons`: as for [`bar`].
     pub fn page_view(&self, page: &Page, at: Rect, buttons: (f32, f32), shows: &Shows) -> El {
-        let theme = &ground::on_cards(shows.theme, shows.theme.surface);
+        let theme = &shows.theme.on(&shows.theme.grounds.page);
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
@@ -393,7 +393,7 @@ impl Window {
                 row
             });
             let rows = col().w_full().py(4.0).radius(round::FLOATS).children(rows);
-            let rows = rows.fill(ground::wash(theme, ground::CARD));
+            let rows = rows.fill(ground::card(theme));
             needs += ROW + 5.0 + 8.0 + 9.0;
             groups.push(col().w(width).mb(9.0).child(name).child(rows));
         }
@@ -539,7 +539,7 @@ pub fn one_of<T: PartialEq + Copy + 'static>(
             .child(says.group_color(rgb(theme.ink)).min_w(0.0).truncate())
             .on_press(move |s: &mut Window, tx: &mut Tx| take(s, value, tx));
         let part = match is_chosen {
-            true => part.fill(ground::wash(theme, ground::CHOSEN)),
+            true => part.fill(ground::pressed(theme)),
             false => part,
         };
         // Where the frame gives way in a narrow place, only the first words get cut.
@@ -565,7 +565,7 @@ fn frame(edge: Rgb, theme: &Theme) -> El {
         .h(CONTROL)
         .padding(2.0)
         .radius(round::CONTROL)
-        .fill(ground::wash(theme, ground::CONTROL))
+        .fill(ground::control(theme))
         .border(LINE, line)
 }
 
@@ -575,7 +575,7 @@ fn part(theme: &Theme) -> El {
         .center()
         .focusable(false)
         .radius(round::PART)
-        .hover_fill(ground::wash(theme, ground::HOVER))
+        .hover_fill(ground::hover(theme))
 }
 
 /// What stands at the right end of a row.

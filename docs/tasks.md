@@ -58,7 +58,7 @@ kea task list --mine                              # those that my pane gave or d
 A pane that does a task of another pane stands below that one, with a line between them. Nobody sorts by hand.
 
 - **The newest open task counts,** or else the newest one that is done. So an agent stays there after `done`, until its pane is closed. One that was done before Kea kept its pane does not count.
-- **The order comes from the tasks, and the sign of the orchestrator from [its own command](agents.md#who-leads-the-work).** An agent can give a task without being the orchestrator of the project.
+- **The order comes from the tasks, and who is the orchestrator from [its own command](agents.md#who-leads-the-work).** An agent can give a task without being the orchestrator of the project.
 - **A task from the person** makes no connection, and in a circle the newest task makes none.
 - **When the pane of the orchestrator is closed,** its agents stand by themselves again.
 - **An agent in another project,** or one of a hidden orchestrator, stays where it is and says "for" and the name.

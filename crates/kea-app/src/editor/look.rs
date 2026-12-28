@@ -6,7 +6,7 @@
 
 use kea_client::Highlight;
 use kea_client::look::CurrentLine;
-use kea_client::theme::{self, BLUE, Behind, CONTRAST, YELLOW, mix};
+use kea_client::theme::{self, Behind, CONTRAST, YELLOW, mix};
 use kea_nvim::screen::Screen;
 use kea_nvim::{Value, field};
 use kea_term::{Rgb, Underline};
@@ -102,8 +102,8 @@ impl Mark {
     pub fn color(self, theme: &Theme) -> Rgb {
         match self {
             Mark::Error => theme.failed,
-            Mark::Warning => theme.terminal[YELLOW],
-            Mark::Information => theme.terminal[BLUE],
+            Mark::Warning => theme.warning,
+            Mark::Information => theme.info,
             Mark::Hint => theme.quiet,
             Mark::Good => theme.done,
         }
@@ -383,7 +383,7 @@ impl Role {
             ..Look::default()
         };
         let tint = |what| behind(theme.behind(what));
-        let (yellow, blue) = (theme.terminal[YELLOW], theme.terminal[BLUE]);
+        let yellow = theme.terminal[YELLOW];
         let band = |look| Look {
             is_band: true,
             ..look
@@ -414,10 +414,8 @@ impl Role {
             {
                 Look::default()
             }
-            Role::ThisLine | Role::Chosen => Look {
-                is_band: true,
-                ..behind(theme.selected)
-            },
+            Role::ThisLine => band(behind(theme.selected)),
+            Role::Chosen => band(behind(theme.grounds.floats.chosen.over(theme.floats))),
             Role::Same => tint(Behind::Same),
             Role::Markup => Look::default(),
             Role::Selection => tint(Behind::Selection),
@@ -438,8 +436,8 @@ impl Role {
                 ..text(theme.quiet)
             },
             Role::Error => text(theme.failed),
-            Role::Warning => text(yellow),
-            Role::Information => text(blue),
+            Role::Warning => text(theme.warning),
+            Role::Information => text(theme.info),
             Role::Hint => text(theme.quiet),
             Role::Good => text(theme.done),
             Role::Under(mark) => Look {
@@ -696,8 +694,8 @@ mod tests {
 
     #[test]
     fn a_light_theme_makes_a_colour_of_neovim_darker_but_not_on_a_ground_of_its_own() {
-        let (light, _) = kea_client::theme::read(std::path::Path::new("/none"), "kea-light");
-        let theme = Theme::new(&kea_client::Settings::default(), light.unwrap());
+        let light = kea_client::theme::read(std::path::Path::new("/none"), "kea-light");
+        let theme = Theme::new(&kea_client::Settings::default(), light.colours.unwrap());
         let gives = |keys: &[(&'static str, i64)]| -> Vec<_> {
             keys.iter()
                 .map(|(key, color)| (*key, Value::from(*color)))

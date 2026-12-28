@@ -257,7 +257,7 @@ impl Drawing<'_> {
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
             .caret_blink(false)
-            .selection_color(rgb(theme.selected))
+            .selection_color(rgb(theme.selection))
             .placeholder(placeholder.to_owned(), rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(rune::edit_access_opt(move |s: &mut Window| {

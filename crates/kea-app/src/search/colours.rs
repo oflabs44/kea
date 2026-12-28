@@ -52,9 +52,10 @@ impl<'a> Painted<'a> {
         }
         // As a search in the editor. A colour of their own would be one more among those of the code.
         let mut search = Look::of_group("Search", theme);
+        let chosen = theme.grounds.floats.chosen.over(theme.floats);
         if is_chosen {
             // On the ground of the row, else one hardly sees it there.
-            search.background = Some(mix(theme.terminal[YELLOW], theme.selected, 0.22));
+            search.background = Some(mix(theme.terminal[YELLOW], chosen, 0.22));
         }
         for (from, to) in found {
             for look in &mut looks[*from..*to] {
@@ -63,7 +64,7 @@ impl<'a> Painted<'a> {
         }
         for look in &mut looks {
             let behind = match is_chosen {
-                true => theme.selected,
+                true => chosen,
                 false => theme.floats,
             };
             let behind = look.background.unwrap_or(behind);

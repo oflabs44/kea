@@ -23,7 +23,9 @@ Usage: kea theme list
               all else in it stay as they are
   print       Prints a theme with all its colours, as a file to start from
   check       Shows the contrast of each text on each ground where it stands, the
-              worst one first. It ends with exit code 1 when a person cannot read one
+              worst one first, and how well one sees what is chosen or under the mouse.
+              It names each colour that Kea does not know. It ends with exit code 1
+              when a person cannot read a text
 
 Without a name, it is the theme of the settings.
 
@@ -32,13 +34,13 @@ are enough, and Kea makes the others from them:
 
   surface = \"#1b1f18\"     # behind everything
   ink = \"#e8e9e0\"         # text
-  active = \"#a1b473\"      # the line around the active pane, and keys
+  active = \"#a1b473\"      # what is chosen or active, and keys
 
 It can have any other line that 'kea theme print' shows, also '[code]' and
 '[terminal]'. With 'from = \"kea-dark\"', it starts from all colours of that theme.
 It is light when its ground is lighter than its text. Each open window has a
 change about a second after you save the file. A wrong file changes nothing, and
-the bar at the bottom says why.
+the sidebar says why. A colour that Kea does not know is left out.
 
 A window has the theme of the machine that it is on. So in a pane of another
 machine, this does not change the window that shows the pane.
@@ -81,16 +83,16 @@ impl Wanted {
 pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8), Failure> {
     let folder = profile.themes().map_err(Failure::Other)?;
     let in_use = || Settings::of(profile).map(|settings| settings.theme);
-    let named = |name: &Option<String>| -> Result<(String, Colours), Failure> {
+    let named = |name: &Option<String>| -> Result<(String, Colours, Vec<String>), Failure> {
         let name = name.clone().map_or_else(in_use, Ok);
         let name = name.map_err(Failure::Other)?;
-        let colours = theme::read(&folder, &name).0.map_err(Failure::Other)?;
-        Ok((name, colours))
+        let read = theme::read(&folder, &name);
+        Ok((name, read.colours.map_err(Failure::Other)?, read.unknown))
     };
     match wanted {
         Wanted::List => Ok((list(&folder, &in_use().map_err(Failure::Other)?, json), 0)),
         Wanted::Set(name) => {
-            let (name, colours) = named(&Some(name.clone()))?;
+            let (name, colours, unknown) = named(&Some(name.clone()))?;
             let setting = Setting::named("theme").expect("it is in the list of the settings");
             Settings::set(profile, setting, &name).map_err(Failure::Other)?;
             let bad = colours
@@ -100,7 +102,10 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8
                 .count();
             if json {
                 return Ok((
-                    format!("{}\n", json!({ "theme": name, "unreadable": bad })),
+                    format!(
+                        "{}\n",
+                        json!({ "theme": name, "unreadable": bad, "unknown": unknown })
+                    ),
                     0,
                 ));
             }
@@ -109,6 +114,7 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8
                  A window on another machine that shows a pane of this one does not: it has the \
                  theme of its own machine, so set it there.\n"
             );
+            text += &not_known(&unknown);
             if bad > 0 {
                 text +=
                     &format!("A person cannot read some of its text: 'kea theme check {name}'\n");
@@ -116,7 +122,7 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8
             Ok((text, 0))
         }
         Wanted::Print(name) => {
-            let (name, colours) = named(name)?;
+            let (name, colours, _) = named(name)?;
             Ok((
                 match json {
                     true => format!("{}\n", json!({ "theme": name, "file": colours.file() })),
@@ -126,8 +132,8 @@ pub fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8
             ))
         }
         Wanted::Check(name) => {
-            let (name, colours) = named(name)?;
-            Ok(check(&name, &colours, json))
+            let (name, colours, unknown) = named(name)?;
+            Ok(check(&name, &colours, &unknown, json))
         }
     }
 }
@@ -141,7 +147,7 @@ fn kind(colours: &Colours) -> &'static str {
 
 fn list(folder: &Path, in_use: &str, json: bool) -> String {
     let all = theme::names(folder).into_iter().map(|name| {
-        let colours = theme::read(folder, &name).0;
+        let colours = theme::read(folder, &name).colours;
         let is_own = folder.join(format!("{name}.toml")).is_file();
         (name, is_own, colours)
     });
@@ -168,13 +174,24 @@ fn list(folder: &Path, in_use: &str, json: bool) -> String {
     format!("{table}\nYours are in {}\n", folder.display())
 }
 
-fn check(name: &str, colours: &Colours, json: bool) -> (String, u8) {
+/// A colour that Kea leaves out: a typing error, or one of a newer Kea.
+fn not_known(unknown: &[String]) -> String {
+    let lines = unknown
+        .iter()
+        .map(|why| format!("Left out: {}\n", clean(why)));
+    lines.collect()
+}
+
+fn check(name: &str, colours: &Colours, unknown: &[String], json: bool) -> (String, u8) {
     let seen = colours.check();
+    let layers = colours.grounds().layers();
     let bad = seen.iter().filter(|seen| seen.contrast < LEAST).count();
     let code = u8::from(bad > 0);
     if json {
-        let all =
-            json!({ "theme": name, "kind": kind(colours), "unreadable": bad, "contrast": seen });
+        let all = json!({
+            "theme": name, "kind": kind(colours), "unreadable": bad, "contrast": seen,
+            "layers": layers, "unknown": unknown,
+        });
         return (format!("{all}\n"), code);
     }
     let mut rows = vec![["CONTRAST", "TEXT", "ON", ""].map(str::to_owned)];
@@ -189,10 +206,23 @@ fn check(name: &str, colours: &Colours, json: bool) -> (String, u8) {
         [&contrast, seen.text, seen.on, says].map(str::to_owned)
     }));
     let table = columns(&rows, [Side::Right, Side::Left, Side::Left, Side::Left]);
+    let mut rows = vec![["CONTRAST", "LAYER", "ON", ""].map(str::to_owned)];
+    rows.extend(layers.iter().map(|layer| {
+        let says = match layer.contrast < layer.least {
+            true => "hard to see",
+            false => "",
+        };
+        let contrast = format!("{:.2}", (layer.contrast * 100.0).floor() / 100.0);
+        [&contrast, layer.layer, layer.on, says].map(str::to_owned)
+    }));
+    let layers = columns(&rows, [Side::Right, Side::Left, Side::Left, Side::Left]);
     let says = match bad {
         0 => format!("'{name}' is good: a person can read each text"),
         _ => format!("'{name}' is not good: a person cannot read {bad} of its texts"),
     };
-    let text = format!("{table}\n{says}. {CONTRAST} is easy to read, and {LEAST} is the least.\n");
+    let unknown = not_known(unknown);
+    let text = format!(
+        "{table}\n{layers}\n{unknown}{says}. {CONTRAST} is easy to read, and {LEAST} is the least.\n"
+    );
     (text, code)
 }

@@ -227,14 +227,14 @@ A design of your own:
 | `<picture src>` | a PNG or JPEG in the folder of the plugin, at most 2 MB |
 
 ```tsx
-<col gap={4} pad={16} fill="floats" border="line" radius="group" hover="selected" onPress={() => call("refresh")}>
+<col gap={4} pad={16} fill="floats" border="line" radius="group" hover="hover" onPress={() => call("refresh")}>
 	<text color="quiet">Sold today</text>
 	<text size={40} weight="bold">{sold}</text>
 </col>
 ```
 
 - **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, `"part"`, or `"small"`, and with no number. One that does not exist is an error with its line.
-- **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `#rrggbb` is the same in both.
+- **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.

@@ -4,7 +4,6 @@ ink = "#e8e9e0"
 active = "#a1b473"
 selected = "#33392c"
 line = "#393e33"
-floats = "#151812"
 quiet = "#9ca193"
 needs_you = "#fd9149"
 

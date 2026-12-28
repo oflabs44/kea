@@ -160,7 +160,6 @@ pub struct Shows<'a> {
     pub is_lit: bool,
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
-    /// For the name of an agent that works.
     /// The system wants little motion.
     pub is_calm: bool,
     /// What is free above the first row, besides [`ROOM`].
@@ -737,7 +736,7 @@ impl Terminal {
             let selected = selected.and_then(|ends| columns(ends, line + i64::from(y), cols));
             let selected = selected.map(|cols| Selected {
                 cols,
-                behind: theme.selected,
+                behind: theme.selection,
                 ink: theme.ink,
             });
             match &row.drawn {

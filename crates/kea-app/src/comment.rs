@@ -77,6 +77,7 @@ impl Writing {
 
     /// Below the lines, or above them when there is no room. `own`: the pane. `lines`: where they are.
     pub fn view(&self, own: Rect, lines: Rect, theme: &Theme) -> El {
+        let theme = &theme.on(&theme.grounds.floats);
         let (left, top, bottom) = (lines.x, lines.y, lines.y + lines.h);
         let width = WIDEST.min(lines.w).max(200.0).floor();
         let font = TextStyle {
@@ -107,7 +108,7 @@ impl Writing {
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
             .caret_blink(false)
-            .selection_color(rgb(theme.selected))
+            .selection_color(rgb(theme.selection))
             .placeholder(&self.about, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {
@@ -184,7 +185,7 @@ fn strip(says: El, is_gone: bool, (width, height): (f32, f32), theme: &Theme) ->
     let gone = is_gone.then(|| text(GONE).font(theme.font).color(rgb(theme.quiet)).nowrap());
     let ink = rgb(mix(theme.ink, theme.quiet, 0.6));
     let band = row().size(width, height).px(PAD).gap(PAD);
-    let band = band.fill(rgb(mix(theme.ink, theme.surface, 0.07)));
+    let band = band.fill(rgb(theme.grounds.header));
     band.child(says.color(ink).grow(1.0).min_w(0.0))
         .children(gone)
 }

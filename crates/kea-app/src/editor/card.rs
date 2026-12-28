@@ -269,6 +269,7 @@ impl Shown {
         window: (f32, f32),
         theme: &Theme,
     ) -> El {
+        let theme = &theme.on(&theme.grounds.floats);
         let most = WIDE.min(window.0 - 2.0 * EDGE);
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;

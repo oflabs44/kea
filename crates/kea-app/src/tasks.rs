@@ -577,7 +577,7 @@ impl Window {
 
     /// `at`: its place. `buttons`: as for [`bar`].
     pub fn tasks_view(&self, page: &Tasks, at: Rect, buttons: (f32, f32)) -> El {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
@@ -626,7 +626,7 @@ impl Window {
 
     /// The switch between all tasks and those of this project. The one that counts has the ground of a chosen row.
     fn whose(&self, page: &Tasks) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let (project, _) = self.project()?;
         // One chooses it as a value in the settings, and a long name gives way.
         let name: String = match project.id.name.chars().count() > MOST_NAME {
@@ -655,7 +655,7 @@ impl Window {
         (width, room): (f32, f32),
     ) -> El {
         let is_mixed = self.only(page).is_none();
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams = Teams::new(&self.machines);
         let mut parts = Vec::new();
@@ -728,7 +728,7 @@ impl Window {
 
     /// The name of a group, with its sign before it and its number after it. Rows go under it, so it has a ground.
     fn head(&self, page: &Tasks, group: Group, name: &str, count: usize) -> El {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let is_done = group == Group::Done;
         let (font, color) = match is_done {
             true => (theme.font, theme.quiet),
@@ -803,7 +803,7 @@ impl Window {
 
     /// All of the chosen task. Only its long texts come later, below all else, so that nothing moves.
     fn chosen_view(&self, page: &Tasks, width: f32) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
         let room = (width - 2.0 * EDGE).min(LONGEST).floor();
         let says = |says: String, color| text(says).font(theme.font).color(rgb(color));
@@ -865,7 +865,7 @@ impl Window {
     }
 
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let line = row().h(layout::BUTTON).mt(EDGE).gap(STEP).items_center();
         let machine = &self.machines[item.0.machine.0];
         if machine.server.now().is_none() {
@@ -920,7 +920,7 @@ impl Window {
 
     /// The newest first: why it waits, or what came out, and then what to do.
     fn texts(&self, page: &Tasks, id: On<u64>, width: f32) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let task = match page.whole()? {
             Ok(task) if page.is_of(id, task) => task,

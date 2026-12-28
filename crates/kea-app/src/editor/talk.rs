@@ -514,6 +514,7 @@ impl Said {
         line: Option<Rect>,
         theme: &Theme,
     ) -> Option<El> {
+        let theme = &theme.on(&theme.grounds.floats);
         let (mut notes, mut more) = self.shown();
         if notes.is_empty() {
             return None;
@@ -672,7 +673,7 @@ fn rest(more: usize, wide: f32, theme: &Theme) -> Drawn {
         .cursor(Cursor::Pointer)
         .pl(SIDE + SIGN + GAP)
         .items_center()
-        .hover_fill(rgb(theme.selected))
+        .hover_fill(ground::hover(theme))
         .on_press(|s: &mut Window, tx: &mut Tx| {
             s.does(Did::Chose(Choice::Act(Action::Notices)), tx);
         });

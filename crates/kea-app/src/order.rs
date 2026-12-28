@@ -184,6 +184,7 @@ impl Order {
             Some(Did::Chose(Choice::Act(action))) => {
                 matches!(action, Action::Split(_) | Action::NewTab)
             }
+            Some(Did::Chose(Choice::NewTab(_))) => true,
             Some(_) => false,
         }
     }

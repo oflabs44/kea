@@ -1,4 +1,4 @@
-// The weekly limit of Claude, at the bottom of the window.
+// The weekly limit of Claude, in the header of the pane with the keys.
 //
 // The mod in `claude-mod` runs in each Claude Code, and calls `heard` when Claude Code learned a new number. All
 // Claudes of a machine share one limit, so the newest number counts for all.

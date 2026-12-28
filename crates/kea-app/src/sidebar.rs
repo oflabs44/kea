@@ -152,6 +152,8 @@ pub struct Row<'a> {
     pub is_old: bool,
     /// Of a project: where its plus opens a tab. `None`: nowhere, as its machine is not connected.
     pub takes_tab: Option<On<ProjectId>>,
+    /// Of a project whose owner is away, or has it no more: for the pointer, with the name of that machine.
+    pub gone: Option<String>,
 }
 
 /// A machine, as a row names it.
@@ -390,6 +392,25 @@ fn rows<'a>(
             Owned::Removed(guest) => (&guest.project.name, Some("removed")),
         };
         let gone = gone.map(str::to_owned);
+        let why = match block.owner {
+            Owned::Here => None,
+            Owned::Away(guest) => {
+                let is_it =
+                    |machine: &Machine| machine.hosts.iter().any(|host| host == short(&guest.host));
+                // One that is there is another Kea with the same name.
+                let known = machines.iter().position(is_it);
+                let known = known.map(|at| place(At(at)));
+                let trouble = known.and_then(|place| Some((place.trouble?, place.name)));
+                Some(match trouble {
+                    Some((Trouble { said, reason }, name)) => {
+                        let says = format!("On {name}, {said}.");
+                        reason.map_or(says.clone(), |why| format!("{says}\n{why}"))
+                    }
+                    None => format!("On {}. This window does not know it.", guest.host),
+                })
+            }
+            Owned::Removed(guest) => Some(format!("Removed on {}.", guest.host)),
+        };
         // On this machine, when the project is on several.
         let there = block.members.iter().find(|(at, ..)| !is_old(*at));
         let takes_tab = there.filter(|_| matches!(block.owner, Owned::Here));
@@ -397,6 +418,7 @@ fn rows<'a>(
             key: block.key(),
             takes_tab: takes_tab.map(|(at, _, project)| at.on(project.id)),
             beside: gone.clone(),
+            gone: why,
             is_old: match block.owner {
                 Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
                 Owned::Here => is_old(first),
@@ -555,6 +577,7 @@ impl<'a> Row<'a> {
             under: None,
             is_old: false,
             takes_tab: None,
+            gone: None,
         }
     }
 }
@@ -776,7 +799,7 @@ impl Sidebar<'_> {
                     row.leads,
                 ),
                 (status, row.files, &row.beside, &row.under, row.is_old),
-                row.takes_tab,
+                (row.takes_tab, &row.gone),
             )
         });
         let rows: Vec<_> = rows.collect();
@@ -838,7 +861,7 @@ impl Sidebar<'_> {
             let rows = team.iter().map(|row| row.view(theme, pad));
             let rows = col().mx(SIDE).mt(above).mb(BELOW).py(pad).children(rows);
             let rows = match count > 0 {
-                true => rows.radius(round::GROUP).fill(ground::team(theme)),
+                true => rows.radius(round::GROUP).fill(rgb(theme.grounds.team)),
                 false => rows,
             };
             if let Some((_, all)) = projects.last_mut() {
@@ -921,7 +944,7 @@ impl Sidebar<'_> {
             .center()
             .hover_group()
             .radius(round::PART)
-            .hover_fill(ground::wash(theme, ground::HOVER))
+            .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| {
                 s.does(Did::Chose(Choice::Act(Action::NewProject)), tx);
             })
@@ -1042,8 +1065,14 @@ impl Row<'_> {
             under.pressed(at.max_w(MACHINE_ROOM).ml(STEP))
         });
         let state = self.status.and_then(|status| state(status, theme));
+        let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         let state = el().w(STATE).ml(STEP).center().children(state);
         [at, Some(state)]
+    }
+
+    /// It worked when its machine went away.
+    fn is_unsure(&self) -> bool {
+        self.is_old && self.status == Some(ProgramStatus::Working)
     }
 
     /// As it was last, because its machine is away. The machine beside it stays easy to read.
@@ -1061,7 +1090,8 @@ impl Row<'_> {
         let mut label = self.name.to_string();
         for more in [
             self.leads.then_some("orchestrator"),
-            self.status.map(word),
+            // Nobody knows whether one still works whose machine is away.
+            (self.status.filter(|_| !self.is_unsure())).map(word),
             under.as_deref(),
             place.as_deref(),
         ] {
@@ -1083,13 +1113,13 @@ impl Row<'_> {
         // A folded project has what the window shows.
         let line = match self.is_current && !matches!(self.is, Is::Open(_)) {
             true => line.fill(ground::chosen(theme)).current(Current::Page),
-            false => line.hover_fill(ground::wash(theme, ground::HOVER)),
+            false => line.hover_fill(ground::hover(theme)),
         };
         let trouble = self.under.as_ref().and_then(Place::help);
         let help = match self.is {
             // Its row can cut both.
             Is::Agent { .. } => [Some(self.name.to_string()), under.clone(), trouble],
-            _ => [None, None, trouble],
+            _ => [self.gone.clone(), None, trouble],
         };
         let help: Vec<_> = help.into_iter().flatten().collect();
         let line = match help.is_empty() {
@@ -1196,10 +1226,12 @@ impl Row<'_> {
             .cursor(Cursor::Pointer)
             .center()
             .radius(round::SMALL)
-            .hover_fill(ground::wash(theme, ground::HOVER))
+            .hover_fill(ground::hover(theme))
             .group_opacity(0.0, 1.0)
             .press_on_down()
-            .on_press(move |s: &mut Window, tx: &mut Tx| s.new_tab(project, tx))
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                s.does(Did::Chose(Choice::NewTab(project)), tx);
+            })
             .child(sign)
     }
 
@@ -1210,15 +1242,23 @@ impl Row<'_> {
         // The sign of the state, the plus, and the arrow.
         let ends = STEP + STATE + layout::SMALL_BUTTON + SIGN;
         let room = WIDTH - 2.0 * SIDE - SIDE - 12.0 - ends - wide(&self.name, strong) - STEP;
+        let room = room - self.files.width();
         let says = [&self.beside, &self.short].into_iter().flatten();
-        let says = says.into_iter().find(|says| wide(says, font) <= room);
+        // That it is gone always has room, and the name gives way.
+        let says = says
+            .into_iter()
+            .find(|says| self.gone.is_some() || wide(says, font) <= room);
+        let says = says.map(|says| {
+            let quiet = text(says.clone()).font(font).color(rgb(theme.quiet));
+            quiet.nowrap().ml(STEP)
+        });
         row()
             .grow(1.0)
             .min_w(0.0)
             .items_center()
             .child(named(&self.name, strong, theme.ink))
             .children(self.files.view(theme))
-            .children(says.map(|says| named(says, font, theme.quiet).ml(STEP)))
+            .children(says)
     }
 
     /// The two lines of an agent below its orchestrator. All have the same build.
@@ -1282,13 +1322,13 @@ pub fn chevron(is_open: bool, theme: &Theme) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::window::tests::{hidden, machine, project, tab};
     use kea_client::Task;
     use serde_json::json;
 
-    fn status(pane: u64, status: serde_json::Value) -> PaneStatus {
+    pub fn status(pane: u64, status: serde_json::Value) -> PaneStatus {
         let mut status = status;
         status["pane"] = json!(PaneId(pane));
         serde_json::from_value(status).unwrap()
@@ -1632,6 +1672,27 @@ mod tests {
             work: machine.server.now().cloned(),
             is_hurried: false,
         }
+    }
+
+    #[test]
+    fn an_agent_whose_machine_went_away_does_not_say_that_it_works() {
+        let mut work = Work {
+            projects: vec![project(1, "shop", vec![tab(10, &[1])])],
+            ..Work::default()
+        };
+        work.statuses = vec![status(1, json!({ "state": "working" }))];
+        let mut machines = [
+            machine("mac", Work::default()),
+            machine("pc", owned('b', work)),
+        ];
+        let unsure = |machines: &[Machine]| {
+            let rows = listed(machines, None, &Folded::default(), true, 0).rows;
+            let agent = rows.iter().find(|row| row.status.is_some()).unwrap();
+            agent.is_unsure()
+        };
+        assert!(!unsure(&machines));
+        machines[1].server = lost(&machines[1]);
+        assert!(unsure(&machines));
     }
 
     #[test]
