@@ -1727,7 +1727,8 @@ fn agents(agents: Vec<Agent>) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
     let head = [
-        "PROJECT", "TAB", "PANE", "NAME", "ROLE", "AGENT", "STATUS", "SINCE",
+        "PROJECT", "TAB", "PANE", "NAME", "ROLE", "AGENT", "MODEL", "STATUS",
+        "SINCE",
     ];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
@@ -1741,13 +1742,17 @@ fn agents(agents: Vec<Agent>) -> String {
             (agent.pane_name).map_or("-".to_owned(), |name| clean(name.as_str())),
             role(agent.role),
             (reported.app).map_or("-".to_owned(), |app| clean(&app)),
+            (reported.model).map_or("-".to_owned(), |model| clean(&model)),
             status(reported.status),
             // The clock of another machine can be ahead of this one.
             (reported.since).map_or("-".to_owned(), |since| ago(now.saturating_sub(since))),
         ]);
     }
     use Side::{Left, Right};
-    columns(&rows, [Left, Right, Right, Left, Left, Left, Left, Left])
+    columns(
+        &rows,
+        [Left, Right, Right, Left, Left, Left, Left, Left, Left],
+    )
 }
 
 fn role(role: AgentRole) -> String {
