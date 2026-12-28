@@ -17,6 +17,7 @@ use rune::{
 };
 
 use crate::agent::{self, DOT, Files, Sign, word};
+use crate::closing::Closes;
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::footer::{self, short};
@@ -31,7 +32,7 @@ use crate::tasks;
 use crate::team::{self, Agent, Teams, shown};
 use crate::theme::{Theme, sized};
 use crate::tools::{self, Names, Tool};
-use crate::window::{Which, Window};
+use crate::window::{Which, Window, cross};
 
 pub const WIDTH: f32 = 272.0;
 /// The foot, with the buttons of the window.
@@ -76,6 +77,8 @@ const BELOW: f32 = 2.0;
 const ABOVE: f32 = 12.0;
 /// The size of the sign of a state. Without one, its place stays free, so that the machines stand below each other.
 const STATE: f32 = 10.0;
+/// So far the cross in its place reaches over each side of it.
+const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The name of a machine gets at most so much.
@@ -124,6 +127,8 @@ pub struct Row<'a> {
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
+    /// What its cross closes.
+    pub closes: Option<Closes>,
     /// Of a project: where its plus opens a tab. `None`: nowhere, as its machine is not connected.
     pub takes_tab: Option<On<ProjectId>>,
     /// Of a project whose owner is away, or has it no more: for the pointer, with the name of that machine.
@@ -389,6 +394,12 @@ fn rows<'a>(
             },
             ..Row::new(Is::Open(id), name.into())
         };
+        let head = Row {
+            // Nobody can close what is not there.
+            closes: (head.closes)
+                .filter(|_| !head.is_old && !matches!(block.owner, Owned::Away(_))),
+            ..head
+        };
         if folded.projects.contains(&id) {
             let mut status = Vec::new();
             let mut all = Vec::new();
@@ -432,6 +443,7 @@ fn rows<'a>(
                 let says_it = at != HERE && !matches!(row.is, Is::Done(_) | Is::Hidden(_));
                 row.under = says_it.then(|| place(at));
                 row.is_old = is_old(at);
+                row.closes = row.closes.filter(|_| !row.is_old);
             }
         }
     }
@@ -538,6 +550,14 @@ impl<'a> Row<'a> {
             short: None,
             under: None,
             is_old: false,
+            closes: match is {
+                Is::Open(id) | Is::Folded(id) => Some(Closes::Project(id)),
+                Is::Tab { id, .. } => Some(Closes::Row(id)),
+                Is::Agent { at, .. } => Some(Closes::Agent(match at {
+                    Waiting::Shown(_, pane) | Waiting::Hidden(pane) => pane,
+                })),
+                Is::Done(_) | Is::Hidden(_) => None,
+            },
             takes_tab: None,
             gone: None,
         }
@@ -752,7 +772,7 @@ impl Sidebar<'_> {
             (
                 (row.is, &row.name, row.sign, row.is_current, row.leads),
                 (status, row.files, &row.beside, &row.under, row.is_old),
-                (row.takes_tab, &row.gone),
+                (row.takes_tab, &row.gone, row.closes.is_some()),
             )
         });
         let rows: Vec<_> = rows.collect();
@@ -954,8 +974,41 @@ impl Row<'_> {
         });
         let state = self.status.and_then(|status| state(status, theme));
         let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
-        let state = el().w(STATE).ml(STEP).center().children(state);
-        [at, Some(state)]
+        // The cross takes the place of the state, so nothing moves.
+        let closes = self.closes.map(|closes| self.cross(closes, theme));
+        let state = state.map(|state| match closes {
+            Some(_) => state.group_opacity(1.0, 0.0),
+            None => state,
+        });
+        let place = el().size(STATE, STATE).ml(STEP).center();
+        // A click on the arrow never lands on the cross.
+        let place = match self.is {
+            Is::Open(_) | Is::Folded(_) => place.mr(OVER_STATE),
+            _ => place,
+        };
+        [at, Some(place.children(state).children(closes))]
+    }
+
+    /// Under the mouse, or when it has the keys.
+    fn cross(&self, closes: Closes, theme: &Theme) -> El {
+        let (does, key) = match closes {
+            Closes::Row(tab) | Closes::Tab(tab) => ("Close", tab_key(tab)),
+            Closes::Agent(pane) => ("Close", agent_key(pane)),
+            Closes::Project(id) => ("Remove", format!("project-{}-{}", id.machine.0, id.id.0)),
+        };
+        let key = format!("close-{key}");
+        cross(format!("{does} {}", self.name), false, theme)
+            .key(key.clone())
+            .role("button")
+            .focusable(true)
+            .group_focus_within(key)
+            .focus_ring(2.0, 0.0, rgb(theme.active))
+            .absolute(-OVER_STATE, -OVER_STATE)
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                // Else the cross stays there when the mouse is gone.
+                tx.blur();
+                s.click_to_close(closes, tx);
+            })
     }
 
     /// It worked when its machine went away.
@@ -994,6 +1047,12 @@ impl Row<'_> {
             .items_center()
             .hover_group()
             .press_on_down();
+        let line = match self.closes {
+            Some(closes) => line.on_middle_press(move |s: &mut Window, tx: &mut Tx| {
+                s.click_to_close(closes, tx);
+            }),
+            None => line,
+        };
         // A folded project has what the window shows.
         let line = match self.is_current && !matches!(self.is, Is::Open(_)) {
             true => line.fill(ground::chosen(theme)).current(Current::Page),
@@ -1018,8 +1077,8 @@ impl Row<'_> {
                     .pl(SIDE)
                     .on_press(move |s: &mut Window| s.folded.turn(id))
                     .child(self.aged(self.heading(theme)))
-                    .children(self.ends(theme).into_iter().flatten())
                     .child(self.new_tab(theme))
+                    .children(self.ends(theme).into_iter().flatten())
                     .child(chevron(is_open, theme))
             }
             Is::Tab { id, goes, has_team } => {
@@ -1119,8 +1178,8 @@ impl Row<'_> {
     fn heading(&self, theme: &Theme) -> El {
         let (strong, font) = (sized(theme.strong, 0.5), sized(theme.font, -1.0));
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
-        // The sign of the state, the plus, and the arrow.
-        let ends = STEP + STATE + layout::SMALL_BUTTON + SIGN;
+        // The plus, the sign of the state, and the arrow.
+        let ends = STEP + STATE + OVER_STATE + layout::SMALL_BUTTON + SIGN;
         let room = WIDTH - 2.0 * SIDE - SIDE - 12.0 - ends - wide(&self.name, strong) - STEP;
         let room = room - self.files.width();
         let says = [&self.beside, &self.short].into_iter().flatten();

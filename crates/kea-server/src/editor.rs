@@ -31,6 +31,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::colours;
+use crate::commands::Busy;
 use crate::core::Core;
 use crate::layers;
 use crate::login::Login;
@@ -1595,8 +1596,8 @@ impl Editor {
             let (mine, rest): (Vec<_>, Vec<_>) = panes.into_iter().partition(|p| own.contains(p));
             tokio::spawn(async move {
                 let closed = async {
-                    commands::close(&core, mine, unsaved).await?;
-                    commands::close(&core, rest, Unsaved::Keep).await
+                    commands::close(&core, mine, unsaved, Busy::Hide).await?;
+                    commands::close(&core, rest, Unsaved::Keep, Busy::Hide).await
                 };
                 if let Err(refusal) = closed.await {
                     nvim.tell(
