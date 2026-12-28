@@ -199,6 +199,9 @@ pub struct Model {
     /// What programs say that they do. It is never saved: the next server reads it again from what
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
+    /// The model of the agent in a pane, as its link said it. It goes with the status, and is never saved:
+    /// the link says it again. It can be here before the first status of its program.
+    pub models: BTreeMap<PaneId, String>,
     pub person: Person,
     /// The pane that had the keys of a tab before the one that has them now. It is never saved.
     pub before: BTreeMap<TabId, PaneId>,
@@ -1550,7 +1553,10 @@ impl Model {
         match (reported.filter(|_| has_status(state)), old) {
             (Some(reported), Some(at)) => self.statuses[at].reported = reported,
             (Some(reported), None) => self.statuses.push(PaneStatus { pane, reported }),
-            (None, Some(at)) => drop(self.statuses.remove(at)),
+            (None, Some(at)) => {
+                self.statuses.remove(at);
+                self.models.remove(&pane);
+            }
             (None, None) => {}
         }
     }
@@ -1662,6 +1668,9 @@ impl Model {
             Err(_) => false,
         });
         self.statuses = statuses;
+        let mut models = std::mem::take(&mut self.models);
+        models.retain(|pane, _| self.runs(*pane));
+        self.models = models;
     }
 
     /// What is known of the person goes with the panes.
@@ -2801,6 +2810,7 @@ mod tests {
             order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
+            models: BTreeMap::new(),
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),
@@ -2839,6 +2849,7 @@ mod tests {
                 order: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
+                models: BTreeMap::new(),
                 person: Person::default(),
                 before: BTreeMap::new(),
                 questions: Vec::new(),
@@ -2873,6 +2884,7 @@ mod tests {
             order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
+            models: BTreeMap::new(),
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),

@@ -55,6 +55,14 @@ export default function (pi: ExtensionAPI) {
 			execFile(kea, args, most, (why, out) => (why ? failed(why) : done(out)));
 		});
 
+	/** The name that Pi has for it, without the maker's word that the logo says. */
+	const say_model = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui" || !ctx.model) return;
+		const name = ctx.model.name.replace(/^Claude /, "").replace(/ \(latest\)$/, "");
+		// A Kea that does not know the command says no, and that is all.
+		void ask("agent", "model", name).catch(() => {});
+	};
+
 	const lines = ({ selection }: View) => {
 		if (!selection) return "";
 		const [first, last] = [selection.start.line, selection.end.line].sort((a, b) => a - b);
@@ -160,7 +168,12 @@ export default function (pi: ExtensionAPI) {
 	// The skill that `kea guide pi` wrote beside this file.
 	pi.on("resources_discover", () => ({ skillPaths: [join(dirname(fileURLToPath(import.meta.url)), "skills")] }));
 
+	pi.on("model_select", (_event, ctx) => say_model(ctx));
+	// Each run says it again, because Kea forgets it with the status, and a new server does not know it.
+	pi.on("agent_start", (_event, ctx) => say_model(ctx));
+
 	pi.on("session_start", async (_event, ctx) => {
+		say_model(ctx);
 		// Not in `pi -p` and the like, which a program starts.
 		if (ctx.mode !== "tui") return;
 		hello = ask("guide", "hello").catch(() => "");

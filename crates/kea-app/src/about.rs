@@ -483,13 +483,16 @@ impl Card<'_> {
                 says: state(status, since, self.time, teams.wanted(id)),
             });
         }
-        let app = reported.and_then(|reported| reported.app.as_deref());
-        // The row shows the logo of its agent. Only one with the sign of any agent says which it is.
+        // The model that the agent uses. Without one, the row's logo says already which agent it is: only one with the
+        // sign of any agent says its name.
         let sign = Sign::of(&pane.content, reported);
-        let kind = app.filter(|_| sign == Sign::Agent).map(agent::name);
-        lines.extend(kind.filter(|kind| *kind != title).map(|kind| Line {
+        let kind = reported.and_then(|reported| reported.app.as_deref());
+        let kind = kind.filter(|_| sign == Sign::Agent).map(agent::name);
+        let kind = kind.filter(|kind| *kind != title);
+        let model = reported.and_then(|reported| reported.model.as_deref());
+        lines.extend(model.or(kind).map(|says| Line {
             sign: sign.view(None, false, theme),
-            says: kind.to_owned(),
+            says: says.to_owned(),
         }));
         // Of a tab: for which agent it is.
         let whose = row.beside.as_deref();
