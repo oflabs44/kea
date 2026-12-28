@@ -244,7 +244,8 @@ impl Shared {
         let outside = |what: &Wanted| {
             let asked = |number| self.asked(saved, task.id, number, own);
             let question = what.question.and_then(asked);
-            (what.title.clone(), what.about.clone(), question)
+            let title = tasks::title_without_command(what);
+            (title, what.about.clone(), question)
         };
         let state = match &task.state {
             TaskState::Next => State::Next,

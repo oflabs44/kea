@@ -114,15 +114,20 @@ pub fn hide_texts(tasks: &mut [Task]) {
         let Some(what) = wanted_mut(task) else {
             continue;
         };
-        if let Some(Watch::Command { run, .. }) = &what.watch {
-            if what.title == title_of(run) {
-                what.title = "a command".to_owned();
-            }
-            what.watch = None;
-        }
+        what.title = title_without_command(what);
+        what.watch
+            .take_if(|watch| matches!(watch, Watch::Command { .. }));
         if what.question.is_some() {
             what.title = "an answer".to_owned();
         }
+    }
+}
+
+/// For who must not see the command that a task waits for.
+pub fn title_without_command(what: &Wanted) -> String {
+    match &what.watch {
+        Some(Watch::Command { run, .. }) if what.title == title_of(run) => "a command".to_owned(),
+        _ => what.title.clone(),
     }
 }
 

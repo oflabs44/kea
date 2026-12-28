@@ -1309,3 +1309,19 @@ fn a_high_number_from_the_account_uses_up_no_numbers() {
         !task(&one, own).is_null() && texts(&one, id).contains(&"After it".to_owned())
     });
 }
+
+#[test]
+fn the_command_that_a_task_waits_for_stays_on_its_computer() {
+    let ([one, two], _servers, cloud, _lead, worker, id) = giver_and_doer(false);
+    does(
+        &two,
+        worker,
+        &format!("task wait {id} --until 'test -e /secret'"),
+    );
+    eventually("the other one sees that it waits", || {
+        task(&one, id)["on"]["title"] == "a command"
+    });
+    assert_eq!(task(&two, id)["on"]["title"], "test -e /secret");
+    let account = cloud.account.lock().unwrap();
+    assert!(!json!(account.tasks).to_string().contains("secret"));
+}
