@@ -46,7 +46,7 @@ pub struct Ground {
     pub color: Rgb,
     pub ink: Rgb,
     pub quiet: Rgb,
-    /// Below a header, between two parts, and around what floats.
+    /// Between two parts, and around what stands out.
     pub line: Tint,
     /// Behind several rows that belong together.
     pub card: Tint,
@@ -186,7 +186,12 @@ impl Ground {
         };
         let chosen = chosen.seen(on, CHOSEN);
         let hover = wash(colours, 0.1).seen(on, HOVER);
-        let line = wash(colours, if colours.is_light() { 0.17 } else { 0.13 }).seen(on, LINE);
+        // Greyish: the ink alone, without the accent.
+        let line = Tint {
+            color: colours.ink,
+            share: if colours.is_light() { 0.14 } else { 0.11 },
+        };
+        let line = line.seen(on, LINE);
 
         let picked: Vec<_> = on.iter().map(|on| chosen.over(*on)).collect();
         let controls: Vec<_> = on

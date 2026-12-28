@@ -767,17 +767,16 @@ fn title_left(buttons: (f32, f32)) -> f32 {
 
 /// The title bar of a pane, still empty. `buttons`: what those of the window take of it, at the left and the
 /// right end.
-pub fn bar(buttons: (f32, f32), theme: &Theme) -> El {
+pub fn bar(buttons: (f32, f32)) -> El {
     row()
         .w_full()
         .h(TITLE)
         .pl(title_left(buttons))
         // The cross ends at the edge, and not its box.
         .pr(layout::INNER - 8.0 + buttons.1)
-        // The line is not a part of the room.
+        // As high as the header of the sidebar.
         .pb(layout::LINE)
         .items_center()
-        .border_sides([0.0, 0.0, layout::LINE, 0.0], ground::hair(theme))
 }
 
 /// The button at the right end of a title bar.
@@ -856,7 +855,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             ..Rect::default()
         };
         let own = theme.on(&theme.grounds.sidebar);
-        at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own))
+        let edge = at(Rect { w: place.w, ..place });
+        let edge = ground::edged(edge, [false, true, false, false], &own);
+        let ground = at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own));
+        [ground, edge]
     });
     let shows = Shows {
         pane: None,
@@ -909,7 +911,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             s.save_setting();
             false
         })
-        .children(sidebar);
+        .children(sidebar.into_iter().flatten());
     let layout = s.layout();
     // Without the sidebar, the way back to it is at the left, and its buttons are at the right. They stand over the
     // header there, and it leaves them this room.
@@ -969,7 +971,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         let place = Rect { h: TITLE, ..area };
         let name = s.project().map(|(project, _)| &project.id.name[..]);
         let name = text(name.unwrap_or("Kea").to_owned()).font(theme.medium);
-        let bar = bar(taken(&area), theme).window_drag();
+        let bar = bar(taken(&area)).window_drag();
         let name = name.color(rgb(theme.ink)).nowrap().ml(OVER);
         at(place).child(bar.child(name).children(s.wrong(f32::MAX)))
     };
@@ -1036,7 +1038,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     });
     let borders = places.borders.iter();
     let lines = borders.map(|border| border.line);
-    let lines = lines.map(|line| at(line).fill(ground::hair(theme)));
+    let lines = lines.map(|line| {
+        let is_across = line.w > line.h;
+        ground::edged(at(line), [is_across, false, false, !is_across], theme)
+    });
     let grabs = places.borders.iter().map(|border| {
         let grabbed = border.clone();
         at(border.grab)
@@ -1366,8 +1371,8 @@ impl Window {
         Some(wrong.ml(BESIDE).min_w(0.0).max_w(room.max(0.0)))
     }
 
-    /// Beside the title of a pane, in so much `room` for both: how much the title gets, where the pane works at the left,
-    /// and what it says at the right. What it says of itself and what is wrong always have room. For them, the words of
+    /// Beside the title of a pane, in so much `room` for both: how much the title gets, where the pane works, what it
+    /// says of itself right behind the title, and the words of plugins at the right. What it says of itself and what is wrong always have room. For them, the words of
     /// plugins go first, then the folder, and then the title is cut.
     fn beside_title(
         &self,
@@ -1375,7 +1380,7 @@ impl Window {
         title: &str,
         room: f32,
         theme: &Theme,
-    ) -> (f32, Option<El>, Vec<El>) {
+    ) -> (f32, Option<El>, Vec<El>, Vec<El>) {
         let is_active = Some(self.on(pane)) == self.focus();
         // Each digit has the same width, so that nothing moves while they change.
         let numbers = theme.font.features("'tnum' 1");
@@ -1388,7 +1393,7 @@ impl Window {
                 Says::Mode(mode, word) => (word.to_owned(), mode.color(theme)),
             };
             left -= advance(&said, numbers).ceil() + BESIDE;
-            let said = text(said).font(numbers).color(rgb(color)).mr(BESIDE);
+            let said = text(said).font(numbers).color(rgb(color)).ml(BESIDE);
             says.push(match left >= 0.0 {
                 true => said.nowrap(),
                 false => said.min_w(0.0).truncate(),
@@ -1402,10 +1407,12 @@ impl Window {
                 DOT + STEP + advance(&says, theme.font).ceil() + BESIDE
             });
             let title_room = (left_for_title - wants).max(title_width.min(LEAST_NAME));
-            return (title_room, Some(wrong), says);
+            return (title_room, Some(wrong), says, Vec::new());
         }
         left -= title_width + BESIDE;
-        let folder = self.folder_of(pane).filter(|folder| folder != title);
+        // The folder of the project says nothing new.
+        let folder = self.folder_of(pane);
+        let folder = folder.filter(|folder| folder != title && !self.is_of_project(folder));
         let folder = folder.filter(|_| left >= LEAST_FOLDER);
         let folder = folder.map(|folder| {
             let wide = (advance(&folder, theme.font).ceil() + BESIDE).min(left);
@@ -1417,8 +1424,17 @@ impl Window {
         // They get only what all the rest leaves.
         let words = is_active.then(|| footer::fitting(self.words(), left, theme));
         let words = words.unwrap_or_default();
-        let says = words.into_iter().chain(says).collect();
-        (left_for_title, folder, says)
+        (left_for_title, folder, says, words)
+    }
+
+    /// Whether this is a folder of the project that shows.
+    fn is_of_project(&self, folder: &str) -> bool {
+        let home = self.home_of(self.shown.machine());
+        let folders = self.project().map(|(project, _)| &project.id.folders);
+        folders.into_iter().flatten().any(|own| {
+            let own = std::ffi::OsString::from(own.clone());
+            footer::in_home(&own.to_string_lossy(), home.as_deref()) == folder
+        })
     }
 
     /// Where a program in this pane works, or the folder of its file.
@@ -1445,7 +1461,7 @@ impl Window {
         }
     }
 
-    /// The name of a tab is that of its only agent, as in the sidebar.
+    /// The name of a tab is that of its only pane, and of its only agent, as in the sidebar.
     fn name_of_agent(&self, id: On<PaneId>) -> Option<String> {
         let tab = self.tab()?;
         let places = place(&tab.layout, Rect::default()).panes;
@@ -1453,7 +1469,8 @@ impl Window {
             .iter()
             .map(|(pane, _)| self.on(pane))
             .filter(|pane| self.agent(Some(*pane)).is_some());
-        (agents.next() == Some(id) && agents.next().is_none()).then(|| tab.name.clone())?
+        let is_only_agent = agents.next() == Some(id) && agents.next().is_none();
+        (is_only_agent || places.len() == 1).then(|| tab.name.clone())?
     }
 
     /// What the active pane says of itself in its header.
@@ -2903,7 +2920,7 @@ impl Window {
         if works(&self.machines).next().is_some() {
             // It belongs to the pane below.
             self.composed.clear();
-            let panel = Panel::new(&self.machines, lists, &self.shortcuts.now);
+            let panel = Panel::new(&self.machines, lists, &self.seen, &self.shortcuts.now);
             self.hear(Hears::Panel(Box::new(panel)));
         }
     }
@@ -4539,9 +4556,22 @@ impl Window {
         let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
         // The field has the place of the cross then.
         let close = (!is_named || room_for_field >= naming::NARROWEST).then_some(close);
-        let (title_room, detail, says) = match is_named {
-            true => (room_for_field, None, Vec::new()),
-            false => self.beside_title(pane, &title, room_for_field, &in_header),
+        // The project, where the name keeps its room beside it.
+        let project = self.project().map(|(project, _)| &project.id.name[..]);
+        let project = project.filter(|_| !is_named).and_then(|project| {
+            let says = format!("{project} / ");
+            let wide = advance(&says, theme.font).ceil();
+            let fits = wide + advance(&title, theme.medium).ceil() <= room_for_field;
+            fits.then_some((says, wide))
+        });
+        let room_for_name = room_for_field - project.as_ref().map_or(0.0, |(_, wide)| *wide);
+        let project = project.map(|(says, _)| {
+            let says = text(says).font(theme.font).color(rgb(in_header.quiet));
+            says.nowrap().ml(STEP - OVER)
+        });
+        let (title_room, detail, state, words) = match is_named {
+            true => (room_for_field, None, Vec::new(), Vec::new()),
+            false => self.beside_title(pane, &title, room_for_name, &in_header),
         };
         let name = match &self.hears {
             Hears::Name(naming) if naming.pane == id => {
@@ -4557,20 +4587,23 @@ impl Window {
             s.click_pane(id, tx);
             s.find(Lists::Pane);
         });
-        let bar = bar(buttons, theme);
+        let bar = bar(buttons);
         // An only pane is the active one without a sign.
         let bar = match is_active && self.count() > 1 {
             true => bar.fill(rgb(theme.grounds.header)),
             false => bar,
         };
+        let gap = if project.is_some() { 0.0 } else { STEP - OVER };
         let bar = bar
             .child(sign)
-            .child(name.ml(STEP - OVER))
+            .children(project)
+            .child(name.ml(gap))
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
+            .children(state)
             .children(detail)
             .child(spacer())
-            .children(says)
+            .children(words)
             .child(more)
             .children(close);
         let bar = bar
@@ -4718,7 +4751,7 @@ impl Window {
                 .px(layout::INNER)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
-                .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
+                .border_sides([layout::HAIR, 0.0, 0.0, 0.0], ground::hair(theme))
                 .child(match view {
                     // What helps stands at its end.
                     Some(_) => says.wrap().w_full(),

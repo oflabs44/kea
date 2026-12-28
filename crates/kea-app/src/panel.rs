@@ -3,6 +3,7 @@
 //! pane, and their keys go to Neovim. Their rows go from edge to edge, and thin lines divide what is not a row.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use kea_client::look::Setting;
 use kea_client::theme::Colours;
@@ -158,7 +159,24 @@ pub enum Reply {
     No,
 }
 
-fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
+/// Each pane says what its row in the sidebar says.
+fn lines(
+    machines: &[Machine],
+    lists: &Lists,
+    seen: &HashSet<On<PaneId>>,
+    keys: &Keys,
+) -> Vec<Line> {
+    let teams = Teams::new(machines);
+    let mut all = listed(machines, lists, keys);
+    for line in &mut all {
+        if let Choice::Show(_, Some(pane)) | Choice::BringBack(pane) = line.does {
+            line.status = teams.shows(pane, seen);
+        }
+    }
+    all
+}
+
+fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
     if let Lists::Hidden(On { machine, id }) = *lists {
         let mut works = works(machines);
         let Some((.., work)) = works.find(|(at, ..)| *at == machine) else {
@@ -445,8 +463,13 @@ impl Panel {
         matches!(key, Key::Text(_)) && is_new
     }
 
-    pub fn new(machines: &[Machine], lists: Lists, keys: &Keys) -> Panel {
-        let all = lines(machines, &lists, keys);
+    pub fn new(
+        machines: &[Machine],
+        lists: Lists,
+        seen: &HashSet<On<PaneId>>,
+        keys: &Keys,
+    ) -> Panel {
+        let all = lines(machines, &lists, seen, keys);
         Panel::with(Has::Lines(Lines { lists, all, at: 0 }), String::new())
     }
 
@@ -971,7 +994,7 @@ fn card(stand: &Stand, label: String, theme: &Theme) -> El {
 fn below(list: El, theme: &Theme) -> El {
     let list = el().w_full().py(6.0).child(list);
     let part = col().w_full().pt(LINE).child(list);
-    part.border_sides([LINE, 0.0, 0.0, 0.0], ground::hair(theme))
+    ground::edged(part, [true, false, false, false], theme)
 }
 
 /// A line of the list.
@@ -1222,7 +1245,7 @@ mod tests {
     use serde_json::json;
 
     fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
-        super::lines(machines, &lists, &Keys::read(START).unwrap())
+        super::lines(machines, &lists, &HashSet::new(), &Keys::read(START).unwrap())
     }
 
     fn work() -> Work {
@@ -1301,7 +1324,7 @@ mod tests {
     fn it_lists_an_action_without_a_key_too_and_follows_the_file() {
         let keys = |text: &str| Keys::read(&format!("leader_anywhere = 'ctrl+a'\n{text}")).unwrap();
         let before = keys("[leader_map]\n'x' = 'pane.close'\n[shortcuts]\n'cmd+w' = 'pane.close'");
-        let mut panel = Panel::new(&[], Lists::Everything, &before);
+        let mut panel = Panel::new(&[], Lists::Everything, &HashSet::new(), &before);
         let place = |panel: &Panel, name: &str| {
             let Has::Lines(lines) = &panel.has else {
                 unreachable!()
