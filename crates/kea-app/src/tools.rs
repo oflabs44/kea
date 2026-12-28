@@ -157,6 +157,7 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
             .center()
             .radius(round::PART)
             .focusable(true)
+            .focus_ring(2.0, 0.0, rgb(theme.active))
             .hover_group();
         let (button, color) = match one.is_shown {
             true => (button.fill(ground::chosen(theme)), theme.ink),
@@ -176,7 +177,11 @@ fn acts(button: El, action: Action) -> El {
     button
         .role("button")
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut Window, tx: &mut Tx| s.does(Did::Chose(Choice::Act(action)), tx))
+        .on_press(move |s: &mut Window, tx: &mut Tx| {
+            // Else it keeps the focus, and the next key that the person presses shows its ring and its name.
+            tx.blur();
+            s.does(Did::Chose(Choice::Act(action)), tx);
+        })
 }
 
 /// Shows the sidebar, or hides it.

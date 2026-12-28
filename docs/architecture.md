@@ -351,7 +351,7 @@ See section 8. A view can be in one of three places. The plugin can suggest one,
 
 1. A pane.
 2. A floating pane, for a quick look.
-3. A small status entry in the sidebar or the status bar.
+3. A small status entry in the sidebar or a header.
 
 ## 8. Plugins
 
@@ -378,7 +378,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - The server sends the view's code to the app. This is how a plugin on the PC shows its view on the Mac.
 - **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over Kea's own parts.
 - The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
-- A view is **TSX with Rune's own elements**, in any design that the person describes, **and with Kea's own parts** (list, section, button, field) beside them, which look like Kea with no effort. Corners are square in both. There is no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
+- A view is **TSX with Rune's own elements**, in any design that the person describes, **and with Kea's own parts** (list, section, button, field) beside them, which look like Kea with no effort. Corners are round in both: Kea's parts have them by themselves, and an element says the name of its size. There is no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
 - The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors. Node runs TypeScript that only adds types: no `enum`, and imports end in `.ts`.
 - **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
 - Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
