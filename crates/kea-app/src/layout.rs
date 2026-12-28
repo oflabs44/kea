@@ -42,19 +42,20 @@ pub const ROOM: [f32; 4] = [10.0, SIDE, 8.0, SIDE];
 const SIDE: f32 = 4.0;
 /// From the edge of a page or a header to what is in it, on both sides: its words, its cards, and the cross.
 pub const INNER: f32 = 16.0;
-/// The corners, by what has them. What lies in something else has smaller ones.
+/// The corners. What lies in something else has the outer corner less the distance, so that both run parallel.
 pub mod round {
-    /// What floats, and a card of a page.
-    pub const FLOATS: f32 = 16.0;
-    /// Several rows, or a large one, on a ground of their own.
-    pub const GROUP: f32 = 12.0;
-    /// A button with words, a field, and a chosen line of a list.
-    pub const CONTROL: f32 = 10.0;
-    /// A row of the sidebar, a button with only a sign, and a part of a control.
-    pub const PART: f32 = 8.0;
-    /// A small button in a header or a row.
-    pub const SMALL: f32 = 6.0;
+    /// What holds rows or words of its own: what floats, a card of a page, and a block of code.
+    pub const CARD: f32 = 14.0;
+    /// What one can choose or press, and a field: a row, a button, and a small name that shows over one. It lies
+    /// [`super::INSET`] from the edge of a card.
+    pub const CONTROL: f32 = 8.0;
+    /// What lies in a control or a row: a part of it, and a small button.
+    pub const PART: f32 = 6.0;
+    /// A box to tick.
+    pub const TICK: f32 = 4.0;
 }
+/// From the edge of a card to the ground of a row in it.
+pub const INSET: f32 = round::CARD - round::CONTROL;
 /// The room of a line, and of what one can grab to move it.
 pub const LINE: f32 = 1.0;
 /// How thick a line is drawn. Rune draws a border below one pixel as one whole pixel of the screen.

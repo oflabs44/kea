@@ -4,7 +4,7 @@ use kea_client::theme::ground::Tint;
 use rune::{Color, El, Shadow, el};
 
 use crate::draw::rgb;
-use crate::layout::{HAIR, LINE, round};
+use crate::layout::{HAIR, INSET, LINE, round};
 use crate::theme::Theme;
 
 pub fn layer(tint: Tint) -> Color {
@@ -77,7 +77,7 @@ pub fn lifted(card: El, theme: &Theme) -> El {
 
 /// A line of a list. When it is chosen or under the mouse, it has a ground with room around it.
 pub fn line(line: El, is_chosen: bool, theme: &Theme) -> El {
-    line_within(line, 6.0, is_chosen, theme)
+    line_within(line, INSET, is_chosen, theme)
 }
 
 /// [`line`], with so much of the line free at the left and the right of its ground.

@@ -79,7 +79,7 @@ COLORS: ink, quiet, surface, floats, sidebar, line, active, done, warning, info,
   brand, with a fill of your own behind the text.
 LIMITS: a text has 20,000 letters, all texts of a view 200,000, and the paths of all its shapes 256 KB.
 CORNERS are round in Kea, and its parts have them by themselves. For a design of yours, radius="group" is a card
-  or several rows, "control" a button or a field, "part" what lies in one of these, "small" a small button.
+  or several rows, "control" a row, a button, or a field, "part" what lies in one of these, also a small button.
   What lies in something else has smaller corners. No number: so all fits to the rest of the window.
 LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
 EQUAL COLUMNS: <box minCol={220} gap={12}> has as many as fit, each 220 wide or more. In a narrow pane they
@@ -91,7 +91,7 @@ ALL OF THEM TAKE (what is in brackets is about the word before it)
   room      pad px py pt pr pb pl, m mx my mt mr mb ml, gap
   place     align="start|center|end|stretch", justify="start|center|end|between", center, wrap, cols={3},
             minCol={220}, pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
-  look      fill, border, borderWidth, radius="group|control|part|small", outline, outlineWidth, opacity,
+  look      fill, border, borderWidth, radius="group|control|part", outline, outlineWidth, opacity,
             shadow="raised|floating|overlay", gradient={["active", "blue"]}, angle={90}, clip
   scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already)
   mouse     hover, press (both are colors), pressScale, cursor="pointer", hoverGroup (on a box. These are

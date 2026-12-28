@@ -237,7 +237,7 @@ A design of your own:
 </col>
 ```
 
-- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, `"part"`, or `"small"`, and with no number. One that does not exist is an error with its line.
+- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, or `"part"`, and with no number. One that does not exist is an error with its line.
 - **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.

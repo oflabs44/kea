@@ -376,7 +376,7 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
     let written = el()
         .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
         .center()
-        .radius(round::SMALL)
+        .radius(round::PART)
         .child(written);
     let ground = if chosen == Some(key) {
         ground::chosen(theme)
@@ -390,7 +390,7 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
         .pr(8.0)
         .gap(GAP)
         .items_center()
-        .radius(round::GROUP)
+        .radius(round::CARD)
         .fill(ground)
         .hover_fill(ground::hover(theme))
         .child(Sign::opens(&opens.runs).view(None, true, theme))

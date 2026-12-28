@@ -271,7 +271,7 @@ impl NewProject {
                 .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
                 .center()
                 .cursor(rune::Cursor::Pointer)
-                .radius(round::SMALL)
+                .radius(round::PART)
                 .hover_fill(ground::hover(theme))
                 .on_press(move |s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Folder(at), tx))
                 .child(icon(&CROSS, layout::icon::SMALL).color(rgb(if is_at {
@@ -308,7 +308,7 @@ impl NewProject {
             .label(says)
             .pr(EDGE - LINE)
             .cursor(rune::Cursor::Pointer)
-            .radius(round::PART)
+            .radius(round::CONTROL)
             .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx))
             .child(sign(icon(&PLUS, SIGN).color(rgb(theme.quiet))))
@@ -370,6 +370,7 @@ impl NewProject {
         let tick = el()
             .size(SIGN, SIGN)
             .center()
+            .radius(round::TICK)
             .border(LINE, rgb(theme.quiet))
             .children(self.words.local.then(|| icon(&CHECK, SIGN - 4.0)));
         let local = row()

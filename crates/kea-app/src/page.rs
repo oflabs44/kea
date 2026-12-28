@@ -19,7 +19,7 @@ use crate::draw::rgb;
 use crate::editor::{Editor, stream};
 use crate::folders::PickedFor;
 use crate::ground;
-use crate::layout::{self, EDGE, INNER, LINE, OVER, ROOM, Rect, STEP, TITLE, round};
+use crate::layout::{self, EDGE, INNER, INSET, LINE, OVER, ROOM, Rect, STEP, TITLE, round};
 use crate::machine::HERE;
 use crate::order::Did;
 use crate::pane::Pane;
@@ -392,9 +392,13 @@ impl Window {
                 needs += height;
                 row
             });
-            let rows = col().w_full().py(4.0).radius(round::FLOATS).children(rows);
+            let rows = col()
+                .w_full()
+                .py(INSET - LINE)
+                .radius(round::CARD)
+                .children(rows);
             let rows = rows.fill(ground::card(theme));
-            needs += ROW + 5.0 + 8.0 + 9.0;
+            needs += ROW + 5.0 + 2.0 * (INSET - LINE) + 9.0;
             groups.push(col().w(width).mb(9.0).child(name).child(rows));
         }
         let (says, is_wrong) = match self.wrong_setting(page) {
@@ -444,7 +448,7 @@ impl Window {
             .items_center()
             .on_background_press(move |s: &mut Window, _: &mut Tx| s.go_to_row(at));
         // Its ground lies in the card, with as much around it as above its first row.
-        let line = ground::line_within(line, 4.0, is_at, theme);
+        let line = ground::line(line, is_at, theme);
         let title = text(setting.title).font(theme.font).color(rgb(theme.ink));
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let name = col()
@@ -708,7 +712,7 @@ impl Page {
             .w(width)
             // Else the band of a line would cover the frame.
             .padding(LINE)
-            .radius(round::FLOATS)
+            .radius(round::CARD)
             .border(crate::layout::HAIR, ground::hair(theme))
             .child(above)
             .child(ground::across(theme))
