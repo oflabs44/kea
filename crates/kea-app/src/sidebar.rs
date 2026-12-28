@@ -94,6 +94,7 @@ static ELBOW: Icon = Icon::svg(
     "elbow",
     r#"<svg viewBox="0 0 10.5 10.5"><path fill="none" stroke="currentColor" stroke-width="1" d="M.5 0V5A5 5 0 0 0 5.5 10H10.5"/></svg>"#,
 );
+
 /// The projects that a person folded. They last as long as the window.
 #[derive(Debug, Default, PartialEq)]
 pub struct Folded {
@@ -148,8 +149,6 @@ pub struct Row<'a> {
     pub files: Files,
     /// Quiet, beside the name: what an agent does, or what one sees of the agents of an orchestrator.
     pub beside: Option<String>,
-    /// What stands there when that has no room.
-
     /// At the right end: where it is, when that is not the machine of the person.
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
