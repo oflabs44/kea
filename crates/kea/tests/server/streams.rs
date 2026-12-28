@@ -30,7 +30,8 @@ use crate::workers::tab;
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
-    let future = async { timeout(LIMIT, future).await.expect("it never ends") };
+    // Longer than one wait inside, which says what never came.
+    let future = async { timeout(LIMIT * 2, future).await.expect("it never ends") };
     runtime.enable_all().build().unwrap().block_on(future)
 }
 
