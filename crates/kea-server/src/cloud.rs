@@ -466,8 +466,9 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
             leave(core, project)?;
             continue;
         }
+        let origin = format!("{}:{}", String::from(core.machine.clone()), project.0);
         core.cloud
-            .tell(&json!({ "t": "add", "id": id, "name": name }));
+            .tell(&json!({ "t": "add", "id": id, "name": name, "origin": origin }));
         list.push(Listed {
             id,
             name,

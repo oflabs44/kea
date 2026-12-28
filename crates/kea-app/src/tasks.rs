@@ -1,6 +1,8 @@
 //! The tasks of all projects and machines as a tab of this window alone: what needs the person comes first. The rows
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
+use std::collections::HashMap;
+
 use kea_client::theme::Rgb;
 use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
@@ -138,26 +140,27 @@ pub struct Tasks {
 
 type Item<'a> = (On<u64>, &'a Task);
 
-/// Each machine has the tasks of a project that is not local. They count once: on the first one that is connected.
-fn counts(machines: &[Machine], project: On<ProjectId>) -> On<ProjectId> {
-    let all = |at: usize, machine: &Machine| {
-        let work = machine.server.last().into_iter();
-        let ids = work.flat_map(|work| &work.projects);
-        let ids = ids.filter_map(|one| Some((At(at).on(one.id), one.place.id()?.to_owned())));
-        ids.collect::<Vec<_>>()
-    };
-    let machine = &machines[project.machine.0];
-    let own = all(project.machine.0, machine).into_iter();
-    let Some((_, id)) = own.into_iter().find(|(one, _)| *one == project) else {
-        return project;
-    };
-    let there = machines.iter().enumerate();
-    let mut there = there.filter(|(_, machine)| machine.server.now().is_some());
-    let first = there.find_map(|(at, machine)| {
-        let mut all = all(at, machine).into_iter();
-        all.find(|(_, one)| *one == id).map(|(one, _)| one)
-    });
-    first.unwrap_or(project)
+/// Each machine has the tasks of a project that is not local. They count once: on the first one that is connected. Has
+/// each such project, with the one that counts for it.
+fn shared(machines: &[Machine]) -> HashMap<On<ProjectId>, On<ProjectId>> {
+    let mut first = HashMap::new();
+    let mut all = Vec::new();
+    for (at, machine) in machines.iter().enumerate() {
+        // Also what one that is away had last: its copy of a task must not come back beside the other one.
+        for project in machine.server.last().iter().flat_map(|work| &work.projects) {
+            let Some(id) = project.place.id() else {
+                continue;
+            };
+            let one = At(at).on(project.id);
+            if machine.server.now().is_some() {
+                first.entry(id).or_insert(one);
+            }
+            all.push((one, id));
+        }
+    }
+    let all = all.into_iter();
+    all.map(|(one, id)| (one, first.get(id).copied().unwrap_or(one)))
+        .collect()
 }
 
 /// All tasks by their groups, or those of `only` this project. What is oldest comes first, but what was done last.
@@ -165,13 +168,15 @@ pub fn groups(
     machines: &[Machine],
     only: Option<On<ProjectId>>,
 ) -> Vec<(Group, &'static str, Vec<Item<'_>>)> {
-    let only = only.map(|only| counts(machines, only));
+    let shared = shared(machines);
+    let counts = |project| shared.get(&project).copied().unwrap_or(project);
+    let only = only.map(counts);
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
         work.flat_map(move |work| {
             let own = (work.tasks.iter()).filter(move |task| {
                 let project = At(at).on(task.project);
-                counts(machines, project) == project && only.is_none_or(|only| only == project)
+                counts(project) == project && only.is_none_or(|only| only == project)
             });
             own.map(move |task| (At(at).on(task.id), task))
         })
