@@ -58,7 +58,8 @@ export class Kea extends DurableObject {
   /** The whole list, each time: a computer that missed something needs nothing else. */
   projects() {
     const all = this.sql.exec("SELECT id, name, head FROM projects ORDER BY rowid").toArray();
-    const computers = this.sql.exec("SELECT machine, host FROM machines").toArray();
+    // The place of a computer in this list never changes, so none is ever taken out.
+    const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
     const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
     return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
   }

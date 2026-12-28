@@ -52,7 +52,7 @@ const DONE: usize = 20;
 
 /// In the order of the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Group {
+pub enum Group {
     NeedsYou,
     Working,
     Waits,
@@ -161,7 +161,7 @@ fn counts(machines: &[Machine], project: On<ProjectId>) -> On<ProjectId> {
 }
 
 /// All tasks by their groups, or those of `only` this project. What is oldest comes first, but what was done last.
-fn groups(
+pub fn groups(
     machines: &[Machine],
     only: Option<On<ProjectId>>,
 ) -> Vec<(Group, &'static str, Vec<Item<'_>>)> {

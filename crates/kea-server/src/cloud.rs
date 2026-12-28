@@ -87,6 +87,8 @@ struct Inner {
     computers: Vec<Computer>,
     /// The messages that went over this connection.
     mailed: BTreeSet<String>,
+    /// A task that came over this connection made no sense.
+    has_skipped: bool,
     /// Who waits for which answer.
     asked: Vec<(String, oneshot::Sender<FromAccount>)>,
 }
@@ -292,6 +294,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
     let (to, mut out) = mpsc::unbounded_channel();
     core.cloud.says(Link::Connected(to));
     core.cloud.lock().mailed.clear();
+    core.cloud.lock().has_skipped = false;
     let mut revisions = core.revisions();
     let mut works = core.messages.changes();
     // What is sent before that could be old already.

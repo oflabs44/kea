@@ -3503,7 +3503,10 @@ impl Window {
                     if project.id.place.is_local() {
                         args.insert("off".to_owned(), json!(true));
                     }
-                    drop(self.call("project.local", project.machine, focus, args));
+                    // Such as what to do without a login.
+                    let failed = self.failed.0.clone();
+                    let failed = Box::new(move |why| drop(failed.send(why)));
+                    drop(self.want("project.local".into(), project.machine, args, failed));
                 }
             }
             Action::Settings => self.open_page(tx),
@@ -7213,6 +7216,34 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 .iter()
                 .all(|(name, _)| !name.starts_with("pane.re"))
         );
+    }
+
+    #[test]
+    fn a_project_goes_to_the_account_or_becomes_local() {
+        let mut fake = Fake::empty();
+        let mut shop = project(1, "shop", Vec::new());
+        fake.has(vec![shop.clone()]);
+        let turns = |fake: &mut Fake| {
+            fake.window.update(|s, tx| s.act(Action::Local, tx));
+            fake.called()
+        };
+        let args = json!({ "project": 1, "off": true });
+        assert_eq!(turns(&mut fake), [("project.local", args)]);
+        // Such as without a login. The person reads why, as the link says it.
+        fake.window.update(|s, tx| s.act(Action::Local, tx));
+        let Ok(Want::Call { failed, .. }) = fake.wants.try_recv() else {
+            panic!("no call")
+        };
+        failed("connect first".to_owned());
+        fake.frame();
+        assert_eq!(
+            fake.window.state.said.borrow().first(),
+            Some("Connect first")
+        );
+        shop.place = kea_client::Place::Cloud { id: "a".into() };
+        fake.has(vec![shop]);
+        let args = json!({ "project": 1 });
+        assert_eq!(turns(&mut fake), [("project.local", args)]);
     }
 
     #[test]

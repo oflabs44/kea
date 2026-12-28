@@ -1986,6 +1986,28 @@ mod tests {
             seen[2].ends_with(" @ mac") && seen[3].ends_with(" @ pc"),
             "{seen:?}"
         );
+        // The same task is in both, and has one row on its page: that of the first one that is connected.
+        let with = |machine: char, number: u64, state: serde_json::Value| {
+            let task = task(number, 10, state);
+            let mut work =
+                Work::clone(machines[usize::from(machine == 'b')].server.last().unwrap());
+            work.tasks = vec![Task {
+                project: ProjectId(if machine == 'a' { 2 } else { 1 }),
+                ..task
+            }];
+            work
+        };
+        let mac = with('a', 5, json!({ "state": "next" }));
+        let pc = with('b', 9, json!({ "state": "next" }));
+        let mut both = [machine("mac", mac), machine("pc", pc)];
+        let rows = |all: &[Machine]| {
+            let groups = crate::tasks::groups(all, None);
+            let own = groups.iter().flat_map(|(.., own)| own);
+            own.map(|(id, _)| id.id).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&both), [5]);
+        both[0].server = lost(&both[0]);
+        assert_eq!(rows(&both), [9]);
         let [mac, _] = machines;
         assert!(places(&[mac]).iter().all(|row| !row.contains('@')));
     }
