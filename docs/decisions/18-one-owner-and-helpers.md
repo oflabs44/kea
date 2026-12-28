@@ -2,7 +2,7 @@
 
 Decided by Oladayo on 27 December 2026: "i think we can no longer tie a session to a directory?", on one project over both machines "okay i like the idea", and: "I think it makes sense that a project should only be "owned" by one machine at a time?" "And ownership would be where the project is located. We could support moving projects later. But we could say pc owns the projects but it can use agents on the Mac to do something. Those agents only need to be provided with what they need to do their work". On the sidebar, between two pictures: "I prefer A".
 
-**Changed by [decision 19](19-local-or-in-cloudflare.md):** point 1 counts only for a local project. One that is not local has no owner, and its files are the same on each computer.
+**Changed by [decision 19](19-local-or-in-cloudflare.md):** point 1 counts only for a local project. One that is not local has no owner, and its files are the same on each computer. Points 2 and 3 are over for guests, on 28 December 2026: a project with helpers on another computer is not local, and is one project on both.
 
 ## Decision
 

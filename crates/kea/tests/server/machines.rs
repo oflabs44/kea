@@ -394,7 +394,7 @@ pub struct Back<'a> {
     pub near: Near<'a>,
     pub server: Option<Server>,
     /// What `--on` takes there for the near machine.
-    host: String,
+    pub host: String,
 }
 
 impl<'a> Back<'a> {
@@ -485,6 +485,8 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
+    // The project of the near one is local.
+    far.run(&["project", "new", "--local", "tools"]);
     let help = near.kea(&["machine", "--help"]);
     let help = String::from_utf8(help.stdout).unwrap();
     let guide: Vec<_> = (help.lines())
@@ -506,10 +508,11 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
         assert_eq!(code, 0, "{command}: {errors}");
         out
     };
-    let task = ran("task", task_new.to_owned())["task"].to_string();
+    let task = ran("task", format!("{task_new} --project tools"))["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
     let tab_new = fill(tab_new, &[("7", &task)])
         .replace("claude 'Run \"$KEA_BIN\" task show, and do it'", &program)
+        .replace("tab new", "tab new tools")
         .replace("--on pc", "--on pc --json");
     let worker = ran("tab", tab_new)["pane"].as_u64().unwrap();
 

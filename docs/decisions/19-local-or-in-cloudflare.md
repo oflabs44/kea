@@ -22,7 +22,7 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - **A computer is off, or has no network:** it goes on alone, and does the rest when it is back. That counts for names and for removed projects too.
 - **Two computers take the same task:** the first one has it. The other one is refused, or hears it when it is connected again.
 - **Made local, or removed:** the project goes from the other computers. Where it has panes or open tasks, it stays, as a local one of that computer. The folders and the repository stay, because Kea deletes no work.
-- **A project of today with helpers on another computer goes to the account:** nothing starts again. What it had there is in the project now, with the same panes, programs, and tasks, and the lead hears each result once. A task that was done before stays only where it was done.
+- **All helpers of a local project are on its computer.** Starting a tab or a task on another one says so, and starts nothing. `--project` of the other computer goes on.
 - **In the window, it is one project,** also when it is on two computers. Its tabs and agents say where they run. Those of another computer are there when the window is connected to that one, as before (`[machines]` in the settings).
 - **A newer Kea can bring a newer Worker.** `kea cloud show` then says to run `kea cloud login` again. While the login is valid, that asks nothing.
 
