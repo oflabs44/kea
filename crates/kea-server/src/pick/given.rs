@@ -6,16 +6,17 @@ use std::sync::Arc;
 
 use kea_nvim::Value;
 use kea_protocol::client::PickRow;
+use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Comment, CommentState, Diagnostic, PaneId, ProjectId, Severity, WorkerId,
 };
-use kea_protocol::text::Text;
+use kea_protocol::text::{Environment, Text};
 
 use super::{Listing, changed, harmless};
 use crate::commands;
 use crate::core::Core;
-use crate::editor::{file, makes_no_sense, text};
-use crate::model::{Model, PaneRef, ProjectRef, Refusal};
+use crate::editor::{file, makes_no_sense, on_path, text};
+use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::servers::{self, Of};
 
 /// The most rows that somebody is asked for.
@@ -190,9 +191,11 @@ impl Given {
     }
 
     async fn changed(&self) -> Result<(Loaded, Listing), Refusal> {
-        let (env, _) = self.core.login.get().await;
+        let look = |env: &Environment| on_path(env, "git").map(|git| (git, env.clone()));
+        let found = self.core.login.find("git", look).await;
+        let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
         let folders: Vec<_> = self.folders.iter().map(super::path).collect();
-        let found = changed::of(&env, &folders).await?;
+        let found = changed::of(&git, &env, &folders).await?;
         let row = |(file, kind): (PathBuf, &'static str)| {
             let file = Text::from(file.into_os_string());
             PickRow {

@@ -18,17 +18,12 @@ use crate::model::{Refusal, refuse};
 
 const TIME: Duration = Duration::from_secs(10);
 
-/// Each file, and `new`, `changed`, `deleted`, or `conflict`.
+/// With this Git: each file, and `new`, `changed`, `deleted`, or `conflict`.
 pub async fn of(
+    git: &Path,
     env: &Environment,
     folders: &[PathBuf],
 ) -> Result<BTreeMap<PathBuf, &'static str>, Refusal> {
-    let Some(git) = on_path(env, "git") else {
-        return refuse(
-            Reason::Command,
-            "there is no 'git' on the PATH of your login shell",
-        );
-    };
     let all = async {
         let (mut found, mut is_any) = (BTreeMap::new(), false);
         for folder in folders {
@@ -40,7 +35,7 @@ pub async fn of(
             };
             if let Ok(Some(root)) = tokio::task::spawn_blocking(look).await {
                 is_any = true;
-                read(&status(&git, env, folder).await?, &root, &mut found);
+                read(&status(git, env, folder).await?, &root, &mut found);
             }
         }
         match is_any {

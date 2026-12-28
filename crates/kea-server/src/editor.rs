@@ -33,6 +33,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::colours;
 use crate::core::Core;
 use crate::layers;
+use crate::login::Login;
 use crate::model::{Refusal, refuse};
 use crate::notify;
 use crate::nvim::{self, Closes, Nvim, Quit, Rows, Trouble, Viewed};
@@ -101,13 +102,17 @@ const MOST_PAUSE: Duration = Duration::from_millis(500);
 
 // ---- Which Neovim ----
 
-/// Finds the Neovim of an environment, or says for a person what is there and what is needed.
-/// `folder`: some tools choose the version by the folder.
-pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
+/// Finds the Neovim of the person, with the login environment and what somebody should tell them, or says for a person
+/// what is there and what is needed. `folder`: some tools choose the version by the folder.
+pub async fn find(
+    login: &Arc<Login>,
+    folder: &Path,
+) -> Result<(Text, Environment, Vec<String>), Refusal> {
     let needed = format!("Kea needs Neovim {}.{} or newer", OLDEST.0, OLDEST.1);
-    let Some(found) = on_path(env, "nvim") else {
-        let why = format!("there is no 'nvim' on the PATH of your login shell. {needed}");
-        return refuse(Reason::Command, why);
+    let look = |env: &Environment| on_path(env, "nvim").map(|found| (found, env.clone()));
+    let ((found, env), notices) = match login.find("nvim", look).await {
+        Ok(found) => found,
+        Err(why) => return refuse(Reason::Command, format!("{why}. {needed}")),
     };
     let mut ask = tokio::process::Command::new(&found);
     ask.arg("--version").env_clear().stdin(Stdio::null());
@@ -126,7 +131,7 @@ pub async fn find(env: &Environment, folder: &Path) -> Result<Text, Refusal> {
     };
     let first = said.lines().next().unwrap_or("it says nothing").to_owned();
     match version_in(&first) {
-        Some(version) if version >= OLDEST => Ok(found.into_os_string().into()),
+        Some(version) if version >= OLDEST => Ok((found.into_os_string().into(), env, notices)),
         Some(_) => {
             let why = format!("{} is too old: {first}. {needed}", found.display());
             refuse(Reason::Command, why)
