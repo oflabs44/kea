@@ -137,6 +137,14 @@ active = "#2f6b78"
 - **A program that asks its terminal for colours, or for light or dark, hears those of the window.** So one that chooses its look that way, such as Claude Code with the theme `auto`, follows each change. With two windows in different themes, it follows the one that you typed in last.
 - **Neovim in the editor** has its `background` from the theme too, unless your own setup sets it.
 
+## Logos of agents
+
+`logos/<agent>.svg`, beside `settings.toml`, is the logo that this window shows for an agent, also for one on another machine. The name is that of the agent in Kea: `claude-code`, `pi`, `codex`, or what `app` says for another one in `kea agent list --json`. Without a file, each agent has the sign of Kea, and Pi its own logo.
+
+- **It keeps its own colours,** and Kea never dims it for an agent that rests.
+- **Simple shapes only,** 32 KiB at most: no gradients, styles, scripts, pictures, texts, or movement. An export with "presentation attributes" is right.
+- **A change shows about a second after you save.** With a file that is wrong, the usual sign shows, and the status bar says why.
+
 ## The keys
 
 `~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
