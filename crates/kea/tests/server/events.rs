@@ -337,6 +337,7 @@ fn changed(revision: u64) -> Changed {
         tasks: None,
         footer: Vec::new(),
         views: Vec::new(),
+        computers: Vec::new(),
     }
 }
 

@@ -15,8 +15,8 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
-    FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
-    ProjectKey, Question, QuestionId, Seen, TabId, Task, There, Worker,
+    Computer, FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project,
+    ProjectId, ProjectKey, Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, ProgramId, Size};
@@ -857,6 +857,9 @@ pub struct Changed {
     /// The views of plugins, always all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<PluginView>,
+    /// The other computers of the account, always all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<Computer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

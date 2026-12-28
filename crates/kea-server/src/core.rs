@@ -417,9 +417,11 @@ impl Core {
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
         let same_order = model.order == current.model.order;
+        let same_computers = model.computers == current.model.computers;
         // A number is used only once, also after a new start.
         let is_saved = same_projects
             && same_order
+            && same_computers
             && model.next_id == current.model.next_id
             && model.person.is_saved_as(&current.model.person);
         if !same_projects {
@@ -434,6 +436,7 @@ impl Core {
         if same_projects
             && same_notifications
             && same_order
+            && same_computers
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.models == current.model.models
@@ -702,6 +705,7 @@ impl Core {
             tasks: current.model.shown_tasks(),
             footer: current.model.footer.clone(),
             views: current.model.views.clone(),
+            computers: current.model.computers.clone(),
         }
     }
 
@@ -735,6 +739,7 @@ impl Core {
                 .then(|| current.model.shown_tasks()),
             footer: current.model.footer.clone(),
             views: current.model.views.clone(),
+            computers: current.model.computers.clone(),
         }
     }
 }

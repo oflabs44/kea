@@ -809,6 +809,21 @@ pub struct State {
     /// Those of the plugins that run, by their names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<PluginView>,
+    /// The other computers of the person's account, by the time when they joined it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<Computer>,
+}
+
+/// Another computer in the Cloudflare account of the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computer {
+    pub machine: MachineId,
+    /// The name that it says it has.
+    pub host: String,
+    /// When it was last connected with this one, in seconds since 1970. While it is, this can be the beginning. `None`:
+    /// never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u64>,
 }
 
 /// A moment in the life of a server. Two are only comparable within one `run`: a crash can lose

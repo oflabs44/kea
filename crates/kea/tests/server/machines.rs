@@ -479,7 +479,7 @@ impl<'a> Back<'a> {
     }
 
     /// A command there, of a person in a usual terminal: no pane says anything.
-    fn there(&self, args: &[&str]) -> Output {
+    pub fn there(&self, args: &[&str]) -> Output {
         let mut kea = self.far.command(env!("CARGO_BIN_EXE_kea"));
         kea.env("PATH", self.far.path.join("no-ssh"));
         kea.args(["--on", &self.host]).args(args).output().unwrap()

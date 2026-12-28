@@ -1155,6 +1155,83 @@ fn an_old_worker_and_an_old_kea_lose_nothing_of_a_task() {
     });
 }
 
+/// Such as after an update here, while the other one sleeps.
+#[test]
+fn a_computer_that_is_away_is_still_known_after_a_restart() {
+    let (here, server) = screens::home();
+    let mut back = Back::new(&here);
+    let pane = back.near_pane().to_string();
+    let cloud = Cloud::start(&here);
+    let joined = back.near.kea(&["cloud", "join", &cloud.code()]);
+    assert!(joined.status.success(), "{joined:?}");
+    let invited = back.near.kea(&["--json", "cloud", "invite"]);
+    let command: Value = serde_json::from_slice(&invited.stdout).unwrap();
+    let words: Vec<_> = command["command"].as_str().unwrap().split(' ').collect();
+    here.call(&words[1..]);
+
+    let computers = |server: &Server| server.client().state().computers;
+    let list = || {
+        let all = here.run(&["machine", "list"])["machines"].take();
+        let all: Vec<Value> = serde_json::from_value(all).unwrap();
+        let text = |one: &Value, name: &str| one[name].as_str().unwrap().to_owned();
+        let all = all
+            .iter()
+            .map(|one| (text(one, "identity"), text(one, "connection")));
+        all.collect::<Vec<_>>()
+    };
+    let is_away = || matches!(&list()[..], [(_, says)] if says.starts_with("away, last seen "));
+    // It was there before this one joined the account.
+    eventually(
+        "the account says it",
+        || matches!(&computers(&server)[..], [one] if one.seen.is_some()),
+    );
+    let id = list()[0].0.clone();
+    back.server.take().unwrap().kill();
+    eventually("it is away", is_away);
+    let before = computers(&server);
+
+    server.kill();
+    let server = here.serve();
+    assert_eq!(computers(&server), before);
+    assert!(is_away() && list()[0].0 == id, "{:?}", list());
+    eventually("this one is connected to the account", || {
+        here.call(&["cloud", "show"])["connection"] == "connected"
+    });
+    let sent = back.there(&["send", &pane, "Is the price list there?"]);
+    assert!(sent.status.success(), "{sent:?}");
+    eventually("the account keeps the message", || {
+        cloud.account.lock().unwrap().mail.len() == 1
+    });
+
+    back.server = Some(back.near.serve_again());
+    eventually("it is back, once", || {
+        list() == [(id.clone(), "connected from there".to_owned())]
+    });
+    eventually("it has the message", || {
+        cloud.account.lock().unwrap().mail.is_empty()
+    });
+
+    // One that stops in peace writes down that the other one was there until now.
+    let first = computers(&server)[0].seen;
+    thread::sleep(Duration::from_millis(1100));
+    here.run(&["server", "stop"]);
+    drop(server);
+    back.server.take().unwrap().kill();
+    let server = here.serve();
+    assert!(computers(&server)[0].seen > first);
+
+    // One that left the account goes for good.
+    {
+        let mut account = cloud.account.lock().unwrap();
+        account.machines.retain(|(machine, _)| *machine != id);
+        let list = account.list();
+        account.sockets.retain(|to| to.send(list.clone()).is_ok());
+    }
+    eventually("nobody knows it", || {
+        computers(&server).is_empty() && list().is_empty()
+    });
+}
+
 /// Two computers, a giver on the first one, and an agent on the second one that does its task.
 fn giver_and_doer(is_old: bool) -> ([Home; 2], [Server; 2], Cloud, u64, u64, u64) {
     let (one, two) = (Home::new(), Home::new());
