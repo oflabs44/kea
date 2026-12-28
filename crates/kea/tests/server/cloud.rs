@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use kea_protocol::client::{Ask, Changed};
+use kea_protocol::client::{
+    Ask, Changed, Commands, FromServer, Kind, PaneName, PickSource, RequestId, StreamId,
+};
+
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
@@ -1377,6 +1380,153 @@ fn a_window_that_knows_a_computer_only_from_the_account_hears_nothing_of_a_local
     home.call(&["project", "local", "secret"]);
     until_now(&mut window, &mut heard);
     assert_eq!(with(&heard), (false, false, false));
+}
+
+/// Each command that there is, also a new one, so that none is forgotten.
+#[test]
+fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = Cloud::start(&home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    home.call(&["project", "new", "secret", "--local"]);
+    // Only with a window does anything ask.
+    let _open = server.client();
+    let says = format!(
+        "{} notify send secret --details secret; exec {} pick show --title secret --rows secret",
+        env!("CARGO_BIN_EXE_kea"),
+        env!("CARGO_BIN_EXE_kea")
+    );
+    let tab = home.call(&[
+        "tab", "new", "secret", "--name", "secret", "--", "sh", "-c", &says,
+    ]);
+    let task = home.call(&["task", "create", "secret", "--project", "secret"]);
+    let mut state = server.client().state();
+    eventually("it asks and notifies", || {
+        state = server.client().state();
+        !state.questions.is_empty() && !state.notifications.is_empty()
+    });
+    let project = &state.projects[0];
+    let file = home.path.join("secret/file");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "secret").unwrap();
+    home.call(&[
+        "folder",
+        "add",
+        "secret",
+        file.parent().unwrap().to_str().unwrap(),
+    ]);
+
+    let window = || {
+        let mut window = server.client();
+        window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+        window.changed();
+        window
+    };
+    let ask = |ask: Ask| {
+        let (mut window, id) = (window(), RequestId::Number(1000));
+        window.send(&ask.encode(&id).unwrap());
+        loop {
+            match window.next() {
+                Some(FromServer::Event(_)) => {}
+                Some(FromServer::Answer { result, .. }) => return Ok(result),
+                Some(FromServer::Refused(refused)) => return Err(refused.why),
+                other => panic!("{ask:?}: {other:?}"),
+            }
+        }
+    };
+    let value = |command: &str, field: &str, kind: &Kind| match (kind, field) {
+        (Kind::Project, _) => json!(project.id),
+        (Kind::Tab, _) => tab["tab"].clone(),
+        (Kind::Pane, _) => tab["pane"].clone(),
+        (Kind::Path, _) => json!(file),
+        (Kind::Number, "task" | "other" | "number") => task["task"].clone(),
+        (Kind::Number, "question") => json!(state.questions[0].id),
+        (Kind::Number, "notification" | "notifications") => json!(state.notifications[0].id),
+        (Kind::Choice(all), _) => json!(all[0]),
+        (Kind::Text, "timeout") => json!("1s"),
+        (Kind::Text, _) => json!(command),
+        _ => json!(1),
+    };
+    let commands = server.client().ask(&Ask::ListCommands {}).unwrap();
+    let commands: Commands = serde_json::from_value(commands).unwrap();
+    assert!(commands.commands.len() > 90);
+    for described in commands.commands {
+        let command = &described.name;
+        let fields = |all: bool| {
+            let fields = described
+                .args
+                .iter()
+                .filter(move |field| all || !field.optional);
+            let fields = fields.map(|field| {
+                let value = match &field.kind {
+                    Kind::List(kind) => json!([value(command, &field.name, kind)]),
+                    kind => value(command, &field.name, kind),
+                };
+                (field.name.clone(), value)
+            });
+            fields.collect::<serde_json::Map<_, _>>()
+        };
+        for args in [fields(true), fields(false)] {
+            let command = command.clone();
+            let said = ask(Ask::CallCommand {
+                command,
+                args: args.clone(),
+            });
+            // The folders on the disk have their names, and a project can be made.
+            let is_open = matches!(&*described.name, "pick.folders" | "project.new");
+            match said {
+                Ok(said) if !is_open => assert!(
+                    described.name == "task.list" && !said.to_string().contains("secret"),
+                    "{} {args:?}: {said}",
+                    described.name
+                ),
+                Err(why) => assert!(!why.contains("secret"), "{}: {why}", described.name),
+                Ok(_) => {}
+            }
+        }
+    }
+    // The refusal of a name that two panes have says where they are.
+    home.call(&["project", "new", "secret-too", "--local"]);
+    for project in ["secret", "secret-too"] {
+        home.call(&["tab", "new", project, "--pane-name", "twin"]);
+    }
+    let args = json!({ "pane": "twin" }).as_object().unwrap().clone();
+    let command = "pane.capture".to_owned();
+    let why = ask(Ask::CallCommand { command, args }).unwrap_err();
+    assert!(why.contains("twin") && !why.contains("secret"), "{why}");
+
+    let pane = PaneName::Id(state.questions[0].pane);
+    for no in [
+        Ask::GetState {},
+        Ask::Subscribe { after: None },
+        Ask::Attach {
+            stream: StreamId(1),
+            pane,
+            size: None,
+            from: None,
+        },
+        Ask::OpenPick {
+            source: PickSource::Files,
+            project: Some(project.id),
+            all: true,
+        },
+        Ask::OpenPick {
+            source: PickSource::Question(state.questions[0].id),
+            project: None,
+            all: true,
+        },
+    ] {
+        ask(no.clone()).expect_err(&format!("{no:?}"));
+    }
+
+    // And all of it once the project is in the account.
+    home.call(&["project", "local", "secret", "--off"]);
+    let args = json!({ "task": task["task"] });
+    let args = args.as_object().unwrap().clone();
+    let command = "task.show".to_owned();
+    let shown = ask(Ask::CallCommand { command, args }).unwrap();
+    assert!(shown.to_string().contains("secret"), "{shown}");
 }
 
 #[test]

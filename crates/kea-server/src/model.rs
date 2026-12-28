@@ -24,6 +24,7 @@ use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState}
 use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
+use crate::hears::Hears;
 use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
@@ -584,6 +585,10 @@ impl Model {
             (Place::Tab(at, tab_at), pane) => Ok((at, tab_at, pane)),
             (Place::Hidden(..), _) => refuse(Reason::Hidden, format!("pane {} is hidden", id.0)),
         }
+    }
+
+    pub fn project_of_tab(&self, id: TabId) -> Option<usize> {
+        self.find_tab(id).ok().map(|(at, _)| at)
     }
 
     /// The places of the tab's project and of the tab.
@@ -1248,16 +1253,20 @@ impl Model {
                 if from.is_some() && project.worker.as_ref() == from {
                     return Ok(pane.id);
                 }
-                found.push((pane.id, &project.name));
+                found.push((pane.id, project));
             }
         }
         match found[..] {
             [] => refuse(Reason::NoSuchPane, format!("no pane has the name '{name}'")),
             [(only, _)] => Ok(only),
             _ => {
-                let all = found
-                    .iter()
-                    .map(|(PaneId(pane), project)| format!("pane {pane} of '{project}'"));
+                let all =
+                    found
+                        .iter()
+                        .map(|(PaneId(pane), project)| match Hears::caller_of(project) {
+                            true => format!("pane {pane} of '{}'", project.name),
+                            false => format!("pane {pane}"),
+                        });
                 let all = all.collect::<Vec<_>>().join(", ");
                 let why =
                     format!("more than one pane has the name '{name}': {all}. Say its number");

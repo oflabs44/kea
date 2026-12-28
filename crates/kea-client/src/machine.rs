@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Event, FromServer, MachineLink, RequestId, Role, Tell,
-    same_host,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Connections, Event, FromServer, MachineLink, RequestId, Role,
+    Tell, same_host,
 };
 use kea_protocol::frame::TooLong;
 use kea_protocol::hello::{Hello, MachineId};
@@ -395,7 +395,10 @@ impl Machine {
             return None;
         };
         let server = Connection::open(socket, role).await.ok()?;
-        let from = server.connections().await.ok()?.from;
+        // Not of all: that would wake the tries to every other machine, each with its question of `ssh` for a key.
+        let reached = Some(self.name.clone());
+        let connections: Result<Connections, _> = server.ask(Ask::Connections { reached }).await;
+        let from = connections.ok()?.from;
         let it = from.iter().find(|one| same_host(&one.host, &self.name))?;
         match it.link {
             MachineLink::Away { since, .. } => Some(since),

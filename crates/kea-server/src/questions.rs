@@ -126,6 +126,10 @@ impl Model {
         asked.ok_or_else(gone)
     }
 
+    pub fn pane_that_asks(&self, id: QuestionId) -> Result<PaneId, Refusal> {
+        self.asked(id).map(|asked| asked.question.pane)
+    }
+
     pub fn asks(&self, id: QuestionId) -> Result<Arc<Asks>, Refusal> {
         match &self.asked(id)?.is {
             Is::Waiting(asks) => Ok(asks.clone()),
