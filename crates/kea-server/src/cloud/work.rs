@@ -34,9 +34,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Of a message: the text of an agent, and what Kea says about a report in it.
 const LONGEST: usize = messages::LONGEST + 1024;
 
-/// No Kea counts so far. The next number here is higher than each that comes from the account, so a larger one would
-/// leave none.
+/// No Kea counts so far.
 const HIGHEST: u64 = 1 << 53;
+
+/// A number from outside takes the count here so far ahead at most, so that nobody can use the numbers up.
+const FARTHEST: u64 = 1_000_000;
 
 /// It is saved beside the tasks and the messages, in one step with them.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -242,7 +244,8 @@ impl Shared {
         let outside = |what: &Wanted| {
             let asked = |number| self.asked(saved, task.id, number, own);
             let question = what.question.and_then(asked);
-            (what.title.clone(), what.about.clone(), question)
+            let title = tasks::title_without_command(what);
+            (title, what.about.clone(), question)
         };
         let state = match &task.state {
             TaskState::Next => State::Next,
@@ -601,9 +604,10 @@ fn id_of(row: &Row, own: &MachineId, one: &Kept) -> String {
     one.id.clone().unwrap_or_else(new)
 }
 
-/// The same as there, or another one when it is taken here.
+/// The same as there, or another one when it is taken here or too far ahead.
 fn free_number(saved: &mut Saved, there: u64) -> u64 {
-    let number = match saved.is_free(there) {
+    let is_near = there <= saved.next.saturating_add(FARTHEST);
+    let number = match is_near && saved.is_free(there) {
         true => there,
         false => saved.number(),
     };
@@ -863,12 +867,8 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         let Some((project, _)) = all.iter().find(|(_, id)| **id == told.project) else {
             return Ok((Vec::new(), lost));
         };
-        // The same number as there. Only one from before its project went to the account can be taken here.
-        let id = number.unwrap_or_else(|| match saved.is_free(body.number) {
-            true => body.number,
-            false => saved.number(),
-        });
-        saved.go_past(id);
+        // Only a number from before its project went to the account can be taken here.
+        let id = number.unwrap_or_else(|| free_number(saved, body.number));
         let row = Row {
             id: told.id,
             project: told.project,
