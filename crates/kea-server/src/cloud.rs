@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Owner, Place, ProjectId};
+use kea_protocol::state::{Place, ProjectId};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -105,8 +105,6 @@ struct Listed {
     id: String,
     name: String,
     head: Option<String>,
-    /// Which project it was before, on the computer that brought it: `<machine>:<number>`.
-    origin: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -468,14 +466,13 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
             leave(core, project)?;
             continue;
         }
-        let origin = origin(&core.machine, project);
+        let origin = format!("{}:{}", String::from(core.machine.clone()), project.0);
         core.cloud
             .tell(&json!({ "t": "add", "id": id, "name": name, "origin": origin }));
         list.push(Listed {
             id,
             name,
             head: None,
-            origin: Some(origin),
         });
     }
     if is_news {
@@ -495,12 +492,7 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
     Ok(())
 }
 
-fn origin(machine: &MachineId, project: ProjectId) -> String {
-    format!("{}:{}", String::from(machine.clone()), project.0)
-}
-
-/// A project that another computer made. What it started here before is in a place for guests. That place becomes the
-/// project, so its panes, programs, and tasks go on as they are.
+/// A project that another computer made.
 async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
     let place = (core.others.place)()?;
     let name = one.name.clone();
@@ -509,25 +501,9 @@ async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let new = core.act(|draft| {
-        let guests = draft.model.projects.iter().find(|project| {
-            let Owner::Guest { guest_of } = &project.owner else {
-                return false;
-            };
-            let of = &guest_of.project;
-            of.cloud.as_ref() == Some(&one.id)
-                || one.origin == Some(origin(&guest_of.machine, of.id))
-        });
-        let guests = guests.map(|project| (project.id, project.name == one.name));
-        let name = match guests {
-            Some((_, true)) => one.name.clone(),
-            _ => draft.model.free_name(&one.name),
-        };
-        let id = match guests {
-            Some((id, _)) => id,
-            None => draft.model.new_project(name.clone(), Vec::new()),
-        };
+        let name = draft.model.free_name(&one.name);
+        let id = draft.model.new_project(name, Vec::new());
         let project = draft.model.project(&ProjectRef::Id(id))?;
-        (project.name, project.owner) = (name, Owner::Here {});
         project.notes_folder = Some(Text::from(made.clone().into_os_string()));
         project.place = Place::Cloud { id: one.id.clone() };
         Ok(())
@@ -630,14 +606,10 @@ pub fn add(all: &mut Registry) {
 }
 
 async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Nothing>, Refusal> {
-    let (is_guest, is_local) = core.look(|model| {
+    let is_local = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
-        Ok::<_, Refusal>((project.owner != Owner::Here {}, project.place.is_local()))
+        Ok::<_, Refusal>(project.place.is_local())
     })?;
-    if is_guest {
-        let why = "this is a place for a project of another machine. Do it on that one";
-        return refuse(Reason::InvalidParams, why);
-    }
     let place = match args.off {
         Some(true) if !is_local => return Ok(Nothing {}.into()),
         Some(true) => {

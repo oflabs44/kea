@@ -79,16 +79,10 @@ pub enum End {
     NeedsUpdate,
 }
 
-/// Without the places for guests that have no pane: they are there only for the reports of their tasks.
-fn shown(projects: &[Project]) -> Vec<Project> {
-    let shown = projects.iter().filter(|one| !one.is_empty_guest_place());
-    shown.cloned().collect()
-}
-
 /// What there is on the machine.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Work {
-    /// Which Kea it is. A place for guests elsewhere names it.
+    /// Which Kea it is.
     pub machine: Option<MachineId>,
     pub projects: Vec<Project>,
     pub statuses: Vec<PaneStatus>,
@@ -519,7 +513,7 @@ impl Follower {
                     }
                     self.says(Server::Known(Arc::new(Work {
                         machine: Some(connection.identity().clone()),
-                        projects: shown(self.copy.projects()),
+                        projects: self.copy.projects().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),

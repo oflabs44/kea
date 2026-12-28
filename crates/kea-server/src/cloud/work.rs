@@ -129,7 +129,6 @@ fn there(core_machine: &MachineId, pane: Option<PaneId>) -> There {
         pane,
         name: None,
         project: None,
-        guest_of: None,
     }
 }
 

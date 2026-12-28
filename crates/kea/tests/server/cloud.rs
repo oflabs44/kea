@@ -627,9 +627,9 @@ fn a_task_that_only_a_newer_kea_can_read_comes_after_the_update() {
     eventually("both are there", || titles().len() == 2);
 }
 
-/// The lead is on the near computer and its helper on the far one, from when the project was local.
-fn moves(is_far_away: bool) {
-    let (far, server) = screens::home();
+#[test]
+fn a_helper_on_another_computer_is_in_the_same_project_and_its_lead_hears_each_result_once() {
+    let (far, _server) = screens::home();
     let mut back = Back::new(&far);
     let lead = back.near_pane();
     let near_says = |back: &Back, words: &[&str]| -> Value {
@@ -656,75 +656,48 @@ fn moves(is_far_away: bool) {
         let saved = fs::read_to_string(&work).unwrap_or_default();
         saved.contains(&format!(r#""pane":{lead},"process""#))
     });
-    let old = asks(&back, "old", "task new Old --on pc")["task"].take();
-    let task_id = asks(&back, "new", "task new Prices --on pc")["task"].take();
-    let task_id = task_id.as_u64().unwrap();
-    let new = format!("tab new --task {task_id} --on pc");
-    let helper = asks(&back, "helper", &new)["pane"].as_u64().unwrap();
-    let kea = |name: &str, line: &str| in_far_pane(&far, helper, name, line);
-    let process = kea("before", "echo $$");
-    kea(
-        "old",
-        &format!("\"$KEA_BIN\" task take {old} && \"$KEA_BIN\" task done {old}"),
-    );
-    eventually("the lead hears of the old one", || {
-        hears(&back, "\"Old\" is done") == 1
-    });
-    assert_eq!(task(&far, task_id)["state"], "working");
-    let place = projects(&far)
-        .into_iter()
-        .find(|one| !one["guest_of"].is_null());
-    let place = place.unwrap();
-
     let cloud = Cloud::start(&far);
     near_says(&back, &["cloud", "join", &cloud.code()]);
     let command = near_says(&back, &["cloud", "invite"])["command"].take();
     let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
     far.call(&words[1..]);
-    let goes = |back: &Back| near_says(back, &["project", "local", "here", "--off"]);
-    let server = if is_far_away {
-        let away = is_away(&cloud, &far, server);
-        goes(&back);
-        eventually("the account has it", || cloud.names() == ["here"]);
-        assert_eq!(named(&far, "here").unwrap()["guest_of"], place["guest_of"]);
-        is_back(&cloud, &far, away)
-    } else {
-        goes(&back);
-        server
-    };
-    let moved = || named(&far, "here").filter(|one| one["cloud"].is_string());
-    eventually("the project is there", || moved().is_some());
-    let now = moved().unwrap();
-    assert!(now["guest_of"].is_null(), "{now}");
-    assert_eq!((&now["id"], &now["tabs"]), (&place["id"], &place["tabs"]));
-    assert_eq!(kea("after", "echo $$"), process);
+    near_says(&back, &["project", "local", "here", "--off"]);
+    let there = || named(&far, "here").filter(|one| one["cloud"].is_string());
+    eventually("the project is there", || there().is_some());
+    let project = there().unwrap();
+
+    // What the lead starts there is in the same project, without a word of it.
+    let task_id = asks(&back, "new", "task new Prices --on pc")["task"].take();
+    let task_id = task_id.as_u64().unwrap();
+    let new = format!("tab new --task {task_id} --on pc");
+    let helper = asks(&back, "helper", &new)["pane"].as_u64().unwrap();
+    let kea = |name: &str, line: &str| in_far_pane(&far, helper, name, line);
     let same = task(&far, task_id);
     assert_eq!(
-        (&same["state"], &same["pane"]),
-        (&json!("working"), &json!(helper))
+        (&same["state"], &same["pane"], &same["project"]),
+        (&json!("working"), &json!(helper), &project["id"])
     );
+    let tabs = || there().unwrap()["tabs"].as_array().unwrap().len();
+    assert_eq!(tabs(), 1);
     let near_tasks = |back: &Back| near_says(back, &["task", "list"])["tasks"].to_string();
     eventually("the lead has the task", || {
         near_tasks(&back).contains("Prices")
     });
 
-    // A new start gets the whole list again.
-    let count = projects(&far).len();
-    server.kill();
-    let _server = far.serve();
-    eventually("it is connected again", || {
-        far.call(&["cloud", "show"])["connection"] == "connected"
-    });
-    assert_eq!(
-        (projects(&far).len(), moved().unwrap()),
-        (count, now.clone())
-    );
+    // And the other way.
+    let near_tabs = |back: &Back| {
+        let all = near_says(back, &["project", "list"])["projects"].take();
+        all[0]["tabs"].as_array().unwrap().len()
+    };
+    let before = near_tabs(&back);
+    kea("back", &format!("\"$KEA_BIN\" tab new --on {}", back.host));
+    assert_eq!(near_tabs(&back), before + 1);
     kea("done", &format!("\"$KEA_BIN\" task done {task_id}"));
     eventually("the lead hears it", || {
         hears(&back, "\"Prices\" is done") == 1
     });
 
-    // What the lead starts there now is in the project. Its computer is not in the account until that is done.
+    // The computer of the lead is not in the account from when a task is made until it is done.
     back.server.take().unwrap().kill();
     cloud.account.lock().unwrap().is_first_away = true;
     back.server = Some(back.near.serve_again());
@@ -734,7 +707,7 @@ fn moves(is_far_away: bool) {
         late = said["task"].clone();
         code == 0
     });
-    assert_eq!(task(&far, late.as_u64().unwrap())["project"], now["id"]);
+    assert_eq!(task(&far, late.as_u64().unwrap())["project"], project["id"]);
     eventually("the account has the task", || {
         let account = cloud.account.lock().unwrap();
         account
@@ -753,17 +726,5 @@ fn moves(is_far_away: bool) {
     eventually("the lead hears of the late one", || {
         hears(&back, "\"Late\" is done") == 1
     });
-    for title in ["Old", "Prices"] {
-        assert_eq!(hears(&back, &format!("\"{title}\" is done")), 1, "{title}");
-    }
-}
-
-#[test]
-fn a_helper_on_another_computer_goes_on_when_its_project_goes_to_the_account() {
-    moves(false);
-}
-
-#[test]
-fn a_helper_goes_on_when_its_computer_was_away_during_the_move() {
-    moves(true);
+    assert_eq!(hears(&back, "\"Prices\" is done"), 1);
 }

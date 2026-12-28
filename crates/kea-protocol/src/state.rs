@@ -81,9 +81,6 @@ pub struct There {
     /// The project of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
-    /// Whose that project is, when it is a place for guests. Then `project` is not there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest_of: Option<Box<Guest>>,
 }
 
 /// A project of another machine, as that one says it.
@@ -94,24 +91,6 @@ pub struct FarProject {
     /// Its ID in the account, when it is not local. The machine that hears this can have the same project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
-}
-
-/// Whose a project is. In a message it is the field `guest_of`, or nothing: an older program reads each one as its
-/// own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Owner {
-    /// A place for what a project of another machine started here.
-    Guest {
-        guest_of: Guest,
-    },
-    Here {},
-}
-
-impl Default for Owner {
-    fn default() -> Owner {
-        Owner::Here {}
-    }
 }
 
 /// Where a project is, as the person chose it. In a message, one that is not local has `local: false` and `cloud`. A
@@ -176,15 +155,6 @@ impl Place {
             Place::Cloud { id } => Some(id),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Guest {
-    pub machine: MachineId,
-    /// The host name of the machine, only to show it.
-    pub host: String,
-    /// The one that owns the work, with its name when the place was made.
-    pub project: FarProject,
 }
 
 /// A text from a program in one pane to the agent in another one.
@@ -760,8 +730,6 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator: Option<PaneId>,
     #[serde(flatten)]
-    pub owner: Owner,
-    #[serde(flatten)]
     pub place: Place,
 }
 
@@ -779,11 +747,6 @@ impl Project {
             .iter()
             .for_each(|tab| all(&tab.layout, &mut shown));
         (shown.into_iter()).chain(self.hidden.iter().map(|hidden| &hidden.pane))
-    }
-
-    /// A place for guests without a pane. It is there only for its tasks.
-    pub fn is_empty_guest_place(&self) -> bool {
-        self.owner != Owner::Here {} && self.tabs.is_empty() && self.hidden.is_empty()
     }
 }
 

@@ -7,8 +7,7 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use kea_client::{
-    Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, Question,
-    QuestionId, Tab, TabId,
+    Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, Question, QuestionId, Tab, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -339,21 +338,10 @@ pub enum Team {
 
 pub type Member<'a> = (At, &'a Work, &'a Project);
 
-/// A project and what stands below it: itself first, then the places for its guests on other machines. One that is not
-/// local is the same project on each of them, so all of these are in one block.
+/// A project and what stands below it. One that is not local is the same project on each machine, so all of these are in
+/// one block.
 pub struct Block<'a> {
     pub members: Vec<Member<'a>>,
-    pub owner: Owned<'a>,
-}
-
-/// Whether the project that a block is of is in it.
-#[derive(Clone, Copy)]
-pub enum Owned<'a> {
-    Here,
-    /// All members are its guests. Its machine is not connected, or the window does not have it.
-    Away(&'a Guest),
-    /// The same, but its machine is there and has no such project any more.
-    Removed(&'a Guest, At),
 }
 
 impl Block<'_> {
@@ -363,7 +351,7 @@ impl Block<'_> {
         at.on(project.id)
     }
 
-    /// What its row turns: the head, or the member that it was folded with, before its owner was there.
+    /// What its row turns: the head, or the member that it was folded with, before another one came first.
     pub fn turns(&self, folded: &Folded) -> On<ProjectId> {
         let mut all = self.members.iter().map(|(at, _, one)| at.on(one.id));
         let is_folded = all.find(|one| folded.projects.contains(one));
@@ -375,8 +363,7 @@ impl Block<'_> {
     }
 }
 
-/// In the order of the sidebar: the projects of this machine, then those of the others, and last the guests of
-/// projects that no connected machine has.
+/// In the order of the sidebar: the projects of this machine, then those of the others.
 pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
@@ -385,46 +372,14 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
             projects.map(move |project| (At(at), &**work, project))
         })
     });
-    let (own, guests): (Vec<_>, Vec<_>) =
-        all.partition(|(.., project)| project.owner == Owner::Here {});
-    let block = |owner| {
-        move |one| Block {
-            members: vec![one],
-            owner,
-        }
-    };
     let mut blocks: Vec<Block> = Vec::new();
-    for one in own {
+    for one in all {
         let id = one.2.place.id();
         let mut same = blocks.iter_mut();
         match same.find(|block| id.is_some() && block.members[0].2.place.id() == id) {
             Some(block) => block.members.push(one),
-            None => blocks.push(block(Owned::Here)(one)),
+            None => blocks.push(Block { members: vec![one] }),
         }
-    }
-    for guest in guests {
-        let Owner::Guest { guest_of } = &guest.2.owner else {
-            continue;
-        };
-        let is_of = |block: &&mut Block| match block.owner {
-            Owned::Here => block.members.iter().any(|(_, work, project)| {
-                work.machine.as_ref() == Some(&guest_of.machine)
-                    && project.id == guest_of.project.id
-            }),
-            Owned::Away(other) | Owned::Removed(other, _) => {
-                (&other.machine, other.project.id) == (&guest_of.machine, guest_of.project.id)
-            }
-        };
-        if let Some(block) = blocks.iter_mut().find(is_of) {
-            block.members.push(guest);
-            continue;
-        }
-        let there =
-            works(machines).find(|(.., work)| work.machine.as_ref() == Some(&guest_of.machine));
-        blocks.push(block(match there {
-            Some((at, ..)) => Owned::Removed(guest_of, at),
-            None => Owned::Away(guest_of),
-        })(guest));
     }
     blocks
 }
@@ -444,42 +399,14 @@ fn rows<'a>(
         let id = block.turns(folded);
         // Of no machine.
         let is_everywhere = !project.place.is_local();
-        // The project itself, or what a guest says of the one that is not there.
-        let (name, under) = match block.owner {
-            // One of this machine needs no name.
-            Owned::Here => {
-                let has_name = first != HERE && !is_everywhere;
-                (&project.name, has_name.then(|| place(first)))
-            }
-            Owned::Away(guest) => {
-                let is_it =
-                    |machine: &Machine| machine.hosts.iter().any(|host| host == short(&guest.host));
-                let known = machines.iter().position(is_it);
-                // One that is there is another Kea with the same name.
-                let known = known.filter(|at| machines[*at].server.trouble().is_some());
-                let unknown = || Place {
-                    at: None,
-                    name: Cow::from(&guest.host),
-                    trouble: Some(Trouble {
-                        said: "not connected".to_owned(),
-                        reason: Some(format!("This window does not know {}.", guest.host)),
-                    }),
-                };
-                let under = known.map_or_else(unknown, |at| place(At(at)));
-                (&guest.project.name, Some(under))
-            }
-            Owned::Removed(guest, at) => {
-                let place = place(at);
-                let name = format!("{}, removed", place.name).into();
-                (&guest.project.name, Some(Place { name, ..place }))
-            }
-        };
+        // One of this machine needs no name.
+        let has_name = first != HERE && !is_everywhere;
+        let (name, under) = (&project.name, has_name.then(|| place(first)));
         let head = Row {
             under,
-            is_old: match block.owner {
-                Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
-                Owned::Here => is_old(first),
-                Owned::Away(_) | Owned::Removed(..) => false,
+            is_old: match is_everywhere {
+                true => block.members.iter().all(|(at, ..)| is_old(*at)),
+                false => is_old(first),
             },
             ..Row::new(Is::Open(id), name.into())
         };
@@ -507,12 +434,8 @@ fn rows<'a>(
             continue;
         }
         rows.push(head);
-        let owner = match block.owner {
-            // Each row says where it runs, unless there is only one machine.
-            Owned::Here if is_everywhere && machines.len() > 1 => None,
-            Owned::Here => Some(first),
-            Owned::Away(_) | Owned::Removed(..) => None,
-        };
+        // Each row says where it runs, unless there is only one machine.
+        let says_where = is_everywhere && machines.len() > 1;
         for member in &block.members {
             let start = rows.len();
             tabs_of(
@@ -526,9 +449,7 @@ fn rows<'a>(
             );
             for row in &mut rows[start..] {
                 let at = row.is.machine();
-                // A project says it at its head. A guest says it at each row, also one of this machine: the head has
-                // another one.
-                row.under = (Some(at) != owner).then(|| place(at));
+                row.under = says_where.then(|| place(at));
                 row.is_old = is_old(at);
             }
         }
@@ -1729,8 +1650,8 @@ mod tests {
         json!({ "machine": "a".repeat(32), "host": "pc-host", "pane": 1 })
     }
 
-    /// The owner `pc` with an orchestrator, a helper, and a tab for nobody, and what it has on `mac`: a helper and a
-    /// tab for nobody. The numbers of the panes are the same on both.
+    /// One project on both. `pc` has an orchestrator, a helper, and a tab for nobody, and `mac` a helper and a tab for
+    /// nobody. The numbers of the panes are the same on both, and each has both tasks, as its server writes them.
     fn far_team() -> [Work; 2] {
         let named = |tabs: [(u64, &str); 3]| {
             let tabs = tabs.into_iter().filter(|(_, name)| !name.is_empty());
@@ -1739,25 +1660,40 @@ mod tests {
                 tab.name = Some(name.to_owned());
                 tab
             });
-            project(1, "shop", tabs.collect())
+            let mut shop = project(1, "shop", tabs.collect());
+            shop.place = kea_client::Place::Cloud { id: "a".into() };
+            shop
         };
         let mut shop = named([(1, "lead"), (2, "prices"), (3, "server")]);
         shop.orchestrator = Some(PaneId(1));
-        let mut guest = named([(1, "logs"), (2, "build"), (0, "")]);
-        guest.owner = serde_json::from_value(json!({ "guest_of": {
-            "machine": "a".repeat(32), "host": "pc-host", "project": { "id": 1, "name": "shop" }
-        }}))
-        .unwrap();
+        let far = named([(1, "logs"), (2, "build"), (0, "")]);
+        let pane = |machine: &str, host: &str| json!({ "machine": machine.repeat(32), "host": host, "pane": 2 });
+        let (on_pc, on_mac) = (pane("a", "pc-host"), pane("b", "mac-host"));
         let merge = json!({ "for": "person", "title": "Merge it" });
-        let far = json!({ "state": "waits", "pane": 2, "on": merge, "from_there": from_pc() });
+        let waits = |more: serde_json::Value| {
+            let mut state = json!({ "state": "waits", "pane": 2, "on": merge });
+            state
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            state
+        };
+        let prices =
+            json!({ "state": "working", "pane": 2, "does_there": on_pc, "from_there": from_pc() });
         let pc = Work {
             projects: vec![shop],
-            tasks: vec![task(7, 1, works(2))],
+            tasks: vec![
+                task(7, 1, works(2)),
+                task(3, 1, waits(json!({ "does_there": on_mac }))),
+            ],
             ..Work::default()
         };
         let mac = Work {
-            projects: vec![guest],
-            tasks: vec![task(3, 0, far)],
+            projects: vec![far],
+            tasks: vec![
+                task(3, 0, waits(json!({ "from_there": from_pc() }))),
+                task(7, 0, prices),
+            ],
             ..Work::default()
         };
         [owned('a', pc), owned('b', mac)]
@@ -1767,140 +1703,126 @@ mod tests {
     fn a_helper_on_another_machine_stands_below_its_orchestrator() {
         let [pc, mac] = far_team();
         let open = Folded::default();
-        // The person sits at the one or at the other.
-        for pc_at in [At(0), At(1)] {
-            let mac_at = At(1 - pc_at.0);
-            let window = |pc: &Work, mac: &Work| {
-                let mut machines = vec![machine("pc", pc.clone()), machine("mac", mac.clone())];
-                machines.rotate_left(pc_at.0);
-                machines
-            };
-            let machines = window(&pc, &mac);
-            let head = ["v shop", "v shop @ pc"][pc_at.0];
-            let lead = pc_at.on(PaneId(1));
-            let build = mac_at.on(PaneId(2));
-            let seen = [
-                head,
-                "- lead* [leads] (1 waits)",
-                "├ prices (task 7)",
-                "└ build Needs you (Merge it) @ mac",
-                "- server",
-                "- logs @ mac",
-            ];
-            assert_eq!(said_of(&machines, lead, &open), seen);
+        let (pc_at, mac_at) = (At(0), At(1));
+        let window =
+            |pc: &Work, mac: &Work| vec![machine("pc", pc.clone()), machine("mac", mac.clone())];
+        let machines = window(&pc, &mac);
+        let head = "v shop";
+        let lead = pc_at.on(PaneId(1));
+        let build = mac_at.on(PaneId(2));
+        let seen = [
+            head,
+            "- lead* [leads] (1 waits) @ pc",
+            "├ prices (task 7) @ pc",
+            "└ build Needs you (Merge it) @ mac",
+            "- server @ pc",
+            "- logs @ mac",
+        ];
+        assert_eq!(said_of(&machines, lead, &open), seen);
 
-            // The keys go the same way.
-            let blocks = blocks(&machines);
-            let mut at = lead;
-            let steps = [0; 5].map(|_| {
-                let to = team::step(&machines, &blocks[0].members, Some(at), 1).unwrap();
-                at = to.1.unwrap_or(to.0.machine.on(PaneId(to.0.id.0 / 10)));
-                at
-            });
-            let on = |at: At, pane| at.on(PaneId(pane));
-            let order = [
-                on(pc_at, 2),
-                build,
-                on(pc_at, 3),
-                on(mac_at, 1),
-                on(pc_at, 1),
-            ];
-            assert_eq!(steps, order);
-            let next = next_waiting(&machines, Some(lead), None).map(|(to, _)| to);
-            let tab = mac_at.on(TabId(20));
-            assert_eq!(next, Some(Waiting::Shown(tab, build)));
-            assert_eq!(key(&machines, tab, Some(build)), agent_key(build));
+        // The keys go the same way.
+        let blocks = blocks(&machines);
+        let mut at = lead;
+        let steps = [0; 5].map(|_| {
+            let to = team::step(&machines, &blocks[0].members, Some(at), 1).unwrap();
+            at = to.1.unwrap_or(to.0.machine.on(PaneId(to.0.id.0 / 10)));
+            at
+        });
+        let on = |at: At, pane| at.on(PaneId(pane));
+        let order = [
+            on(pc_at, 2),
+            build,
+            on(pc_at, 3),
+            on(mac_at, 1),
+            on(pc_at, 1),
+        ];
+        assert_eq!(steps, order);
+        let next = next_waiting(&machines, Some(lead), None).map(|(to, _)| to);
+        let tab = mac_at.on(TabId(20));
+        assert_eq!(next, Some(Waiting::Shown(tab, build)));
+        assert_eq!(key(&machines, tab, Some(build)), agent_key(build));
 
-            // Folded with the key in the helper.
-            let team = team::of(&machines, build);
-            assert_eq!(team, Some(pc_at.on(TabId(10))));
-            let mut folded = Folded::default();
-            folded.turn_here(blocks[0].head(), team);
-            let shut = [
-                head,
-                "- lead* [leads] Needs you (2 agents, 1 waits)",
-                "- server",
-                "- logs @ mac",
-            ];
-            assert_eq!(said_of(&machines, build, &folded), shut);
+        // Folded with the key in the helper.
+        let team = team::of(&machines, build);
+        assert_eq!(team, Some(pc_at.on(TabId(10))));
+        let mut folded = Folded::default();
+        folded.turn_here(blocks[0].head(), team);
+        let shut = [
+            head,
+            "- lead* [leads] Needs you (2 agents, 1 waits) @ pc",
+            "- server @ pc",
+            "- logs @ mac",
+        ];
+        assert_eq!(said_of(&machines, build, &folded), shut);
 
-            let mut machines = window(&pc, &mac);
-            // Without the connection to the one or the other, nothing jumps. The keys go to what is there.
-            let after = |machines: &[Machine], from| {
-                let block = &super::blocks(machines)[0].members;
-                team::step(machines, block, Some(from), 1).map(|(tab, _)| tab)
-            };
-            machines[pc_at.0].server = lost(&machines[pc_at.0]);
-            let head_away = ["v shop ~", "v shop @ (crossed) pc ~"][pc_at.0];
-            let away = [
-                head_away,
-                "- lead [leads] (1 waits) ~",
-                "├ prices (task 7) ~",
-                "└ build* Needs you (Merge it) @ mac",
-                "- server ~",
-                "- logs @ mac",
-            ];
-            assert_eq!(said_of(&machines, build, &open), away);
-            assert_eq!(after(&machines, build), Some(mac_at.on(TabId(10))));
-            assert_eq!(after(&machines, on(mac_at, 1)), Some(tab));
-            let next = next_waiting(&machines, Some(on(mac_at, 1)), None).map(|(to, _)| to);
-            assert_eq!(next, Some(Waiting::Shown(tab, build)));
-            let mut machines = window(&pc, &mac);
-            machines[mac_at.0].server = lost(&machines[mac_at.0]);
-            let mut away = seen;
-            away[3] = "└ build Needs you (Merge it) @ (crossed) mac ~";
-            away[5] = "- logs @ (crossed) mac ~";
-            assert_eq!(said_of(&machines, lead, &open), away);
-            assert_eq!(after(&machines, on(pc_at, 2)), Some(pc_at.on(TabId(30))));
-            assert_eq!(next_waiting(&machines, Some(lead), None), None);
-            // Folded, its orchestrator does not look as if somebody worked.
-            let mut busy = mac.clone();
-            busy.tasks[0] = task(
-                4,
-                0,
-                json!({ "state": "working", "pane": 2, "from_there": from_pc() }),
-            );
-            busy.statuses = vec![status(2, json!({ "state": "working" }))];
-            let mut machines = window(&pc, &busy);
-            let row = |machines: &[Machine]| said_of(machines, lead, &folded)[1].clone();
-            assert_eq!(row(&machines), "- lead* [leads] Working (2 agents)");
-            machines[mac_at.0].server = lost(&machines[mac_at.0]);
-            assert_eq!(row(&machines), "- lead* [leads] (2 agents)");
+        let mut machines = window(&pc, &mac);
+        // Without the connection to the one or the other, nothing jumps. The keys go to what is there.
+        let after = |machines: &[Machine], from| {
+            let block = &super::blocks(machines)[0].members;
+            team::step(machines, block, Some(from), 1).map(|(tab, _)| tab)
+        };
+        machines[pc_at.0].server = lost(&machines[pc_at.0]);
+        let away = [
+            head,
+            "- lead [leads] (1 waits) @ (crossed) pc ~",
+            "├ prices (task 7) @ (crossed) pc ~",
+            "└ build* Needs you (Merge it) @ mac",
+            "- server @ (crossed) pc ~",
+            "- logs @ mac",
+        ];
+        assert_eq!(said_of(&machines, build, &open), away);
+        assert_eq!(after(&machines, build), Some(mac_at.on(TabId(10))));
+        assert_eq!(after(&machines, on(mac_at, 1)), Some(tab));
+        let next = next_waiting(&machines, Some(on(mac_at, 1)), None).map(|(to, _)| to);
+        assert_eq!(next, Some(Waiting::Shown(tab, build)));
+        let mut machines = window(&pc, &mac);
+        machines[mac_at.0].server = lost(&machines[mac_at.0]);
+        let mut away = seen;
+        away[3] = "└ build Needs you (Merge it) @ (crossed) mac ~";
+        away[5] = "- logs @ (crossed) mac ~";
+        assert_eq!(said_of(&machines, lead, &open), away);
+        assert_eq!(after(&machines, on(pc_at, 2)), Some(pc_at.on(TabId(30))));
+        assert_eq!(next_waiting(&machines, Some(lead), None), None);
+        // Folded, its orchestrator does not look as if somebody worked.
+        let mut busy = mac.clone();
+        busy.tasks[0] = task(
+            4,
+            0,
+            json!({ "state": "working", "pane": 2, "from_there": from_pc() }),
+        );
+        busy.statuses = vec![status(2, json!({ "state": "working" }))];
+        let mut machines = window(&pc, &busy);
+        let row = |machines: &[Machine]| said_of(machines, lead, &folded)[1].clone();
+        assert_eq!(row(&machines), "- lead* [leads] Working (2 agents) @ pc");
+        machines[mac_at.0].server = lost(&machines[mac_at.0]);
+        assert_eq!(row(&machines), "- lead* [leads] (2 agents) @ pc");
 
-            // The connection to each one goes and comes back: the order is the same all the time.
-            let names = |machines: &[Machine]| {
-                let rows = listed(machines, None, &open, true, 0).rows;
-                rows.iter()
-                    .map(|row| row.name.to_string())
-                    .collect::<Vec<_>>()
-            };
-            let mut machines = window(&pc, &mac);
-            let order = names(&machines);
-            for at in [0, 1] {
-                let there = lost(&machines[at]);
-                let before = std::mem::replace(&mut machines[at].server, there);
-                assert_eq!(names(&machines), order);
-                machines[at].server = before;
-                assert_eq!(names(&machines), order);
-            }
-            // The window never knew the machine of its orchestrator.
-            machines[pc_at.0].server = Server::Connecting;
-            assert_eq!(names(&machines), ["shop", "logs", "build"]);
-
-            // The project of its orchestrator is gone: it stands where the guests stand.
-            let mut gone = pc.clone();
-            gone.projects.clear();
-            let rows = said_of(&window(&gone, &mac), lead, &open);
-            let alone = ["v shop @ pc, removed", "- logs @ mac", "- build @ mac"];
-            assert_eq!(rows, alone);
-
-            // It asks its orchestrator back, in a task with a lower number: that one stays the head.
-            let mut asked = pc.clone();
-            let from = json!({ "machine": "b".repeat(32), "host": "mac-host", "pane": 2 });
-            let back = json!({ "state": "working", "pane": 1, "from_there": from });
-            asked.tasks.insert(0, task(2, 0, back));
-            assert_eq!(said_of(&window(&asked, &mac), lead, &open), seen);
+        // The connection to each one goes and comes back: the order is the same all the time.
+        let names = |machines: &[Machine]| {
+            let rows = listed(machines, None, &open, true, 0).rows;
+            rows.iter()
+                .map(|row| row.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut machines = window(&pc, &mac);
+        let order = names(&machines);
+        for at in [0, 1] {
+            let there = lost(&machines[at]);
+            let before = std::mem::replace(&mut machines[at].server, there);
+            assert_eq!(names(&machines), order);
+            machines[at].server = before;
+            assert_eq!(names(&machines), order);
         }
+        // The window never knew the machine of its orchestrator.
+        machines[pc_at.0].server = Server::Connecting;
+        assert_eq!(names(&machines), ["shop", "logs", "build"]);
+
+        // It asks its orchestrator back, in a task with a lower number: that one stays the head.
+        let mut asked = pc.clone();
+        let from = json!({ "machine": "b".repeat(32), "host": "mac-host", "pane": 2 });
+        let back = json!({ "state": "working", "pane": 1, "from_there": from });
+        asked.tasks.insert(0, task(2, 0, back));
+        assert_eq!(said_of(&window(&asked, &mac), lead, &open), seen);
     }
 
     #[test]
@@ -1913,26 +1835,29 @@ mod tests {
             });
             project(id, name, tabs.collect())
         };
-        let mut guest = named(1, "shop", vec![(20, "tests")]);
-        guest.owner = serde_json::from_value(json!({ "guest_of": {
-            "machine": "a".repeat(32), "host": "mac-host", "project": { "id": 1, "name": "shop" }
-        }}))
-        .unwrap();
+        let shop = |tab| {
+            let mut shop = named(1, "shop", vec![tab]);
+            shop.place = kea_client::Place::Cloud { id: "a".into() };
+            shop
+        };
         let mine = |projects| Work {
             projects,
             ..Work::default()
         };
-        let mac = owned('a', mine(vec![named(1, "shop", vec![(10, "lead")])]));
+        let mac = owned('a', mine(vec![shop((10, "lead"))]));
         let pc = owned(
             'b',
-            mine(vec![guest.clone(), named(2, "site", vec![(30, "server")])]),
+            mine(vec![
+                shop((20, "tests")),
+                named(2, "site", vec![(30, "server")]),
+            ]),
         );
         let mut machines = [machine("mac", mac.clone()), machine("pc", pc)];
         assert_eq!(
             places(&machines),
-            ["shop", "lead", "tests @ pc", "site @ pc", "server"]
+            ["shop", "lead @ mac", "tests @ pc", "site @ pc", "server"]
         );
-        // The key folds the project of its owner, also in a tab of the guest.
+        // The key folds the project, also in a tab of the other machine.
         let block = |project| {
             let blocks = blocks(&machines).into_iter();
             blocks
@@ -1941,7 +1866,7 @@ mod tests {
         };
         let shop = HERE.on(ProjectId(1));
         assert_eq!(block(At(1).on(ProjectId(1))), Some((true, shop)));
-        // Folded, it says that its guest works, as long as anybody knows it.
+        // Folded, it says that somebody works there, as long as anybody knows it.
         let mut folded = Folded::default();
         folded.turn(shop);
         let says = |machines: &[Machine]| listed(machines, None, &folded, true, 0).rows[0].status;
@@ -1951,27 +1876,17 @@ mod tests {
         assert_eq!(says(&both), Some(ProgramStatus::Working));
         both[1].server = lost(&both[1]);
         assert_eq!(says(&both), None);
-        // The person sits at the other machine: each guest still says where it is.
+        // The person sits at the other machine.
         machines.reverse();
         assert_eq!(
             places(&machines),
-            ["site", "server", "shop @ mac", "lead", "tests @ pc"]
+            ["shop", "tests @ pc", "lead @ mac", "site", "server"]
         );
-        // The owner is not there, and then it is there without the project.
-        let first = ["site", "server"];
         machines[1].server = Server::Connecting;
-        let away = ["shop @ (crossed) mac-host", "tests @ pc"];
-        assert_eq!(places(&machines), [first, away].concat());
-        // This is one of the machines of the window, which was never there. It has a name there.
-        machines[1].hosts.push("mac-host".to_owned());
-        let away = ["shop @ (crossed) mac", "tests @ pc"];
-        assert_eq!(places(&machines), [first, away].concat());
-        machines[1] = machine("mac", owned('a', Work::default()));
-        let removed = ["shop @ mac, removed", "tests @ pc"];
-        assert_eq!(places(&machines), [first, removed].concat());
-        // What was folded without its owner stays so when that comes.
+        assert_eq!(places(&machines), ["shop", "tests @ pc", "site", "server"]);
+        // What was folded without the other machine stays so when that comes.
         let mut folded = Folded::default();
-        folded.turn(At(0).on(ProjectId(1)));
+        folded.turn(HERE.on(ProjectId(1)));
         machines[1] = machine("mac", mac.clone());
         let count = |folded: &Folded| listed(&machines, None, folded, true, 0).rows.len();
         assert_eq!(count(&folded), 3);
@@ -2039,21 +1954,8 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_on_another_machine_stands_below_its_lead_in_one_project() {
-        let [mut pc, mut mac] = far_team();
-        for work in [&mut pc, &mut mac] {
-            work.projects[0].place = kea_client::Place::Cloud { id: "a".into() };
-            work.projects[0].owner = Owner::Here {};
-        }
-        // Each computer has both tasks, as its server writes them.
-        let on_mac = json!({ "machine": "b".repeat(32), "host": "mac-host", "pane": 2 });
-        let merge = json!({ "for": "person", "title": "Merge it" });
-        let waits = json!({ "state": "waits", "pane": 2, "on": merge, "does_there": on_mac });
-        pc.tasks.push(task(3, 1, waits));
-        let on_pc = json!({ "machine": "a".repeat(32), "host": "pc-host", "pane": 2 });
-        let works =
-            json!({ "state": "working", "pane": 2, "does_there": on_pc, "from_there": from_pc() });
-        mac.tasks.push(task(7, 0, works));
+    fn a_helper_stands_below_its_lead_from_each_machine() {
+        let [pc, mac] = far_team();
         for pc_at in [At(0), At(1)] {
             let mut machines = vec![machine("pc", pc.clone()), machine("mac", mac.clone())];
             machines.rotate_left(pc_at.0);

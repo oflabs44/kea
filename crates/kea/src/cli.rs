@@ -15,7 +15,7 @@ use kea_client::words::{
 use kea_client::{
     Agent, AgentRole, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt,
     Editor, EditorView, Error, Exit, Field, Harness, Helps, Holds, Kind, Layout, Life, Link,
-    Machine, Need, Owner, Pane, PaneId, PaneName, PickRow, Places, Plugin, PluginState, Profile,
+    Machine, Need, Pane, PaneId, PaneName, PickRow, Places, Plugin, PluginState, Profile,
     ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection, Severity,
     Spot, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
 };
@@ -385,7 +385,7 @@ async fn in_time<T>(
 
 const HELLO_WAITS: Duration = Duration::from_secs(2);
 
-/// The lines about the project of this pane, when it has a small folder or is of another machine, and about what its
+/// The lines about the project of this pane, when it has a small folder, and about what its
 /// agent is to the others.
 async fn own_place(profile: &Profile) -> Option<String> {
     let socket = profile.socket().ok()?;
@@ -396,16 +396,15 @@ async fn own_place(profile: &Profile) -> Option<String> {
     let own = std::env::var("KEA_PANE").ok()?;
     let project = guide::project_of(&all, &own)?;
     let pane = PaneId(own.split_once('@')?.0.parse().ok()?);
-    let place = match (&project.owner, project.notes_folder.clone()) {
-        (Owner::Guest { guest_of }, _) => guide::guest_lines(guest_of),
-        (Owner::Here {}, Some(folder)) => {
+    let place = match project.notes_folder.clone() {
+        Some(folder) => {
             let args = Map::from_iter([("project".to_owned(), json!(project.id))]);
             let shown = line.call("project.show".to_owned(), args).await.ok();
             let goal = shown.and_then(|mut shown| shown.result.remove("goal"));
             let goal = goal.as_ref().and_then(Value::as_str);
             guide::project_lines(&project.name, goal, folder)
         }
-        (Owner::Here {}, None) => String::new(),
+        None => String::new(),
     };
     let role = AgentRole::of(pane, &all, &tasks);
     let name = |there: &There| {
@@ -471,20 +470,8 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
     let project = own.remove("project").zip(own.remove("project_name"));
     let cloud = own.remove("project_cloud");
     let project = project.map(|(id, name)| json!({ "id": id, "name": name, "cloud": cloud }));
-    let owner = own
-        .remove("project_machine")
-        .zip(own.remove("project_host"));
-    // A helper of a project of another machine says that one, so that what it starts there goes to the project.
-    let (project, guest_of) = match (project, owner) {
-        (Some(project), Some((machine, host))) => {
-            let guest_of = json!({ "machine": machine, "host": host, "project": project });
-            (None, Some(guest_of))
-        }
-        (project, _) => (project, None),
-    };
     let there = [
         ("project", project),
-        ("guest_of", guest_of),
         ("machine", own.remove("machine")),
         ("host", own.remove("host")),
         ("pane", pane),

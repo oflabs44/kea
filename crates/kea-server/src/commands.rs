@@ -17,8 +17,8 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
-    PaneId, Place, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
+    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Pane, PaneId,
+    Place, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
     WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
@@ -2524,10 +2524,6 @@ async fn project_notes(
 pub async fn notes_of(core: &Arc<Core>, project: &ProjectRef) -> Result<Text, Refusal> {
     let (id, name, has) = core.look(|model| {
         let project = &model.projects[model.position(project)?];
-        if let Owner::Guest { .. } = project.owner {
-            let why = "this is a place for a project of another machine, and the README is there";
-            return refuse(Reason::InvalidParams, why);
-        }
         let has = project.notes_folder.clone();
         Ok::<_, Refusal>((project.id, project.name.clone(), has))
     })?;
@@ -2716,7 +2712,6 @@ fn without_paths(pane: &mut Pane) {
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {
     let id = draft.model.project(&args.project)?.id;
-    draft.model.free(&args.name);
     draft.model.project(&ProjectRef::Id(id))?.name = args.name;
     Ok(Nothing {})
 }
@@ -2978,11 +2973,11 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         after: After::Nothing,
         begins: None,
     };
-    let (guest, here) = (Caller::guest(), core.machine.clone());
+    let far = Caller::far_project();
     open(core, opening, Model::remove, |draft, runs| {
-        let project = match (args.project, guest, args.from) {
+        let project = match (args.project, far, args.from) {
             (Some(project), _, _) => project,
-            (None, Some(guest), _) => ProjectRef::Id(draft.model.guest_place(guest, &here)),
+            (None, Some((host, of)), _) => draft.model.same_project(&host, &of)?,
             (None, None, Some(from)) => {
                 let pane = draft.model.resolve(&from)?;
                 let at = draft.model.project_with(pane)?;
