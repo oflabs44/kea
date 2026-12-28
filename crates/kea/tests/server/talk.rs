@@ -658,6 +658,30 @@ fn of_two_lost_editors_each_text_comes_back_and_no_name_runs_a_command() {
     });
 }
 
+/// The question comes right after the file, and Neovim says both at once when it was slow. So the file is open, and
+/// nobody hears that Neovim waits for a key.
+#[test]
+fn a_file_that_opens_slowly_and_then_asks_is_open() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let slow = "vim.api.nvim_create_autocmd('BufReadPost', { callback = function() vim.uv.sleep(300) end })";
+        let init = setup_folder(&editors.home).join("init.lua");
+        fs::write(init, slow).unwrap();
+        let pane = editors.edit("shop/b.txt", &[]);
+        let mut other = other_neovim(&editors, folder, "lua vim.uv.kill(vim.fn.getpid(), 9)");
+        other.wait().unwrap();
+        let file = editors.home.path.join("shop/a.txt");
+        let opened = (editors.home).call(&["edit", &pane, file.to_str().unwrap(), "--reuse"]);
+        assert_eq!(opened["pane"].to_string(), pane);
+        eventually("it asks", || {
+            let shown = editors.home.call(&["editor", "show", &pane]);
+            shown["editor"]["question"]
+                .to_string()
+                .contains("An editor ended")
+        });
+    });
+}
+
 /// Another Neovim with a.txt, and with `script` run in it, that has its swap file where Kea has them.
 fn other_neovim(editors: &Editors, folder: &Path, script: &str) -> Child {
     let file = editors.home.path.join("shop/a.txt");

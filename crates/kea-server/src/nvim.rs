@@ -659,7 +659,13 @@ impl Nvim {
             }
             // A mapping or an autocommand can ask a question only now.
             if self.waits().await? {
-                return Err(Trouble::Waits);
+                // It answers in the order of its work. So when this one is there now, it was done before Neovim waited,
+                // as when a slow file is open and then its question comes.
+                return tokio::select! {
+                    biased;
+                    answer = &mut answer => answer,
+                    () = std::future::ready(()) => Err(Trouble::Waits),
+                };
             }
             if Instant::now() > until {
                 return Err(Trouble::Silent);

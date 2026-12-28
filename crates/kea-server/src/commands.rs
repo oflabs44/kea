@@ -3353,8 +3353,8 @@ async fn open_editor(
         true => core.home.clone().into_os_string().into(),
         false => around.into(),
     });
-    let (login, mut notices) = core.login.get().await;
-    let command = editor::find(&login, &PathBuf::from(OsString::from(folder.clone()))).await?;
+    let around = PathBuf::from(OsString::from(folder.clone()));
+    let (command, login, mut notices) = editor::find(&core.login, &around).await?;
     let id = new_worker_id()?;
     let (pane, new_worker) = core.act(|draft| {
         let model = &mut draft.model;
