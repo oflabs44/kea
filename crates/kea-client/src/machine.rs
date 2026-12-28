@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
-use crate::ssh::{Failed, Ssh};
+use crate::ssh::{Failed, Ssh, login};
 use crate::task::Carrier;
 use crate::{Connection, Error, Expects, Profile, first, greet, settings};
 
@@ -467,7 +467,14 @@ impl Machine {
 
     async fn over(&self, address: &str, role: Role, start: Start) -> Result<Met, Error> {
         let cannot = |e: io::Error| Error::Unreachable(format!("cannot run ssh: {e}"));
-        let (mut stream, mut ssh) = Ssh::start(self, address, start).map_err(cannot)?;
+        let shares = match (&role, &self.from) {
+            // Only what a server lends. It is the one that ends a dead login.
+            (Role::Server { .. }, From::Settings { server }) => {
+                server.parent().and_then(|folder| login(folder, address))
+            }
+            _ => None,
+        };
+        let (mut stream, mut ssh) = Ssh::start(self, address, start, shares).map_err(cannot)?;
         let mut buffer = Vec::new();
         let limit = match start {
             Start::Never => LIMIT,
@@ -485,6 +492,7 @@ impl Machine {
             }
             Ok(Err(error)) => return Err(error),
             Err(_) => {
+                ssh.leave_login().await;
                 let why = format!("no answer in {} seconds. {}", limit.as_secs(), ssh.said());
                 return Err(Error::Unreachable(why.trim_end().to_owned()));
             }
@@ -634,6 +642,9 @@ impl Lent {
                 _ = alive.tick() => {
                     missed += 1;
                     if missed > ALIVE_MISSED {
+                        if let Carrier::Ssh(ssh) = carrier {
+                            ssh.leave_login().await;
+                        }
                         return Err(Error::Lost("it said nothing".to_owned()));
                     }
                     send(stream, Tell::Alive {}.encode()).await?;
