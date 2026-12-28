@@ -493,7 +493,7 @@ impl Shown {
 
 /// From edge to edge.
 fn line(theme: &Theme) -> El {
-    el().w_full().h(LINE).fill(ground::hair(theme))
+    ground::across(theme)
 }
 
 impl Drawn {

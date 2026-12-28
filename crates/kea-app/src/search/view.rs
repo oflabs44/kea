@@ -369,7 +369,10 @@ impl Search {
             // The chosen line does not cover the one between the list and this.
             .pl(line[3])
             .pt(line[0])
-            .border_sides(line, rgb(theme.line));
+            .border_sides(
+                line.map(|side| side.min(crate::layout::HAIR)),
+                crate::ground::hair(theme),
+            );
         if self.picked().is_some_and(|row| self.at_of(row).is_none()) {
             let why = match self.source {
                 PickSource::Changed => "This file is deleted.",

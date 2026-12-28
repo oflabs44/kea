@@ -23,7 +23,7 @@ Usage: kea guide [--json]
        kea guide claude
        kea guide pi
        kea guide plugin | background | view | examples
-       kea guide hello
+       kea guide hello | resumes
 
 In a pane of Kea, it also says which pane that is.
 

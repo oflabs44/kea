@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::io;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -53,6 +54,7 @@ use crate::registry::{
     Rows, Time, choices, fields, folded, is_key,
 };
 use crate::restart::{self, No, restart};
+use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     cloud, comments, dropped, editor, ending, engine, environment, file, messages, notify,
@@ -717,6 +719,8 @@ fields! {
         env: Option<Environment>,
         /// When the program ends, the shell of the user goes on in the pane, without `env`. For a program that a person uses, because the pane then does not keep how it ended
         shell_after: Option<bool>,
+        /// Start what ran there once more, when it was lost with a restart: an agent with its conversation, when it said how. Without anything known: the shell of the user
+        again: Option<bool>,
     }
 
     struct PaneEdit {
@@ -2534,6 +2538,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         // As one from the list of an empty pane.
         after: After::Shell,
         begins: None,
+        again: None,
     };
     // From here on, the project stays. The pane too, empty, when the agent does not start.
     let started = open(core, opening, Model::empty, |draft, runs| {
@@ -2960,6 +2965,8 @@ struct Opening {
     after: After,
     /// `None`: an empty screen.
     begins: Option<Begins>,
+    /// It takes the place of a program that is lost.
+    again: Option<Again>,
 }
 
 /// Starts a program in the pane that `place` gives. The pane is on disk before the program starts, so a
@@ -2978,6 +2985,7 @@ async fn open<R>(
         task,
         after,
         begins,
+        again,
     } = opening;
     if program.is_none() && after == After::Shell {
         let why = "`shell_after` is for a `program`: without one, the pane has the shell at once";
@@ -3023,6 +3031,11 @@ async fn open<R>(
         command: command.clone(),
         after,
     };
+    let folder = again.as_ref().and_then(|again| again.folder.clone());
+    let kept = match &again {
+        Some(again) => Kept::again(again),
+        None => Kept::new([slice::from_ref(&command), &args].concat(), None, after),
+    };
     let begins = begins.unwrap_or_else(|| Begins {
         size: first_size(),
         rows: Vec::new(),
@@ -3031,6 +3044,9 @@ async fn open<R>(
     let (pane, mut worker, new) = core.act(|draft| {
         let (pane, new) = place(draft, Some(runs))?;
         let worker = draft.model.worker_for(pane, id)?;
+        if let Some(program) = draft.model.program_in(pane) {
+            core.resumes.put(program, kept);
+        }
         Ok((pane, worker, new))
     })?;
     if let Some(task) = task {
@@ -3044,7 +3060,8 @@ async fn open<R>(
     let mut tries = 1;
     let mut refusal: Refusal = loop {
         core.settled().await;
-        match give(&core, pane, &worker, (&command, &args), &env, &begins).await {
+        let what = (&command, &args[..], folder.as_ref());
+        match give(&core, pane, &worker, what, &env, &begins).await {
             Ok(()) => {
                 notices.extend(lingering_notice(&core).await);
                 return Ok(Answer {
@@ -3102,7 +3119,7 @@ async fn give(
     core: &Core,
     pane: PaneId,
     worker: &WorkerId,
-    (command, args): (&Text, &[Text]),
+    (command, args, folder): (&Text, &[Text], Option<&Text>),
     env: &Environment,
     begins: &Begins,
 ) -> Result<(), Trouble> {
@@ -3116,18 +3133,22 @@ async fn give(
         },
         Err(_) => None,
     });
-    let Some((program, folder, project)) = found else {
+    let Some((program, own, project)) = found else {
         let why = "the pane was ended before its program started".to_owned();
         return Err(Trouble::NoWorker(why));
     };
     let mut env = environment::for_pane(env, &core.starter, pane, worker, core.claude().port());
+    if let Some(token) = core.resumes.token(program) {
+        let name = Text::Utf8(resume::TOKEN.to_owned());
+        env.0.push((name, Text::Utf8(token)));
+    }
     let mods = core.plugins.claude_mods(project).await;
     environment::add_folders(&mut env, kea_claude::PLUGINS, mods);
     let start = Start {
         program,
         command: command.clone(),
         args: args.to_vec(),
-        folder,
+        folder: folder.cloned().unwrap_or(own),
         env,
     };
     let link = core.link(worker).ok_or(Trouble::Gone)?;
@@ -3143,6 +3164,7 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         task: args.task,
         after: After::Nothing,
         begins: None,
+        again: None,
     };
     let (guest, here) = (Caller::guest(), core.machine.clone());
     open(core, opening, Model::remove, |draft, runs| {
@@ -3212,6 +3234,7 @@ async fn pane_split(core: Arc<Core>, args: PaneSplit) -> Result<Answer<NewPane>,
         task: args.task,
         after: After::Nothing,
         begins: None,
+        again: None,
     };
     open(core, opening, Model::remove, |draft, runs| {
         let old = draft.model.resolve(&args.pane)?;
@@ -3247,7 +3270,23 @@ fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> 
 }
 
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
-    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let pane = core.look(|model| {
+        let pane = model.resolve(&args.pane)?;
+        model.is_shown(pane).map(|()| pane)
+    })?;
+    if args.again == Some(true) {
+        if args.view.is_some() || args.program.is_some() || args.env.is_some() {
+            let why =
+                "`again` starts what ran there, so there is no `program`, no `view`, and no `env`";
+            return refuse(Reason::InvalidParams, why);
+        }
+        let over = core.look(|model| model.over_in(pane));
+        // When nobody knows it, the shell comes.
+        if let Some(again) = over.and_then(|(over, _)| core.resumes.of(&over)) {
+            start_again_in(core, pane, again).await?;
+            return Ok(Nothing {}.into());
+        }
+    }
     let opening = Opening {
         app: None,
         view: args.view,
@@ -3259,8 +3298,24 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
             Some(false) | None => After::Nothing,
         },
         begins: None,
+        again: None,
     };
     start_in(core, pane, opening).await
+}
+
+/// Starts what ran in this pane, after it was lost.
+pub async fn start_again_in(core: Arc<Core>, pane: PaneId, again: Again) -> Result<(), Refusal> {
+    let opening = Opening {
+        app: None,
+        view: None,
+        program: Some(again.command.clone()),
+        env: None,
+        task: None,
+        after: again.after,
+        begins: None,
+        again: Some(again),
+    };
+    start_in(core, pane, opening).await.map(drop)
 }
 
 /// The shell of the user comes in the place of a program that ended, in a pane that was started for that. Not in a
@@ -3274,8 +3329,10 @@ pub async fn shell_after(core: Arc<Core>, pane: PaneId) {
         task: None,
         after: After::Nothing,
         begins: None,
+        again: None,
     };
-    if start_in(core.clone(), pane, opening).await.is_err() {
+    let is_shown = core.look(|model| model.is_shown(pane)).is_ok();
+    if !is_shown || start_in(core.clone(), pane, opening).await.is_err() {
         core.learn(|model| model.no_shell(pane));
     }
 }
@@ -3669,6 +3726,8 @@ async fn start_neovim(
             "the pane was ended before Neovim started",
         );
     };
+    core.resumes
+        .put(shown.program, Kept::new(Vec::new(), None, After::Nothing));
     let env = environment::for_editor(login, &core.starter);
     setup::file(&env).await;
     let mut tries = 1;

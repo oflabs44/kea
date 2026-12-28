@@ -399,10 +399,7 @@ impl Card<'_> {
                 computers.push(name);
             }
         }
-        let place = match block.members[0].2.place.is_local() {
-            true => "local",
-            false => "in your account",
-        };
+        let place = sidebar::Kept::of(&block.members[0].2.place).word();
         let says = format!("{} · {place}", computers.join(", "));
         let at = block.members[0].0;
         lines.push(line(sidebar::sign_of_machine(at), says, theme));

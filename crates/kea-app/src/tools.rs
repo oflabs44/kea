@@ -14,7 +14,7 @@ use crate::agent::DOT;
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::ground;
-use crate::layout::{self, LINE, round};
+use crate::layout::{self, round};
 use crate::order::Did;
 use crate::panel::Choice;
 use crate::theme::Theme;
@@ -203,7 +203,7 @@ fn card(
         .center()
         .radius(round::PART)
         .fill(rgb(theme.floats))
-        .border(LINE, ground::hair(theme))
+        .border(crate::layout::HAIR, ground::hair(theme))
         .group_opacity(0.0, 1.0)
         .group_focus_within(key)
         .child(col().children(lines))

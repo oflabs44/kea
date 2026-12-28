@@ -44,6 +44,7 @@ mod plugin;
 mod questions;
 mod registry;
 mod restart;
+mod resume;
 mod servers;
 mod setup;
 mod shell;
@@ -287,6 +288,8 @@ pub fn run(config: Config) -> io::Result<()> {
     let ended = runtime.block_on(async {
         core.find_workers()?;
         restart::go_on(&core);
+        resume::come_back(&core, None);
+        tokio::spawn(resume::look(core.clone()));
         core.start_claude(claude);
         plugin::start(&core);
         tokio::spawn(watch::run(core.clone()));

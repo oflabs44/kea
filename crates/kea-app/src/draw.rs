@@ -9,7 +9,7 @@ use kea_term::{Cell, CursorShape, Rgb, Underline, Width};
 use rune::{Color, El, GridRow, Shape, Span, TextDecoration, TextStyle};
 
 use crate::ground;
-use crate::layout::round;
+use crate::layout::{HAIR, round};
 use crate::theme::Theme;
 
 /// The width of the lines of boxes, and of the outline of a cursor, in points.
@@ -21,7 +21,7 @@ const CURSOR_LINE: f32 = 2.0;
 pub fn floating(card: El, theme: &Theme) -> El {
     let card = card.fill(rgb(theme.floats)).radius(round::FLOATS);
     let line = theme.grounds.floats.line;
-    let card = card.border(LINE, ground::layer(line));
+    let card = card.border(HAIR, ground::layer(line));
     ground::lifted(card, theme)
 }
 
