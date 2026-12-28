@@ -55,7 +55,7 @@ kea task list --mine                              # those that my pane gave or d
 
 ## In the sidebar
 
-A pane that does a task of another pane stands below that one, with a line to it. Nobody sorts by hand.
+A pane that does a task of another pane stands below that one, with a line to it. Below the orchestrator of a project come its helpers, and then [all the rest](design/README.md#rows-of-the-sidebar). Nobody sorts by hand.
 
 - **The newest open task counts,** or else the newest one that is done. So an agent stays there after `done`, until its pane is closed. One that was done before Kea kept its pane does not count.
 - **The order comes from the tasks, and who is the orchestrator from [its own command](agents.md#who-leads-the-work).** An agent can give a task without being the orchestrator of the project.
