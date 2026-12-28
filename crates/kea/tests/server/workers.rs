@@ -641,6 +641,41 @@ fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
     assert_eq!(close("ask"), kept);
     assert_eq!(close("end"), json!({"closed": "ended"}));
 
+    // An agent said that it is done, and went. What the person started since is not that agent.
+    let done = r#"printf "\033]7501;state=done:app=claude-code\033\\""#;
+    let since = format!("{done}; sleep 1000");
+    let (pane, pid) = typed(&home, &mut client, "since", &once(&since), &["bash"]);
+    eventually("it runs", || processes_of(pid) > 1);
+    let has_status = || {
+        !home.run(&["agent", "list"])["agents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    };
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    assert_eq!(closed["why"], json!(["runs sleep"]));
+    home.run(&["pane", "close", &pane.to_string(), "--busy", "end"]);
+
+    // This one is still there, at its own prompt.
+    fs::copy("/bin/sleep", home.path.join("claude")).unwrap();
+    let rests = format!("{done}; ../claude 1000");
+    let (pane, pid) = typed(&home, &mut client, "rests", &once(&rests), &["bash"]);
+    eventually("it runs", || processes_of(pid) > 1);
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    assert_eq!(closed, json!({"closed": "ended"}));
+
+    // With a job of the shell behind it. `set -m`: as at a prompt, the job has a group of its own.
+    let job = format!("set -m; sleep 1000 & {done}; ../claude 1000");
+    let (pane, pid) = typed(&home, &mut client, "job", &once(&job), &["bash"]);
+    eventually("both run", || processes_of(pid) > 2);
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    let why = "rests, and runs sleep in the background";
+    assert_eq!(closed["why"], json!([why]));
+    home.run(&["pane", "close", &pane.to_string(), "--busy", "end"]);
+
     let (pane, pid) = typed(&home, &mut client, "idle", &once(":"), &["bash"]);
     eventually("it is at its prompt", || is_at_prompt(pid));
     let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);

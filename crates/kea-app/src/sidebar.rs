@@ -77,6 +77,8 @@ const BELOW: f32 = 2.0;
 const ABOVE: f32 = 12.0;
 /// The size of the sign of a state. Without one, its place stays free, so that the machines stand below each other.
 const STATE: f32 = 10.0;
+/// So far the cross in its place reaches over each side of it.
+const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The name of a machine gets at most so much.
@@ -979,6 +981,11 @@ impl Row<'_> {
             None => state,
         });
         let place = el().size(STATE, STATE).ml(STEP).center();
+        // A click on the arrow never lands on the cross.
+        let place = match self.is {
+            Is::Open(_) | Is::Folded(_) => place.mr(OVER_STATE),
+            _ => place,
+        };
         [at, Some(place.children(state).children(closes))]
     }
 
@@ -990,18 +997,17 @@ impl Row<'_> {
             Closes::Project(id) => ("Remove", format!("project-{}-{}", id.machine.0, id.id.0)),
         };
         let key = format!("close-{key}");
-        let out = (STATE - layout::SMALL_BUTTON) / 2.0;
         cross(format!("{does} {}", self.name), false, theme)
             .key(key.clone())
             .role("button")
             .focusable(true)
             .group_focus_within(key)
             .focus_ring(2.0, 0.0, rgb(theme.active))
-            .absolute(out, out)
+            .absolute(-OVER_STATE, -OVER_STATE)
             .on_press(move |s: &mut Window, tx: &mut Tx| {
                 // Else the cross stays there when the mouse is gone.
                 tx.blur();
-                s.does(Did::Chose(Choice::CloseForGood(closes)), tx);
+                s.click_to_close(closes, tx);
             })
     }
 
@@ -1043,7 +1049,7 @@ impl Row<'_> {
             .press_on_down();
         let line = match self.closes {
             Some(closes) => line.on_middle_press(move |s: &mut Window, tx: &mut Tx| {
-                s.does(Did::Chose(Choice::CloseForGood(closes)), tx);
+                s.click_to_close(closes, tx);
             }),
             None => line,
         };
@@ -1173,7 +1179,7 @@ impl Row<'_> {
         let (strong, font) = (sized(theme.strong, 0.5), sized(theme.font, -1.0));
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
         // The plus, the sign of the state, and the arrow.
-        let ends = STEP + STATE + layout::SMALL_BUTTON + SIGN;
+        let ends = STEP + STATE + OVER_STATE + layout::SMALL_BUTTON + SIGN;
         let room = WIDTH - 2.0 * SIDE - SIDE - 12.0 - ends - wide(&self.name, strong) - STEP;
         let room = room - self.files.width();
         let says = [&self.beside, &self.short].into_iter().flatten();

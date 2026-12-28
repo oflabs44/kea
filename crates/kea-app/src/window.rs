@@ -173,6 +173,8 @@ pub struct Window {
     order: Order,
     /// What closes for good now, or waits until the window can ask about it.
     pub closings: Vec<Closing>,
+    /// When the person last clicked to close a row.
+    pub clicked_close: Option<f64>,
     /// `None`: a pane with a program has the keys, or there is no pane.
     empty: Option<Empty>,
     moving: Moving,
@@ -1176,6 +1178,7 @@ impl Window {
             sought: String::new(),
             order: Order::Direct,
             closings: Vec::new(),
+            clicked_close: None,
             empty: None,
             moving: Moving::No,
             renamed: Renamed::No,
@@ -9127,6 +9130,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.typed_into(), [1]);
         fake.did(json!({ "closed": "ended" }));
         assert!(!fake.asks_to_close());
+        // Half of a double click: the next row can be there by now.
+        fake.press("close-tab-0-20");
+        assert_eq!(fake.called(), []);
+        fake.waits_for(1.0);
         // The middle button does the same.
         let all = fake.window.elements();
         let row = all
@@ -9165,12 +9172,14 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(!fake.has_text("Something still runs"));
 
         // Escape changes nothing.
+        fake.waits_for(1.0);
         fake.press("close-tab-0-20");
         fake.keeps(3, "runs npm");
         fake.gets(rune::Key::Escape, false);
         assert!(!fake.asks_to_close());
         assert_eq!(fake.called(), []);
 
+        fake.waits_for(1.0);
         // To the end by the arrow, with the text that the question named.
         fake.press("close-tab-0-20");
         fake.did(json!({
@@ -9182,7 +9191,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.waits_for(1.0);
         enter(&mut fake);
         let end = json!({
-            "pane": 3, "with": [4], "busy": "end", "unsaved": "drop", "buffers": [7],
+            "pane": 3, "with": [4], "busy": "end", "unsaved": "drop", "buffers": [7], "seen": [4],
         });
         assert_eq!(fake.called(), [("pane.close", end)]);
         // More is not saved by now: it asks again.
@@ -9255,11 +9264,15 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let one = all.iter().find(|one| one.key.as_deref() == Some(key));
             one.unwrap().rect
         };
-        let ([plus, _, wide, _], [cross, ..]) = (rect("new-tab-0-2"), rect("close-project-0-2"));
-        assert!(plus + wide <= cross);
+        let ([plus, _, wide, _], cross) = (rect("new-tab-0-2"), rect("close-project-0-2"));
+        assert!(plus + wide <= cross[0]);
+        // Nor does one on the arrow, at the end of the row.
+        let row = rect("project-0-2");
+        assert!(cross[0] + cross[2] <= row[0] + row[2] - layout::SIGN - 4.0);
         fake.press("close-project-0-2");
         assert_eq!(fake.called(), [("project.remove", json!({ "project": 2 }))]);
         fake.did(json!({}));
+        fake.waits_for(1.0);
         fake.press("close-project-0-1000");
         let ask = json!({ "project": 1000, "open": "ask" });
         assert_eq!(fake.called(), [("project.remove", ask)]);
@@ -9276,12 +9289,49 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, false);
         assert_eq!(fake.called(), []);
         fake.press("close-project-0-1000");
-        fake.did(json!({ "busy": [3], "why": ["is working"] }));
+        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"] }));
+        // The second half of a double click falls beside the question.
+        fake.mouse((500.0, 640.0), (500.0, 640.0));
+        assert!(fake.asks_to_close());
         fake.waits_for(1.0);
         fake.system_key(rune::Key::Tab);
         fake.gets(rune::Key::Enter, false);
-        let end = json!({ "project": 1000, "open": "end" });
+        let end = json!({ "project": 1000, "open": "end", "panes": [1, 3], "seen": [3] });
         assert_eq!(fake.called(), [("project.remove", end)]);
+    }
+
+    #[test]
+    fn the_person_hears_what_stays_open_and_which_computer_was_not_asked() {
+        let mut fake = two_tabs();
+        fake.press("close-tab-0-20");
+        // One of its two panes ended by itself, and the server closed nothing.
+        fake.called();
+        let gone = Refused {
+            reason: Reason::NoSuchPane,
+            ..no()
+        };
+        fake.waits.pop().unwrap().send(Err(gone)).unwrap();
+        fake.frame();
+        fake.frame();
+        assert!(fake.has_text("the rest is still open"));
+
+        let mut fake = Fake::two();
+        let shared = |mut project: Project| {
+            project.place = kea_client::Place::Cloud { id: "a".into() };
+            project
+        };
+        fake.has(vec![shared(project(1, "shop", vec![]))]);
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![shared(project(1, "shop", vec![]))],
+            ..Work::default()
+        })));
+        fake.other_away();
+        fake.called();
+        fake.press("close-project-0-1");
+        let ask = json!({ "project": 1, "open": "ask" });
+        assert_eq!(fake.called(), [("project.remove", ask)]);
+        fake.did(json!({ "panes": [], "busy": [], "why": [] }));
+        assert!(fake.has_text("“pc” is away"));
     }
 
     #[test]
