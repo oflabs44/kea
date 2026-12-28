@@ -32,13 +32,13 @@ are enough, and Kea makes the others from them:
 
   surface = \"#1b1f18\"     # behind everything
   ink = \"#e8e9e0\"         # text
-  active = \"#a1b473\"      # the line around the active pane, and keys
+  active = \"#a1b473\"      # what is chosen or active, and keys
 
 It can have any other line that 'kea theme print' shows, also '[code]' and
 '[terminal]'. With 'from = \"kea-dark\"', it starts from all colours of that theme.
 It is light when its ground is lighter than its text. Each open window has a
 change about a second after you save the file. A wrong file changes nothing, and
-the bar at the bottom says why.
+the sidebar says why.
 
 A window has the theme of the machine that it is on. So in a pane of another
 machine, this does not change the window that shows the pane.
