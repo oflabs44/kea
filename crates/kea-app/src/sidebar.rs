@@ -1471,7 +1471,7 @@ fn agent_key(pane: On<PaneId>) -> String {
     format!("agent-{}-{}", pane.machine.0, pane.id.0)
 }
 
-fn named(name: &str, font: TextStyle, color: Rgb) -> El {
+pub fn named(name: &str, font: TextStyle, color: Rgb) -> El {
     let name = text(name.to_owned()).font(font).color(rgb(color));
     name.min_w(0.0).truncate_fade()
 }
@@ -2345,7 +2345,7 @@ pub mod tests {
         let mut both = [machine("mac", mac), machine("pc", pc)];
         let rows = |all: &[Machine]| {
             let groups = crate::tasks::groups(all, None);
-            let own = groups.iter().flat_map(|(.., own)| own);
+            let own = groups.iter().flat_map(|(_, own)| own);
             own.map(|(id, _)| id.id).collect::<Vec<_>>()
         };
         assert_eq!(rows(&both), [5]);

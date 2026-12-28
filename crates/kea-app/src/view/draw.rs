@@ -15,7 +15,6 @@ use crate::ground;
 use crate::layout::{EDGE, LINE, ROW, STEP, round};
 use crate::leader::Leader;
 use crate::machine::On;
-use crate::tasks::chooses;
 use crate::theme::Theme;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
@@ -107,12 +106,16 @@ impl Drawing<'_> {
                     .px(self.sides)
                     .gap(STEP)
                     .items_center();
-                let line = chooses(line, self.at == Some(nth), theme)
-                    .key(key_of(pane, nth, id.as_deref()))
-                    .role("option")
-                    .label(cells.join(" "))
-                    .children(self.cells(children))
-                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
+                let line = ground::line(
+                    line.focusable(false).press_on_down(),
+                    self.at == Some(nth),
+                    theme,
+                )
+                .key(key_of(pane, nth, id.as_deref()))
+                .role("option")
+                .label(cells.join(" "))
+                .children(self.cells(children))
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
                 match press {
                     Some(_) => line.cursor(Cursor::Pointer),
                     None => line,

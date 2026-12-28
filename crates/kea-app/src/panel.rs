@@ -40,6 +40,7 @@ use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
 use crate::sidebar::Waiting;
 use crate::sidebar::blocks;
+use crate::tasks;
 use crate::team::{self, Agent, Teams};
 use crate::terminal::Shows;
 use crate::theme::Theme;
@@ -84,6 +85,12 @@ pub enum Lists {
     Notices,
     /// What one can do with the active pane.
     Pane,
+    /// The tasks of the Board: of this project, or of all.
+    Tasks(Option<On<ProjectId>>),
+    /// What one can do with the chosen task.
+    Task {
+        has_agent: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +120,8 @@ pub enum Choice {
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Edit(Edit),
+    /// Reads it on the Board, which shows.
+    Task(On<u64>),
     /// To the program that asked.
     Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
@@ -200,12 +209,35 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
         };
         return done.into_iter().filter_map(line).collect();
     }
-    if *lists == Lists::Pane {
-        let own = COMMANDS.iter().filter(|command| {
-            matches!(
-                command.action,
-                Action::Split(_) | Action::Zoom | Action::Name | Action::Lead | Action::Close
-            )
+    if let Lists::Tasks(only) = *lists {
+        let teams = Teams::new(machines);
+        let groups = tasks::groups(machines, only).into_iter();
+        let line = |(id, task): tasks::Item| {
+            let word = tasks::word(task);
+            let who = tasks::who(&teams, machines, id.machine, task).unwrap_or_default();
+            let place = match only {
+                Some(_) => word.to_owned(),
+                None => format!("{}, {word}", tasks::project_of(machines, id, task)),
+            };
+            Line {
+                sign: None,
+                name: task.title.clone(),
+                status: None,
+                finds: format!("{} {who} {place}", task.title),
+                place,
+                does: Choice::Task(id),
+            }
+        };
+        return groups.flat_map(|(_, own)| own).map(line).collect();
+    }
+    if let Lists::Pane | Lists::Task { .. } = *lists {
+        let own = COMMANDS.iter().filter(|command| match command.action {
+            Action::Split(_) | Action::Zoom | Action::Name | Action::Lead | Action::Close => {
+                *lists == Lists::Pane
+            }
+            Action::FreeTask => *lists == Lists::Task { has_agent: true },
+            Action::CancelTask => matches!(lists, Lists::Task { .. }),
+            _ => false,
         });
         let own = own.map(|command| Line {
             sign: None,
@@ -402,9 +434,12 @@ impl Lines {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
                 Lists::Notices if self.all.is_empty() => "Nobody said anything yet.",
-                Lists::Hidden(_) | Lists::Done(_) | Lists::Notices | Lists::Pane => {
-                    "Nothing has this name."
-                }
+                Lists::Hidden(_)
+                | Lists::Done(_)
+                | Lists::Notices
+                | Lists::Pane
+                | Lists::Tasks(_)
+                | Lists::Task { .. } => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
             };
@@ -734,6 +769,8 @@ impl Panel {
                 Lists::Fonts => "Change the font".to_owned(),
                 Lists::Notices => "Notifications".to_owned(),
                 Lists::Pane => "What to do with this pane".to_owned(),
+                Lists::Tasks(_) => "Find a task".to_owned(),
+                Lists::Task { .. } => "What to do with this task".to_owned(),
             },
         }
     }
