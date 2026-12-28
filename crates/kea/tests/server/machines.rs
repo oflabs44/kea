@@ -902,6 +902,47 @@ fn a_client_from_there_lets_its_own_server_connect() {
     }
 }
 
+/// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
+#[test]
+fn a_client_from_there_is_not_asked_again_and_again() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host(
+        "pc",
+        r#"[ "$BY_HAND" ] || { echo refused >> "$near/refused"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255; }
+        far"#,
+    );
+    let _near_server = near.serve();
+    let mut events = near.command(env!("CARGO_BIN_EXE_kea"));
+    events.args(["--on", "pc", "events"]).env("BY_HAND", "1");
+    let mut events = events.stdout(Stdio::null()).spawn().unwrap();
+    let refused = || {
+        let refused = fs::read_to_string(near.path.join("refused")).unwrap_or_default();
+        refused.lines().count()
+    };
+    // At its start, and when the client got through.
+    eventually("the server there was refused twice", || refused() == 2);
+    let asks = || {
+        let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+        kea.args(["machine", "connect", "laptop"]);
+        kea.stdout(Stdio::null()).spawn().unwrap()
+    };
+    let mut asks = [asks(), asks(), asks()];
+    eventually("it is tried for the first one", || refused() == 3);
+    std::thread::sleep(Duration::from_secs(2));
+    let tried = refused();
+    for one in asks.iter_mut().chain([&mut events]) {
+        one.kill().unwrap();
+        one.wait().unwrap();
+    }
+    assert_eq!(tried, 3);
+}
+
 /// The far server, started again where `ssh` only leaves a note.
 fn without_ssh(far: &Home, server: Server) -> Server {
     let socket = server.socket.clone();
