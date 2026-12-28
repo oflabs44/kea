@@ -1,4 +1,4 @@
-// The weekly limit of Claude, in the header of the pane with the keys.
+// The weekly limit of Claude, as a ring in the foot of the sidebar.
 //
 // The mod in `claude-mod` runs in each Claude Code, and calls `heard` when Claude Code learned a new number. All
 // Claudes of a machine share one limit, so the newest number counts for all.
@@ -7,7 +7,7 @@
 type Kea = {
 	state: { get: () => Promise<any>; change: (how: (old: any) => unknown) => Promise<any> };
 	notify: (what: { key: string; title: string; text: string; level: Level }) => Promise<void>;
-	footer: (word?: { text: string; level: Level }) => Promise<void>;
+	footer: (word?: { text: string; level: Level; share: number; about: string }) => Promise<void>;
 };
 type Level = "info" | "warning" | "error";
 
@@ -22,10 +22,10 @@ const now = () => Math.floor(Date.now() / 1000);
 const percent = (week: Week) => Math.max(0, 100 - week.used);
 const day = (time: number) => new Date(time * 1000).toISOString();
 
-/** For a person, such as `Monday 14:00`. A plugin has their time zone. */
-const begins = (week: Week) => {
+/** For a person, such as `Monday 14:00` or `Mon 14:00`. A plugin has their time zone. */
+const begins = (week: Week, weekday: "long" | "short") => {
 	const time = new Date(week.resets * 1000);
-	return time.toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+	return time.toLocaleString("en-GB", { weekday, hour: "2-digit", minute: "2-digit" });
 };
 
 /** Of the week that goes on. After its end nobody knows the number until Claude answers again. */
@@ -35,9 +35,23 @@ const level = (week: Week): Level => (percent(week) < 10 ? "error" : percent(wee
 const due = (week: Week): Told => (percent(week) < 10 ? "below 10" : percent(week) < 20 ? "below 20" : "nothing");
 const ORDER: Told[] = ["nothing", "below 20", "below 10"];
 
+/** Only when the number is really old. In hours, so that the windows do not hear of each minute. */
+const age = (week: Week) => {
+	const hours = Math.floor((now() - week.heard) / 3600);
+	if (hours < 1) return "";
+	return hours < 48 ? ` · ${hours} h ago` : ` · ${Math.floor(hours / 24)} days ago`;
+};
+
 async function show({ state, footer }: Kea) {
 	const week = current(await state.get());
-	await (week ? footer({ text: `Week: ${percent(week)}% left`, level: level(week) }) : footer());
+	if (week === null) return footer();
+	const left = percent(week);
+	await footer({
+		text: `Week: ${left}% left`,
+		level: level(week),
+		share: (100 - left) / 100,
+		about: `Claude weekly: ${100 - left}%\nResets ${begins(week, "short")}${age(week)}`,
+	});
 }
 
 export async function heard({ used, resets }: { used: number; resets: number }, kea: Kea) {
@@ -56,7 +70,7 @@ export async function heard({ used, resets }: { used: number; resets: number }, 
 		await kea.notify({
 			key: "week",
 			title: `${percent(week)}% of the Claude week is left`,
-			text: `The new week begins ${begins(week)}. Start fewer agents until then.`,
+			text: `The new week begins ${begins(week, "long")}. Start fewer agents until then.`,
 			level: level(week),
 		});
 	}
