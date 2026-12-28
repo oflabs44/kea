@@ -693,7 +693,7 @@ impl Editor {
     /// The menu of a completion, and the card at a word or a call. `own`: the place of the pane in the window.
     pub fn cards(&self, id: On<PaneId>, own: Rect, window: (f32, f32), shows: &Shows) -> Vec<El> {
         let menu = self.menu.as_ref().map(|shown| {
-            let (top, bottom) = Self::band(own, shown.menu.row, shows.cell.1);
+            let (top, bottom) = Self::band(own, shown.menu.row, shows);
             let x = own.x + ROOM[3] + shown.menu.col as f32 * shows.cell.0;
             let word = Rect {
                 x,
@@ -719,8 +719,8 @@ impl Editor {
         let shown = self.card.as_ref()?;
         let (from, to) = shown.card.cols;
         let (first, last) = shown.card.rows;
-        let (top, _) = Self::band(own, first, shows.cell.1);
-        let (_, bottom) = Self::band(own, last, shows.cell.1);
+        let (top, _) = Self::band(own, first, shows);
+        let (_, bottom) = Self::band(own, last, shows);
         let word = Rect {
             x: own.x + ROOM[3] + from as f32 * shows.cell.0,
             y: top,
@@ -754,13 +754,14 @@ impl Editor {
     }
 
     /// The top and the bottom of a row of the pane, which is here.
-    fn band(own: Rect, row: usize, height: f32) -> (f32, f32) {
-        let top = own.y + layout::TITLE + ROOM[0] + row as f32 * height;
+    fn band(own: Rect, row: usize, shows: &Shows) -> (f32, f32) {
+        let height = shows.cell.1;
+        let top = own.y + layout::TITLE + ROOM[0] + shows.rest + row as f32 * height;
         (top, top + height)
     }
 
     /// Where the lines are that are selected, or the one with the cursor. Only what one sees counts.
-    pub fn target(&self, own: Rect, (w, h): (f32, f32), theme: &Theme) -> Option<Rect> {
+    pub fn target(&self, own: Rect, shows: &Shows) -> Option<Rect> {
         let mut drawn = self.drawn.borrow_mut();
         if let Some(page) = &mut drawn.page {
             let lines = page.target();
@@ -773,7 +774,7 @@ impl Editor {
         let Body::Text(sheet) = &drawn.body else {
             return None;
         };
-        let selected = Some(theme.behind(Behind::Selection));
+        let selected = Some(shows.theme.behind(Behind::Selection));
         let is_selected = |row: &Row| {
             (row.from.iter()).any(|cell| drawn.looks[&cell.highlight].background == selected)
         };
@@ -785,13 +786,13 @@ impl Editor {
         let (first, last) = find(&is_selected).or_else(|| find(&own_row))?;
         let cells = sheet.rows[first].from.iter();
         let before = cells.take_while(|cell| Part::is_before(drawn.looks[&cell.highlight].part));
-        let x = own.x + ROOM[1] + before.count() as f32 * w;
-        let y = Self::band(own, first, h).0;
+        let x = own.x + ROOM[1] + before.count() as f32 * shows.cell.0;
+        let y = Self::band(own, first, shows).0;
         Some(Rect {
             x,
             y,
             w: own.x + own.w - ROOM[1] - x,
-            h: Self::band(own, last, h).1 - y,
+            h: Self::band(own, last, shows).1 - y,
         })
     }
 
@@ -828,12 +829,12 @@ impl Editor {
     }
 
     /// The same for the row that the command line or the question must not cover.
-    pub fn sees(&self, own: Rect, height: f32) -> Option<(f32, f32)> {
+    pub fn sees(&self, own: Rect, shows: &Shows) -> Option<(f32, f32)> {
         let row = match &self.asked {
             Some(asked) => asked.row,
             None => self.drawn.borrow().row,
         };
-        Some(Self::band(own, row?, height))
+        Some(Self::band(own, row?, shows))
     }
 
     /// The notes, inside a pane of this size. `who`: its name. `below`: the height of what the pane says about itself.
@@ -851,7 +852,7 @@ impl Editor {
         }
         let here = Rect::default();
         let line = drawn.row.map(|row| Rect {
-            y: Self::band(here, row, shows.cell.1).0,
+            y: Self::band(here, row, shows).0,
             w,
             h: shows.cell.1,
             ..here
@@ -1045,7 +1046,8 @@ impl Editor {
             let (w, h) = shows.cell;
             let [top, right, bottom, left] = ROOM;
             let width = f32::from(sheet.cols) * w + left + right;
-            let height = sheet.rows.len() as f32 * h + top + bottom;
+            // It scrolls by points, so it has the whole height.
+            let height = sheet.rows.len() as f32 * h + top + shows.rest + bottom;
             let (view, tells) = page.view((width, height), shows);
             for input in tells {
                 self.pane.send(input);
@@ -1075,7 +1077,7 @@ impl Editor {
             }
             Body::Text(sheet) => sheet,
         };
-        let [top, _, _, left] = ROOM;
+        let (left, top) = (ROOM[3], ROOM[0] + shows.rest);
         let spot = sheet.spot((left, top), shows.cell);
         let height = sheet.rows.len() as f32 * shows.cell.1;
         let layer = el().w_full().h_full().live_offset(glide.offset());
@@ -1102,9 +1104,10 @@ impl Editor {
     /// shows. `area`: that of the tab, which it is all placed in.
     pub fn over(&self, own: Option<Rect>, area: Rect, shows: &Shows) -> Vec<(El, u64, Spot)> {
         let shows = &self.beside_command(shows);
+        // From where the rows of the pane are.
         let own = own.map(|own| Rect {
             x: own.x - area.x,
-            y: own.y - area.y,
+            y: own.y - area.y + shows.rest,
             ..own
         });
         let area = Rect {
