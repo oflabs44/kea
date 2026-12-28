@@ -51,6 +51,11 @@ impl Profile {
         self.of_the_person("settings.toml")
     }
 
+    /// What the person tells each orchestrator, at its start. The file need not be there.
+    pub fn orchestrator_rules(&self) -> Result<PathBuf, String> {
+        self.of_the_person("orchestrator.md")
+    }
+
     /// The keys of the window. The app writes the file once, and then it is the person's.
     pub fn keys(&self) -> Result<PathBuf, String> {
         self.of_the_person("keys.toml")
