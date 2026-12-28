@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use kea_client::{Owner, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text};
+use kea_client::{Content, Owner, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text};
 use rune::{El, Icon, Tx, col, el, icon, row, text};
 
 use crate::agent::{self, Sign, word};
@@ -28,8 +28,9 @@ const REST: f64 = 0.4;
 /// The card stays so long after the mouse left a row, so that the next row changes it at once.
 const LINGER: f64 = 0.08;
 const TITLE_LINES: usize = 8;
+/// Below the title: what it is about. More of it is cut.
+const SUBTITLE_LINES: usize = 2;
 const LINES: usize = 4;
-const GOAL_LINES: usize = 1;
 /// More than a README for notes has in front of its goal.
 const MOST_READ: u64 = 16 * 1024;
 const KEY: &str = "about";
@@ -37,6 +38,15 @@ const KEY: &str = "about";
 static FOLDER: Icon = Icon::svg(
     "about-folder",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 3.25h4.5l1.5 2h6.5v7.5H1.75z"/></svg>"#,
+);
+static BRANCH: Icon = Icon::svg(
+    "about-branch",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 5v6M11.5 6.5c0 3-4 2.5-7 4.5"/><circle cx="4.5" cy="3.5" r="1.5" fill="currentColor"/><circle cx="4.5" cy="12.5" r="1.5" fill="currentColor"/><circle cx="11.5" cy="5" r="1.5" fill="currentColor"/></svg>"#,
+);
+/// Who it works for.
+static FOR: Icon = Icon::svg(
+    "about-for",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M12.5 13V9.5a3 3 0 0 0-3-3h-6M6.5 3.5l-3 3 3 3"/></svg>"#,
 );
 /// A row that has a card.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -260,19 +270,27 @@ fn main_pane<'a>(
     }
 }
 
-/// What the card says below its title.
+/// One fact of the card: its sign, and its words.
 struct Line {
-    /// Without one, the words are as wide as the card.
-    sign: Option<El>,
+    sign: El,
     says: String,
-    lines: usize,
+}
+
+/// All that a card says, from the top.
+struct Says {
+    title: String,
+    /// What it is about.
+    subtitle: Option<String>,
+    /// What it does or needs, who, and where.
+    lines: Vec<Line>,
 }
 
 fn line(sign: &'static Icon, says: impl Into<String>, theme: &Theme) -> Line {
     Line {
-        sign: Some(icon(sign, layout::icon::SMALL).color(rgb(theme.quiet))),
+        sign: icon(sign, layout::icon::SMALL)
+            .color(rgb(theme.quiet))
+            .into(),
         says: says.into(),
-        lines: LINES,
     }
 }
 
@@ -313,36 +331,54 @@ impl Card<'_> {
             .rows
             .iter()
             .find(|row| About::of(row.is) == Some(about))?;
-        let (title, lines) = match about {
-            About::Project(id) => self.project(id, file, home, theme),
-            About::Tab(_) | About::Agent(_) => self.pane(about, row, file, home, theme)?,
-        };
+        let says = self.says(about, row, file, home, theme)?;
         let gap = sidebar::SIDE + BESIDE;
         let width = WIDTH.min(self.width - sidebar::WIDTH - BESIDE - 8.0);
         let body = sized(theme.font, -1.0);
-        let title = text(title).font(theme.medium).color(rgb(theme.ink));
+        let title = text(says.title).font(theme.medium).color(rgb(theme.ink));
+        let title = title.wrap().max_lines(TITLE_LINES);
+        let subtitle = says.subtitle.map(|subtitle| {
+            let subtitle = text(subtitle).font(body).color(rgb(theme.quiet));
+            subtitle.wrap().max_lines(SUBTITLE_LINES).w_full()
+        });
+        // What it is about belongs to the title, so it is nearer to it than the facts.
+        let head = col().w_full().gap(2.0).child(title).children(subtitle);
         let card = col()
             .key(KEY)
             .role("tooltip")
             .w(width)
             .px(14.0)
             .py(12.0)
-            .gap(6.0)
-            .child(title.wrap().max_lines(TITLE_LINES))
-            .children(lines.into_iter().map(|line| {
-                let says = text(line.says).font(body).color(rgb(theme.quiet));
-                let says = says.wrap().max_lines(line.lines).min_w(0.0);
-                let Some(sign) = line.sign else {
-                    return says.w_full();
-                };
-                let place = el().size(20.0, body.line_height).center();
-                row_of(place.child(sign), says.grow(1.0))
-            }));
+            .gap(8.0)
+            .child(head);
+        let facts = says.lines.into_iter().map(|line| {
+            let says = text(line.says).font(body).color(rgb(theme.quiet));
+            let says = says.wrap().max_lines(LINES).min_w(0.0);
+            let place = el().size(20.0, body.line_height).center();
+            row_of(place.child(line.sign), says.grow(1.0))
+        });
+        let has_facts = facts.len() > 0;
+        let facts = has_facts.then(|| col().w_full().gap(4.0).children(facts));
+        let card = card.children(facts);
         let card = floating(card, theme);
         Some(
             card.anchored(about.key(), rune::Side::Right, rune::Align::Start, gap)
                 .anchored_flip(false),
         )
+    }
+
+    fn says(
+        &self,
+        about: About,
+        row: &Row,
+        file: Option<&str>,
+        home: impl Fn(crate::machine::At) -> Option<PathBuf>,
+        theme: &Theme,
+    ) -> Option<Says> {
+        match about {
+            About::Project(id) => self.project(id, file, home, theme),
+            About::Tab(_) | About::Agent(_) => self.pane(about, row, file, home, theme),
+        }
     }
 
     fn project(
@@ -351,27 +387,23 @@ impl Card<'_> {
         goal: Option<&str>,
         home: impl Fn(crate::machine::At) -> Option<PathBuf>,
         theme: &Theme,
-    ) -> (String, Vec<Line>) {
+    ) -> Option<Says> {
         let blocks = blocks(self.machines);
-        let Some(block) = blocks.iter().find(|block| block.has(id)) else {
-            return (String::new(), Vec::new());
-        };
-        let name = name_of(block.members[0].2).to_owned();
-        let mut lines = Vec::new();
-        if let Some(goal) = goal {
-            lines.push(Line {
-                sign: None,
-                says: goal.to_owned(),
-                lines: GOAL_LINES,
-            });
-        }
+        let block = blocks.iter().find(|block| block.has(id))?;
         let teams = Teams::new(self.machines);
         let (mut working, mut needs) = (0, 0);
+        let mut computers = Vec::new();
+        let mut folders = Vec::new();
         for &(at, _, project) in &block.members {
+            if !computers.iter().any(|&one: &crate::machine::At| {
+                self.machines[one.0].name == self.machines[at.0].name
+            }) {
+                computers.push(at);
+            }
             let home = home(at);
             for folder in &project.folders {
                 let folder = footer::in_home(&path(folder).to_string_lossy(), home.as_deref());
-                lines.push(line(&FOLDER, folder, theme));
+                folders.push(line(&FOLDER, folder, theme));
             }
             for pane in project.panes() {
                 match teams.status(at.on(pane.id)) {
@@ -381,29 +413,37 @@ impl Card<'_> {
                 }
             }
         }
-        let agents = match (working, needs) {
-            (0, 0) => None,
-            (working, 0) => Some(format!("{working} working")),
-            (0, needs) => Some(needs_you(needs)),
-            (working, needs) => Some(format!("{working} working · {}", needs_you(needs))),
-        };
-        lines.extend(agents.map(|says| Line {
-            sign: Some(Sign::Agent.view(None, false, theme)),
-            says,
-            lines: 1,
-        }));
-        let mut computers: Vec<&str> = Vec::new();
-        for (at, ..) in &block.members {
-            let name = &self.machines[at.0].name[..];
-            if !computers.contains(&name) {
-                computers.push(name);
-            }
+        let mut lines = Vec::new();
+        if needs > 0 {
+            let status = ProgramStatus::Blocked { kind: None };
+            lines.extend(sidebar::state(status, false, theme).map(|sign| Line {
+                sign,
+                says: needs_you(needs),
+            }));
         }
-        let place = sidebar::Kept::of(&block.members[0].2.place).word();
-        let says = format!("{} · {place}", computers.join(", "));
-        let at = block.members[0].0;
-        lines.push(line(sidebar::sign_of_machine(at), says, theme));
-        (name, lines)
+        if working > 0 {
+            lines.extend(
+                sidebar::state(ProgramStatus::Working, false, theme).map(|sign| Line {
+                    sign,
+                    says: format!("{working} working"),
+                }),
+            );
+        }
+        for at in computers {
+            let name = &self.machines[at.0].name[..];
+            lines.push(line(sidebar::sign_of_machine(at), name, theme));
+        }
+        // That it is only on a computer, the line of that computer says already.
+        let kept = sidebar::Kept::of(&block.members[0].2.place);
+        if kept == sidebar::Kept::Account {
+            lines.push(line(&sidebar::CLOUD, kept.word(), theme));
+        }
+        lines.append(&mut folders);
+        Some(Says {
+            title: name_of(block.members[0].2).to_owned(),
+            subtitle: goal.map(str::to_owned),
+            lines,
+        })
     }
 
     fn pane(
@@ -413,59 +453,62 @@ impl Card<'_> {
         branch: Option<&str>,
         home: impl Fn(crate::machine::At) -> Option<PathBuf>,
         theme: &Theme,
-    ) -> Option<(String, Vec<Line>)> {
+    ) -> Option<Says> {
         let teams = Teams::new(self.machines);
         let (at, pane) = main_pane(&teams, self.machines, about)?;
         let id = at.on(pane.id);
         let reported = teams.reported(id).map(|agent| &agent.reported);
-        let task = teams.task(id);
-        let title = task.map_or_else(|| row.name.to_string(), str::to_owned);
+        let title = row.name.to_string();
+        // Its task, or else what the pane says of itself: its name, or the file of an editor.
+        let own = match &pane.content {
+            Content::Editor(_) => Some(agent::title(pane, None)),
+            _ => pane.name.as_ref().map(|name| name.as_str().to_owned()),
+        };
+        let subtitle = teams.task(id).map(str::to_owned).or(own);
+        let subtitle = subtitle.filter(|subtitle| *subtitle != title);
         let mut lines = Vec::new();
         // A row that only rests can be of one that is done, with nothing new for the person. The words still say so.
         let said = match row.status {
             Some(ProgramStatus::Idle) => teams.status(id),
             status => status,
         };
-        let state_says = said.map(|status| {
+        if let Some(status) = said {
             let since = reported.and_then(|reported| reported.since);
-            state(status, since, self.time, teams.wanted(id))
-        });
-        // The name stands above already, when no task is the title.
+            // One that only rests has no dot, and its ring is quiet.
+            let sign = row.status.unwrap_or(status);
+            let sign = sidebar::state(sign, row.is_old, theme).unwrap_or_else(|| {
+                let ring = el().size(8.0, 8.0).radius(4.0);
+                ring.border(1.5, rgb(theme.quiet))
+            });
+            lines.push(Line {
+                sign,
+                says: state(status, since, self.time, teams.wanted(id)),
+            });
+        }
         let app = reported.and_then(|reported| reported.app.as_deref());
-        let kind = app.map(agent::name);
-        let name = task
-            .map(|_| &row.name[..])
-            .filter(|name| Some(*name) != kind);
+        let kind = app.map(agent::name).filter(|kind| *kind != title);
+        lines.extend(kind.map(|kind| Line {
+            sign: Sign::of(&pane.content, reported).view(None, false, theme),
+            says: kind.to_owned(),
+        }));
         // Of a tab: for which agent it is.
         let whose = row.beside.as_deref();
         let whose = whose.filter(|_| matches!(about, About::Tab(_)));
-        let says = [state_says.as_deref(), name, kind, whose];
-        let says: Vec<_> = says.into_iter().flatten().collect();
-        if !says.is_empty() {
-            let sign = match row.status {
-                // One that only rests has no dot, and its ring is quiet.
-                Some(status) => sidebar::state(status, row.is_old, theme).unwrap_or_else(|| {
-                    let ring = el().size(8.0, 8.0).radius(4.0);
-                    ring.border(1.5, rgb(theme.quiet))
-                }),
-                None => Sign::of(&pane.content, reported).view(None, false, theme),
-            };
-            lines.push(Line {
-                sign: Some(sign),
-                says: says.join(" · "),
-                lines: LINES,
-            });
-        }
+        lines.extend(whose.map(|whose| line(&FOR, whose, theme)));
         let machine = &self.machines[at.0];
         lines.push(line(sidebar::sign_of_machine(at), &machine.name[..], theme));
-        let folder = path(&pane.folder);
-        let folder = footer::in_home(&folder.to_string_lossy(), home(at).as_deref());
-        let branch = branch.map(|branch| format!(" · {branch}"));
-        lines.push(line(&FOLDER, folder + &branch.unwrap_or_default(), theme));
         // Why its machine is quiet.
         let trouble = row.under.as_ref().and_then(sidebar::Place::help);
         lines.extend(trouble.map(|says| line(sidebar::sign_of_machine(at), says, theme)));
-        Some((title, lines))
+        let folder = path(&pane.folder);
+        let folder = footer::in_home(&folder.to_string_lossy(), home(at).as_deref());
+        lines.push(line(&FOLDER, folder, theme));
+        lines.extend(branch.map(|branch| line(&BRANCH, branch, theme)));
+        Some(Says {
+            title,
+            subtitle,
+            lines,
+        })
     }
 }
 
@@ -496,7 +539,12 @@ fn row_of(sign: El, says: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::Work;
     use crate::machine::At;
+    use crate::sidebar::tests::{status, task, works};
+    use crate::window::tests::{machine, project, tab};
+    use serde_json::json;
+    use std::collections::HashSet;
 
     const ONE: About = About::Tab(On {
         machine: At(0),
@@ -529,6 +577,47 @@ mod tests {
         peek.leave(ONE, 3.0);
         assert!(peek.look(3.0 + LINGER, |_| None));
         assert_eq!(peek, Peek::Off);
+    }
+
+    #[test]
+    fn each_fact_of_an_agent_is_a_line_below_its_name_and_its_task() {
+        let mut helper = tab(2, &[2]);
+        helper.name = Some("prices".to_owned());
+        let mut shop = project(1, "shop", vec![tab(1, &[1]), helper]);
+        shop.orchestrator = Some(PaneId(1));
+        let claude = |pane, state| {
+            status(
+                pane,
+                json!({"state": state, "app": "claude-code", "since": 0}),
+            )
+        };
+        let mut shows = task(1, 1, works(2));
+        shows.title = "Show prices with tax".to_owned();
+        let work = Work {
+            projects: vec![shop],
+            statuses: vec![claude(1, "idle"), claude(2, "working")],
+            tasks: vec![shows],
+            ..Work::default()
+        };
+        let machines = [machine("pc", work)];
+        let folded = sidebar::Folded::default();
+        let listed = sidebar::listed(&machines, None, &folded, &HashSet::new(), true, 0);
+        let card = Card {
+            machines: &machines,
+            rows: &listed.rows,
+            time: 14 * 60,
+            width: 1000.0,
+        };
+        let row = (listed.rows.iter())
+            .find(|row| row.name == "prices")
+            .unwrap();
+        let about = About::of(row.is).unwrap();
+        let says = card.says(about, row, Some("main"), |_| None, &Theme::default());
+        let says = says.unwrap();
+        assert_eq!(says.title, "prices");
+        assert_eq!(says.subtitle.as_deref(), Some("Show prices with tax"));
+        let lines: Vec<_> = says.lines.iter().map(|line| &line.says[..]).collect();
+        assert_eq!(lines, ["Working, 14 min", "Claude", "pc", "/", "main"]);
     }
 
     #[test]
