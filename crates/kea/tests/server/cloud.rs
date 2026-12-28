@@ -350,8 +350,9 @@ fn a_computer_that_joins_again_is_connected_with_the_new_secret() {
     let _server = home.serve();
     let cloud = Cloud::start(&home);
     cloud.account.lock().unwrap().is_old = true;
-    let joined = home.call(&["cloud", "join", &cloud.code()]);
-    assert!(joined["update"].is_string(), "{joined}");
+    home.call(&["cloud", "join", &cloud.code()]);
+    let is_old = || home.call(&["cloud", "show"])["update"].is_string();
+    eventually("it says that the Worker is old", is_old);
     for cuts in [0, 1] {
         {
             let mut account = cloud.account.lock().unwrap();
@@ -359,9 +360,7 @@ fn a_computer_that_joins_again_is_connected_with_the_new_secret() {
         }
         let joined = home.call(&["cloud", "join", &cloud.code()]);
         assert_eq!(joined["connection"], "connected", "{joined}");
-        eventually("it hears of the new Worker", || {
-            home.call(&["cloud", "show"])["update"].is_null()
-        });
+        eventually("it hears of the new Worker", || !is_old());
     }
     let invited = home.call(&["cloud", "invite"])["command"].take();
     let words: Vec<_> = invited.as_str().unwrap().split(' ').collect();
