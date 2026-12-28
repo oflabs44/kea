@@ -193,7 +193,8 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             "gradient" => later(e, &mut all.stops, p.stops()?),
             "angle" => later(e, &mut all.angle, p.within(-MOST, MOST)?),
             "radius" => {
-                let sizes = [round::GROUP, round::CONTROL, round::PART, round::SMALL];
+                // "small" was a size of its own once, and views still say it.
+                let sizes = [round::CARD, round::CONTROL, round::PART, round::PART];
                 let radius = sizes[p.one_of(&["group", "control", "part", "small"])?];
                 later(e, &mut all.radius, radius)
             }

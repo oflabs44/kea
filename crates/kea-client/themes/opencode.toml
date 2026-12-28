@@ -2,6 +2,8 @@
 surface = "#161616"
 ink = "#fafafa"
 active = "#a2bcff"
+# Its grounds are all neutral: a grey of its palette.
+tint = "#aeaeae"
 selected = "#242424"
 line = "#2d2d2d"
 floats = "#242424"

@@ -172,7 +172,7 @@ impl Grounds {
 
 fn wash(colours: &Colours, share: f32) -> Tint {
     Tint {
-        color: mix(colours.active, colours.ink, 0.6),
+        color: mix(colours.tint, colours.ink, 0.6),
         share,
     }
 }
@@ -186,7 +186,7 @@ impl Ground {
     fn of(colours: &Colours, on: &[Rgb]) -> Ground {
         let control = wash(colours, 0.09);
         let chosen = Tint {
-            color: colours.active,
+            color: colours.tint,
             share: 0.2,
         };
         let chosen = chosen.seen(on, CHOSEN);
@@ -232,6 +232,34 @@ impl Ground {
 mod tests {
     use super::super::{SHIPPED, made, read, written};
     use super::*;
+
+    #[test]
+    fn a_neutral_tint_makes_every_ground_neutral() {
+        for name in ["opencode", "opencode-light"] {
+            let colours = read(std::path::Path::new("/none"), name).colours.unwrap();
+            let grounds = Grounds::of(&colours);
+            for ground in [
+                grounds.content,
+                grounds.sidebar,
+                grounds.floats,
+                grounds.page,
+                grounds.view,
+            ] {
+                let layers = [
+                    ground.line,
+                    ground.card,
+                    ground.control,
+                    ground.hover,
+                    ground.pressed,
+                    ground.chosen,
+                ];
+                let layers = layers.map(|layer| layer.color);
+                for [r, g, b] in layers.into_iter().chain([ground.color, grounds.header]) {
+                    assert!(r == g && g == b, "{name}: {:?}", [r, g, b]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn one_sees_each_layer_and_reads_the_words_on_it() {

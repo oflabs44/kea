@@ -20,7 +20,7 @@ use super::markdown::{Block, Mark, Sign as Before, Text, read};
 use super::page::Laid;
 use crate::draw::{floating, rgb};
 use crate::ground;
-use crate::layout::{LINE, Rect};
+use crate::layout::{LINE, Rect, round};
 use crate::machine::On;
 use crate::panel::{LINE_HEIGHT, PAD, one_of};
 use crate::shortcuts::InList;
@@ -51,7 +51,6 @@ const DOT: f32 = 5.0;
 const BEFORE: f32 = 6.0;
 /// Of a task.
 const BOX: f32 = 13.0;
-const BOX_CORNER: f32 = 4.0;
 /// It stays so far from the edges of the window, and from its word.
 pub const EDGE: f32 = 8.0;
 pub const BESIDE: f32 = 3.0;
@@ -751,12 +750,12 @@ pub fn item(sign: &Before, font: TextStyle, width: f32, theme: &Theme) -> El {
     let place = row().size(width, font.line_height).pr(BEFORE);
     place.items_center().justify_end().child(match sign {
         Before::Dot => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
-        Before::Task(false) => el().size(BOX, BOX).radius(BOX_CORNER).border(LINE, quiet),
+        Before::Task(false) => el().size(BOX, BOX).radius(round::TICK).border(LINE, quiet),
         Before::Task(true) => {
             let tick = text("\u{2713}").font(font.lh(BOX));
             let place = el()
                 .size(BOX, BOX)
-                .radius(BOX_CORNER)
+                .radius(round::TICK)
                 .fill(rgb(theme.active))
                 .center();
             place.child(tick.color(rgb(theme.surface)))

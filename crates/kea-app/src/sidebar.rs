@@ -1041,7 +1041,7 @@ impl Sidebar<'_> {
             .size(layout::BUTTON, layout::BUTTON)
             .center()
             .hover_group()
-            .radius(round::PART)
+            .radius(round::CONTROL)
             .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| {
                 s.does(Did::Chose(Choice::Act(Action::NewProject)), tx);
@@ -1079,7 +1079,7 @@ impl Place<'_> {
             .mx(SIDE)
             .mb(BETWEEN)
             .h(ROW)
-            .radius(round::PART)
+            .radius(round::CONTROL)
             .items_center()
             .gap(STEP)
             .px(SIDE)
@@ -1101,7 +1101,7 @@ fn dragged(row: El, key: &ProjectKey, name: &str) -> El {
         let theme = &s.theme;
         let name = named(&name, sized(theme.strong, 0.5), theme.ink);
         let card = rune::row().w_full().h_full().px(SIDE).items_center();
-        let card = card.radius(round::PART).fill(rgb(theme.floats));
+        let card = card.radius(round::CONTROL).fill(rgb(theme.floats));
         ground::lifted(ground::outlined(card, theme), theme).child(name)
     })
 }
@@ -1260,7 +1260,7 @@ impl Row<'_> {
             Is::Agent { .. } | Is::Done(_) => INDENT,
             _ => 0.0,
         };
-        let back = el().absolute(left, 0.0).radius(round::PART);
+        let back = el().absolute(left, 0.0).radius(round::CONTROL);
         let back = back.size(WIDTH - 2.0 * SIDE - left, ROW);
         let back = match is_chosen {
             true => back.fill(ground::chosen(theme)),
@@ -1387,7 +1387,7 @@ impl Row<'_> {
             .help(format!("New tab in {}", self.name))
             .cursor(Cursor::Pointer)
             .center()
-            .radius(round::SMALL)
+            .radius(round::PART)
             .hover_fill(ground::hover(theme))
             .group_opacity(0.0, 1.0)
             .press_on_down()
