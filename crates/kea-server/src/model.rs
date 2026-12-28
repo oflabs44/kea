@@ -240,6 +240,7 @@ impl Model {
             notes_folder: None,
             orchestrator: None,
             owner: Owner::Here {},
+            place: Default::default(),
         }));
         id
     }
@@ -308,6 +309,11 @@ impl Model {
     }
 
     /// This name, with a number when another one of these projects has it.
+    /// This name, or one with a number when a project has it.
+    pub fn free_name(&self, name: &str) -> String {
+        self.numbered(name, |_| true)
+    }
+
     fn numbered(&self, name: &str, counts: impl Fn(&Project) -> bool) -> String {
         // With room for the number.
         let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
@@ -2621,6 +2627,7 @@ mod tests {
                 notes_folder: None,
                 orchestrator: None,
                 owner: Owner::Here {},
+                place: Default::default(),
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

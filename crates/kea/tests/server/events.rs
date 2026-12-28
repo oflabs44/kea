@@ -66,7 +66,7 @@ fn line(from: &mut impl BufRead) -> String {
 fn events_say_what_another_client_changes() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "old"]);
+    home.call(&["project", "new", "--local", "old"]);
     let mut person = Follower::start(&home, &[], Stdio::piped());
     let mut program = Follower::start(&home, &["--json"], Stdio::piped());
     let (mut lines, mut objects) = (person.output(), program.output());
@@ -82,7 +82,7 @@ fn events_say_what_another_client_changes() {
     let steps = [
         (
             "project.new",
-            json!({"name": "site"}),
+            json!({"local": true, "name": "site"}),
             "site: new project 2",
         ),
         (
@@ -144,7 +144,7 @@ fn events_say_what_another_client_changes() {
         ("project.remove", json!({"project": "old"}), "old: removed"),
         (
             "project.new",
-            json!({"name": "bare"}),
+            json!({"local": true, "name": "bare"}),
             "bare: new project 6",
         ),
     ];
@@ -197,7 +197,7 @@ fn events_end_when_nobody_reads_them() {
     let mut ours = BufReader::new(ours);
     assert_eq!(line(&mut ours), "0  projects now: 0\n");
     for name in ["shop", "site"] {
-        let args = json!({"name": name});
+        let args = json!({"local": true, "name": name});
         agent.call("project.new", args).unwrap();
         assert!(line(&mut ours).contains(name), "it goes on");
     }
@@ -214,7 +214,9 @@ fn events_for_a_slow_reader_come_together_and_stop_nobody() {
     let server = home.serve();
     let mut agent = server.client();
     let folder = format!("/{}", "x".repeat(4000));
-    agent.call("project.new", json!({"name": "shop"})).unwrap();
+    agent
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let args = json!({"project": "shop", "folder": folder});
     agent.call("folder.add", args).unwrap();
     let mut slow = Follower::start(&home, &["--json"], Stdio::piped());
@@ -263,7 +265,9 @@ fn events_come_whole_to_an_output_that_does_not_block() {
     let home = Home::new();
     let server = home.serve();
     let mut agent = server.client();
-    agent.call("project.new", json!({"name": "shop"})).unwrap();
+    agent
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     // One line is then far more than a pipe or a socket holds.
     for n in 0..200 {
         let folder = format!("/{n}{}", "x".repeat(4000));
@@ -410,10 +414,10 @@ fn changes_during_calls_wait_as_one() {
         let mut changes = client.subscribe(None).await.unwrap();
         let mut copy = StateCopy::default();
         let calls = [
-            ("project.new", json!({"name": "old"})),
-            ("project.new", json!({"name": "shop"})),
+            ("project.new", json!({"local": true, "name": "old"})),
+            ("project.new", json!({"local": true, "name": "shop"})),
             ("tab.new", json!({"project": "shop"})),
-            ("project.new", json!({"name": "site"})),
+            ("project.new", json!({"local": true, "name": "site"})),
             ("task.new", json!({"title": "Prices", "project": "shop"})),
             ("project.rename", json!({"project": "shop", "name": "web"})),
             ("project.remove", json!({"project": "old"})),

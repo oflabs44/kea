@@ -11,6 +11,7 @@
 
 mod background;
 mod claude;
+mod cloud;
 mod colours;
 mod commands;
 mod comments;
@@ -75,6 +76,7 @@ use kea_protocol::client::Command;
 use kea_protocol::text::Environment;
 
 pub use background::{Outcome, start};
+pub use cloud::{VERSION as CLOUD_VERSION, secret as cloud_secret};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
 pub use plugin::{is_added, node_of};
@@ -286,6 +288,7 @@ pub fn run(config: Config) -> io::Result<()> {
         tokio::spawn(watch::run(core.clone()));
         tokio::spawn(watch::agents(core.clone()));
         far::connect(&core);
+        tokio::spawn(cloud::run(core.clone()));
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
         tokio::spawn(dropped::tidy(core.clone()));

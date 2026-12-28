@@ -409,7 +409,7 @@ fn a_project_has_the_files_of_all_its_folders_and_no_other() {
         }
         editors
             .home
-            .call(&["project", "new", "both", "--folder", "one"]);
+            .call(&["project", "new", "--local", "both", "--folder", "one"]);
         editors.home.call(&["folder", "add", "both", "two"]);
         let tab = editors.home.call(&["tab", "new", "both"]);
         let pane = tab["pane"].to_string();

@@ -77,7 +77,14 @@ fn output_that_crashes_the_server_costs_only_its_own_screen() {
     let (home, first) = home();
     first.kill();
     let server = trapped(&home, ABORTS);
-    home.run(&["project", "new", "other", "--folder", &home.mark()]);
+    home.run(&[
+        "project",
+        "new",
+        "--local",
+        "other",
+        "--folder",
+        &home.mark(),
+    ]);
     let script = r#"(n=0; while :; do n=$((n+1)); echo $n > "$0new"; mv "$0new" "$0count"; sleep 0.02; done) &
         echo before
         for n in 1 2 3; do

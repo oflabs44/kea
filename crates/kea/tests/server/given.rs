@@ -249,7 +249,7 @@ fn git_says_what_changed_and_starts_no_program_of_the_repository() {
         ("lib/x", "a"),
     ]);
     let _server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let refused = pick(&home, &["changed", "--project", "shop"]);
     assert_eq!(refused["says"], "This project is in no Git repository.");
     git(&folder, &["init", "-q"]);

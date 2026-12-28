@@ -102,7 +102,7 @@ impl Editors {
         editors.serve(env!("CARGO_BIN_EXE_kea"));
         editors
             .home
-            .call(&["project", "new", "shop", "--folder", "shop"]);
+            .call(&["project", "new", "--local", "shop", "--folder", "shop"]);
         let tab = editors.home.call(&["tab", "new", "shop"]);
         editors.first = tab["pane"].to_string();
         editors

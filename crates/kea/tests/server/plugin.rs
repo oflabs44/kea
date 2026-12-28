@@ -649,7 +649,7 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
         mods.push(folder.join("mod").display().to_string());
     }
     for name in ["shop", "other"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     home.call(&["plugin", "off", "b", "--project", "other"]);
     // Only a load gives a plugin more.
@@ -685,7 +685,7 @@ fn a_word_in_the_footer_can_belong_to_a_project() {
         words.map(|word| word.text).collect::<Vec<_>>()
     };
     for name in ["shop", "kea"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     let code = r#"
 export const start = async ({ run, footer }) => {
@@ -1066,7 +1066,7 @@ fn a_plugin_can_be_off_in_one_project() {
         fs::read_to_string(out).unwrap()
     };
     for name in ["shop", "other"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     let line = "Plugins: tool (changes something). ";
     let off = home.call(&["plugin", "off", "tool", "--project", "shop"]);
@@ -1430,7 +1430,7 @@ fn with_view(home: &Home, name: &str) -> PathBuf {
 fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     let home = home_with_node();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     // It can say that the view is not checked: `kea-app` can be missing here, or be an old one.
     let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
@@ -1498,7 +1498,7 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
 fn a_view_gets_only_the_pictures_of_its_plugin() {
     let home = home_with_node();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     let png = b"\x89PNG\r\n\x1a\nrest";
     fs::write(folder.join("logo.png"), png).unwrap();
@@ -1570,7 +1570,7 @@ esac
     serves.arg("serve");
     let _server = Server::start(serves, home.socket());
 
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     home.call(&["plugin", "add", folder.to_str().unwrap()]);
     let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].to_string();

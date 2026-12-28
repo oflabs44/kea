@@ -2,6 +2,8 @@
 
 Decided by Oladayo on 27 December 2026: "i think we can no longer tie a session to a directory?", on one project over both machines "okay i like the idea", and: "I think it makes sense that a project should only be "owned" by one machine at a time?" "And ownership would be where the project is located. We could support moving projects later. But we could say pc owns the projects but it can use agents on the Mac to do something. Those agents only need to be provided with what they need to do their work". On the sidebar, between two pictures: "I prefer A".
 
+**Changed by [decision 19](19-local-or-in-cloudflare.md):** point 1 counts only for a local project. One that is not local has no owner, and its files are the same on each computer.
+
 ## Decision
 
 1. **The machine that a project was made on owns it:** its name, folders, tabs, and tasks. Nothing is copied or kept the same on two machines.
@@ -10,4 +12,4 @@ Decided by Oladayo on 27 December 2026: "i think we can no longer tie a session 
 
 ## Not now
 
-Moving a project to another machine. One list of the tasks of a project over both machines.
+One list of the tasks of a project over both machines.

@@ -195,7 +195,7 @@ impl Near<'_> {
         let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
         kea.arg("serve");
         let server = Server::start(kea, self.path.join("state/kea-near/socket"));
-        let new = self.kea(&["project", "new", "here", "--folder", "/"]);
+        let new = self.kea(&["project", "new", "--local", "here", "--folder", "/"]);
         assert!(new.status.success(), "{new:?}");
         server
     }
@@ -311,12 +311,13 @@ fn a_pane_and_a_path_belong_to_the_other_machine() {
     let (code, why) = run(&["split"]);
     assert!(code == 2 && why.contains("<pane> is missing"), "{why}");
     for path in ["shop", "./shop", "/srv/../etc"] {
-        let (code, why) = run(&["project", "new", "x", "--folder", path]);
+        let (code, why) = run(&["project", "new", "--local", "x", "--folder", path]);
         assert!(code == 2 && why.contains("whole path"), "{why}");
     }
     let new = [
         "project",
         "new",
+        "--local",
         "x",
         "--goal",
         "Far away.",
@@ -342,7 +343,7 @@ fn a_far_server_starts_only_for_a_good_command() {
     }
     assert_eq!(near.fails(&["nonsense"]).0, 2);
     assert!(!runs());
-    near.run(&["project", "new", "shop"]);
+    near.run(&["project", "new", "--local", "shop"]);
     assert!(runs());
     assert_eq!(near.run(&["server", "start"]), json!({"started": false}));
     near.run(&["server", "stop"]);
@@ -485,7 +486,7 @@ fn another_kea_in_the_place_of_the_known_one_gets_nothing() {
     let wrong = "0123456789abcdef".repeat(2);
     fs::write(near.known(), &wrong).unwrap();
     near.tried();
-    let (code, reason, why) = near.fails(&["project", "new", "secret"]);
+    let (code, reason, why) = near.fails(&["project", "new", "--local", "secret"]);
     assert_eq!((code, &*reason), (3, "wrong_machine"));
     for part in [&*wrong, real.trim_end(), "kea machine forget pc"] {
         assert!(why.contains(part), "{why}");
@@ -794,14 +795,14 @@ fn events_go_on_without_a_hole() {
     has(&output, "projects now: 1");
     near.cut();
     has(&errors, "not connected to pc");
-    far.run(&["project", "new", "between"]);
+    far.run(&["project", "new", "--local", "between"]);
     near.host("pc", "far");
     has(&errors, "connected to pc again");
     has(&output, "between: new project");
     // A new server knows nothing of what this client saw.
     server.kill();
     let _server = far.serve();
-    far.run(&["project", "new", "later"]);
+    far.run(&["project", "new", "--local", "later"]);
     has(&output, "later: new project");
     let output = fs::read_to_string(&output).unwrap();
     assert_eq!(

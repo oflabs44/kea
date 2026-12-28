@@ -25,21 +25,26 @@ fn safe(name: &str) -> String {
 }
 
 /// Makes `<place>/<name>`, or `<name>-2` and so on: nothing that is there is changed.
-pub fn make(place: &Path, name: &str, goal: &str) -> io::Result<PathBuf> {
+pub fn folder(place: &Path, name: &str) -> io::Result<PathBuf> {
     DirBuilder::new().recursive(true).create(place)?;
     let safe = safe(name);
     let mut number = 1;
-    let folder = loop {
+    loop {
         let folder = match number {
             1 => place.join(&safe),
             _ => place.join(format!("{safe}-{number}")),
         };
         match fs::create_dir(&folder) {
-            Ok(()) => break folder,
+            Ok(()) => return Ok(folder),
             Err(e) if e.kind() == ErrorKind::AlreadyExists && number < 1000 => number += 1,
             Err(e) => return Err(e),
         }
-    };
+    }
+}
+
+/// Makes the folder with its README.
+pub fn make(place: &Path, name: &str, goal: &str) -> io::Result<PathBuf> {
+    let folder = folder(place, name)?;
     // A line of the goal must not be one of the headings.
     let goal: String = goal
         .trim()

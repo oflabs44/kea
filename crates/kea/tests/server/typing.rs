@@ -82,7 +82,14 @@ fn a_key_is_fast_beside_every_flood() {
     let part = std::env::var("KEA_TEST_LONG").ok();
     let long = part.is_some();
     let (home, _server) = home_alone();
-    home.run(&["project", "new", "other", "--folder", &home.mark()]);
+    home.run(&[
+        "project",
+        "new",
+        "--local",
+        "other",
+        "--folder",
+        &home.mark(),
+    ]);
     let quiet = pane(&home, "shop", "exec cat");
     let keys = if long { 200 } else { 40 };
     let counts: &[usize] = if long { &[1, 3, 10] } else { &[4] };

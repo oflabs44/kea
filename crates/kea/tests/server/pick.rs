@@ -142,7 +142,7 @@ fn hidden_and_ignored_files_stay_out_until_somebody_asks() {
     write(&folder, &[("shut", "key")]);
     fs::set_permissions(folder.join("shut"), Permissions::from_mode(0o000)).unwrap();
     let _server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let some = pick(&home, &["files", "", "--project", "shop"]);
     assert_eq!(texts(&some), ["shut", "src/main.rs"]);
     assert_eq!((&some["total"], &some["cut"]), (&json!(2), &json!(false)));
@@ -194,7 +194,7 @@ fn a_project_with_several_folders_has_each_file_once() {
     write(&home.path.join("site"), &[("c.rs", "x")]);
     symlink("shop", home.path.join("same")).unwrap();
     let _server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     // One in another, one that is not there, and a second name for the first.
     for more in ["shop/lib", "site", "gone", "same"] {
         home.call(&["folder", "add", "shop", more]);
@@ -214,8 +214,8 @@ fn a_project_with_several_folders_has_each_file_once() {
 fn a_command_says_what_it_cannot_do() {
     let (home, folder) = shop(&[("a", "x")]);
     let _server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
-    home.call(&["project", "new", "talk"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "talk"]);
     fs::rename(&folder, home.path.join("moved")).unwrap();
     let long = "x".repeat(257);
     for (args, reason) in [
@@ -660,7 +660,7 @@ fn a_window_gets_the_rows_that_it_shows() {
     let files: Vec<_> = files.iter().map(|name| (name.as_str(), "word\n")).collect();
     let (home, _) = shop(&files);
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut client = server.client();
     // Without a picker, it means nothing.
     query(&mut client, 1, "file", 0, 3);
@@ -707,7 +707,7 @@ fn a_file_that_became_a_link_shows_nothing_from_outside() {
     let (home, folder) = shop(&[("a", "word"), ("b", "word")]);
     fs::write(home.path.join("outside"), "word of somebody else").unwrap();
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut client = server.client();
     open(&mut client, PickSource::Text).unwrap();
     query(&mut client, 1, "word", 0, 5);
@@ -732,7 +732,7 @@ fn a_folder_that_is_gone_is_named_and_a_long_name_leaves_rows_out() {
         File::create(deep.join(at.to_string())).unwrap();
     }
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut client = server.client();
     open(&mut client, PickSource::Files).unwrap();
     query(&mut client, 1, "", 0, 50);
@@ -780,7 +780,7 @@ fn a_new_letter_a_close_and_a_lost_client_stop_the_search() {
     let (home, folder) = shop(&[("needle", "needle\n")]);
     slow_files(&folder);
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut client = server.client();
     open(&mut client, PickSource::Text).unwrap();
     query(&mut client, 1, "nothing has this", 0, 10);
@@ -824,7 +824,7 @@ fn many_searches_at_once_share_their_threads() {
     let (home, folder) = shop(&[]);
     slow_files(&folder);
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut clients: Vec<_> = (0..20)
         .map(|_| {
             let mut client = server.client();
@@ -852,7 +852,7 @@ fn twenty_searches_at_once_all_get_their_answer() {
     let files: Vec<_> = files.iter().map(|name| (name.as_str(), "word\n")).collect();
     let (home, _) = shop(&files);
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     thread::scope(|scope| {
         for at in 0..20 {
             let server = &server;
@@ -872,7 +872,7 @@ fn twenty_searches_at_once_all_get_their_answer() {
 fn a_server_has_a_limit_for_the_searches_of_all_clients() {
     let (home, _) = shop(&[("a", "word\n")]);
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "shop"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "shop"]);
     let mut clients: Vec<_> = (0..33).map(|_| server.client()).collect();
     let opened = clients.iter_mut().map(|c| open(c, PickSource::Files));
     let refused: Vec<_> = opened.filter_map(Result::err).collect();

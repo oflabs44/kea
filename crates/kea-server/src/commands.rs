@@ -18,7 +18,7 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
-    PaneId, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
+    PaneId, Place, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
     WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
@@ -54,8 +54,8 @@ use crate::registry::{
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
 use crate::{
-    comments, dropped, editor, ending, engine, environment, file, messages, notify, orchestrator,
-    plugin, questions, servers, setup, shell, tasks,
+    cloud, comments, dropped, editor, ending, engine, environment, file, messages, notify,
+    orchestrator, plugin, questions, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -85,7 +85,8 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.remove",
-        "Remove a project that has no panes and no open tasks. Its folders stay on the disk",
+        "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
+         folders stay on the disk",
         project_remove,
     );
     all.add("folder.add", "Add a folder to a project", folder_add);
@@ -276,6 +277,7 @@ pub fn all() -> Registry {
          it away. It counts for all editors of the same Neovim. Without `--to`, it goes to the other one of the two",
         editor_hints,
     );
+    cloud::add(&mut all);
     servers::add(&mut all);
     claude::add(&mut all);
     questions::add(&mut all);
@@ -459,6 +461,8 @@ fields! {
         goal: Option<String>,
         /// A folder of its code, which is there. It can come more than once
         folder: Folders,
+        /// Only on this computer. Without it, the project is in your Cloudflare account, and so on all your computers: its small folder is a Git repository there, and Kea keeps it the same on each
+        local: Option<bool>,
         /// Start this agent in a first tab: in the first `folder`, or else in the small folder. When it ends, the shell of the user goes on there. Without it, nothing starts
         agent: Option<Harness>,
         /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
@@ -2402,6 +2406,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         name,
         goal,
         folder,
+        local,
         agent,
         model,
     } = args;
@@ -2420,13 +2425,19 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
     for folder in &folders {
         folder_is_there(folder).await?;
     }
+    let own = match local {
+        Some(true) => Place::Local,
+        Some(false) | None => Place::Cloud {
+            id: core.cloud.new_id()?,
+        },
+    };
     let made = make_notes(&core, name.clone(), goal).await?;
     let notes_folder = Text::from(made.clone().into_os_string());
     let begins_in = folders.first().unwrap_or(&notes_folder).clone();
     let project = core.act(|draft| {
         let project = draft.model.new_project(name, folders);
-        let own = draft.model.project(&ProjectRef::Id(project))?;
-        own.notes_folder = Some(notes_folder.clone());
+        let new = draft.model.project(&ProjectRef::Id(project))?;
+        (new.notes_folder, new.place) = (Some(notes_folder.clone()), own);
         Ok(project)
     });
     let project = project.inspect_err(|_| notes::unmake(&made))?;
@@ -2505,8 +2516,14 @@ async fn project_notes(
     core: Arc<Core>,
     args: ProjectNotes,
 ) -> Result<Answer<NotesFolder>, Refusal> {
+    let notes_folder = notes_of(&core, &args.project).await?;
+    Ok(NotesFolder { notes_folder }.into())
+}
+
+/// The small folder of a project, which is made when it has none.
+pub async fn notes_of(core: &Arc<Core>, project: &ProjectRef) -> Result<Text, Refusal> {
     let (id, name, has) = core.look(|model| {
-        let project = &model.projects[model.position(&args.project)?];
+        let project = &model.projects[model.position(project)?];
         if let Owner::Guest { .. } = project.owner {
             let why = "this is a place for a project of another machine, and the README is there";
             return refuse(Reason::InvalidParams, why);
@@ -2520,9 +2537,9 @@ async fn project_notes(
             gone.why += &format!(". To make it again, empty: mkdir -p '{}'", path.display());
             gone
         })?;
-        return Ok(NotesFolder { notes_folder }.into());
+        return Ok(notes_folder);
     }
-    let made = make_notes(&core, name, String::new()).await?;
+    let made = make_notes(core, name, String::new()).await?;
     let own = Text::from(made.clone().into_os_string());
     // Another caller can have been quicker.
     let notes_folder = core.act(|draft| {
@@ -2532,10 +2549,7 @@ async fn project_notes(
     if notes_folder.as_ref().ok() != Some(&own) {
         notes::unmake(&made);
     }
-    Ok(NotesFolder {
-        notes_folder: notes_folder?,
-    }
-    .into())
+    notes_folder
 }
 
 async fn make_notes(core: &Core, name: String, goal: String) -> Result<PathBuf, Refusal> {
