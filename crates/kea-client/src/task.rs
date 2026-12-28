@@ -19,8 +19,9 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{Instant, MissedTickBehavior, interval};
 
+use crate::machine::AtHome;
 use crate::ssh::Ssh;
 use crate::stream::{News, Open, Wish};
 use crate::{Error, copy};
@@ -164,6 +165,10 @@ pub enum Carrier {
 /// other side can wait for that, for ever.
 const LAST: Duration = Duration::from_secs(1);
 
+/// The other side can have this computer connect only so often: each try can ask the person for their key. As long as
+/// a person who asks for it there waits for the answer.
+const ASKED_BACK: Duration = Duration::from_secs(15);
+
 /// The other side says something each second. After so many without a word, the line is slow or cut.
 const SILENT: u32 = 2;
 
@@ -186,6 +191,10 @@ pub struct Task {
     streams: HashMap<StreamId, Listener>,
     /// The picker that is open, and where its rows go.
     pick: Option<(u64, watch::Sender<Option<Picked>>)>,
+    /// The server of this computer, when this goes to a machine that it stays connected to.
+    home: Option<AtHome>,
+    /// When the other side last had this computer connect.
+    asked_back: Option<Instant>,
 }
 
 impl Task {
@@ -196,6 +205,7 @@ impl Task {
         jobs: mpsc::UnboundedReceiver<Job>,
         handle: mpsc::WeakUnboundedSender<Job>,
         shared: Arc<Shared>,
+        home: Option<AtHome>,
     ) -> Task {
         Task {
             stream,
@@ -211,6 +221,8 @@ impl Task {
             asked: HashMap::new(),
             streams: HashMap::new(),
             pick: None,
+            home,
+            asked_back: None,
         }
     }
 
@@ -510,6 +522,13 @@ impl Task {
             Event::Picked(picked) => {
                 if let Some((_, rows)) = &self.pick {
                     rows.send_replace(Some(picked));
+                }
+            }
+            Event::ConnectBack {} => {
+                let is_soon = self.asked_back.is_some_and(|at| at.elapsed() < ASKED_BACK);
+                if let Some(home) = self.home.clone().filter(|_| !is_soon) {
+                    self.asked_back = Some(Instant::now());
+                    tokio::spawn(async move { home.got_through().await });
                 }
             }
             // That it came is all, or it is from a newer server.

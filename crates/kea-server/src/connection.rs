@@ -14,7 +14,7 @@ use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
     EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece,
-    RequestId, StreamId, Tell, encode_answer,
+    RequestId, StreamId, Tell, Tries, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -108,6 +108,8 @@ struct Connection {
     /// As the client said it. A command line has none.
     look: Option<Look>,
     alive: Alive,
+    /// Only for a client from another machine: somebody here wants a connection from there.
+    wanted: Option<broadcast::Receiver<()>>,
     is_window: bool,
     /// Of a connection that came backwards, until its caller said its pane: the only Kea that it can be.
     unnamed: Option<MachineId>,
@@ -157,6 +159,15 @@ impl Alive {
 async fn tick(every: &mut Option<Interval>) {
     match every {
         Some(every) => drop(every.tick().await),
+        None => std::future::pending().await,
+    }
+}
+
+/// The next wish for a connection. It can be dropped at any moment.
+async fn is_wanted(wanted: &mut Option<broadcast::Receiver<()>>) {
+    match wanted {
+        // One that was missed is one too, and the sender lives as long as the server.
+        Some(wanted) => drop(wanted.recv().await),
         None => std::future::pending().await,
     }
 }
@@ -215,6 +226,7 @@ impl Shows {
 enum Finished {
     Command(RequestId, Result<Called, Refusal>),
     Commands(RequestId, Commands),
+    Connect(RequestId, Tries),
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
     Earlier(RequestId, Result<Earlier, Refusal>),
@@ -301,6 +313,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         last_drop: 0,
         look: None,
         alive: Alive::default(),
+        wanted: None,
         is_window: false,
         unnamed,
     };
@@ -411,6 +424,7 @@ impl Connection {
                 waits: waiting,
                 streams,
                 alive,
+                wanted,
                 ..
             } = self;
             let reads = !is_last && open < SLOW && waits < MOST_WAITS;
@@ -444,6 +458,10 @@ impl Connection {
                     if let Ok((client, tab)) = shown && client == *own {
                         self.write(Event::Shows { tab }.encode())?;
                     }
+                    continue;
+                }
+                () = is_wanted(wanted) => {
+                    self.write(Event::ConnectBack {}.encode())?;
                     continue;
                 }
                 () = streams.wake.notified() => continue,
@@ -666,7 +684,11 @@ impl Connection {
                 self.core.says_look(self.id, &look);
                 self.look = Some(look);
             }
-            Tell::Alive {} => self.alive.begin(),
+            Tell::Alive {} => {
+                self.alive.begin();
+                let far = &self.core.far;
+                self.wanted.get_or_insert_with(|| far.wishes());
+            }
             // Only on a lent connection: see `far.rs`.
             Tell::Begun {} | Tell::Unknown => {}
         }
@@ -859,6 +881,7 @@ impl Connection {
         match finished {
             Finished::Command(id, called) => self.done(id, called),
             Finished::Commands(id, commands) => self.done(id, Ok(commands)),
+            Finished::Connect(id, tries) => self.done(id, Ok(tries)),
             Finished::Earlier(id, earlier) => self.done(id, earlier),
             Finished::BeginDrop(id, begun) => {
                 let begun = begun.map(|copying| {
@@ -971,9 +994,18 @@ impl Connection {
         match ask {
             // They do not get here: see `hands_over`.
             Ask::Lend(_) | Ask::Join { .. } => Ok(()),
-            Ask::Connections {} => {
-                let connections = crate::far::connections(&core);
+            Ask::Connections { reached } => {
+                let connections = crate::far::connections(&core, reached.as_deref());
                 self.done(id, Ok(connections))
+            }
+            Ask::Connect { name } => {
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let machines = crate::far::try_now(&core, name).await;
+                    let _ = tell.send(Finished::Connect(id, Tries { machines })).await;
+                });
+                Ok(())
             }
             Ask::Caller(there) => {
                 let said = self.says_caller(there);
