@@ -1105,7 +1105,9 @@ impl Row<'_> {
             let at = at.center().label(under.said()).child(sign);
             under.pressed(at.ml(STEP))
         });
-        let state = self.status.and_then(|status| state(status, theme));
+        let state = self
+            .status
+            .and_then(|status| state(status, self.is_old, theme));
         let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         // The cross takes the place of the state, so nothing moves.
         let closes = self.closes.map(|closes| self.cross(closes, theme));
@@ -1369,13 +1371,10 @@ impl Row<'_> {
     }
 }
 
-/// How an agent does, at the right end of its row. One that works has a ring, which one also sees in a still picture.
-fn state(status: ProgramStatus, theme: &Theme) -> Option<El> {
+/// How an agent does, at the right end of its row. `is_old`: its machine went away, so nothing is known to go on.
+fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
     match status {
-        ProgramStatus::Working => {
-            let ring = el().size(STATE, STATE).radius(STATE / 2.0);
-            Some(ring.mr(-1.0).border(2.0, rgb(theme.active)))
-        }
+        ProgramStatus::Working => Some(agent::working(!is_old, theme)),
         _ => agent::dot(status, theme),
     }
 }

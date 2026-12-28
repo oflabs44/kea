@@ -8472,7 +8472,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn nothing_moves_for_an_agent_that_works_also_when_its_machine_went_away() {
+    fn a_ring_turns_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();
@@ -8484,7 +8484,13 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         work.statuses = vec![serde_json::from_value(works).unwrap()];
         let work = Arc::new(work);
         fake.other_is(Server::Known(work.clone()));
+        assert!(!is_still(&mut fake));
+        fake.window.state.settings.now.reduce_motion = ReduceMotion::On;
+        fake.other_is(Server::Known(work.clone()));
         assert!(is_still(&mut fake));
+        fake.window.state.settings.now.reduce_motion = ReduceMotion::Off;
+        fake.other_is(Server::Known(work.clone()));
+        assert!(!is_still(&mut fake));
         fake.other_is(Server::Away {
             // The next whole minute, which the window waits for, is far away.
             since: footer::time(),
