@@ -28,7 +28,10 @@ use crate::workers::tab;
 /// what happens on the way there.
 const SSH: &str = r#"#!/bin/sh
 near=${0%/bin/ssh}
-echo "$*" >> "$near/calls"
+said="$*"
+echo "$said" >> "$near/calls"
+# No try: it ends a login that connections share.
+case "$said" in *"-O stop"*) rm -f "$near/dead"; exit;; esac
 while [ "$1" != -- ]; do shift; done
 echo "$2" >> "$near/tried"
 command=$3
@@ -183,10 +186,14 @@ impl Near<'_> {
 
     /// Ends every `ssh` that was started and still runs.
     pub fn end_every_ssh(&self) {
+        self.signal_every_ssh("-KILL");
+    }
+
+    pub fn signal_every_ssh(&self, name: &str) {
         let pids = fs::read_to_string(self.path.join("pids")).unwrap_or_default();
         for pid in pids.lines() {
             // Most of them ended long ago.
-            let _ = Command::new("kill").args(["-KILL", pid]).output();
+            let _ = Command::new("kill").args([name, pid]).output();
         }
     }
 

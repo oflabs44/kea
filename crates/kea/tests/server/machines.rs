@@ -938,6 +938,39 @@ fn a_try_that_is_refused_after_another_one_got_through_is_made_again_at_once() {
     });
 }
 
+/// The connections that a server lends share one login. When that one is dead, each new `ssh` would wait in it.
+#[test]
+fn a_dead_login_that_connections_share_holds_up_no_new_one() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host("pc", r#"[ ! -e "$near/dead" ] || exec sleep 60; far"#);
+    let _near_server = near.serve();
+    let link = || far.run(&["machine", "list"])["machines"][0]["connection"].take();
+    eventually("it is connected", || link() == "connected from there");
+    near.run(&["project", "list"]);
+    let calls = fs::read_to_string(near.path.join("calls")).unwrap();
+    let shares = |call: &&str| call.contains("ControlMaster=auto");
+    let (lent, own): (Vec<_>, Vec<_>) = calls.lines().partition(shares);
+    assert!(!lent.is_empty(), "{calls}");
+    // That of the command.
+    assert_eq!(own.len(), 1, "{calls}");
+
+    fs::write(near.path.join("dead"), "").unwrap();
+    near.signal_every_ssh("-STOP");
+    // Those of before answer nobody, so only a new one can.
+    let host = far.run(&["machine", "list"])["machines"][0]["name"].take();
+    let host = host.as_str().unwrap();
+    eventually("a command gets through again", || {
+        let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+        kea.args(["--on", host, "project", "list"]);
+        kea.output().unwrap().status.success()
+    });
+}
+
 /// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
 #[test]
 fn a_client_from_there_is_not_asked_again_and_again() {
