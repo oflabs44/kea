@@ -29,24 +29,15 @@ const REST: f64 = 0.4;
 const LINGER: f64 = 0.08;
 const TITLE_LINES: usize = 8;
 const LINES: usize = 4;
-const GOAL_LINES: usize = 2;
+const GOAL_LINES: usize = 1;
 /// More than a README for notes has in front of its goal.
 const MOST_READ: u64 = 16 * 1024;
 const KEY: &str = "about";
 
-static PROJECT: Icon = Icon::svg(
-    "about-project",
-    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M2.75 2.75h4v4h-4zM9.25 2.75h4v4h-4zM2.75 9.25h4v4h-4zM9.25 9.25h4v4h-4z"/></svg>"#,
-);
 static FOLDER: Icon = Icon::svg(
     "about-folder",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 3.25h4.5l1.5 2h6.5v7.5H1.75z"/></svg>"#,
 );
-static BRANCH: Icon = Icon::svg(
-    "about-branch",
-    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 2v12M4.5 10.5c5 0 7-2 7-5.5V2"/></svg>"#,
-);
-
 /// A row that has a card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum About {
@@ -393,12 +384,12 @@ impl Card<'_> {
         let agents = match (working, needs) {
             (0, 0) => None,
             (working, 0) => Some(format!("{working} working")),
-            (0, needs) => Some(format!("{needs} for you")),
-            (working, needs) => Some(format!("{working} working, {needs} for you")),
+            (0, needs) => Some(needs_you(needs)),
+            (working, needs) => Some(format!("{working} working · {}", needs_you(needs))),
         };
         lines.extend(agents.map(|says| Line {
             sign: Some(Sign::Agent.view(None, false, theme)),
-            says: format!("Agents: {says}"),
+            says,
             lines: 1,
         }));
         let mut computers: Vec<&str> = Vec::new();
@@ -433,20 +424,11 @@ impl Card<'_> {
         let task = teams.task(id);
         let title = task.map_or_else(|| row.name.to_string(), str::to_owned);
         let mut lines = Vec::new();
-        if let Some(status) = row.status {
+        let state_says = row.status.map(|status| {
             let since = reported.and_then(|reported| reported.since);
-            let says = state(status, since, self.time, teams.wanted(id));
-            lines.push(Line {
-                // One that only rests has no dot, and its ring is quiet.
-                sign: Some(sidebar::state(status, theme).unwrap_or_else(|| {
-                    let ring = el().size(8.0, 8.0).radius(4.0);
-                    ring.border(1.5, rgb(theme.quiet))
-                })),
-                says,
-                lines: LINES,
-            });
-        }
-        // Who it is, with its kind. The name stands above already, when no task is the title.
+            state(status, since, self.time, teams.wanted(id))
+        });
+        // The name stands above already, when no task is the title.
         let app = reported.and_then(|reported| reported.app.as_deref());
         let kind = app.map(agent::name);
         let name = task
@@ -455,30 +437,40 @@ impl Card<'_> {
         // Of a tab: for which agent it is.
         let whose = row.beside.as_deref();
         let whose = whose.filter(|_| matches!(about, About::Tab(_)));
-        let who: Vec<_> = name.into_iter().chain(kind).chain(whose).collect();
-        if !who.is_empty() {
+        let says = [state_says.as_deref(), name, kind, whose];
+        let says: Vec<_> = says.into_iter().flatten().collect();
+        if !says.is_empty() {
+            let sign = match row.status {
+                // One that only rests has no dot, and its ring is quiet.
+                Some(status) => sidebar::state(status, theme).unwrap_or_else(|| {
+                    let ring = el().size(8.0, 8.0).radius(4.0);
+                    ring.border(1.5, rgb(theme.quiet))
+                }),
+                None => Sign::of(&pane.content, reported).view(None, false, theme),
+            };
             lines.push(Line {
-                sign: Some(Sign::of(&pane.content, reported).view(None, false, theme)),
-                says: who.join(" · "),
-                lines: 1,
+                sign: Some(sign),
+                says: says.join(" · "),
+                lines: LINES,
             });
         }
         let machine = &self.machines[at.0];
-        let work = machine.server.last()?;
-        let project = work
-            .projects
-            .iter()
-            .find(|project| project.panes().any(|one| one.id == pane.id))?;
-        lines.push(line(&PROJECT, name_of(project), theme));
         lines.push(line(sidebar::sign_of_machine(at), &machine.name[..], theme));
         let folder = path(&pane.folder);
         let folder = footer::in_home(&folder.to_string_lossy(), home(at).as_deref());
-        lines.push(line(&FOLDER, folder, theme));
-        lines.extend(branch.map(|branch| line(&BRANCH, branch, theme)));
+        let branch = branch.map(|branch| format!(" · {branch}"));
+        lines.push(line(&FOLDER, folder + &branch.unwrap_or_default(), theme));
         // Why its machine is quiet.
         let trouble = row.under.as_ref().and_then(sidebar::Place::help);
         lines.extend(trouble.map(|says| line(sidebar::sign_of_machine(at), says, theme)));
         Some((title, lines))
+    }
+}
+
+fn needs_you(count: usize) -> String {
+    match count {
+        1 => "1 needs you".to_owned(),
+        count => format!("{count} need you"),
     }
 }
 
