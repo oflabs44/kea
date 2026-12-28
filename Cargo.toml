@@ -58,6 +58,8 @@ serde_json = "1.0.157"
 tokio = "1.55.0"
 # The WebSocket of `kea-claude`, without a client and without TLS.
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# Sees when a file of a project changes that is on all computers.
+notify = "9.0.1"
 # The checksum of the Node for plugins. The build of libghostty-vt has the same version.
 sha2 = "0.10.9"
 # Names of panes: `é` is one character or two, and nobody sees which.

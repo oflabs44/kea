@@ -14,9 +14,9 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
-    Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
-    Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
-    WorkerState,
+    Label, Layout, Life, Location, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project,
+    ProjectId, Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker,
+    WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -240,6 +240,7 @@ impl Model {
             notes_folder: None,
             orchestrator: None,
             owner: Owner::Here {},
+            location: Location::ThisComputer,
         }));
         id
     }
@@ -308,6 +309,11 @@ impl Model {
     }
 
     /// This name, with a number when another one of these projects has it.
+    /// This name, or one with a number when a project has it.
+    pub fn free_name(&self, name: &str) -> String {
+        self.numbered(name, |_| true)
+    }
+
     fn numbered(&self, name: &str, counts: impl Fn(&Project) -> bool) -> String {
         // With room for the number.
         let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
@@ -2621,6 +2627,7 @@ mod tests {
                 notes_folder: None,
                 orchestrator: None,
                 owner: Owner::Here {},
+                location: Location::ThisComputer,
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

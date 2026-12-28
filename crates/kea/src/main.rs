@@ -2,6 +2,7 @@
 
 mod attach;
 mod cli;
+mod cloud;
 mod connect;
 mod events;
 mod guide;
@@ -26,6 +27,7 @@ Kea, an agentic developer environment.
 
 Usage: kea <command> [arguments]
        kea attach <pane>
+       kea cloud login
        kea events
        kea guide
        kea machine list
@@ -43,6 +45,8 @@ not for 'kea server show' and 'kea server stop'.
 
 Built in:
   attach         Shows the terminal of a pane here: see 'kea attach --help'
+  cloud login    Connects this computer to your Cloudflare account, for projects
+                 that are on all your computers: see 'kea cloud login --help'
   connect        Joins its input and output to the server, for the Kea of another
                  machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see
@@ -141,6 +145,7 @@ enum Invocation {
     StartJob(Vec<OsString>),
     Command(cli::Invocation),
     Connect(Profile, Start),
+    Login(cli::Options),
 }
 
 fn main() -> ExitCode {
@@ -161,6 +166,7 @@ fn main() -> ExitCode {
             return done(kea_server::START_JOB, kea_server::start_job(&args));
         }
         Ok(Invocation::Command(command)) => return cli::run(command),
+        Ok(Invocation::Login(options)) => return cloud::login(options),
         Ok(Invocation::Connect(profile, start)) => return connect::run(&profile, start),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
@@ -215,6 +221,19 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 Profile::choose(options.profile)?,
                 start,
             ))
+        }
+        Some("cloud") if words.get(1).is_some_and(|word| word == "login") => {
+            if words[2..].iter().any(is_help) {
+                return Ok(Invocation::Say(cloud::HELP.to_owned()));
+            }
+            if options.on.is_some() {
+                let why = "'kea cloud login' works only on this machine: run it there";
+                return Err(why.to_owned());
+            }
+            match words.get(2) {
+                Some(extra) => Err(unknown(extra)),
+                None => Ok(Invocation::Login(options)),
+            }
         }
         Some("machine") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(machines::HELP.to_owned()))

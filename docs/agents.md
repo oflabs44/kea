@@ -42,6 +42,8 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 The first command answers with the number of the project and its small folder.
 
+**On all your computers:** add `--location all-computers`. Then its small folder is a Git repository in your Cloudflare account, and Kea keeps it the same on each computer. Connect them once: `kea cloud login` on one, and on each other one the command that `kea cloud invite` prints. `kea project location shop all-computers` does it for a project that is there, and `this-computer` takes it back ([decision 19](decisions/19-the-location-of-a-project.md)).
+
 **With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
 
 - `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.

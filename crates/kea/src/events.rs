@@ -344,6 +344,12 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
     if old.name != new.name {
         found.push(format!("renamed from {}", clean(&old.name)));
     }
+    if old.location.is_here() != new.location.is_here() {
+        found.push(match new.location.is_here() {
+            true => "only on this computer".to_owned(),
+            false => "on all computers".to_owned(),
+        });
+    }
     let missing = |from: &[Text], other: &[Text]| -> Vec<String> {
         let missing = from.iter().filter(|path| !other.contains(path));
         missing.map(|path| folder(path.clone())).collect()

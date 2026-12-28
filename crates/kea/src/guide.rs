@@ -46,8 +46,11 @@ first one as the skill 'kea-plugin-author', with the plugin and the extension ab
 plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
-/// How the window shows the view of a plugin: nothing for an agent.
-const OF_THE_WINDOW: [&str; 4] = [
+/// How the window shows the view of a plugin, and what the person sets up once: nothing for an agent.
+const NOT_FOR_AGENTS: [&str; 7] = [
+    "cloud.invite",
+    "cloud.join",
+    "cloud.show",
     "plugin.picture",
     "plugin.press",
     "plugin.shows",
@@ -555,11 +558,11 @@ check, or ask again with '--timeout 60s'.
 - Panes are on this machine. '--on <machine>' is another one, with its own
   numbers. For an agent there, read '{KEA} machine --help' first.
 {setup}
-All commands. '{KEA} <command> --help' explains one, '--json' gives JSON:
+Commands. '{KEA} <command> --help' explains one, '--json' gives JSON:
 "
     );
     let is_own = |command: &&Command| {
-        if OF_THE_WINDOW.contains(&&command.name[..]) {
+        if NOT_FOR_AGENTS.contains(&&command.name[..]) {
             return false;
         }
         let group = command.name.split('.').next();

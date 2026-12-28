@@ -111,6 +111,32 @@ impl Default for Owner {
     }
 }
 
+/// Where a project is, as the person chose it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Location {
+    #[default]
+    ThisComputer,
+    /// On each computer that is connected to the Cloudflare account of the person.
+    AllComputers {
+        /// The same on each of them, unlike [`ProjectId`].
+        id: String,
+    },
+}
+
+impl Location {
+    pub fn is_here(&self) -> bool {
+        *self == Location::ThisComputer
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Location::ThisComputer => None,
+            Location::AllComputers { id } => Some(id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guest {
     pub machine: MachineId,
@@ -689,6 +715,8 @@ pub struct Project {
     pub orchestrator: Option<PaneId>,
     #[serde(flatten)]
     pub owner: Owner,
+    #[serde(default, skip_serializing_if = "Location::is_here")]
+    pub location: Location,
 }
 
 impl Project {

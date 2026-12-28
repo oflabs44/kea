@@ -9,6 +9,7 @@ mod call;
 mod card;
 mod claude;
 mod client;
+mod cloud;
 mod colours;
 mod command;
 mod comments;

@@ -4394,6 +4394,7 @@ pub mod tests {
             notes_folder: None,
             orchestrator: None,
             worker: None,
+            location: Default::default(),
         }
     }
 
