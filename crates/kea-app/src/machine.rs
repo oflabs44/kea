@@ -153,9 +153,8 @@ pub fn of_account(
     };
     #[cfg(not(test))]
     let link = {
-        let found = kea_client::Machine::of_account(profile, host)?;
         let way = Way::There {
-            machine: Box::new(found.ok_or_else(|| format!("{host:?} is no name of a computer"))?),
+            machine: Box::new(kea_client::Machine::of_account(profile, host, machine)?),
             account: Some(crate::link::OfAccount {
                 machine: machine.clone(),
                 here: here.clone(),

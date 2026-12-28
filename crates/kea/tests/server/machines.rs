@@ -738,7 +738,8 @@ fn a_window_has_of_a_computer_of_the_account_only_what_that_one_allows() {
     let near = id_of(&back.near);
     let near = kea_client::MachineId::try_from(near).ok().unwrap();
     let profile = Profile::choose(Some(far.profile().into())).unwrap();
-    let mut machine = Machine::of_account(&profile, &back.host).unwrap().unwrap();
+    // The name is only to show: which one it is, says the identity.
+    let mut machine = Machine::of_account(&profile, "The big Mac", &near).unwrap();
     machine.through(far.socket());
     let refused = |error| match error {
         Err(Error::Refused(refused)) => refused.reason,
@@ -770,9 +771,14 @@ fn a_window_has_of_a_computer_of_the_account_only_what_that_one_allows() {
         let args = json!({ "name": "new", "local": true });
         let new = connection.call("project.new".to_owned(), args.as_object().unwrap().clone());
         assert_eq!(refused(new.await.map(drop)), Reason::NotAllowed);
+
+        // Nothing changes there, and the window still hears that it has no rows any more.
+        allows(&back, "message");
+        let ends = async { while changes.next().await.is_ok() {} };
+        let ends = tokio::time::timeout(Duration::from_secs(30), ends).await;
+        ends.expect("the connection ends");
     });
 
-    allows(&back, "message");
     block_on(async {
         let link = machine.wait_for(&near, Role::App, |_| {}).await.unwrap();
         let changes = link.connection().subscribe_account(None).await;

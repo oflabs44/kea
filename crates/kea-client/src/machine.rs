@@ -139,16 +139,13 @@ impl Machine {
         }
     }
 
-    /// Another computer of the person's account, with the name that it says it has. It is reached only over a
-    /// connection that it made to the server here, so [`Machine::wait_for`] must say which Kea it is.
-    pub fn of_account(profile: &Profile, host: &str) -> Result<Option<Machine>, String> {
-        let found = settings::by_ssh_name(profile, host)?;
-        let socket = profile.socket()?;
-        Ok(found.map(|mut machine| {
-            machine.never_dials();
-            machine.through(socket);
-            machine
-        }))
+    /// Another computer of the person's account, with the name that it says it has, which can be any text. It is
+    /// reached only over a connection that it made to the server here, so [`Machine::wait_for`] must say which Kea it
+    /// is.
+    pub fn of_account(profile: &Profile, host: &str, id: &MachineId) -> Result<Machine, String> {
+        let mut machine = settings::by_name(profile, host, &String::from(id.clone()))?;
+        machine.through(profile.socket()?);
+        Ok(machine)
     }
 
     /// The pane that this program says it runs in.
