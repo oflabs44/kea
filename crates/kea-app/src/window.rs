@@ -1014,9 +1014,17 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
             let to = move |s: &Window| (s.focus(), s.empty.is_some(), program(s));
             let (machine, before) = (s.shown.machine(), (!s.order.waits()).then(|| to(s)));
             tx.read_clipboard(move |s: &mut Window, content, tx| {
-                let text = content.text();
-                if s.shown.machine() != machine || before.is_some_and(|before| before != to(s)) {
+                let (files, text) = (content.files(), content.text());
+                // Files cannot wait until somebody knows the pane.
+                let is_lost = before.map_or(!files.is_empty(), |before| before != to(s));
+                if s.shown.machine() != machine || is_lost {
                     s.complain(INPUT_DROPPED, tx.clock());
+                } else if !files.is_empty()
+                    && let Some((Some(pane), false, _)) = before
+                    && matches!(s.what(pane), Some(What::Terminal(_)))
+                {
+                    // Before the text: a file manager puts the names of the files there.
+                    s.give_files(pane, files, tx.clock());
                 } else if !text.is_empty() {
                     s.does(Did::Paste(text.to_owned()), tx);
                 } else if let Some(image) = content.image() {
@@ -2057,18 +2065,18 @@ impl Window {
         if let Some(tab) = self.at() {
             self.click(tab, Some(pane), tx);
         }
+        self.give_files(pane, files, tx.clock());
+    }
+
+    /// The terminal gets the paths of these files of this machine, also when it is on another one.
+    fn give_files(&mut self, pane: On<PaneId>, files: &[PathBuf], now: f64) {
         if pane.machine != HERE {
             // The paths mean nothing there, or another file.
             let says = match files {
                 [one] => one.file_name().unwrap_or_default().display().to_string(),
                 all => format!("{} files", all.len()),
             };
-            return self.copy_to(
-                pane,
-                dropped::What::Files(files.to_vec()),
-                &says,
-                tx.clock(),
-            );
+            return self.copy_to(pane, dropped::What::Files(files.to_vec()), &says, now);
         }
         let files = files
             .iter()
@@ -7631,6 +7639,39 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         }
         fake.frame();
         assert_eq!(typed_here(&mut fake), "");
+    }
+
+    #[test]
+    fn copied_files_go_the_way_of_dropped_ones_and_not_as_their_names() {
+        let file = || PathBuf::from("/a b/it's.png");
+        let copied = || rune::ClipboardContent::new("it's.png").with_files([file()]);
+        let pastes = |fake: &mut Fake, content: rune::ClipboardContent| {
+            presses_paste(fake);
+            for one in fake.window.take_clipboard_read_requests() {
+                fake.window.complete_clipboard_read(one.id, content.clone());
+            }
+            fake.frame();
+        };
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.other_called();
+        pastes(&mut fake, copied());
+        assert!(!fake.other_called().1.contains(&"pane.drop"));
+        let copies = fake.copies.pop().unwrap();
+        assert_eq!((copies.pane, copies.program), (PaneId(1), ProgramId(101)));
+        assert!(matches!(&copies.what, dropped::What::Files(all) if *all == [file()]));
+
+        let running =
+            json!({ "program": 5, "command": "claude", "state": { "running": { "pid": 1 } } });
+        let mut fake = Fake::empty();
+        has_program(&mut fake, running, false);
+        fake.called();
+        pastes(&mut fake, copied());
+        let args = json!({ "pane": 1, "files": ["/a b/it's.png"] });
+        assert!(fake.called().contains(&("pane.drop", args)));
+        assert_eq!(typed_last(&mut fake), "");
+        // Words stay words, also when they are a path.
+        pastes(&mut fake, "/a b/it's.png".into());
+        assert_eq!(typed_last(&mut fake), "/a b/it's.png");
     }
 
     #[test]
