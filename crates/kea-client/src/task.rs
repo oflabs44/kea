@@ -532,7 +532,7 @@ impl Task {
                 }
             }
             // That it came is all, or it is from a newer server.
-            Event::Alive {} | Event::Begin {} | Event::Unknown => {}
+            Event::Alive {} | Event::Begin { .. } | Event::Unknown => {}
         }
     }
 
