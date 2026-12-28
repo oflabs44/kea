@@ -87,6 +87,13 @@ impl Thread {
             .collect()
     }
 
+    /// The last one of [`Thread::sorted`].
+    pub fn newest(&self) -> Option<&Entry> {
+        let all = self.entries.iter();
+        all.max_by_key(|one| one.seq.unwrap_or(u64::MAX))
+            .map(|one| &one.entry)
+    }
+
     pub fn kept(&self) -> &[Kept] {
         &self.entries
     }

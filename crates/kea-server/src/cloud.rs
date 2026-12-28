@@ -376,6 +376,10 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                         if let Err(why) = work::take(core, row).await {
                             return why;
                         }
+                        // Whoever writes sends the entry first.
+                        if is_synced && let Err(why) = work::tell_unsure(core).await {
+                            return why;
+                        }
                         continue;
                     }
                     FromAccount::Entry(entry) => {
@@ -396,7 +400,12 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                         }
                         continue;
                     }
-                    FromAccount::Synced {} => (is_synced, has_work, again) = (true, true, true),
+                    FromAccount::Synced {} => {
+                        if let Err(why) = work::tell_unsure(core).await {
+                            return why;
+                        }
+                        (is_synced, has_work, again) = (true, true, true);
+                    }
                     answer => {
                         core.cloud.answers(answer);
                         continue;

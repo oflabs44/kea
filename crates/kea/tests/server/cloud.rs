@@ -1154,3 +1154,123 @@ fn an_old_worker_and_an_old_kea_lose_nothing_of_a_task() {
         texts(&two, id).contains(&"A picture".to_owned())
     });
 }
+
+/// Two computers, a giver on the first one, and an agent on the second one that does its task.
+fn giver_and_doer(is_old: bool) -> ([Home; 2], [Server; 2], Cloud, u64, u64, u64) {
+    let (one, two) = (Home::new(), Home::new());
+    let (first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    cloud.account.lock().unwrap().is_old = is_old;
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    let (lead, worker) = (agent(&one), agent(&two));
+    let id = does(&one, lead, "task create Prices")["task"]
+        .as_u64()
+        .unwrap();
+    eventually("the task is there", || !task(&two, id).is_null());
+    does(&two, worker, &format!("task claim {id}"));
+    eventually("one sees it", || task(&one, id)["state"] == "working");
+    ([one, two], [first, second], cloud, lead, worker, id)
+}
+
+#[test]
+fn with_an_old_worker_both_hear_that_a_question_blocks_a_task_and_that_it_goes_on() {
+    let ([one, two], _servers, _cloud, lead, worker, id) = giver_and_doer(true);
+    does(&two, worker, &format!("task block {id} 'May I deploy?'"));
+    eventually("the giver hears it", || {
+        hears(&one, lead, "is blocked") == 1
+    });
+    does(&one, lead, &format!("task unblock {id}"));
+    eventually("the doer hears that it goes on", || {
+        task(&two, id)["state"] == "working" && hears(&two, worker, "goes on") == 1
+    });
+}
+
+/// At a new connection, the tasks come before the entries.
+#[test]
+fn a_giver_that_was_away_hears_a_question_that_blocks_its_task_once() {
+    let ([one, two], [first, _second], _cloud, lead, worker, id) = giver_and_doer(false);
+    first.kill();
+    let asked = does(&two, worker, &format!("task block {id} 'May I deploy?'"))["entry"].clone();
+    let _first = one.serve();
+    eventually("the giver hears it", || {
+        hears(&one, lead, "May I deploy?") == 1
+    });
+    does(&one, lead, &format!("task reply {asked} Yes"));
+    eventually("it goes on", || task(&two, id)["state"] == "working");
+    eventually("the doer hears why", || hears(&two, worker, "Yes") == 1);
+    assert_eq!(hears(&one, lead, "May I deploy?"), 1);
+    assert_eq!(hears(&one, lead, "is blocked"), 0);
+    assert_eq!(hears(&two, worker, "goes on"), 0);
+}
+
+#[test]
+fn a_question_whose_number_is_taken_on_the_other_computer_still_blocks_its_task() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, _second) = (one.serve(), two.serve());
+    // Before any account, both count from 1.
+    two.call(&["project", "new", "own", "--local"]);
+    for n in 0..12 {
+        let title = format!("Own {n}");
+        two.call(&["task", "create", &title, "--project", "own"]);
+    }
+    one.call(&["project", "new", "shop", "--local"]);
+    let (lead, worker) = (agent(&one), agent(&one));
+    let id = does(&one, lead, "task create Prices")["task"]
+        .as_u64()
+        .unwrap();
+    does(&one, worker, &format!("task claim {id}"));
+    does(&one, worker, &format!("task block {id} 'May I deploy?'"));
+    let cloud = Cloud::start(&one);
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "local", "shop", "--off"]);
+    folder(&two, "shop");
+    let there = || {
+        let all = two.call(&["task", "list"])["tasks"].take();
+        let all: Vec<Value> = serde_json::from_value(all).unwrap();
+        all.into_iter()
+            .find(|one| one["title"] == "Prices" && one["entries"] == 1)
+    };
+    eventually("the task is there with its thread", || there().is_some());
+    let id_there = there().unwrap()["id"].to_string();
+    let shown = two.call(&["task", "read", &id_there]);
+    let number = &shown["thread"][0]["number"];
+    assert_eq!(&shown["task"]["on"]["question"], number, "{shown}");
+    two.call(&["task", "reply", &number.to_string(), "Yes"]);
+    eventually("it goes on, and its agent hears why", || {
+        task(&one, id)["state"] == "working" && hears(&one, worker, "Yes") == 1
+    });
+}
+
+#[test]
+fn a_number_from_the_account_that_leaves_no_next_one_stops_nothing() {
+    let ([one, two], [_first, second], cloud, _lead, _worker, id) = giver_and_doer(false);
+    second.kill();
+    {
+        let mut account = cloud.account.lock().unwrap();
+        let task = account.tasks[0].clone();
+        let mut large = task.clone();
+        (large["id"], large["body"]["number"]) = (json!("large"), json!(u64::MAX));
+        account.seq += 2;
+        let seq = account.seq;
+        large["seq"] = json!(seq - 1);
+        account.tasks.push(large);
+        account.entries.push(json!({
+            "t": "entry", "id": "large", "task": task["id"], "seq": seq,
+            "body": { "is": "note", "number": u64::MAX, "since": 0, "text": "Large", "from": null },
+        }));
+    }
+    let _second = two.serve();
+    one.call(&["task", "reply", &id.to_string(), "After it"]);
+    let later = one.call(&["task", "create", "Later", "--project", "shop"])["task"]
+        .as_u64()
+        .unwrap();
+    eventually("what comes after it arrives", || {
+        texts(&two, id) == ["After it"] && !task(&two, later).is_null()
+    });
+    let own = two.call(&["task", "create", "Own", "--project", "shop"])["task"].take();
+    assert!(own.as_u64().unwrap() < 1000, "{own}");
+}

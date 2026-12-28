@@ -108,7 +108,13 @@ export class Kea extends DurableObject {
         ws.serializeAttachment({ machine: message.machine });
         for (const one of this.sql.exec("SELECT * FROM tasks WHERE seq > ? ORDER BY seq", message.after)) ws.send(row(one));
         // After the tasks, which they belong to. An older Kea does not ask for them.
-        for (const one of this.sql.exec("SELECT * FROM entries WHERE seq > ? ORDER BY seq", message.entries ?? Number.MAX_SAFE_INTEGER)) ws.send(entry(one));
+        // A computer keeps the newest 100 of a task. Of the older ones only notes stay away: without its answer, a question would be open for ever.
+        const entries = this.sql.exec(
+          `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY task ORDER BY seq DESC) AS place FROM entries WHERE seq > ?)
+           WHERE place <= 100 OR json_extract(body, '$.is') <> 'note' ORDER BY seq`,
+          message.entries ?? Number.MAX_SAFE_INTEGER,
+        );
+        for (const one of entries) ws.send(entry(one));
         const mail = this.sql.exec("SELECT * FROM mail WHERE machine = ? AND seq > ? AND body IS NOT NULL ORDER BY seq", message.machine, message.mail);
         for (const one of mail) ws.send(letter(one));
         ws.send(JSON.stringify({ t: "synced" }));

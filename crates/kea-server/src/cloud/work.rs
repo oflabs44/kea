@@ -34,6 +34,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Of a message: the text of an agent, and what Kea says about a report in it.
 const LONGEST: usize = messages::LONGEST + 1024;
 
+/// No Kea counts so far. The next number here is higher than each that comes from the account, so a larger one would
+/// leave none.
+const HIGHEST: u64 = 1 << 53;
+
 /// It is saved beside the tasks and the messages, in one step with them.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Shared {
@@ -52,6 +56,13 @@ pub struct Shared {
     /// Those of them that this Kea cannot read, such as of a newer one. They are asked for again.
     #[serde(default)]
     skipped: BTreeSet<u64>,
+    /// The numbers that questions have here before their entries come, by the ID of the entry.
+    #[serde(default)]
+    awaited: BTreeMap<String, u64>,
+    /// Tasks that a question blocked or blocks, with its number. Whoever hears of that by the entry needs no line, and
+    /// at the start of a connection the entries come after the tasks.
+    #[serde(default)]
+    pub unsure: BTreeMap<u64, u64>,
     /// By the number of the task here.
     tasks: BTreeMap<u64, Row>,
     /// What the account does not have yet.
@@ -74,6 +85,15 @@ struct Row {
     /// The newest row that another computer wrote.
     #[serde(default)]
     theirs: u64,
+}
+
+/// The question that blocks a task. Its entry can come later than this, or never, when the Worker is old.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Asked {
+    /// Of its entry, the same on each computer.
+    id: String,
+    /// The one that it has where this was written.
+    number: u64,
 }
 
 /// A task as the account has it: with each pane as one of its computer, and no number of another task.
@@ -105,13 +125,13 @@ enum State {
         title: String,
         about: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        question: Option<u64>,
+        question: Option<Asked>,
     },
     WaitsOutside {
         title: String,
         about: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        question: Option<u64>,
+        question: Option<Asked>,
     },
     Done {
         report: Option<String>,
@@ -194,14 +214,36 @@ impl Shared {
         self.tasks.remove(&task);
     }
 
+    pub fn awaits(&self, number: u64) -> bool {
+        self.awaited.values().any(|one| *one == number)
+    }
+
+    fn asked(&self, saved: &Saved, task: u64, number: u64, own: &MachineId) -> Option<Asked> {
+        let row = self.tasks.get(&task)?;
+        let thread = saved.threads.get(&task);
+        let mut kept = thread.iter().flat_map(|thread| thread.kept());
+        let id = match kept.find(|one| one.entry.number == number) {
+            Some(one) => id_of(row, own, one),
+            None => {
+                let mut awaited = self.awaited.iter();
+                awaited.find(|(_, one)| **one == number)?.0.clone()
+            }
+        };
+        Some(Asked { id, number })
+    }
+
     fn number_of(&self, id: &str) -> Option<u64> {
         let mut all = self.tasks.iter();
         all.find(|(_, row)| row.id == id).map(|(number, _)| *number)
     }
 
-    fn body(&self, task: &Task, all: &[Task], own: &MachineId) -> Body {
+    fn body(&self, task: &Task, saved: &Saved, own: &MachineId) -> Body {
         let known = self.tasks.get(&task.id).and_then(|row| row.agreed.as_ref());
-        let outside = |what: &Wanted| (what.title.clone(), what.about.clone(), what.question);
+        let outside = |what: &Wanted| {
+            let asked = |number| self.asked(saved, task.id, number, own);
+            let question = what.question.and_then(asked);
+            (what.title.clone(), what.about.clone(), question)
+        };
         let state = match &task.state {
             TaskState::Next => State::Next,
             TaskState::Working { .. } => State::Working,
@@ -226,7 +268,7 @@ impl Shared {
                     Some(row) => State::WaitsForTask { id: row.id.clone() },
                     // One of another project, which the other computers may not have.
                     None => {
-                        let found = all.iter().find(|one| one.id == *task);
+                        let found = saved.tasks.iter().find(|one| one.id == *task);
                         let title =
                             found.map_or("another task".to_owned(), |one| one.title.clone());
                         State::WaitsOutside {
@@ -274,6 +316,10 @@ impl Body {
             }
             State::Done { report } => report,
         };
+        let asked = self.asked().map_or(0, |asked| asked.number);
+        if self.number > HIGHEST || asked > HIGHEST {
+            return None;
+        }
         if !is_short(what) || !is_short(&self.about) || !is_short(&self.done_when) {
             return None;
         }
@@ -284,20 +330,30 @@ impl Body {
         Some(self)
     }
 
-    /// The task here. `before`: what this computer alone knows of it.
+    fn asked(&self) -> Option<&Asked> {
+        match &self.state {
+            State::WaitsForPerson { question, .. } | State::WaitsOutside { question, .. } => {
+                question.as_ref()
+            }
+            State::Next | State::Working | State::WaitsForTask { .. } | State::Done { .. } => None,
+        }
+    }
+
+    /// The task here. `question`: the number that the one which blocks it has here.
     fn task(
         &self,
         id: u64,
         project: kea_protocol::state::ProjectId,
         saved: &Saved,
         own: &MachineId,
+        question: Option<u64>,
     ) -> Task {
         let is_here = |there: &There| there.machine == *own;
         let by = self.by.as_ref();
         let does_there = by.filter(|there| !is_here(there)).cloned();
         // A number for the old form of a state. With `does_there`, nobody takes it for a pane of this computer.
         let pane = by.and_then(|there| there.pane).unwrap_or(PaneId(0));
-        let wanted = |title: &String, about: &Option<String>, question| Wanted {
+        let wanted = |title: &String, about: &Option<String>, question: Option<u64>| Wanted {
             title: title.clone(),
             about: about.clone(),
             question,
@@ -313,21 +369,13 @@ impl Body {
                     None => WaitsFor::Outside(wanted(&"another task".to_owned(), &None, None)),
                 },
             },
-            State::WaitsForPerson {
-                title,
-                about,
-                question,
-            } => TaskState::Waits {
+            State::WaitsForPerson { title, about, .. } => TaskState::Waits {
                 pane,
-                on: WaitsFor::Person(wanted(title, about, *question)),
+                on: WaitsFor::Person(wanted(title, about, question)),
             },
-            State::WaitsOutside {
-                title,
-                about,
-                question,
-            } => TaskState::Waits {
+            State::WaitsOutside { title, about, .. } => TaskState::Waits {
                 pane,
-                on: WaitsFor::Outside(wanted(title, about, *question)),
+                on: WaitsFor::Outside(wanted(title, about, question)),
             },
             State::Done { report } => TaskState::Done {
                 pane: by.and_then(|there| there.pane),
@@ -402,7 +450,7 @@ fn unsent(
     for (id, row) in &shared.tasks {
         let body = match tasks.iter().find(|task| task.id == *id) {
             Some(task) if projects[&task.project] == row.project => {
-                Some(shared.body(task, &saved.tasks, own))
+                Some(shared.body(task, saved, own))
             }
             // Its project is gone or local, or went to the account again. With that no task was cancelled.
             _ if !projects.values().any(|own| *own == row.project)
@@ -519,7 +567,7 @@ pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
     core.cloud.tell(&json!({
         "t": "hello", "machine": core.machine, "host": sys::host_name(),
         "after": shared.seq, "mail": shared.mail_seq,
-        "entries": shared.skipped.first().map_or(shared.entry_seq, |first| first - 1),
+        "entries": shared.skipped.first().map_or(shared.entry_seq, |first| first.saturating_sub(1)),
     }));
     Ok(())
 }
@@ -553,6 +601,44 @@ fn id_of(row: &Row, own: &MachineId, one: &Kept) -> String {
     one.id.clone().unwrap_or_else(new)
 }
 
+/// The same as there, or another one when it is taken here.
+fn free_number(saved: &mut Saved, there: u64) -> u64 {
+    let number = match saved.is_free(there) {
+        true => there,
+        false => saved.number(),
+    };
+    saved.go_past(number);
+    number
+}
+
+/// The number that this question has here, or will have when its entry comes.
+fn number_here(saved: &mut Saved, task: u64, asked: &Asked, own: &MachineId) -> u64 {
+    if let Some(number) = saved.cloud.awaited.get(&asked.id) {
+        return *number;
+    }
+    let row = &saved.cloud.tasks[&task];
+    let thread = saved.threads.get(&task);
+    let mut kept = thread.iter().flat_map(|thread| thread.kept());
+    if let Some(one) = kept.find(|one| id_of(row, own, one) == asked.id) {
+        return one.entry.number;
+    }
+    let number = free_number(saved, asked.number);
+    saved.cloud.awaited.insert(asked.id.clone(), number);
+    number
+}
+
+/// Once the entries that belong to the tasks are here: tells of the questions whose own words did not come.
+pub async fn tell_unsure(core: &Arc<Core>) -> Result<(), String> {
+    let shared = core.look(|model| core.messages.read(model)).cloud;
+    if shared.unsure.is_empty() {
+        return Ok(());
+    }
+    let told = change(core, tasks::tell_unsure);
+    let unheard = told.await.map_err(|refusal| refusal.why)?;
+    tasks::tell_person(core, unheard).await;
+    Ok(())
+}
+
 /// What the account does not have of the threads, with the ID of each. An entry goes after its task.
 fn unsent_entries(
     saved: &Saved,
@@ -577,7 +663,11 @@ fn unsent_entries(
                         Some(question) => EntryIs::Answer {
                             to: id_of(row, own, question),
                         },
-                        None => EntryIs::Note,
+                        // Its entry did not come here.
+                        None => match saved.cloud.asked(saved, *task, to, own) {
+                            Some(asked) => EntryIs::Answer { to: asked.id },
+                            None => EntryIs::Note,
+                        },
                     }
                 }
             };
@@ -595,7 +685,7 @@ fn unsent_entries(
             };
             let id = id_of(row, own, one);
             let said = json!({
-                "t": "entry", "id": id, "task": row.id, "project": row.project, "body": body,
+                "t": "entry", "id": id, "task": row.id, "body": body,
             });
             all.push((id, said));
         }
@@ -615,7 +705,7 @@ pub struct FromEntry {
 /// An entry that the account has now. It can come more than once, and counts once.
 pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String> {
     let body = serde_json::from_value::<EntryBody>(told.body).ok();
-    let body = body.filter(|body| body.text.len() <= messages::LONGEST);
+    let body = body.filter(|body| body.text.len() <= messages::LONGEST && body.number <= HIGHEST);
     // One that is wrong is skipped as one of a newer Kea: an error here would end each new connection too.
     let body = body.and_then(|mut body| {
         body.from = body.from.map(messages::checked).transpose().ok()?;
@@ -674,11 +764,8 @@ pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String>
             }) if machine == own => Giver::Pane { from },
             Some(from_there) => Giver::There { from_there },
         };
-        let number = match saved.is_free(body.number) {
-            true => body.number,
-            false => saved.number(),
-        };
-        saved.go_past(number);
+        let awaited = saved.cloud.awaited.remove(&told.id);
+        let number = awaited.unwrap_or_else(|| free_number(saved, body.number));
         let entry = Entry {
             number,
             by,
@@ -791,7 +878,8 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
             theirs: told.seq,
         };
         saved.cloud.tasks.insert(id, row);
-        let mut after = body.task(id, *project, saved, &own);
+        let question = (body.asked()).map(|asked| number_here(saved, id, asked, &own));
+        let mut after = body.task(id, *project, saved, &own, question);
         // It never changes. An older Kea does not know it, and drops it with each change that it makes.
         if let Some(before) = &before {
             after.done_when = after.done_when.or(before.done_when.clone());
@@ -801,8 +889,11 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
             Some(task) => *task = after.clone(),
             None => list.push(after.clone()),
         }
+        let all = saved.tasks.iter();
+        let blocks: BTreeSet<_> = all.filter_map(Task::blocked_by).collect();
+        (saved.cloud.awaited).retain(|_, number| blocks.contains(number));
         // What this computer cannot say with its own words must not look like a change of it.
-        let agreed = saved.cloud.body(&after, &saved.tasks, &own);
+        let agreed = saved.cloud.body(&after, saved, &own);
         let row = saved
             .cloud
             .tasks
@@ -894,7 +985,7 @@ pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
             return Some(false);
         }
         let task = saved.tasks.iter().find(|task| task.id == wish.task);
-        let body = task.map(|task| saved.cloud.body(task, &saved.tasks, own));
+        let body = task.map(|task| saved.cloud.body(task, saved, own));
         (row.agreed == body && row.sent.is_none()).then_some(true)
     });
     match timeout(PATIENCE, until).await {

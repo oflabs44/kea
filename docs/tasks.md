@@ -42,7 +42,7 @@ The words are those of [Vercel's Board](https://vercel.com/docs/board), where Ke
 - **An open question of an agent** is a reason to be at its prompt, so nobody hears that it is silent.
 - **`kea task read 28 --after 3410`** gives only what came later. A thread has 100 entries and 64 KiB at most, and one entry 16 KiB. Then the oldest notes fall out, and then the oldest questions with their answers, but never an open question. `task read` says how many are gone.
 - **`kea send` stays,** for agents without a common task. Between who gives and who does an open task, it says that the thread is there, and copies nothing into it.
-- **In a project that is not local, the thread is on each of your computers.** Each entry has an ID in the account and is only added, so two computers can write at once: both entries stay, each once, and in the same order everywhere. What is written without a network goes later. **The Worker must know threads** (`kea cloud login` updates it). Until then, the entries wait here, and `ask` and `reply` say so. A computer with an older Kea shows no threads until it is updated.
+- **In a project that is not local, the thread is on each of your computers.** Each entry has an ID in the account and is only added, so two computers can write at once: both entries stay, each once, and in the same order everywhere. What is written without a network goes later. **The Worker must know threads** (`kea cloud login` updates it). Until then, the entries wait here, and `ask` and `reply` say so. A task that is blocked says at least that, and `unblock` works. A computer with an older Kea shows no threads until it is updated.
 
 ## Who hears what
 

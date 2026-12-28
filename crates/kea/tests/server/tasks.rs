@@ -1,6 +1,7 @@
 //! Tasks, as a lead and its workers use them. A shell in a pane plays each agent.
 
 use std::fs;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -954,6 +955,10 @@ fn the_old_words_go_on_to_work_and_no_help_shows_them() {
     let done = format!("task done {id} --report 'All right.'");
     assert_eq!(does(&home, worker, &done), json!({}));
     assert_eq!(state(&home, task)["report"], "All right.");
+    // Only 'complete' asks for a result.
+    let other = between(&home, worker, worker, "Socks");
+    let done = format!("task done {other}");
+    assert_eq!(does(&home, worker, &done), json!({}));
     let help = String::from_utf8(home.kea(&["task", "--help"]).stdout).unwrap();
     let help = help + &String::from_utf8(home.kea(&["task", "wait", "--help"]).stdout).unwrap();
     assert!(help.contains("kea task claim <task>"), "{help}");
@@ -966,5 +971,70 @@ fn the_old_words_go_on_to_work_and_no_help_shows_them() {
         "--about",
     ] {
         assert!(!help.contains(old), "{old}: {help}");
+    }
+}
+
+/// An agent could start one that ends at once, and nobody finds its pane any more.
+#[test]
+fn a_program_that_ended_before_the_server_reads_its_command_is_not_the_person() {
+    let (home, server) = home();
+    let (lead, worker, other) = (agent(&home), agent(&home), agent(&home));
+    let script = home.path.join("gone.py");
+    let python = r#"import os, socket, sys, time
+name = sys.argv[2]
+server = socket.socket(socket.AF_UNIX)
+server.connect(sys.argv[1])
+server.sendall(open(name + ".hello", "rb").read())
+server.recv(4096)
+open(name + ".ready", "w").close()
+while not os.path.exists(name + ".go"): time.sleep(0.01)
+server.sendall(open(name + ".ask", "rb").read())
+"#;
+    fs::write(&script, python).unwrap();
+    let signal = |name: &str| {
+        let pid = server.process.id().to_string();
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([name, &pid]).status().unwrap().success());
+    };
+    let id = between(&home, lead, worker, "Prices");
+    let asked = does(&home, worker, &format!("task block {id} 'May I deploy?'"));
+    let before = home.run(&["task", "read", &id.to_string()]);
+    let all = [
+        ("reply", json!({"number": asked["entry"], "text": "Yes"})),
+        ("unblock", json!({"task": id})),
+        ("complete", json!({"task": id})),
+        ("release", json!({"task": id})),
+        ("cancel", json!({"task": id})),
+        ("assign", json!({"task": id, "pane": other})),
+        ("create", json!({"text": "Socks", "project": "shop"})),
+    ];
+    for (what, args) in all {
+        let at = |end: &str| home.path.join(format!("gone-{what}{end}"));
+        let args = args.as_object().unwrap().clone();
+        let [hello, ask] = crate::client::calls(&format!("task.{what}"), args);
+        fs::write(at(".hello"), hello).unwrap();
+        fs::write(at(".ask"), ask).unwrap();
+        let line = format!(
+            "python3 '{}' '{}' '{}'; touch '{}'",
+            script.display(),
+            home.socket().display(),
+            at("").display(),
+            at(".ended").display()
+        );
+        home.run(&["pane", "send", &other.to_string(), &line, "--enter"]);
+        eventually("it greeted", || at(".ready").exists());
+        signal("-STOP");
+        fs::write(at(".go"), "").unwrap();
+        eventually("it ended", || at(".ended").exists());
+        signal("-CONT");
+        // Time for the server to do what it must not do.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            home.run(&["task", "read", &id.to_string()]),
+            before,
+            "{what}"
+        );
+        let tasks = home.run(&["task", "list"])["tasks"].clone();
+        assert_eq!(tasks.as_array().unwrap().len(), 1, "{what}");
     }
 }

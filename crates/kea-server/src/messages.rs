@@ -231,6 +231,7 @@ impl Saved {
         !self.tasks.iter().any(|task| task.id == number)
             && !(self.threads.values()).any(|thread| thread.find(number).is_some())
             && !self.messages.iter().any(|one| one.message.id == number)
+            && !self.cloud.awaits(number)
     }
 
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.

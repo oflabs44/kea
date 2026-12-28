@@ -293,7 +293,7 @@ fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> 
 
 /// Whether somebody types it as an option.
 pub fn is_typed(field: &Field) -> bool {
-    field.kind != Kind::Program && !field.is_old()
+    field.kind != Kind::Program && !field.is_old
 }
 
 /// The name of an argument as an option.

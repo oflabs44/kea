@@ -96,6 +96,19 @@ pub fn without_texts(saved: &Saved) -> Vec<Task> {
     tasks
 }
 
+/// What was written in a thread: `task.read` gives it only to who may do everything.
+pub fn hide_texts(tasks: &mut [Task]) {
+    for task in tasks {
+        task.last = None;
+        if let TaskState::Waits { on, .. } = &mut task.state
+            && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
+            && what.question.is_some()
+        {
+            what.title = "an answer".to_owned();
+        }
+    }
+}
+
 /// With what the list says of each thread.
 fn without_long_texts(saved: &Saved) -> Vec<Task> {
     let mut tasks = saved.tasks.to_vec();
@@ -103,8 +116,7 @@ fn without_long_texts(saved: &Saved) -> Vec<Task> {
         (task.about, task.done_when, task.output) = (None, None, None);
         if let Some(thread) = saved.threads.get(&task.id) {
             (task.entries, task.questions) = (thread.count(), thread.open().len() as u64);
-            let newest = thread.read(None).pop();
-            task.last = newest.map(|one| first_line(&one.text, LONGEST_LAST));
+            task.last = (thread.newest()).map(|one| first_line(&one.text, LONGEST_LAST));
         }
         match &mut task.state {
             TaskState::Done { report, .. } => {
@@ -299,6 +311,8 @@ enum News {
     Done,
     /// It waits for the person.
     Person,
+    /// By a question whose words did not come to this computer.
+    Blocked,
     /// Nobody does it any more.
     Free,
     Silent(Silence),
@@ -344,8 +358,9 @@ pub fn owe_entry(saved: &mut Saved, task: &Task, entry: &Entry, to: There) {
     let (id, title, number) = (task.id, &task.title, entry.number);
     let what = match entry.kind {
         EntryKind::Question => format!("question {number} in"),
-        EntryKind::Answer { .. } => "an answer in".to_owned(),
-        EntryKind::Note => "a note in".to_owned(),
+        // With the numbers, two equal answers are two messages: the other machine drops one that it got already.
+        EntryKind::Answer { to } => format!("answer {number} to question {to} in"),
+        EntryKind::Note => format!("note {number} in"),
     };
     let how = match entry.kind {
         EntryKind::Question => format!("Answer it: \"$KEA_BIN\" task reply {number} -"),
@@ -464,6 +479,19 @@ fn tell(
             (
                 format!("waits for the person: {what:?}"),
                 Some((Level::Warning, format!("It waits for you: {what}"))),
+            )
+        }
+        News::Blocked => {
+            let what = match &task.state {
+                TaskState::Waits {
+                    on: WaitsFor::Person(what) | WaitsFor::Outside(what),
+                    ..
+                } => &what.title[..],
+                _ => "",
+            };
+            (
+                format!("is blocked: {what:?}. Its answer cannot go through the thread yet. To let it go on: \"$KEA_BIN\" task unblock {id}"),
+                Some((Level::Warning, format!("It is blocked: {what}"))),
             )
         }
         News::Free => {
@@ -851,6 +879,9 @@ pub fn add(all: &mut Registry) {
     for name in ["new", "show", "take", "done", "give", "free"] {
         all.old(&format!("task.{name}"));
     }
+    for name in ["for", "about"] {
+        all.old_argument("task.wait", name);
+    }
 }
 
 fields! {
@@ -967,11 +998,11 @@ fields! {
     struct Wait {
         /// The number of the task
         task: u64,
-        /// Old: see 'task block' and 'task needs'
+        /// The old form of 'task block' and 'task needs'
         r#for: Option<String>,
         /// What must happen, in a few words. Not needed with 'until', 'at', or 'in'
         title: Option<String>,
-        /// Old: more about it
+        /// More about it
         about: Option<String>,
         /// A command for 'sh', in one line. The server runs it now and then, less often with the time, from 15 seconds to 10 minutes apart. When it ends with 0, the task goes on. It gets the environment of your login shell, runs for 60 seconds at most, and must change nothing. It is saved, so no secrets in it
         until: Option<String>,
@@ -1018,6 +1049,10 @@ async fn change_by<R: Send + 'static>(
     by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
     let (chain, there) = (Caller::chain(), Caller::there());
+    // Of a program that has ended, nobody can tell the pane any more. It must not count as the person.
+    if chain.is_empty() && there.is_none() {
+        return refuse(Reason::System, "the program that asked for this is gone");
+    }
     change(core, move |saved, model| {
         settle(Arc::make_mut(&mut saved.tasks), model);
         let first = saved.next;
@@ -1094,13 +1129,22 @@ pub fn changed_there(
     };
     let went_on = matches!(before.state, TaskState::Waits { .. })
         && matches!(after.state, TaskState::Working { .. });
-    // With a question, its answer comes too.
-    if went_on
-        && before.blocked_by().is_none()
-        && let Some(pane) = after.pane().filter(|pane| Some(*pane) == before.pane())
+    if went_on && let Some(pane) = after.pane().filter(|pane| Some(*pane) == before.pane()) {
+        match before.blocked_by() {
+            Some(question) => {
+                saved.cloud.unsure.insert(id, question);
+            }
+            None => {
+                let what = format!("task {id} {:?} goes on", after.title);
+                let _ = line(saved, model, pane, id, &what);
+            }
+        }
+    }
+    if let Some(question) = after.blocked_by()
+        && before.blocked_by() != Some(question)
+        && after.giver.pane().is_some()
     {
-        let what = format!("task {id} {:?} goes on", after.title);
-        let _ = line(saved, model, pane, id, &what);
+        saved.cloud.unsure.insert(id, question);
     }
     // The person hears of it from the server where it happened.
     if let Some(news) = news
@@ -1117,6 +1161,33 @@ pub fn changed_there(
         let wait: Vec<_> = wait.map(|task| task.id).collect();
         for task in wait {
             unheard.extend(hear(saved, model, task, Event::Done(id), None)?);
+        }
+    }
+    Ok(unheard)
+}
+
+/// A question or an answer wakes by its entry. When that did not come, because the Worker or the other Kea is older, one
+/// line says at least that the task is blocked, or that it goes on.
+pub fn tell_unsure(saved: &mut Saved, model: &Model) -> Result<Vec<Unheard>, Refusal> {
+    let mut unheard = Vec::new();
+    for (id, question) in std::mem::take(&mut saved.cloud.unsure) {
+        let Some(task) = saved.tasks.iter().find(|task| task.id == id).cloned() else {
+            continue;
+        };
+        let thread = saved.threads.get(&id);
+        let has = |is_it: &dyn Fn(&Entry) -> bool| {
+            thread.is_some_and(|thread| thread.kept().iter().any(|one| is_it(&one.entry)))
+        };
+        if task.blocked_by() == Some(question) {
+            if !has(&|one| one.number == question) {
+                unheard.extend(tell(saved, model, id, News::Blocked, None)?);
+            }
+        } else if matches!(task.state, TaskState::Working { .. })
+            && let Some(pane) = task.pane()
+            && !has(&|one| one.kind == EntryKind::Answer { to: question })
+        {
+            let what = format!("task {id} {:?} goes on", task.title);
+            let _ = line(saved, model, pane, id, &what);
         }
     }
     Ok(unheard)
@@ -1370,9 +1441,8 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
         tasks.iter_mut().for_each(|task| task.output = None);
-        // It is a text, and `task.read` gives those only to who may do everything.
         if Caller::is_limited() {
-            tasks.iter_mut().for_each(|task| task.last = None);
+            hide_texts(&mut tasks);
         }
         if let Some(project) = &args.project {
             let project = model.projects[model.position(project)?].id;
@@ -1663,18 +1733,26 @@ async fn waits_on(core: &Arc<Core>, id: u64, on: WaitsFor) -> Result<Answer<Noth
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     let Done { task, report } = args;
-    let result = report;
-    complete(core, Complete { task, result }).await
+    end(core, task, report, false).await
 }
 
 async fn complete(core: Arc<Core>, args: Complete) -> Result<Answer<Nothing>, Refusal> {
-    let report = text(args.result)?;
-    let unheard = change_task(&core, args.task, move |saved, model, caller| {
-        let task = own(saved, args.task, caller)?;
+    end(core, args.task, args.result, true).await
+}
+
+/// `needs_result`: from the pane that does it.
+async fn end(
+    core: Arc<Core>,
+    id: u64,
+    result: Option<String>,
+    needs_result: bool,
+) -> Result<Answer<Nothing>, Refusal> {
+    let report = text(result)?;
+    let unheard = change_task(&core, id, move |saved, model, caller| {
+        let task = own(saved, id, caller)?;
         let from = task.giver.pane();
         // Not a program in no pane: the button of the window and the person need none.
-        if report.is_none() && caller.is_some() && caller == task.pane() {
-            let id = task.id;
+        if needs_result && report.is_none() && caller.is_some() && caller == task.pane() {
             let done_when = task.done_when.as_ref();
             let done_when = done_when.map_or(String::new(), |text| {
                 format!(" It is done when: {}.", harmless(text))
@@ -1684,20 +1762,20 @@ async fn complete(core: Arc<Core>, args: Complete) -> Result<Answer<Nothing>, Re
             );
             return refuse(Reason::InvalidParams, why);
         }
-        step(saved, args.task, Way::End { report }, caller)?;
+        step(saved, id, Way::End { report }, caller)?;
         let wait = saved
             .tasks
             .iter()
-            .filter(|task| waits_for(task) == Some(args.task));
+            .filter(|task| waits_for(task) == Some(id));
         let wait: Vec<_> = wait.map(|task| (task.id, task.pane())).collect();
         let mut unheard = Vec::new();
         // The line that wakes it says this too.
         if from.is_none() || wait.iter().all(|(_, pane)| *pane != from) {
-            unheard.extend(tell_others(saved, model, args.task, News::Done, caller)?);
+            unheard.extend(tell_others(saved, model, id, News::Done, caller)?);
         }
-        tell_followers(saved, model, args.task, caller)?;
+        tell_followers(saved, model, id, caller)?;
         for (task, _) in wait {
-            unheard.extend(hear(saved, model, task, Event::Done(args.task), caller)?);
+            unheard.extend(hear(saved, model, task, Event::Done(id), caller)?);
         }
         let mut ends: Vec<_> = saved.tasks.iter().filter(|task| is_done(task)).collect();
         ends.sort_by_key(|task| task.since);
@@ -1796,14 +1874,6 @@ async fn cancel(core: Arc<Core>, args: Cancel) -> Result<Answer<Nothing>, Refusa
     Ok(Nothing {}.into())
 }
 
-/// Of a program that has ended, nobody can tell the pane any more. Its text must not look like one of the person.
-fn is_there_still() -> Result<(), Refusal> {
-    match Caller::chain().is_empty() && Caller::there().is_none() {
-        true => refuse(Reason::System, "the program that wrote this is gone"),
-        false => Ok(()),
-    }
-}
-
 /// Who writes in a thread: a pane of this machine, or of another one, or the person.
 fn author(caller: Option<PaneId>, there: Option<There>) -> Giver {
     match (there, caller) {
@@ -1863,7 +1933,6 @@ async fn wrote(core: &Arc<Core>, task: u64, wakes: bool, written: Written) -> An
 }
 
 async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
-    is_there_still()?;
     let text = entry_text(args.text)?;
     let (number, wakes) = (args.number, args.wake == Some(true));
     let there = Caller::there();
@@ -1935,7 +2004,6 @@ async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
 }
 
 async fn ask(core: Arc<Core>, args: Ask) -> Result<Answer<Wrote>, Refusal> {
-    is_there_still()?;
     let text = entry_text(args.text)?;
     let (id, there) = (args.task, Caller::there());
     let written = change_by(&core, move |saved, model, caller| {
@@ -2032,6 +2100,8 @@ async fn unblock(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refus
             return Ok((false, None));
         }
         let by = author(caller, there);
+        // `own` takes each pane of another machine for the person there.
+        thread_of(saved, id, &by)?;
         let is_doer = caller.is_some() && caller == task.pane();
         let mut unheard = None;
         if let (Some(to), false) = (task.blocked_by(), is_doer) {

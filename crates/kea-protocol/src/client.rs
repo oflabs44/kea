@@ -917,13 +917,9 @@ pub struct Field {
     #[serde(rename = "type")]
     pub kind: Kind,
     pub optional: bool,
-}
-
-impl Field {
-    /// An argument from before that goes on to work, and that no help shows.
-    pub fn is_old(&self) -> bool {
-        self.about.starts_with("Old: ")
-    }
+    /// It is from before and goes on to work, and no help shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_old: bool,
 }
 
 /// What a value can be.

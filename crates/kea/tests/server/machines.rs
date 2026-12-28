@@ -358,6 +358,20 @@ fn a_far_caller_gets_no_paths_and_no_comments() {
         shown.contains(folder) && !shown.contains("secret"),
         "{shown}"
     );
+    let task = far.call(&["task", "create", "Prices", "--project", "api"])["task"].take();
+    let pane = tab(&far, DOES);
+    let blocks =
+        format!("\"$KEA_BIN\" task claim {task}; \"$KEA_BIN\" task block {task} 'the secret'");
+    in_far_pane(&far, pane, "blocks", &blocks);
+    let list = client.call("task.list", json!({})).unwrap().result;
+    let (state, changed) = (client.state(), client.subscribe(None));
+    for tasks in [json!(list), json!(state.tasks), json!(changed.tasks)] {
+        let tasks = tasks.to_string();
+        assert!(
+            tasks.contains("an answer") && !tasks.contains("secret"),
+            "{tasks}"
+        );
+    }
     assert_eq!(client.state().projects[1].comments, []);
     assert_eq!(client.subscribe(None).changed[1].comments, []);
     allow(&far, id, "control");
@@ -1343,4 +1357,50 @@ fn a_giver_on_another_machine_answers_the_question_that_blocks_its_task() {
     let answer = &shown["thread"][1];
     assert_eq!(answer["from_there"]["pane"], pane, "{shown}");
     assert_eq!((&answer["to"], &answer["text"]), (&question, &json!("Yes")));
+}
+
+#[test]
+fn a_giver_on_another_machine_hears_two_equal_answers() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let worker = tab(&far, DOES);
+    let _takes = near_next(near, pane);
+    let (_, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    let id = &task["task"];
+    let claim = format!("\"$KEA_BIN\" task claim {id}");
+    in_far_pane(&far, worker, "claims", &claim);
+    for (n, asks) in ["Net?", "Per line?"].iter().enumerate() {
+        let ask = format!("task ask {id} '{asks}' --on pc");
+        let (code, asked, _) = near_asks(near, pane, &format!("asks{n}"), &ask);
+        assert_eq!(code, 0, "{errors}");
+        let question = &asked["entry"];
+        let answer = format!("\"$KEA_BIN\" task reply {question} Yes");
+        in_far_pane(&far, worker, &format!("yes{n}"), &answer);
+        let names = format!(" to question {question} in the thread of task {id} ");
+        eventually("the giver hears it", || {
+            let all = near.kea(&["messages", "--json"]);
+            String::from_utf8(all.stdout).unwrap().contains(&names)
+        });
+    }
+}
+
+#[test]
+fn a_pane_of_another_machine_that_has_no_part_in_a_task_does_not_unblock_it() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let (lead, worker) = (tab(&far, DOES), tab(&far, DOES));
+    in_far_pane(&far, lead, "new", "\"$KEA_BIN\" task create Prices");
+    let id = far.run(&["task", "list"])["tasks"][0]["id"].clone();
+    let blocks = format!("\"$KEA_BIN\" task claim {id}; \"$KEA_BIN\" task block {id} 'May I?'");
+    in_far_pane(&far, worker, "blocks", &blocks);
+    let unblock = format!("task unblock {id} --on pc");
+    let (code, _, errors) = near_asks(near, pane, "unblock", &unblock);
+    assert_eq!((code, &*error(&errors).0), (1, "not_your_task"), "{errors}");
+    let shown = far.run(&["task", "read", &id.to_string()]);
+    assert_eq!(shown["task"]["state"], "waits");
+    assert_eq!(shown["thread"].as_array().unwrap().len(), 1, "{shown}");
 }

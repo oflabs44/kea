@@ -1302,7 +1302,7 @@ fn command_help(command: &Command) -> String {
         if !fields.is_empty() {
             help += &format!("\n{title}:\n");
         }
-        for field in fields.iter().filter(|field| !field.is_old()) {
+        for field in fields.iter().filter(|field| !field.is_old) {
             let about = &field.about;
             let is_argument = title == "Arguments";
             let name = match is_argument {

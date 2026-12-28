@@ -128,6 +128,16 @@ impl Registry {
         }
     }
 
+    /// An argument from before.
+    pub fn old_argument(&mut self, name: &str, argument: &str) {
+        if let Some((command, _)) = self.commands.get_mut(name) {
+            let mut all = command.args.iter_mut();
+            if let Some(field) = all.find(|field| field.name == argument) {
+                field.is_old = true;
+            }
+        }
+    }
+
     pub fn list(&self) -> Vec<Command> {
         (self.commands.values()).map(|(c, _)| c.clone()).collect()
     }
@@ -226,6 +236,7 @@ pub fn describe<T: Argument>(name: &str, about: &str) -> Field {
         about: about.trim().to_owned(),
         kind: T::kind(),
         optional: T::OPTIONAL,
+        is_old: false,
     }
 }
 
