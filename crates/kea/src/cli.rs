@@ -411,7 +411,11 @@ async fn own_place(profile: &Profile) -> Option<String> {
     let name = |there: &There| {
         kea_client::name_of(profile, &there.machine).unwrap_or_else(|| there.host.clone())
     };
-    Some(place + &guide::role_lines(role, &all, &tasks, name))
+    let rules = match role {
+        AgentRole::Orchestrator { .. } => guide::orchestrator_rules(profile),
+        AgentRole::Helper(_) | AgentRole::None => String::new(),
+    };
+    Some(place + &guide::role_lines(role, &all, &tasks, name) + &rules)
 }
 
 /// Asks the server of this machine about the pane that this program runs in. `answer`: a message that came here.
