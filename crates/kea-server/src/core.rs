@@ -409,10 +409,11 @@ impl Core {
         let result = change(&mut draft)?;
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
+        let same_order = model.order == current.model.order;
         // A number is used only once, also after a new start.
         let is_saved = same_projects
+            && same_order
             && model.next_id == current.model.next_id
-            && model.order == current.model.order
             && model.person.is_saved_as(&current.model.person);
         if !same_projects {
             model.forget_statuses();
@@ -425,7 +426,7 @@ impl Core {
         let same_notifications = list.revision == current.model.notifications.revision;
         if same_projects
             && same_notifications
-            && model.order == current.model.order
+            && same_order
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.person == current.model.person
@@ -481,7 +482,7 @@ impl Core {
         self.link_workers(&mut current, revision);
         self.link_editors(&mut current);
         self.revision.send_replace(revision);
-        let effect = match same_projects {
+        let effect = match same_projects && same_order {
             true => Effect::Nothing,
             false => Effect::Changed,
         };
