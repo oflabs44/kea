@@ -397,6 +397,123 @@ fn task(home: &Home, id: u64) -> Value {
     found.unwrap_or_default()
 }
 
+/// A computer with the project "shop" in the account.
+fn with_shop(home: &Home) -> Cloud {
+    let cloud = Cloud::start(home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    home.call(&["project", "new", "shop"]);
+    folder(home, "shop");
+    cloud
+}
+
+fn new_task(home: &Home, title: &str) -> u64 {
+    let new = home.call(&["task", "new", title, "--project", "shop"]);
+    new["task"].as_u64().unwrap()
+}
+
+impl Cloud {
+    fn has(&self, title: &str, state: &str) -> bool {
+        let account = self.account.lock().unwrap();
+        let is_it =
+            |row: &Value| row["body"]["title"] == title && row["body"]["state"]["is"] == state;
+        account.tasks.iter().any(is_it)
+    }
+}
+
+/// An orchestrator makes a task and starts its worker at once. The account answers later than that.
+#[test]
+fn changes_of_a_task_that_follow_each_other_at_once_all_count() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = with_shop(&home);
+    let slow = cloud.account.lock().unwrap();
+    let prices = new_task(&home, "Prices");
+    let socks = new_task(&home, "Socks");
+    let is = |id: u64, state: &str| task(&home, id)["state"] == state;
+    let start =
+        |id: u64| home.call(&["tab", "new", "shop", "--task", &id.to_string(), "--", "cat"]);
+    thread::scope(|all| {
+        let commands = [
+            all.spawn(move || start(prices)),
+            all.spawn(move || start(socks)),
+        ];
+        eventually("both have a worker", || {
+            is(prices, "working") && is(socks, "working")
+        });
+        // The third change of one of them, while the second one still waits.
+        let done = all.spawn(|| home.call(&["task", "done", &socks.to_string()]));
+        eventually("one is done", || is(socks, "done"));
+        drop(slow);
+        for command in commands {
+            command.join().unwrap();
+        }
+        done.join().unwrap();
+    });
+    eventually("the account has the last ones", || {
+        cloud.has("Prices", "working") && cloud.has("Socks", "done")
+    });
+    assert!(is(prices, "working") && is(socks, "done"));
+}
+
+#[test]
+fn changes_of_a_task_without_a_network_all_count_later() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = with_shop(&home);
+    // The connection ends before the account answers about the new task.
+    let mut slow = cloud.account.lock().unwrap();
+    let id = new_task(&home, "Prices");
+    server.kill();
+    slow.is_first_away = true;
+    drop(slow);
+    let server = home.serve();
+    let late = new_task(&home, "Late");
+    for id in [id, late] {
+        home.call(&["tab", "new", "shop", "--task", &id.to_string(), "--", "cat"]);
+        home.call(&["task", "done", &id.to_string()]);
+    }
+    server.kill();
+    cloud.account.lock().unwrap().is_first_away = false;
+    let _server = home.serve();
+    eventually("the account has the last ones", || {
+        cloud.has("Prices", "done") && cloud.has("Late", "done")
+    });
+    for id in [id, late] {
+        assert_eq!(task(&home, id)["state"], "done");
+    }
+}
+
+#[test]
+fn only_one_of_two_computers_gets_a_task_that_both_take_at_once() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, _second) = (one.serve(), two.serve());
+    let cloud = with_shop(&one);
+    joins(&one, &two);
+    folder(&two, "shop");
+    let workers = [(&one, agent(&one)), (&two, agent(&two))];
+    let id = new_task(&one, "Prices");
+    eventually("the task is there", || task(&two, id)["state"] == "next");
+    let slow = cloud.account.lock().unwrap();
+    let said = thread::scope(|all| {
+        let takes = workers.map(|(home, pane)| {
+            all.spawn(move || does(home, pane, &format!("task take {id}")).to_string())
+        });
+        eventually("each took it", || {
+            workers
+                .iter()
+                .all(|(home, _)| task(home, id)["state"] == "working")
+        });
+        drop(slow);
+        takes.map(|take| take.join().unwrap())
+    });
+    let refused = said
+        .iter()
+        .filter(|said| said.contains("another computer changed task"));
+    assert_eq!(refused.count(), 1, "{said:?}");
+    let is_there = |home: &Home| task(home, id).get("does_there").is_some();
+    eventually("both know who has it", || is_there(&one) != is_there(&two));
+}
+
 #[test]
 fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     let (one, two) = (Home::new(), Home::new());

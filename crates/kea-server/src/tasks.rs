@@ -808,10 +808,9 @@ async fn change_task<R: Send + 'static>(
     task: u64,
     by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
-    let own = core.machine.clone();
     let (result, wish) = change_by(core, move |saved, model, caller| {
         let result = by(saved, model, caller)?;
-        Ok((result, work::wish(saved, task, &own)))
+        Ok((result, work::wish(saved, task)))
     })
     .await?;
     if let Some(wish) = wish {
