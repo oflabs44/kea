@@ -160,7 +160,11 @@ profile = "main"
 
 **What this opens, and what not.** Kea adds no way in: the socket stays closed for every other user, and only SSH leads to it. Kea reads no key and no password, and `ssh` never asks (`BatchMode`). **The way back opens one thing:** a machine that this server connects to can ask it things, all of it, unless the settings limit its ID (section 9). That machine needs no key for that. **Whoever can sign in as the user can do everything in that Kea**: read each pane, type into it, start and end programs. That is what SSH alone already gives. The limits of section 9 are a guard against mistakes on top, for agents. Every address is checked, so none is taken for an option of `ssh` or for a command. No code from the other machine runs on this one, and its texts lose what a terminal would obey. A program there can set your clipboard while you are attached to it, as [here](protocol.md#what-passes-in-kea-attach).
 
-**No shared SSH connection** (`ControlMaster`): after a sleep, a dead one would hold up every new one. The price is that each command signs in again.
+**One login for all connections that a server lends** over one address (`ControlMaster`). Oladayo decided this on 28 December 2026. Each lent connection is used once, so before, each use needed a new login, and a program that keeps keys, such as 1Password, could ask the person each time.
+
+- **A dead login holds up each new connection in it.** So when a lent one says nothing for 5 seconds, or a new one gets no answer in 10, the server takes the login out of use (`ssh -O stop`), and the next connection makes a new one. What still goes over the old one goes on.
+- **The price:** while the login stands, and up to a minute after its last connection, each program of the same user can open a shell on the other machine through its socket, without the key. The socket is in the folder of the profile, which no other user can open.
+- **A window, and each command of its own, still sign in themselves.** So does a lent connection when the other side takes no more on one login (`MaxSessions`, 10 as `sshd` comes).
 
 **Framing.** A length, a kind, and the content: a JSON-RPC 2.0 message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 

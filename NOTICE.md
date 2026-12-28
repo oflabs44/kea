@@ -78,6 +78,7 @@ SOFTWARE.
 | [Oxc](https://github.com/oxc-project/oxc) 0.159, its parser | MIT, Copyright (c) Boshen and the Oxc contributors |
 | [Instrument Sans](https://github.com/Instrument/instrument-sans), in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/InstrumentSans-OFL.txt` |
 | The colours of [One Dark Pro](https://github.com/Binaryify/OneDark-Pro) in `crates/kea-client/themes/one-dark-pro.toml`, from its `themes/OneDark-Pro.json` at commit `c2f18e25bd971c25dbbdb15df153d5fefd62b5cf` | MIT, Copyright (c) 2013-2022 Binaryify |
+| The colours of [OpenCode](https://github.com/anomalyco/opencode) in `crates/kea-client/themes/opencode.toml` and `opencode-light.toml`, from its `packages/desktop` at commit `4b0d5eb93337a740b5ab0e028ddd18af134e0a10` | MIT, Copyright (c) 2025 opencode |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304, in `kea-app` only | SIL Open Font License 1.1: `docs/design/licences/JetBrainsMono-OFL.txt` |
 | The file icons in `crates/kea-app/files/`, from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) | MIT: `docs/design/licences/MaterialIconTheme-LICENSE.txt` |
 

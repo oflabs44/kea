@@ -119,10 +119,15 @@ const DARK: &str = include_str!("../themes/kea-dark.toml");
 const LIGHT: &str = include_str!("../themes/kea-light.toml");
 
 /// Those that come with Kea. The first one is the look without a setting.
-pub const SHIPPED: [(&str, &str); 3] = [
+pub const SHIPPED: [(&str, &str); 5] = [
     ("kea-dark", DARK),
     ("kea-light", LIGHT),
     ("one-dark-pro", include_str!("../themes/one-dark-pro.toml")),
+    ("opencode", include_str!("../themes/opencode.toml")),
+    (
+        "opencode-light",
+        include_str!("../themes/opencode-light.toml"),
+    ),
 ];
 
 /// What a file says itself.
@@ -633,7 +638,7 @@ mod tests {
 
     #[test]
     fn a_person_can_read_the_themes_of_kea() {
-        for ((name, _), is_light) in SHIPPED.iter().zip([false, true, false]) {
+        for ((name, _), is_light) in SHIPPED.iter().zip([false, true, false, false, true]) {
             let colours = read(Path::new("/none"), name).colours.unwrap();
             assert_eq!(unreadable(&colours), [""; 0], "{name}");
             assert_eq!(colours.is_light(), is_light, "{name}");
