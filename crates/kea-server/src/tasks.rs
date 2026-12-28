@@ -432,7 +432,7 @@ fn tell(
         // Only the newest of a task counts.
         saved.owed.retain(|one| one.task != id);
         let owed = Owed {
-            id: saved.next,
+            id: saved.number(),
             task: id,
             project,
             title,
@@ -443,7 +443,6 @@ fn tell(
             ),
             since: now(),
         };
-        saved.next += 1;
         saved.owed.push(owed);
         return Ok(None);
     }
@@ -1051,8 +1050,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             (None, Some(from)) => Giver::Pane { from },
             (None, None) => Giver::Nobody {},
         };
-        let id = saved.next;
-        saved.next += 1;
+        let id = saved.number();
         Arc::make_mut(&mut saved.tasks).push(Task {
             id,
             project: model.projects[project].id,

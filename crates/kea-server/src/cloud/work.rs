@@ -34,6 +34,9 @@ const LONGEST: usize = messages::LONGEST + 1024;
 /// It is saved beside the tasks and the messages, in one step with them.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Shared {
+    /// The place of this computer in the list of the account. It never changes there.
+    #[serde(default)]
+    place: Option<u64>,
     /// Which account the rest is about. One that was made again, or another one, knows none of it.
     account: String,
     /// The number of the newest row that this computer has.
@@ -64,7 +67,7 @@ struct Row {
 /// A task as the account has it: with each pane as one of its computer, and no number of another task.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Body {
-    /// The number that it got first. The others take it when it is free there.
+    /// The number that it got first. The others have it too, unless it was taken there.
     number: u64,
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +134,12 @@ fn there(core_machine: &MachineId, pane: Option<PaneId>) -> There {
 }
 
 impl Shared {
+    /// Each number that this computer gives ends in it, so that no other one gives the same, also without a network.
+    /// Only ten computers can have one.
+    pub fn digit(&self) -> Option<u64> {
+        self.place.filter(|place| *place < 10)
+    }
+
     /// The giver hears of this task from its own server, because its computer has the task too.
     pub fn is_heard_by(&self, task: u64, giver: &There) -> bool {
         self.tasks.contains_key(&task) && self.computers.contains(&giver.machine)
@@ -412,13 +421,16 @@ pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
 }
 
 pub async fn learn_computers(core: &Arc<Core>, all: &[Computer]) -> Result<(), String> {
+    let place = all.iter().position(|one| one.machine == core.machine);
+    let place = place.map(|place| place as u64);
     let all: BTreeSet<_> = all.iter().map(|one| one.machine.clone()).collect();
-    let knows = core.look(|model| core.messages.read(model)).cloud.computers == all;
-    if knows {
+    let shared = core.look(|model| core.messages.read(model)).cloud;
+    if shared.computers == all && shared.place == place {
         return Ok(());
     }
     let learnt = change(core, move |saved, _| {
-        saved.cloud.computers = all;
+        (saved.cloud.computers, saved.cloud.place) = (all, place);
+        saved.go_past(0);
         Ok(())
     });
     learnt.await.map_err(|refusal| refusal.why)
@@ -495,9 +507,12 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         let Some((project, _)) = all.iter().find(|(_, id)| **id == told.project) else {
             return Ok((Vec::new(), lost));
         };
-        // The same number as there when it is free. Messages have numbers too, so it often is not.
-        let id = number.unwrap_or(body.number.max(saved.next));
-        saved.next = saved.next.max(id + 1);
+        // The same number as there. Only one from before its project went to the account can be taken here.
+        let id = number.unwrap_or_else(|| match saved.is_free(body.number) {
+            true => body.number,
+            false => saved.number(),
+        });
+        saved.go_past(id);
         let row = Row {
             id: told.id,
             project: told.project,
