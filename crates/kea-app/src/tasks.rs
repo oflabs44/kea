@@ -196,6 +196,7 @@ pub fn groups(machines: &[Machine], only: Option<On<ProjectId>>) -> Vec<(Group, 
 
 impl Tasks {
     fn choose(&mut self, id: On<u64>, does: Does) {
+        self.shows_way &= self.at == Some(id);
         (self.at, self.does) = (Some(id), does);
     }
 
@@ -317,6 +318,7 @@ impl Window {
         page.nth = nth.unwrap_or(page.nth.min(all.len().saturating_sub(1)));
         let at = all.get(page.nth).copied();
         let mut is_new = page.at != at;
+        page.shows_way &= !is_new;
         page.at = at;
         self.tasks = Some(page);
         let now = self.chosen_task().map(|(id, task)| (id, task.clone()));
