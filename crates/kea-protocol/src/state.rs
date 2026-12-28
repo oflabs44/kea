@@ -1478,6 +1478,14 @@ pub struct Reported {
     /// Which program says it, such as `claude-code`. `None`: it did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// What a blocked program asks the person, in its own words: one short line, only to show. It is no whole
+    /// command, so nobody can decide by it. `None`: it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
+    /// The model that the agent uses now, as a person knows it, such as `Opus 5.6`. Its link says it with
+    /// `agent.model`: a program chose this text, so it is only to show. `None`: nobody said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// In seconds since 1970, because the reader can be on another machine. `None`: since before the
     /// server started, and nobody knows more.
     #[serde(default, skip_serializing_if = "Option::is_none")]

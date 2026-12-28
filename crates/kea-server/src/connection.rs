@@ -19,7 +19,9 @@ use kea_protocol::client::{
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, Project, ProjectId, TabId, Task, There};
+use kea_protocol::state::{
+    Notification, PaneId, PaneStatus, Position, Project, ProjectId, TabId, Task, There,
+};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -950,13 +952,24 @@ impl Connection {
         Err(Refusal::new(Reason::NotAllowed, why))
     }
 
-    /// Comments quote lines of files, and a task can have a text of its thread.
-    fn hide_texts(&self, projects: &mut [Project], tasks: &mut [Task]) {
-        if matches!(self.caller, Caller::Machine(_, level) if level < Level::Control) {
+    /// Comments quote lines of files, what an agent asks can quote a command, and a task can have a text of its thread.
+    /// By the settings of now: the person can lower the level while the other machine only listens.
+    fn hide(
+        &self,
+        projects: &mut [Project],
+        statuses: &mut [PaneStatus],
+        tasks: &mut [Task],
+        notifications: &mut [Notification],
+    ) {
+        if self.allowed(Level::Control).is_err() {
             projects
                 .iter_mut()
                 .for_each(|project| project.comments.clear());
+            statuses
+                .iter_mut()
+                .for_each(|status| status.reported.asks = None);
             crate::tasks::hide_texts(tasks);
+            crate::notify::hide_texts(notifications);
         }
     }
 
@@ -1061,7 +1074,12 @@ impl Connection {
             }
             Ask::GetState {} => {
                 let mut state = core.state();
-                self.hide_texts(&mut state.projects, &mut state.tasks);
+                self.hide(
+                    &mut state.projects,
+                    &mut state.statuses,
+                    &mut state.tasks,
+                    &mut state.notifications,
+                );
                 self.done(id, Ok(state))
             }
             Ask::Subscribe { after } => {
@@ -1225,7 +1243,13 @@ impl Connection {
     fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
         let mut changed = self.core.since(after.as_ref());
         let tasks = changed.tasks.as_deref_mut().unwrap_or_default();
-        self.hide_texts(&mut changed.changed, tasks);
+        let notifications = changed.notifications.as_deref_mut().unwrap_or_default();
+        self.hide(
+            &mut changed.changed,
+            &mut changed.statuses,
+            tasks,
+            notifications,
+        );
         self.subscription = Subscription::From(changed.position.clone());
         self.write(Event::Changed(Box::new(changed)).encode())
     }

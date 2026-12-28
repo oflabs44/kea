@@ -42,8 +42,8 @@ fn each_status_is_listed_until_the_program_ends() {
             json!({"state": "working", "app": "claude-code"}),
         ),
         (
-            "state=blocked:app=claude-code:kind=permission",
-            json!({"state": "blocked", "kind": "permission", "app": "claude-code"}),
+            "state=blocked:app=claude-code:kind=permission:msg=bHMgLWw=",
+            json!({"state": "blocked", "kind": "permission", "app": "claude-code", "asks": "ls -l"}),
         ),
         (
             "state=blocked:kind=question",
@@ -76,7 +76,7 @@ fn each_status_is_listed_until_the_program_ends() {
         for (field, value) in status.as_object().unwrap() {
             assert_eq!(&last[field], value, "{report}");
         }
-        for optional in ["kind", "app"] {
+        for optional in ["kind", "app", "asks"] {
             assert_eq!(last.get(optional), status.get(optional), "{report}");
         }
     }
@@ -107,9 +107,37 @@ fn each_status_is_listed_until_the_program_ends() {
 }
 
 #[test]
+fn a_model_shows_with_the_status_and_goes_with_it() {
+    let (home, _server) = home();
+    let pane = tab(&home, SAYS);
+    shows(&home, pane, "ready");
+    let at = pane.to_string();
+    let model = |name: &str| home.kea(&["agent", "model", name, "--pane", &at]);
+    let shown = || agents(&home).first().map(|agent| agent["model"].clone());
+    let status = |state: &str, said: u64| {
+        say(&home, pane, &format!(r"\033]7501;state={state}\033\\"));
+        shows(&home, pane, &format!("said {said}"));
+    };
+    // A link can say it before its program has a status.
+    assert!(model("Opus 5.6").status.success());
+    status("idle", 1);
+    assert_eq!(shown(), Some(json!("Opus 5.6")));
+    // What would turn the text of the window, or take the whole card.
+    for odd in ["a\u{202e}b", &"x".repeat(41)] {
+        assert!(!model(odd).status.success(), "{odd:?}");
+    }
+    assert!(model("GPT-5.4").status.success());
+    assert_eq!(shown(), Some(json!("GPT-5.4")));
+    // The next agent in this pane does not have the model of the one before.
+    status("clear", 2);
+    status("idle", 3);
+    assert_eq!(shown(), Some(Value::Null));
+}
+
+#[test]
 fn a_status_in_two_writes_outlives_the_server_and_is_seen_from_another_machine() {
     let (home, server) = home();
-    let script = r#"printf '\033]7501;state=blo'; sleep 0.3; printf 'cked:kind=question:app=pi\033\\'
+    let script = r#"printf '\033]7501;state=blo'; sleep 0.3; printf 'cked:kind=question:app=pi:msg=V2hpY2g/\033\\'
         echo said; until [ -e "$0go" ]; do sleep 0.02; done
         printf '\033]7501;state=done\033\\'; echo > "$0gone"; sleep 1000"#;
     let pane = tab(&home, script);
@@ -126,6 +154,7 @@ fn a_status_in_two_writes_outlives_the_server_and_is_seen_from_another_machine()
     assert!(again.abs_diff(since) <= 1, "{since} {again}");
     assert_eq!(after["agents"][0]["kind"], json!("question"));
     assert_eq!(after["agents"][0]["app"], json!("pi"));
+    assert_eq!(after["agents"][0]["asks"], json!("Which?"));
     server.kill();
     fs::write(home.path.join("go"), "").unwrap();
     eventually("it wrote", || home.path.join("gone").exists());

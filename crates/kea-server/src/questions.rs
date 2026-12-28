@@ -16,6 +16,7 @@ use kea_protocol::text::Text;
 use tokio::time::timeout;
 
 use crate::core::{Core, Draft};
+use crate::engine::one_line;
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::{harmless, preview};
 use crate::registry::{Answer, Registry, Time, choices, fields};
@@ -93,12 +94,22 @@ impl Model {
                     kind: Some(Need::Question),
                 },
                 app: at.and_then(|at| statuses[at].reported.app.clone()),
+                asks: match &asked.is {
+                    Is::Waiting(asks) => {
+                        one_line(&asks.title.chars().take(120).collect::<String>())
+                    }
+                    Is::Answered(_) => None,
+                },
+                model: None,
                 since: Some(asked.since),
             };
             match at {
                 Some(at) => statuses[at].reported = reported,
                 None => statuses.push(PaneStatus { pane, reported }),
             }
+        }
+        for status in &mut statuses {
+            status.reported.model = self.models.get(&status.pane).cloned();
         }
         statuses
     }

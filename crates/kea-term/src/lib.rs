@@ -16,6 +16,8 @@ use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use libghostty_vt_sys as ffi;
 
 pub use keys::{Key, without_keys};
@@ -111,6 +113,9 @@ pub enum Need {
     Auth,
 }
 
+/// In characters. More than a window shows in one line.
+const LONGEST_ASK: usize = 120;
+
 /// What a program reported last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reported {
@@ -118,6 +123,8 @@ pub struct Reported {
     /// Which program says it, such as `claude-code`. The library takes only up to 32 letters, digits,
     /// and `_.+-`. `None`: it did not say, or something else.
     pub app: Option<String>,
+    /// What a blocked program asks, in its own words.
+    pub asks: Option<String>,
 }
 
 impl Reported {
@@ -134,7 +141,10 @@ impl Reported {
             Status::Error => "error",
         };
         let app = (self.app.as_ref()).map_or(String::new(), |app| format!(":app={app}"));
-        format!("\x1b]7501;state={state}{app}\x1b\\")
+        let asks = (self.asks.as_ref()).map_or(String::new(), |asks| {
+            format!(":msg={}", BASE64_STANDARD.encode(asks))
+        });
+        format!("\x1b]7501;state={state}{app}{asks}\x1b\\")
     }
 }
 
@@ -1389,14 +1399,16 @@ unsafe extern "C" fn on_status(
         // Of a newer library.
         _ => return,
     };
-    let app = match report.app.len {
+    let text = |text: &ffi::String| match text.len {
         0 => None,
         // SAFETY: It has `len` bytes during the call.
-        len => str::from_utf8(unsafe { std::slice::from_raw_parts(report.app.ptr, len) }).ok(),
+        len => str::from_utf8(unsafe { std::slice::from_raw_parts(text.ptr, len) }).ok(),
     };
+    let asks = text(&report.message).filter(|_| matches!(status, Some(Status::Blocked(_))));
     heard.status = status.map(|status| Reported {
         status,
-        app: app.map(str::to_owned),
+        app: text(&report.app).map(str::to_owned),
+        asks: asks.map(|asks| asks.chars().take(LONGEST_ASK).collect()),
     });
 }
 

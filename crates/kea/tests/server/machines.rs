@@ -333,10 +333,11 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
 }
 
 #[test]
-fn a_far_caller_gets_no_paths_and_no_comments() {
+fn a_far_caller_gets_no_paths_and_no_comments_and_not_what_an_agent_asks() {
     let (far, server) = home();
     far.call(&["project", "new", "--local", "api", "--folder", &far.mark()]);
-    far.call(&["tab", "new", "api"]);
+    let asks = r"printf '\033]7501;state=blocked:msg=bHMgLWw=\033\\'; exec sleep 1000";
+    far.call(&["tab", "new", "api", "--", "sh", "-c", asks]);
     server.kill();
     far.change_state(|state| {
         state["projects"][1]["comments"] = json!([{
@@ -372,11 +373,36 @@ fn a_far_caller_gets_no_paths_and_no_comments() {
             "{tasks}"
         );
     }
+    // The person gave the task, so Kea tells them of the question.
+    assert_eq!(state.notifications[0].title, "Prices");
+    for all in [json!(state), json!(changed)] {
+        assert!(!all.to_string().contains("secret"), "{all}");
+    }
     assert_eq!(client.state().projects[1].comments, []);
-    assert_eq!(client.subscribe(None).changed[1].comments, []);
+    let told = client.subscribe(None);
+    assert_eq!(told.changed[1].comments, []);
+    let mut agents = || json!(client.call("agent.list", json!({})).unwrap().result).to_string();
+    assert!(agents().contains("blocked") && !agents().contains("ls -l"));
+    assert!(told.statuses.iter().all(|one| one.reported.asks.is_none()));
     allow(&far, id, "control");
+    assert!(agents().contains("ls -l"));
     let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
     assert!(shown.contains("secret"), "{shown}");
+
+    // The level goes down while the other machine only listens.
+    let told = client.subscribe(None);
+    assert!(told.statuses.iter().any(|one| one.reported.asks.is_some()));
+    assert_ne!(told.changed[1].comments, []);
+    allow(&far, id, "read");
+    far.call(&["tab", "new", "api", "--", "sh", "-c", asks]);
+    loop {
+        let told = client.changed();
+        assert!(told.statuses.iter().all(|one| one.reported.asks.is_none()));
+        assert!(told.changed.iter().all(|one| one.comments.is_empty()));
+        if told.statuses.len() > 1 {
+            break;
+        }
+    }
 }
 
 /// The server here runs on after an update, and does not know `pane.own`. A person goes on.

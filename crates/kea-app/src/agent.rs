@@ -180,6 +180,10 @@ impl Sign {
         }
     }
 
+    pub fn is_agent(self) -> bool {
+        matches!(self, Self::Agent | Self::Pi | Self::Own(_))
+    }
+
     /// What needs no person now is quiet, unless it is the active one. A logo keeps the colours of its
     /// file.
     pub fn view(self, status: Option<ProgramStatus>, is_active: bool, theme: &Theme) -> El {

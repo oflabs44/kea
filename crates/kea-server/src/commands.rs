@@ -361,6 +361,11 @@ pub fn all() -> Registry {
     );
     all.short("agent.list", "agents");
     all.add(
+        "agent.model",
+        "For the link in an agent: says which model it uses now",
+        agent_model,
+    );
+    all.add(
         "worker.list",
         "Show the processes that hold the programs of the projects",
         worker_list,
@@ -706,6 +711,13 @@ fields! {
         pane: PaneRef,
         /// Its new name, of at most 40 characters and not only digits. No other pane of the project has it
         name: NewLabel,
+    }
+
+    struct AgentModel {
+        /// The pane of the agent
+        pane: PaneRef,
+        /// The model as a person knows it, such as Opus 5.6, of at most 40 characters. An empty text takes it away
+        model: String,
     }
 
     struct PaneStart {
@@ -3269,6 +3281,27 @@ fn pane_rename(draft: &mut Draft, args: PaneRename) -> Result<Nothing, Refusal> 
     Ok(Nothing {})
 }
 
+const LONGEST_MODEL: usize = 40;
+
+/// A program chose this text, and the window shows it: short, and nothing in it that hides or turns.
+fn agent_model(draft: &mut Draft, args: AgentModel) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    let model = args.model.trim();
+    let odd = |c: char| c.is_control() || pick::turns_or_hides(c);
+    if model.chars().count() > LONGEST_MODEL || model.chars().any(odd) {
+        return refuse(
+            Reason::InvalidParams,
+            "a model has at most 40 characters that are safe to show",
+        );
+    }
+    match model {
+        "" => drop(draft.model.models.remove(&pane)),
+        _ if draft.model.runs(pane) => drop(draft.model.models.insert(pane, model.to_owned())),
+        _ => return refuse(Reason::NoTerminal, "nothing runs in this pane"),
+    }
+    Ok(Nothing {})
+}
+
 async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>, Refusal> {
     let pane = core.look(|model| {
         let pane = model.resolve(&args.pane)?;
@@ -4329,7 +4362,12 @@ async fn agent_list(core: Arc<Core>, _: Nothing) -> Result<Answer<Agents>, Refus
                 .to_owned(),
         ],
     };
-    let agents = core.look(Model::agents);
+    let mut agents = core.look(Model::agents);
+    if Caller::is_limited() {
+        agents
+            .iter_mut()
+            .for_each(|agent| agent.status.reported.asks = None);
+    }
     let result = Agents { agents };
     Ok(Answer { result, notices })
 }
