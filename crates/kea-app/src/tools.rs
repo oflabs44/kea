@@ -1,8 +1,12 @@
 //! The buttons of the window: icons in the foot of the sidebar, or at the top right when the sidebar is hidden. The name of
 //! one shows while the mouse or the keyboard is on it.
 
+use std::cmp::Reverse;
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use kea_client::{FooterWord, Level};
 use rune::text::advance;
-use rune::{Cursor, El, Icon, Tx, el, icon, row, text};
+use rune::{Cursor, El, Icon, LineCap, Path, Shape, Tx, canvas, col, el, icon, row, spacer, text};
 
 use crate::agent::DOT;
 use crate::command::Action;
@@ -21,6 +25,9 @@ const BETWEEN: f32 = 4.0;
 /// The height of a name, and how far it is from the button and from the edges of its part of the window.
 const NAME: f32 = 28.0;
 const FREE: f32 = 8.0;
+/// A ring: how wide it is, and how thick its line.
+const RING: f32 = 18.0;
+const THICK: f32 = 3.0;
 
 static SIDEBAR: Icon = Icon::svg(
     "sidebar",
@@ -124,24 +131,7 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
             "" => which.name().to_owned(),
             keys => format!("{}  {keys}", which.name()),
         };
-        let width = advance(&says, theme.font).ceil() + 20.0;
-        let last = (wide - width - FREE).max(FREE);
-        let at = (x + (SIZE - width) / 2.0).clamp(FREE, last) - x;
-        let y = match names {
-            Names::Above => -NAME - 6.0,
-            Names::Below => SIZE + 10.0,
-        };
-        let says = text(says).font(theme.font).color(rgb(theme.ink)).nowrap();
-        let name = row()
-            .absolute(at, y)
-            .size(width, NAME)
-            .center()
-            .radius(round::PART)
-            .fill(rgb(theme.floats))
-            .border(LINE, ground::hair(theme))
-            .group_opacity(0.0, 1.0)
-            .group_focus_within(which.key())
-            .child(says);
+        let name = card(&says, which.key(), x, wide, names, theme);
         let mark = one.waits.as_ref().map(|_| {
             let dot = el().size(DOT, DOT).radius(DOT / 2.0);
             dot.fill(rgb(theme.needs_you)).absolute(20.0, 4.0)
@@ -171,6 +161,84 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
     });
     // A press between two of them is not for the window.
     row().gap(BETWEEN).no_window_drag().children(each)
+}
+
+/// What shows while the mouse or the keyboard is on the part with this key, which begins at `x`.
+fn card(says: &str, key: &str, x: f32, wide: f32, names: Names, theme: &Theme) -> El {
+    let lines = says.lines().map(|line| advance(line, theme.font));
+    let width = lines.fold(0.0, f32::max).ceil() + 20.0;
+    let width = width.min(wide - 2.0 * FREE);
+    let more = says.lines().count().saturating_sub(1);
+    let height = NAME + more as f32 * theme.font.line_height;
+    let last = (wide - width - FREE).max(FREE);
+    let at = (x + (SIZE - width) / 2.0).clamp(FREE, last) - x;
+    let y = match names {
+        Names::Above => -height - 6.0,
+        Names::Below => SIZE + 10.0,
+    };
+    let lines = says.lines().map(|line| {
+        let line = text(line.to_owned()).font(theme.font);
+        line.color(rgb(theme.ink)).max_w(width - 20.0).truncate()
+    });
+    row()
+        .absolute(at, y)
+        .size(width, height)
+        .center()
+        .radius(round::PART)
+        .fill(rgb(theme.floats))
+        .border(LINE, ground::hair(theme))
+        .group_opacity(0.0, 1.0)
+        .group_focus_within(key)
+        .child(col().children(lines))
+}
+
+/// What plugins say as a ring, at the right end of the foot of the sidebar: behind so many buttons, in a foot that is so
+/// `wide` and has so much `room` at both ends. When there is no room for all, those that warn stay.
+pub fn rings(all: &[FooterWord], buttons: usize, wide: f32, room: f32, theme: &Theme) -> [El; 2] {
+    let free = wide - 2.0 * room - width(buttons) - BETWEEN;
+    let mut fit: Vec<_> = all.iter().enumerate().collect();
+    fit.sort_by_key(|(_, word)| Reverse(word.level));
+    fit.truncate(fitting(free));
+    // By their names again, so that none changes its place when another one warns.
+    fit.sort_by_key(|(at, _)| *at);
+    let left = wide - room - width(fit.len());
+    let each = fit.into_iter().enumerate().filter_map(|(nth, (_, word))| {
+        let ring = word.ring.as_ref()?;
+        let share = f32::from(ring.share) / 10_000.0;
+        let color = match word.level {
+            Level::Info => theme.info,
+            Level::Warning => theme.warning,
+            Level::Error => theme.failed,
+        };
+        let (middle, radius) = ([RING / 2.0; 2], (RING - THICK) / 2.0);
+        let arc = |share| Path::arc(middle, radius, -FRAC_PI_2, share * TAU - FRAC_PI_2);
+        let shape = Shape::new()
+            .stroke_path(&arc(1.0), THICK, LineCap::Butt, rgb(theme.quiet).alpha(0.3))
+            .stroke_path(&arc(share), THICK, LineCap::Round, rgb(color));
+        let key = format!("ring-{}", word.plugin);
+        let x = left + nth as f32 * (SIZE + BETWEEN);
+        let says = ring.about.as_ref().unwrap_or(&word.text);
+        let name = card(says, &key, x, wide, Names::Above, theme);
+        let part = el()
+            .key(key)
+            .role("meter")
+            .label(match &ring.about {
+                Some(about) => format!("{}. {}", word.text, about.replace('\n', ". ")),
+                None => word.text.clone(),
+            })
+            .range_value(share.into(), 0.0, 1.0)
+            .size(SIZE, SIZE)
+            .center()
+            .radius(round::PART)
+            .focusable(true)
+            .focus_ring(2.0, 0.0, rgb(theme.active))
+            .hover_group()
+            // A click does nothing, so the pane keeps the keys.
+            .on_press(|_: &mut Window, tx: &mut Tx| tx.blur());
+        Some(part.child(canvas(shape).size(RING, RING)).child(name))
+    });
+    let rings = row().gap(BETWEEN).no_window_drag().children(each);
+    [spacer(), rings]
 }
 
 fn acts(button: El, action: Action) -> El {

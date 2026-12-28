@@ -40,6 +40,10 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   footer({ text }, { project: id }) shows it only while that project is in front, in the place of
   the one without a project. JSON.parse(output).projects of "kea project list --json" has each
   project with id, name, and folders. Ask again on a timer: nothing tells you of a new one.
+- await footer({ text: "Week: 38% left", level, share: 0.62, about: "62% used\nNew week: Friday 10:00" })
+  shows a small ring in the foot of the sidebar in the place of the words, so much of it full.
+  'share' is from 0 to 1. 'about' shows under the mouse: at most 4 lines of 40 characters.
+  Without it, 'text' does. No ring shows while the sidebar is hidden.
 - These four end with the call that got them. So a timer belongs in 'start'.
 - It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
   in .ts. No types of Kea exist to import: write your own, or none. There are no other files,

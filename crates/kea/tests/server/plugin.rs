@@ -733,7 +733,18 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     let ends = now.as_secs() + 3 * 24 * 3600;
     let heard = |used: u64, ends: u64| {
         home.call(&["claude-week", "heard", &used.to_string(), &ends.to_string()]);
-        let footer = state(&home, "claude-week")["footer"][0]["text"].clone();
+        let word = state(&home, "claude-week")["footer"][0].clone();
+        let (footer, ring) = (word["text"].clone(), word["ring"].clone());
+        let left = footer.as_str().unwrap().split(&[' ', '%'][..]).nth(1);
+        let used = 100 - left.unwrap().parse::<u64>().unwrap();
+        assert_eq!(ring["share"], json!(used * 100), "{word}");
+        let about = ring["about"].as_str().unwrap();
+        let first = format!("Claude week: {used}% used, {}% left\n", 100 - used);
+        assert!(about.starts_with(&first), "{about}");
+        assert!(
+            about.ends_with("\nThis number: less than 10 min old"),
+            "{about}"
+        );
         let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
         (footer, told)
     };
@@ -1442,6 +1453,33 @@ export const end = () => process.exit(1);"#;
     eventually("it is mended", || footer().len() == 1);
     home.call(&["plugin", "remove", "week"]);
     eventually("it goes with the plugin", || footer().is_empty());
+}
+
+#[test]
+fn a_ring_has_a_share_from_0_to_1_and_a_few_short_lines() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = r#"
+export const good = (_, { footer }) => footer({ text: "Week", share: 0.625, about: " a\u202eb\nc " });
+export const bad = async (_, { footer }) => {
+	const whys = [];
+	for (const what of [
+		...[-0.01, 1.01, NaN, Infinity, null, "0.5"].map((share) => ({ share })),
+		...["", "a\n\nb", "x".repeat(41), "a\nb\nc\nd\ne"].map((about) => ({ share: 1, about })),
+		{ about: "without a ring" },
+	]) {
+		await footer({ text: "x", ...what }).catch((error) => whys.push(error.message));
+	}
+	return whys.map((why) => why.split("`")[1]).join(" ");
+};"#;
+    let folder = write(&home, "week", &["good", "bad"], code);
+    home.call(&["plugin", "add", &folder]);
+    home.call(&["week", "good"]);
+    let ring = json!({ "share": 6250, "about": "a\u{fffd}b\nc" });
+    assert_eq!(state(&home, "week")["footer"][0]["ring"], ring);
+    let whys = [["share"; 6].as_slice(), &["about"; 5]].concat().join(" ");
+    assert_eq!(home.call(&["week", "bad"])["text"], whys);
+    assert_eq!(state(&home, "week")["footer"][0]["ring"], ring);
 }
 
 /// What `kea guide examples` gives an agent to copy.

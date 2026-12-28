@@ -1,4 +1,4 @@
-// The weekly limit of Claude, in the header of the pane with the keys.
+// The weekly limit of Claude, as a ring in the foot of the sidebar.
 //
 // The mod in `claude-mod` runs in each Claude Code, and calls `heard` when Claude Code learned a new number. All
 // Claudes of a machine share one limit, so the newest number counts for all.
@@ -7,7 +7,7 @@
 type Kea = {
 	state: { get: () => Promise<any>; change: (how: (old: any) => unknown) => Promise<any> };
 	notify: (what: { key: string; title: string; text: string; level: Level }) => Promise<void>;
-	footer: (word?: { text: string; level: Level }) => Promise<void>;
+	footer: (word?: { text: string; level: Level; share: number; about: string }) => Promise<void>;
 };
 type Level = "info" | "warning" | "error";
 
@@ -35,9 +35,24 @@ const level = (week: Week): Level => (percent(week) < 10 ? "error" : percent(wee
 const due = (week: Week): Told => (percent(week) < 10 ? "below 10" : percent(week) < 20 ? "below 20" : "nothing");
 const ORDER: Told[] = ["nothing", "below 20", "below 10"];
 
+/** In steps, so that the windows do not hear of each minute. */
+const age = (week: Week) => {
+	const minutes = Math.floor((now() - week.heard) / 60);
+	if (minutes < 10) return "less than 10 min old";
+	if (minutes < 60) return `${Math.floor(minutes / 10) * 10} min old`;
+	return minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h old` : `${Math.floor(minutes / 1440)} days old`;
+};
+
 async function show({ state, footer }: Kea) {
 	const week = current(await state.get());
-	await (week ? footer({ text: `Week: ${percent(week)}% left`, level: level(week) }) : footer());
+	if (week === null) return footer();
+	const left = percent(week);
+	await footer({
+		text: `Week: ${left}% left`,
+		level: level(week),
+		share: (100 - left) / 100,
+		about: `Claude week: ${100 - left}% used, ${left}% left\nNew week: ${begins(week)}\nThis number: ${age(week)}`,
+	});
 }
 
 export async function heard({ used, resets }: { used: number; resets: number }, kea: Kea) {

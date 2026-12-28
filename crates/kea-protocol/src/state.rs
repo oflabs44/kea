@@ -265,7 +265,7 @@ pub struct Notification {
 }
 
 /// The next one weighs more.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Info,
@@ -273,8 +273,9 @@ pub enum Level {
     Error,
 }
 
-/// What a plugin says in the header of the pane with the keys. The text is safe to show.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a plugin says in the header of the pane with the keys, or as a ring in the foot of the sidebar. The texts are
+/// safe to show.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FooterWord {
     /// The name of the plugin.
     pub plugin: String,
@@ -283,6 +284,18 @@ pub struct FooterWord {
     pub project: Option<ProjectId>,
     pub text: String,
     pub level: Level,
+    /// It shows as a ring, and not in the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<Ring>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Ring {
+    /// How much of it is full, in 1/10,000.
+    pub share: u16,
+    /// Over the ring, in the place of the text. It can have several lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
 }
 
 /// The server finds it out itself.

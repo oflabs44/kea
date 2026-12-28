@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use kea_client::{
-    Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, Question,
-    QuestionId, Tab, TabId,
+    FooterWord, Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId,
+    Question, QuestionId, Tab, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -736,6 +736,8 @@ pub struct Sidebar<'a> {
     pub leading: f32,
     /// In the foot.
     pub tools: Vec<Tool>,
+    /// What plugins say as a ring, at the other end of it.
+    pub rings: Vec<FooterWord>,
     /// What is wrong with a file of the person. It stands above the foot until it is right.
     pub trouble: Option<String>,
     /// The keys for a new project. Empty: it has none.
@@ -761,7 +763,7 @@ impl Sidebar<'_> {
             (rows, &self.listed.away),
             (size.to_bits(), family),
             &theme.colours,
-            (&self.new_project, &self.tools, &self.trouble),
+            (&self.new_project, &self.tools, &self.rings, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
         );
         memo("sidebar", version, || self.build(theme))
@@ -828,6 +830,8 @@ impl Sidebar<'_> {
         let left = 10.0;
         let foot = row().w_full().h(FOOT).px(left).items_center();
         let foot = foot.child(tools::view(&self.tools, left, WIDTH, Names::Above, theme));
+        let rings = tools::rings(&self.rings, self.tools.len(), WIDTH, left, theme);
+        let foot = foot.children(rings);
         let all = col().w_full().h_full().role("navigation").label("Projects");
         let trouble = self.trouble.clone().map(|trouble| {
             let [dot, _] = footer::wrong(trouble.clone(), theme);
