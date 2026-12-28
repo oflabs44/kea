@@ -39,6 +39,7 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How do programs report status, and resume? | Rex docs: Program Status Protocol, Program Resume Protocol. Kea v1: `status.rs`, `resume.rs` in `crates/serve/src/` on `kea-serve` |
 | How do dropped files reach a terminal on another machine? | Adapt, from Rex: `rex api describe com.superlogical.terminal.upload_begin`. The same way, but the bytes come over the one connection of Kea, and all files of a drop are said at once |
 | How does Rex reach another machine, and forward ports? | Rex docs: the Server section |
+| How does a desktop app on Rune look and feel right? | OpenCode: what we found, and what to do, is in [`research/opencode-desktop.md`](research/opencode-desktop.md) |
 | How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
 
 ## What we already chose to do differently
