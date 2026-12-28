@@ -76,7 +76,10 @@ pub fn setup_folder(home: &Home) -> PathBuf {
 
 impl Editors {
     pub fn new(folder: &Path) -> Editors {
-        let home = Home::with_workers(Way::Session);
+        Editors::in_home(Home::with_workers(Way::Session), folder)
+    }
+
+    pub fn in_home(home: Home, folder: &Path) -> Editors {
         let at = home.path.display();
         let shell = home.path.join("login");
         let script = format!(

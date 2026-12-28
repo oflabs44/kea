@@ -32,6 +32,8 @@ pub struct Home {
     /// The name of the folder with the state of the profiles.
     state: &'static str,
     way: Way,
+    /// Whether its servers wait until the disk has each state, as the one of a person does.
+    syncs: bool,
     guard: Guard,
     /// Given back when all of this test has ended.
     _room: Room,
@@ -114,6 +116,12 @@ impl Home {
         Home::with(Room::beside_others(), way, state, Home::own_profile)
     }
 
+    /// For a test of a crash or a restart: its servers save as the one of a person does.
+    pub fn that_syncs(mut self) -> Home {
+        self.syncs = true;
+        self
+    }
+
     fn own_profile(count: u32) -> String {
         format!("test-{}-{count}", std::process::id())
     }
@@ -151,6 +159,7 @@ impl Home {
                         profile,
                         state,
                         way,
+                        syncs: false,
                         guard,
                         _room: room,
                     };
@@ -232,8 +241,6 @@ impl Home {
             .arg0(self.path.join(name))
             .env("HOME", &self.path)
             .env("XDG_STATE_HOME", self.path.join(self.state))
-            // The state is saved thousands of times here, and a disk is slow when many wait for it.
-            .env("KEA_TEST_NO_SYNC", "1")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
@@ -241,6 +248,10 @@ impl Home {
             .env_remove("KEA_BIN")
             .current_dir(&self.path)
             .stdin(Stdio::null());
+        if !self.syncs {
+            // The state is saved thousands of times here, and a disk is slow when many wait for it.
+            command.env("KEA_TEST_NO_SYNC", "1");
+        }
         if self.profile != "dev" {
             command.env("KEA_PROFILE", &self.profile);
         }

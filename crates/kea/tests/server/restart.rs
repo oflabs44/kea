@@ -11,7 +11,7 @@ use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::json;
 
-use crate::client::eventually;
+use crate::client::{Home, Way, eventually};
 use crate::editor::{Editors, neovims, rows, setup_folder};
 use crate::pictures::{Window, room};
 use crate::screens::signal;
@@ -46,7 +46,10 @@ fn on_each(test: impl Fn(&mut Editors) + Sync) {
     scope(|all| {
         for folder in neovims() {
             let test = &test;
-            all.spawn(move || test(&mut Editors::new(&folder)));
+            all.spawn(move || {
+                let home = Home::with_workers(Way::Session).that_syncs();
+                test(&mut Editors::in_home(home, &folder));
+            });
         }
     });
 }

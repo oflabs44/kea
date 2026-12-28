@@ -20,7 +20,7 @@ pub fn home_alone() -> (Home, Server) {
     with_project(Home::alone(Way::Session))
 }
 
-fn with_project(home: Home) -> (Home, Server) {
+pub fn with_project(home: Home) -> (Home, Server) {
     let server = home.serve();
     home.run(&[
         "project",
