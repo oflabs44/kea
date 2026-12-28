@@ -10,7 +10,7 @@ use kea_nvim::input::Input as Typed;
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::client::eventually;
+use crate::client::{LIMIT, eventually};
 use crate::editor::{Editors, SETUP, neovims, rows, setup_folder};
 use crate::pictures::{Window, layers, room};
 use crate::streams::{block_on, open};
@@ -47,7 +47,7 @@ impl Window {
     }
 
     /// Lets Vim script run, and gives what it gives.
-    async fn value(&mut self, editors: &Editors, script: &str) -> String {
+    pub async fn value(&mut self, editors: &Editors, script: &str) -> String {
         let file = editors.home.path.join("value");
         let _ = fs::remove_file(&file);
         self.command(&format!(
@@ -349,7 +349,7 @@ fn what_an_agent_starts_never_reaches_the_clipboard_of_a_person() {
             ];
             for (keys, copied) in copies {
                 one.press(keys).await;
-                let wish = timeout(Duration::from_secs(5), one.clipboard.next()).await;
+                let wish = timeout(LIMIT, one.clipboard.next()).await;
                 let Ok(Some(Wish::Copy { text, .. })) = wish else {
                     panic!("{keys:?}: {wish:?}");
                 };
@@ -408,7 +408,7 @@ fn a_copy_goes_to_the_client_that_typed_it() {
                     _ => (&mut one, &mut two),
                 };
                 typist.press(&["\"", "+", "y", "y", "j"]).await;
-                let copied = timeout(Duration::from_secs(5), typist.clipboard.next()).await;
+                let copied = timeout(LIMIT, typist.clipboard.next()).await;
                 let register = Register::Clipboard;
                 let text = format!("line {}\n", n + 1);
                 assert_eq!(copied.unwrap(), Some(Wish::Copy { register, text }));
@@ -429,7 +429,7 @@ fn a_link_opens_where_the_person_sits() {
             let mut other = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
             let mut typist = Window::attach(&open(&editors.home).await, &pane, own_room()).await;
             typist.press(&["g", "x"]).await;
-            let wish = timeout(Duration::from_secs(5), typist.clipboard.next()).await;
+            let wish = timeout(LIMIT, typist.clipboard.next()).await;
             assert_eq!(wish.unwrap(), Some(Wish::Link(url.to_owned())));
             other.asks_nothing(100).await;
         });
@@ -600,7 +600,7 @@ fn an_open_menu_is_no_command_and_leaks_no_clipboard() {
             one.press(&["ctrl+r", "+"]).await;
             // Neovim asks twice for it.
             for _ in 0..2 {
-                let wish = timeout(Duration::from_secs(5), one.clipboard.next()).await;
+                let wish = timeout(LIMIT, one.clipboard.next()).await;
                 let Ok(Some(Wish::Paste { paste, .. })) = wish else {
                     panic!("{wish:?}");
                 };

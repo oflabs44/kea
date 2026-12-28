@@ -23,7 +23,7 @@ use kea_protocol::worker::{
 };
 
 use crate::guard::{self, Guard};
-use crate::room::Room;
+use crate::room::{self, Room};
 
 /// The most of a program that is on its way, when [`Server::watch_with_window`] watches it.
 pub const WINDOW: u64 = 64 << 10;
@@ -89,7 +89,7 @@ impl Worker {
         // A run that was stopped can have left a folder with the same process ID.
         let folder = loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
+            let root = room::root();
             let folder = PathBuf::from(format!("{root}/kea-w{}-{count}", std::process::id()));
             match fs::create_dir(&folder) {
                 Ok(()) => break folder,

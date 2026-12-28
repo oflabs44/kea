@@ -13,7 +13,7 @@ use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, Way, eventually};
+use crate::client::{Client, Home, Server, Way, copy_program, eventually};
 use crate::screens::signal;
 
 /// What makes a row hard to draw again: numbers that change with the cursor, signs, and a line of
@@ -76,7 +76,10 @@ pub fn setup_folder(home: &Home) -> PathBuf {
 
 impl Editors {
     pub fn new(folder: &Path) -> Editors {
-        let home = Home::with_workers(Way::Session);
+        Editors::in_home(Home::with_workers(Way::Session), folder)
+    }
+
+    pub fn in_home(home: Home, folder: &Path) -> Editors {
         let at = home.path.display();
         let shell = home.path.join("login");
         let script = format!(
@@ -109,9 +112,16 @@ impl Editors {
     }
 
     pub fn serve(&mut self, binary: impl AsRef<std::ffi::OsStr>) {
-        let mut kea = self.home.command(binary);
-        kea.arg("serve").env("SHELL", self.home.path.join("login"));
-        self.server = Some(Server::start(kea, self.home.socket()));
+        // Without the environment of the login shell, each new pane gives a notice, and these tests are
+        // about something else. A server asks again only when a program starts, so this takes another one.
+        eventually("a server has the login environment", || {
+            let mut kea = self.home.command(&binary);
+            kea.arg("serve").env("SHELL", self.home.path.join("login"));
+            let server = Server::start(kea, self.home.socket());
+            let has_login = server.has_login();
+            self.server = has_login.then_some(server);
+            has_login
+        });
     }
 
     /// The login shell of the next server hangs once, and then waits for the file `go`. Then it has `more` too.
@@ -283,7 +293,7 @@ fn unsaved_text_outlives_the_server_and_its_update() {
         // An update puts another file in the place of the old one.
         let newer = editors.home.path.join("newer/kea");
         fs::create_dir(newer.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_kea"), &newer).unwrap();
+        copy_program(env!("CARGO_BIN_EXE_kea"), &newer);
         editors.home.call(&["server", "stop"]);
         editors.server.take().unwrap().process.wait().unwrap();
         editors.serve(&newer);
@@ -910,13 +920,26 @@ fn a_file_name_with_a_line_break_runs_nothing() {
     }
 }
 
-/// Counts what Neovim tells the server of its panes.
+/// Counts what Neovim tells the server of its panes: that text is unsaved or saved, what it tells while the cursor
+/// moves, and all. It also tells where the cursor rests, and on a slow machine that is between two keys too.
 const COUNTS: &str = "lua << E
 local notify = vim.rpcnotify
-Told = 0
-vim.rpcnotify = function(channel, name, ...)
-  Told = Told + (name == 'kea_panes' and 1 or 0)
-  return notify(channel, name, ...)
+Flips, Moves, All = 0, 0, 0
+local was, moved = '', 0
+vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
+  callback = function() moved = vim.uv.hrtime() end,
+})
+vim.rpcnotify = function(channel, name, panes, ...)
+  if name == 'kea_panes' then
+    local unsaved = vim.iter(panes):map(function(pane) return tostring(pane[6]) end):join(' ')
+    if unsaved ~= was then
+      Flips = Flips + 1
+    elseif vim.uv.hrtime() - moved < 200e6 then
+      Moves = Moves + 1
+    end
+    was, All = unsaved, All + 1
+  end
+  return notify(channel, name, panes, ...)
 end
 E
 set autoread
@@ -954,17 +977,16 @@ fn the_state_says_when_a_pane_has_unsaved_text() {
                     let _ = fs::remove_file(&file);
                     editors.type_text(
                         &pane,
-                        ":call writefile([luaeval('Told'), ''], $HOME .. '/told')",
+                        ":call writefile([luaeval('Flips .. [[ ]] .. Moves .. [[ ]] .. All'), ''], $HOME .. '/told')",
                     );
                     editors.press(&pane, &["enter"]);
                     eventually("the count", || {
                         fs::read_to_string(&file).is_ok_and(|text| text.ends_with("\n\n"))
                     });
-                    fs::read_to_string(file)
-                        .unwrap()
-                        .trim()
-                        .parse::<u32>()
-                        .unwrap()
+                    let counts = fs::read_to_string(file).unwrap();
+                    let counts = counts.trim().split(' ');
+                    let counts: Vec<u64> = counts.map(|count| count.parse().unwrap()).collect();
+                    <[u64; 3]>::try_from(counts).unwrap()
                 };
                 let command = |editors: &Editors, pane: &str, command: &str| {
                     editors.type_text(pane, &format!(":{command}"));
@@ -992,7 +1014,12 @@ fn the_state_says_when_a_pane_has_unsaved_text() {
                 editors.press(&pane, &["escape", "x", "x"]);
                 assert!(!unsaved(&editors, &other));
                 let after = count(&editors);
-                assert_eq!(after, (before.0 + 1, before.1 + 1), "it is said once");
+                let more = |at: usize| after.0[at] - before.0[at];
+                assert_eq!(more(0), 1, "it is said once");
+                // A rest can be told just as the next key comes, but not one for each of the 9 keys.
+                assert!(more(1) < 4, "{before:?}, {after:?}");
+                let changes = after.1 - before.1;
+                assert!((1..=more(2)).contains(&changes), "{before:?}, {after:?}");
                 let shown = editors.home.kea(&["project", "show", "shop"]);
                 let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
                 assert_eq!(shown.matches("running, not saved").count(), 2, "{shown}");
