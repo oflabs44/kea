@@ -43,6 +43,7 @@ use crate::watch::Watches;
 /// What a command works on: a copy of the state, which becomes the state when it is done.
 pub struct Draft {
     pub model: Model,
+    pub machine: MachineId,
     /// The home folder of the server.
     pub home: Text,
 }
@@ -402,6 +403,7 @@ impl Core {
         let mut current = self.current();
         let mut draft = Draft {
             model: current.model.clone(),
+            machine: self.machine.clone(),
             home: self.home.clone().into_os_string().into(),
         };
         let result = change(&mut draft)?;
@@ -410,6 +412,7 @@ impl Core {
         // A number is used only once, also after a new start.
         let is_saved = same_projects
             && model.next_id == current.model.next_id
+            && model.order == current.model.order
             && model.person.is_saved_as(&current.model.person);
         if !same_projects {
             model.forget_statuses();
@@ -422,6 +425,7 @@ impl Core {
         let same_notifications = list.revision == current.model.notifications.revision;
         if same_projects
             && same_notifications
+            && model.order == current.model.order
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.person == current.model.person
@@ -680,6 +684,7 @@ impl Core {
             machine: self.machine.clone(),
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
+            order: current.model.order.clone(),
             workers: current.model.workers.clone(),
             statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
@@ -708,6 +713,7 @@ impl Core {
         Changed {
             position: self.position(current.revision),
             projects: projects.iter().map(|project| project.id).collect(),
+            order: current.model.order.clone(),
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
             statuses: current.model.shown_statuses(),

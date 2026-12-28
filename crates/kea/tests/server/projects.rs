@@ -229,3 +229,67 @@ fn an_agent_that_does_not_start_leaves_a_whole_project_and_says_so() {
         "100",
     ]);
 }
+
+fn names(home: &Home) -> Vec<String> {
+    let all = home.call(&["project", "list"])["projects"].take();
+    let all = all.as_array().unwrap().iter();
+    all.map(|one| one["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn projects_stand_in_the_order_of_the_person_also_after_a_restart() {
+    let home = Home::new();
+    let server = home.serve();
+    for name in ["a", "b", "c"] {
+        home.call(&["project", "new", "--local", name]);
+    }
+    home.call(&["project", "move", "c", "--before", "a"]);
+    assert_eq!(names(&home), ["c", "a", "b"]);
+    home.call(&["project", "move", "c", "--after", "a"]);
+    assert_eq!(names(&home), ["a", "c", "b"]);
+
+    // Beside itself is where it is.
+    home.call(&["project", "move", "c", "--after", "c"]);
+    // It must go somewhere, and only to one place.
+    for wrong in [
+        &["project", "move", "c"][..],
+        &["project", "move", "c", "--before", "a", "--after", "b"],
+    ] {
+        assert_eq!(home.fails(wrong).1, "invalid_params");
+    }
+    let gone = home.fails(&["project", "move", "c", "--before", "nope"]);
+    assert_eq!(gone.1, "no_such_project");
+    assert_eq!(names(&home), ["a", "c", "b"]);
+
+    server.kill();
+    let server = home.serve();
+    assert_eq!(names(&home), ["a", "c", "b"]);
+    home.call(&["project", "new", "--local", "d"]);
+    assert_eq!(names(&home), ["a", "c", "b", "d"]);
+
+    // A project of another machine, as a window names it. One that no window showed is unknown.
+    let state = server.client().state();
+    let key = |name: &str| {
+        let project = state.projects.iter().find(|one| one.name == name);
+        String::from(project.unwrap().key(&state.machine))
+    };
+    let far = format!("{}:7", "f".repeat(32));
+    let (a, d) = (key("a"), key("d"));
+    let unknown = home.fails(&["project", "move", "d", "--before", &far]);
+    assert_eq!(unknown.1, "no_such_project");
+    let mut window = server.client();
+    let args = json!({ "project": d, "before": far, "among": [a, key("c"), key("b"), far, d] });
+    window.call("project.move", args).unwrap();
+    home.call(&["project", "move", "a", "--after", &far]);
+    let order = |server: &Server| -> Vec<String> {
+        let order = server.client().state().order;
+        order.into_iter().map(String::from).collect()
+    };
+    assert_eq!(order(&server), [key("c"), key("b"), d, far.clone(), a]);
+
+    // One that is gone keeps no place.
+    home.call(&["project", "remove", "b"]);
+    assert_eq!(order(&server).len(), 4);
+    assert_eq!(names(&home), ["c", "d", "a"]);
+}

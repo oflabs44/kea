@@ -7,13 +7,14 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use kea_client::{
-    Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, Question,
-    QuestionId, Tab, TabId,
+    Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId, ProjectKey,
+    Question, QuestionId, Tab, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
-    Current, Cursor, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, memo, row, spacer, text,
+    Current, Cursor, El, Icon, PayloadHover, PointerEvent, ScrollSpec, TextStyle, Tx, col, el,
+    icon, memo, row, spacer, text,
 };
 
 use crate::agent::{self, DOT, Files, Sign, word};
@@ -36,6 +37,8 @@ use crate::window::{Which, Window};
 pub const WIDTH: f32 = 272.0;
 /// The foot, with the buttons of the window.
 const FOOT: f32 = 48.0;
+/// The line where a project lands.
+const MARK: f32 = 2.0;
 /// Below everything, for a sidebar that scrolls.
 const END: f32 = 16.0;
 
@@ -101,10 +104,33 @@ impl Folded {
     }
 }
 
+/// Where a project lands: above the one with this key, or below the last one.
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub enum Landing {
+    Before(ProjectKey),
+    After(ProjectKey),
+}
+
+impl Landing {
+    /// `to`: the place between the projects, from 0 on. `None`: it would stay where it is.
+    pub fn new(all: &[ProjectKey], project: &ProjectKey, to: usize) -> Option<Landing> {
+        let from = all.iter().position(|key| key == project)?;
+        if to == from || to == from + 1 {
+            return None;
+        }
+        match all.get(to) {
+            Some(next) => Some(Landing::Before(next.clone())),
+            None => all.last().cloned().map(Landing::After),
+        }
+    }
+}
+
 /// A line of the sidebar.
 #[derive(Debug, PartialEq)]
 pub struct Row<'a> {
     pub is: Is,
+    /// Of the row of a project only. Without one, it cannot be moved.
+    pub key: Option<ProjectKey>,
     pub name: Cow<'a, str>,
     /// Of a tab only.
     pub sign: Option<Sign>,
@@ -271,13 +297,19 @@ impl Block<'_> {
         is_folded.unwrap_or_else(|| self.head())
     }
 
+    /// `None`: its machine never said which one it is.
+    pub fn key(&self) -> Option<ProjectKey> {
+        let (_, work, project) = self.members[0];
+        Some(project.key(work.machine.as_ref()?))
+    }
+
     pub fn has(&self, project: On<ProjectId>) -> bool {
         (self.members.iter()).any(|(at, _, one)| at.on(one.id) == project)
     }
 }
 
-/// In the order of the sidebar: the projects of this machine, then those of the others, and last the guests of
-/// projects that no connected machine has.
+/// In the order of the sidebar: as the person ordered them on this machine. Then come the others: the projects of this
+/// machine, those of the other ones, and last the guests of projects that no connected machine has.
 pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
@@ -327,6 +359,10 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
             None => Owned::Away(guest_of),
         })(guest));
     }
+    if let Some(own) = machines.first().and_then(|own| own.server.last()) {
+        let rank = |block: &Block| block.key().map_or(usize::MAX, |key| key.rank(&own.order));
+        blocks.sort_by_key(rank);
+    }
     blocks
 }
 
@@ -353,6 +389,7 @@ fn rows<'a>(
         };
         let gone = gone.map(str::to_owned);
         let head = Row {
+            key: block.key(),
             beside: gone.clone(),
             is_old: match block.owner {
                 Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
@@ -500,6 +537,7 @@ impl<'a> Row<'a> {
     fn new(is: Is, name: Cow<'a, str>) -> Row<'a> {
         Row {
             is,
+            key: None,
             name,
             sign: None,
             is_current: false,
@@ -712,6 +750,8 @@ pub struct Sidebar<'a> {
     pub new_project: String,
     /// The room that it has.
     pub height: f32,
+    /// Of the project that somebody drags.
+    pub landing: Option<&'a Landing>,
 }
 
 impl Sidebar<'_> {
@@ -720,7 +760,14 @@ impl Sidebar<'_> {
         let rows = self.listed.rows.iter().map(|row| {
             let status = row.status.map(word);
             (
-                (row.is, &row.name, row.sign, row.is_current, row.leads),
+                (
+                    row.is,
+                    &row.key,
+                    &row.name,
+                    row.sign,
+                    row.is_current,
+                    row.leads,
+                ),
                 (status, row.files, &row.beside, &row.under, row.is_old),
             )
         });
@@ -732,6 +779,7 @@ impl Sidebar<'_> {
             &theme.colours,
             (&self.new_project, &self.tools, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
+            self.landing,
         );
         memo("sidebar", version, || self.build(theme))
     }
@@ -760,7 +808,9 @@ impl Sidebar<'_> {
                     .child(tools::toggle(theme))
                     .child(self.plus(theme)),
             );
-        let mut lines = Vec::new();
+        let mut lines: Vec<El> = Vec::new();
+        // The key of each project, and what stands below its name.
+        let mut projects: Vec<(Option<&ProjectKey>, Vec<El>)> = Vec::new();
         let mut used = 0.0;
         let mut rest = &self.listed.rows[..];
         while let [first, after @ ..] = rest {
@@ -769,24 +819,38 @@ impl Sidebar<'_> {
             let (team, others) = rest.split_at(1 + count);
             rest = others;
             let pad = if count > 0 { PAD } else { 0.0 };
-            let above = if first.is_head() && !lines.is_empty() {
+            if first.is_head() {
+                projects.push((first.key.as_ref(), Vec::new()));
+            }
+            let above = if first.is_head() && projects.len() > 1 {
                 ABOVE
             } else {
                 0.0
             };
             let rows = team.iter().map(|row| row.view(theme, pad));
             let rows = col().mx(SIDE).mt(above).mb(BELOW).py(pad).children(rows);
-            lines.push(match count > 0 {
+            let rows = match count > 0 {
                 true => rows.radius(round::GROUP).fill(ground::team(theme)),
                 false => rows,
-            });
+            };
+            if let Some((_, all)) = projects.last_mut() {
+                all.push(rows);
+            }
             let heights: f32 = team.iter().map(Row::height).sum();
             used += above + heights + 2.0 * pad + BELOW;
         }
+        let last = projects.last().and_then(|(key, _)| key.cloned());
+        let projects = projects.into_iter();
+        lines.extend(projects.map(|(key, rows)| self.project(key, rows, theme)));
         lines.extend(self.listed.away.iter().map(|away| away.view(theme)));
         used += self.listed.away.len() as f32 * ROW;
         let rest = col().w_full().grow(1.0).min_h(0.0).key("projects");
         let rest = rest.children(lines);
+        // The room below them is the end of the list.
+        let rest = match last {
+            Some(last) => takes(rest, last, |_| true),
+            None => rest,
+        };
         // With an area that scrolls, Rune draws the whole window again for each key.
         // Nobody knows here how many lines that takes, so the rows can scroll beside it.
         let rest = match self.trouble.is_none() && used <= self.height - TITLE - FOOT {
@@ -813,6 +877,25 @@ impl Sidebar<'_> {
                 .child(says.wrap().min_w(0.0).grow(1.0))
         });
         all.child(top).child(rest).children(trouble).child(foot)
+    }
+
+    /// With the line where the one that somebody drags lands.
+    fn project(&self, key: Option<&ProjectKey>, rows: Vec<El>, theme: &Theme) -> El {
+        let all = col().w_full().children(rows);
+        let Some(key) = key else {
+            return all;
+        };
+        let line = match self.landing {
+            Some(Landing::Before(next)) if next == key => Some((Some(0.0), None)),
+            Some(Landing::After(last)) if last == key => Some((None, Some(0.0))),
+            _ => None,
+        };
+        let line = line.map(|(top, bottom)| {
+            let line = el().key("landing").h(MARK).radius(MARK / 2.0);
+            line.pin(Some(SIDE), top, Some(SIDE), bottom)
+                .fill(rgb(theme.active))
+        });
+        takes(all, key.clone(), |at| at.y > at.h / 2.0).children(line)
     }
 
     fn plus(&self, theme: &Theme) -> El {
@@ -872,6 +955,35 @@ impl Place<'_> {
             .child(named(&self.name, theme.font, theme.quiet));
         self.pressed(line)
     }
+}
+
+/// The row of a project, which goes with the mouse.
+fn dragged(row: El, key: &ProjectKey, name: &str) -> El {
+    let name = name.to_owned();
+    let row = row.drag_payload(key.clone());
+    row.drag_preview(move |s: &Window| {
+        let theme = &s.theme;
+        let name = named(&name, sized(theme.strong, 0.5), theme.ink);
+        let card = rune::row().w_full().h_full().px(SIDE).items_center();
+        let card = card.radius(round::PART).fill(rgb(theme.floats));
+        ground::lifted(card.border(LINE, ground::hair(theme)), theme).child(name)
+    })
+}
+
+/// Lets a dragged project land at this one. `is_below`: at which side, by the place of the mouse in `area`.
+fn takes(area: El, key: ProjectKey, is_below: fn(&PointerEvent) -> bool) -> El {
+    let drops_at = key.clone();
+    area.on_payload_hover(move |s: &mut Window, hover: &PayloadHover, _| {
+        let project = hover.downcast_ref::<ProjectKey>();
+        let landing = (project.zip(hover.point()))
+            .and_then(|(project, at)| s.lands(project, &key, is_below(&at)));
+        s.landing = landing;
+    })
+    .on_payload_drop_as(move |s: &mut Window, project: &ProjectKey, at, _| {
+        if let Some(landing) = s.lands(project, &drops_at, is_below(&at)) {
+            s.move_project(project, landing);
+        }
+    })
 }
 
 /// As wide as the sign of a tab.
@@ -954,8 +1066,12 @@ impl Row<'_> {
             .pr(12.0 - pad)
             .radius(round::PART)
             .items_center()
-            .hover_group()
-            .press_on_down();
+            .hover_group();
+        // That of a project can be dragged, so it waits until the button is up.
+        let line = match self.is_head() {
+            true => line,
+            false => line.press_on_down(),
+        };
         // A folded project has what the window shows.
         let line = match self.is_current && !matches!(self.is, Is::Open(_)) {
             true => line.fill(ground::chosen(theme)).current(Current::Page),
@@ -975,6 +1091,10 @@ impl Row<'_> {
         match self.is {
             Is::Open(id) | Is::Folded(id) => {
                 let is_open = matches!(self.is, Is::Open(_));
+                let line = match &self.key {
+                    Some(key) => dragged(line, key, &self.name),
+                    None => line,
+                };
                 line.key(format!("project-{}-{}", id.machine.0, id.id.0))
                     .expanded(is_open)
                     .pl(SIDE)

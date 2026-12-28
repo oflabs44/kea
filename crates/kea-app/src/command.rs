@@ -59,6 +59,10 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Moves the project in the sidebar, above the one before it.
+    ProjectUp,
+    /// The same, below the next one.
+    ProjectDown,
     /// Makes the project local, or puts it into the Cloudflare account of the person.
     Local,
     /// Shows the page with the tasks.
@@ -234,6 +238,12 @@ pub const COMMANDS: &[Command] = &[
         "project.fold",
         "Fold or open these agents, or this project",
         Action::Fold,
+    ),
+    command("project.up", "Move this project up", Action::ProjectUp),
+    command(
+        "project.down",
+        "Move this project down",
+        Action::ProjectDown,
     ),
     command(
         "project.local",

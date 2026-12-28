@@ -15,8 +15,8 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
     Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
-    Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
-    WorkerState,
+    ProjectKey, Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker,
+    WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -95,6 +95,13 @@ pub enum Runs {
 pub enum ProjectRef {
     Id(ProjectId),
     Name(String),
+}
+
+/// On which side of another project.
+#[derive(Clone, Copy)]
+pub enum Side {
+    Before,
+    After,
 }
 
 /// Which pane a command means.
@@ -183,6 +190,8 @@ pub struct Model {
     /// Above every ID that was ever used.
     pub next_id: u64,
     pub projects: Vec<Arc<Project>>,
+    /// As the person sees the projects of all machines: see [`kea_protocol::state::State::order`].
+    pub order: Vec<ProjectKey>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
     /// What programs say that they do. It is never saved: the next server reads it again from what
@@ -243,6 +252,56 @@ impl Model {
             place: Default::default(),
         }));
         id
+    }
+
+    /// The key of one here, or a key as it is.
+    fn key(&self, wanted: &ProjectRef, machine: &MachineId) -> Result<ProjectKey, Refusal> {
+        match (self.position(wanted), wanted) {
+            (Ok(at), _) => Ok(self.projects[at].key(machine)),
+            (Err(refusal), ProjectRef::Name(name)) => {
+                ProjectKey::try_from(name.clone()).or(Err(refusal))
+            }
+            (Err(refusal), ProjectRef::Id(_)) => Err(refusal),
+        }
+    }
+
+    /// Puts a project before or after another one in the sidebar. `among`: the keys as the person sees them, with those
+    /// of other machines, which this one does not know.
+    pub fn move_project(
+        &mut self,
+        (project, side, other): (&ProjectRef, Side, &ProjectRef),
+        among: Vec<ProjectKey>,
+        machine: &MachineId,
+    ) -> Result<(), Refusal> {
+        let [project, other] = [self.key(project, machine)?, self.key(other, machine)?];
+        // Those without a place get the one that the person sees now, so that only one project moves.
+        let own = self
+            .projects
+            .iter()
+            .filter(|one| one.owner == Owner::Here {});
+        let own: Vec<_> = own.map(|one| one.key(machine)).collect();
+        for key in among.into_iter().chain(own) {
+            if !self.order.contains(&key) {
+                self.order.push(key);
+            }
+        }
+        if ![&project, &other]
+            .iter()
+            .all(|key| self.order.contains(key))
+        {
+            return refuse(Reason::NoSuchProject, "there is no such project");
+        }
+        if project == other {
+            return Ok(());
+        }
+        self.order.retain(|key| *key != project);
+        let at = other.rank(&self.order);
+        let at = match side {
+            Side::Before => at,
+            Side::After => at + 1,
+        };
+        self.order.insert(at, project);
+        Ok(())
     }
 
     /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
@@ -2629,6 +2688,7 @@ mod tests {
                 owner: Owner::Here {},
                 place: Default::default(),
             })],
+            order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),
@@ -2666,6 +2726,7 @@ mod tests {
             let mut model = Model {
                 next_id: 1,
                 projects: Vec::new(),
+                order: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 person: Person::default(),
@@ -2699,6 +2760,7 @@ mod tests {
         let mut model = Model {
             next_id: 1,
             projects: Vec::new(),
+            order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),

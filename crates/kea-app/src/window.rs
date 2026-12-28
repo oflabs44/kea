@@ -17,8 +17,8 @@ use kea_client::words::{self, Caller};
 use kea_client::{
     After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Label, Layout, Life, Look,
     Notification, NotificationState, PaneId, PickSource, Profile, ProgramId, ProgramStatus,
-    Project, Question, QuestionId, Reason, Register, Reported, Sender, Settings, Size, Tab, TabId,
-    Text, look::ReduceMotion,
+    Project, ProjectKey, Question, QuestionId, Reason, Register, Reported, Sender, Settings, Size,
+    Tab, TabId, Text, look::ReduceMotion,
 };
 use kea_nvim::hints::Hint;
 use kea_nvim::talk::Note;
@@ -63,7 +63,7 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Folded, Sidebar, Waiting};
+use crate::sidebar::{self, Folded, Landing, Sidebar, Waiting};
 use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -130,6 +130,8 @@ pub struct Window {
     pub theme: Theme,
     shown: Shown,
     pub folded: Folded,
+    /// Of the project that the person drags in the sidebar, while it would move.
+    pub landing: Option<Landing>,
     /// A person can take it away.
     has_sidebar: bool,
     /// Of each tab that has a zoomed pane.
@@ -799,6 +801,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             trouble: s.trouble(),
             new_project: s.shortcuts.now.ways(Action::NewProject),
             height: h,
+            landing: s.landing.as_ref(),
         };
         let place = Rect {
             w: sidebar::WIDTH,
@@ -1144,6 +1147,7 @@ impl Window {
             colours,
             shown,
             folded: Folded::default(),
+            landing: None,
             has_sidebar: settings.now.sidebar.show,
             settings,
             zooms: HashMap::new(),
@@ -3655,6 +3659,8 @@ impl Window {
                     self.folded.turn(head);
                 }
             }
+            Action::ProjectUp => self.shift_project(-1),
+            Action::ProjectDown => self.shift_project(1),
             Action::Local => {
                 if let Some((project, _)) = self.project() {
                     let mut args = Map::new();
@@ -3676,6 +3682,60 @@ impl Window {
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
             Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
+        }
+    }
+
+    /// The projects of the sidebar, in its order.
+    fn project_keys(&self) -> Vec<ProjectKey> {
+        let blocks = sidebar::blocks(&self.machines).into_iter();
+        blocks.filter_map(|block| block.key()).collect()
+    }
+
+    /// Where a project lands that somebody holds over the upper or the lower half of another one.
+    pub fn lands(
+        &self,
+        project: &ProjectKey,
+        over: &ProjectKey,
+        is_below: bool,
+    ) -> Option<Landing> {
+        let all = self.project_keys();
+        let at = all.iter().position(|key| key == over)?;
+        Landing::new(&all, project, at + usize::from(is_below))
+    }
+
+    /// The server of this machine keeps the order, also for the projects of the others.
+    pub fn move_project(&self, project: &ProjectKey, landing: Landing) {
+        let (side, other) = match landing {
+            Landing::Before(next) => ("before", next),
+            Landing::After(last) => ("after", last),
+        };
+        let mut args = Map::new();
+        args.insert("project".to_owned(), json!(project));
+        args.insert(side.to_owned(), json!(other));
+        args.insert("among".to_owned(), json!(self.project_keys()));
+        let failed = self.failed.0.clone();
+        let failed = Box::new(move |why| drop(failed.send(why)));
+        drop(self.want("project.move".into(), HERE, args, failed));
+    }
+
+    /// Moves the project of the shown tab by one place.
+    fn shift_project(&self, by: isize) {
+        let Some((project, _)) = self.project() else {
+            return;
+        };
+        let project = project.machine.on(project.id.id);
+        let blocks = sidebar::blocks(&self.machines);
+        let block = blocks.iter().find(|block| block.has(project));
+        let Some(key) = block.and_then(|block| block.key()) else {
+            return;
+        };
+        let all = self.project_keys();
+        let at = all.iter().position(|one| *one == key);
+        // The place after the next one is two further on.
+        let to = at.and_then(|at| at.checked_add_signed(if by < 0 { by } else { by + 1 }));
+        let to = to.filter(|to| *to <= all.len());
+        if let Some(landing) = to.and_then(|to| Landing::new(&all, &key, to)) {
+            self.move_project(&key, landing);
         }
     }
 
@@ -7443,6 +7503,183 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 .iter()
                 .all(|(name, _)| !name.starts_with("pane.re"))
         );
+    }
+
+    /// The key of a project of `mac` (`a`) or `pc` (`b`).
+    fn key_of(machine: char, id: u64) -> ProjectKey {
+        let machine = String::from(machine).repeat(32).try_into().unwrap();
+        ProjectKey::local(&machine, ProjectId(id))
+    }
+
+    /// Two projects here, and one on another machine.
+    fn three_projects() -> Fake {
+        let mut fake = Fake::with(2);
+        let machine = |id: char| Some(String::from(id).repeat(32).try_into().unwrap());
+        let one = |id, name| project(id, name, vec![tab(id * 10, &[id * 10 + 1])]);
+        fake.server.send_replace(Server::Known(Arc::new(Work {
+            machine: machine('a'),
+            projects: vec![one(1, "shop"), one(2, "site")],
+            ..Work::default()
+        })));
+        fake.other_is(Server::Known(Arc::new(Work {
+            machine: machine('b'),
+            projects: vec![one(1, "bar")],
+            ..Work::default()
+        })));
+        fake.frame();
+        fake.called();
+        fake
+    }
+
+    /// The middle of what has this key.
+    fn middle(fake: &Fake, key: &str) -> (f32, f32) {
+        let all = fake.window.elements();
+        let one = all.iter().find(|one| one.key.as_deref() == Some(key));
+        let [x, y, w, h] = one.unwrap_or_else(|| panic!("no {key}")).rect;
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    fn order_is(fake: &mut Fake, order: Vec<ProjectKey>) {
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let work = Work {
+            order,
+            ..Work::clone(work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+    }
+
+    fn moves(fake: &mut Fake) -> Vec<Value> {
+        let called = fake.called().into_iter();
+        let moves = called.filter(|(name, _)| *name == "project.move");
+        moves.map(|(_, args)| args).collect()
+    }
+
+    #[test]
+    fn a_dragged_project_lands_at_the_line_and_a_click_still_folds() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let has_line = |fake: &Fake| {
+            let all = fake.window.elements();
+            all.iter().any(|one| one.key.as_deref() == Some("landing"))
+        };
+        let drag = |fake: &mut Fake, from: &str, to: (f32, f32)| {
+            let from = middle(fake, from);
+            fake.window.pointer_move(from.0, from.1);
+            fake.frame();
+            fake.window.pointer_down(from.0, from.1);
+            fake.frame();
+            fake.window.pointer_move(to.0, to.1);
+            fake.frame();
+            fake.frame();
+        };
+        let release = |fake: &mut Fake, at: (f32, f32)| {
+            fake.window.pointer_up(at.0, at.1);
+            fake.frame();
+            fake.frame();
+        };
+
+        // The last one goes above the first one, on the other machine or not.
+        let top = middle(&fake, "project-0-1");
+        drag(&mut fake, "project-1-1", top);
+        assert_eq!(
+            fake.window.state.landing,
+            Some(Landing::Before(shop.clone()))
+        );
+        assert!(has_line(&fake));
+        release(&mut fake, top);
+        let all = json!([shop, site, bar]);
+        let args = json!({ "project": bar, "before": shop, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+        assert!(!has_line(&fake));
+
+        // Into the empty room below them, that is the end.
+        let below = (100.0, 500.0);
+        drag(&mut fake, "project-0-1", below);
+        release(&mut fake, below);
+        let args = json!({ "project": shop, "after": bar, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+
+        // Where it is already, beside the sidebar, and after Escape nothing moves, and nothing folds.
+        let own = middle(&fake, "tab-0-10");
+        for to in [own, (SIDE + 300.0, 300.0)] {
+            drag(&mut fake, "project-0-1", to);
+            assert!(!has_line(&fake));
+            release(&mut fake, to);
+        }
+        drag(&mut fake, "project-0-1", below);
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        assert!(!has_line(&fake));
+        release(&mut fake, below);
+        assert_eq!(moves(&mut fake), [] as [Value; 0]);
+
+        // Two points are no drag.
+        let is_open = |fake: &Fake| {
+            let all = fake.window.elements();
+            all.iter().any(|one| one.key.as_deref() == Some("tab-0-10"))
+        };
+        assert!(is_open(&fake));
+        let near = (top.0 + 2.0, top.1);
+        drag(&mut fake, "project-0-1", near);
+        assert!(is_open(&fake));
+        release(&mut fake, near);
+        assert!(!is_open(&fake));
+        assert_eq!(moves(&mut fake), [] as [Value; 0]);
+    }
+
+    #[test]
+    fn a_long_sidebar_scrolls_while_a_project_is_dragged_to_its_end() {
+        let mut fake = Fake::empty();
+        let machine = String::from('a').repeat(32).try_into().unwrap();
+        let one = |id: u64| project(id, &format!("p{id}"), vec![tab(id * 100, &[id * 100 + 1])]);
+        fake.server.send_replace(Server::Known(Arc::new(Work {
+            machine: Some(machine),
+            projects: (1..=20).map(one).collect(),
+            ..Work::default()
+        })));
+        fake.frame();
+        fake.called();
+        let from = middle(&fake, "project-0-1");
+        let end = (from.0, 600.0);
+        fake.window.pointer_down(from.0, from.1);
+        fake.frame();
+        fake.window.pointer_move(end.0, end.1);
+        fake.waits_for(8.0);
+        assert_eq!(
+            fake.window.state.landing,
+            Some(Landing::After(key_of('a', 20)))
+        );
+        fake.window.pointer_up(end.0, end.1);
+        fake.frame();
+        assert_eq!(moves(&mut fake)[0]["after"], json!(key_of('a', 20)));
+    }
+
+    #[test]
+    fn the_sidebar_follows_the_order_of_this_machine_and_a_command_moves_by_one() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        // Between two of this machine. One that is gone takes no room, and one without a place is last.
+        let gone = key_of('a', 9);
+        order_is(&mut fake, vec![gone, site.clone(), bar.clone()]);
+        let all = [site.clone(), bar.clone(), shop.clone()];
+        assert_eq!(fake.window.state.project_keys(), all);
+        // Its connection ends, and it stays there.
+        fake.other_away();
+        assert_eq!(fake.window.state.project_keys(), all);
+
+        let shifts = |fake: &mut Fake, tab: u64, action: Action| {
+            let tab = HERE.on(TabId(tab));
+            fake.window.update(|s, tx| s.click(tab, None, tx));
+            fake.window.update(|s, tx| s.act(action, tx));
+            moves(fake)
+        };
+        let up = json!({ "project": shop, "before": bar, "among": all });
+        assert_eq!(shifts(&mut fake, 10, Action::ProjectUp), [up]);
+        assert!(shifts(&mut fake, 10, Action::ProjectDown).is_empty());
+        let down = json!({ "project": site, "before": shop, "among": all });
+        assert_eq!(shifts(&mut fake, 20, Action::ProjectDown), [down]);
+        assert!(shifts(&mut fake, 20, Action::ProjectUp).is_empty());
     }
 
     #[test]

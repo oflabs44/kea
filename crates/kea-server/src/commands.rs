@@ -40,7 +40,8 @@ use crate::link::{Link, Trouble};
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
-    Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Sizing, Toward, refuse,
+    Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Side, Sizing, Toward,
+    refuse,
 };
 use crate::notes;
 use crate::nvim::Nvim;
@@ -48,8 +49,8 @@ use crate::pick::given::{Given, What};
 use crate::pick::preview::Preview;
 use crate::pick::{self, Pick};
 use crate::registry::{
-    Answer, Argument, EditorPicture, Folders, Keys, Lines, NewLabel, Object, Registry, Rows, Time,
-    choices, fields, folded, is_key,
+    Answer, Argument, EditorPicture, Folders, Keys, Lines, NewLabel, Object, ProjectKeys, Registry,
+    Rows, Time, choices, fields, folded, is_key,
 };
 use crate::restart::{self, No, restart};
 use crate::streams::{Source, Stream};
@@ -83,6 +84,12 @@ pub fn all() -> Registry {
         project_show,
     );
     all.add("project.rename", "Rename a project", project_rename);
+    all.add(
+        "project.move",
+        "Put a project before or after another one in the sidebar. With a key as `kea events` has it in `order`, also one \
+         of another computer. It is for the window of this computer, and `project list` has the same order",
+        project_move,
+    );
     all.add(
         "project.remove",
         "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
@@ -528,6 +535,17 @@ fields! {
         project: ProjectRef,
         /// Its new name
         name: String,
+    }
+
+    struct ProjectMove {
+        /// The project
+        project: ProjectRef,
+        /// The one that comes after it then
+        before: Option<ProjectRef>,
+        /// The one that comes before it then
+        after: Option<ProjectRef>,
+        /// For the window: the keys of all projects that it shows, in their order
+        among: ProjectKeys,
     }
 
     struct ProjectRemove {
@@ -2653,10 +2671,12 @@ fn path_of(folder: &Text) -> PathBuf {
 }
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
-    let projects = (draft.model.projects.iter())
-        .map(|p| shown((**p).clone()))
-        .collect();
-    Ok(Projects { projects })
+    let mut projects: Vec<_> = draft.model.projects.iter().collect();
+    projects.sort_by_key(|project| project.key(&draft.machine).rank(&draft.model.order));
+    let projects = projects.into_iter().map(|p| shown((**p).clone()));
+    Ok(Projects {
+        projects: projects.collect(),
+    })
 }
 
 async fn project_show(core: Arc<Core>, args: ProjectShow) -> Result<Answer<ShownProject>, Refusal> {
@@ -2721,6 +2741,20 @@ fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Ref
     Ok(Nothing {})
 }
 
+fn project_move(draft: &mut Draft, args: ProjectMove) -> Result<Nothing, Refusal> {
+    let (side, other) = match (&args.before, &args.after) {
+        (Some(other), None) => (Side::Before, other),
+        (None, Some(other)) => (Side::After, other),
+        _ => {
+            let why = "say where it goes: before another project, or after one";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    let what = (&args.project, side, other);
+    (draft.model).move_project(what, args.among.0, &draft.machine)?;
+    Ok(Nothing {})
+}
+
 fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Refusal> {
     let at = draft.model.position(&args.project)?;
     let project = &draft.model.projects[at];
@@ -2746,7 +2780,8 @@ fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Ref
         );
         return refuse(Reason::NotEmpty, why);
     }
-    draft.model.projects.remove(at);
+    let gone = draft.model.projects.remove(at).key(&draft.machine);
+    draft.model.order.retain(|key| *key != gone);
     Ok(Nothing {})
 }
 

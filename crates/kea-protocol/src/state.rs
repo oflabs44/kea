@@ -695,6 +695,10 @@ pub struct State {
     #[serde(flatten)]
     pub position: Position,
     pub projects: Vec<Project>,
+    /// The projects of the sidebar in the order that the person gave them, also those of other machines. One that is not
+    /// in it comes after them. It can name some that are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<ProjectKey>,
     /// Every worker that the server knows of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
@@ -762,7 +766,60 @@ pub struct Project {
     pub place: Place,
 }
 
+/// Which project it is on all machines of the person: its ID in their Cloudflare account, or for a local one
+/// `<machine>:<number>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProjectKey(String);
+
+impl ProjectKey {
+    pub fn local(machine: &MachineId, id: ProjectId) -> ProjectKey {
+        ProjectKey(format!("{}:{}", String::from(machine.clone()), id.0))
+    }
+
+    /// Where it is in this order. Those that are not in it are last, and stay as they are among each other.
+    pub fn rank(&self, order: &[ProjectKey]) -> usize {
+        let at = order.iter().position(|key| key == self);
+        at.unwrap_or(usize::MAX)
+    }
+}
+
+impl TryFrom<String> for ProjectKey {
+    type Error = &'static str;
+
+    fn try_from(key: String) -> Result<ProjectKey, Self::Error> {
+        let (id, number) = match key.split_once(':') {
+            Some((machine, number)) => (machine, Some(number)),
+            None => (&key[..], None),
+        };
+        let is_id = MachineId::try_from(id.to_owned()).is_ok();
+        match is_id && number.is_none_or(|number| number.parse::<u64>().is_ok()) {
+            true => Ok(ProjectKey(key)),
+            false => {
+                Err("the key of a project is its ID in the account, or its machine and its number")
+            }
+        }
+    }
+}
+
+impl From<ProjectKey> for String {
+    fn from(key: ProjectKey) -> String {
+        key.0
+    }
+}
+
 impl Project {
+    /// `machine`: the one that has it. A place for guests has the key of their project.
+    pub fn key(&self, machine: &MachineId) -> ProjectKey {
+        match (&self.owner, &self.place) {
+            (Owner::Guest { guest_of }, _) => {
+                ProjectKey::local(&guest_of.machine, guest_of.project.id)
+            }
+            (Owner::Here {}, Place::Cloud { id }) => ProjectKey(id.clone()),
+            (Owner::Here {}, Place::Local) => ProjectKey::local(machine, self.id),
+        }
+    }
+
     /// Those in the tabs, and then the hidden ones.
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
         fn all<'a>(layout: &'a Layout, to: &mut Vec<&'a Pane>) {
