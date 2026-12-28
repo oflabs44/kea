@@ -281,6 +281,12 @@ pub async fn run(core: Arc<Core>) {
                 if since.elapsed() > AGAIN.1 {
                     pause = AGAIN.0;
                 }
+                // Somebody joined, so it goes on with the new login at once.
+                if matches!(core.cloud.lock().link, Link::Connecting) {
+                    core.cloud.lock().asked.clear();
+                    pause = AGAIN.0;
+                    continue;
+                }
                 core.cloud.says(Link::Away(why));
             }
             Ok(Err(link)) => core.cloud.says(link),
@@ -379,6 +385,11 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                         continue;
                     }
                 }
+            }
+            () = core.cloud.joined.notified() => {
+                // The account keeps this connection open, also after an update of the Worker.
+                core.cloud.says(Link::Connecting);
+                return "somebody joined".to_owned();
             }
             Some(text) = out.recv() => {
                 if let Err(e) = socket.send(Message::text(text)).await {

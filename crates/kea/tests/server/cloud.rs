@@ -338,6 +338,23 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
     });
 }
 
+/// As a second `kea cloud login` does it, while the connection of before stands.
+#[test]
+fn a_computer_that_joins_again_is_connected_with_the_new_secret() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = Cloud::start(&home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    let invited = home.call(&["cloud", "invite"])["command"].take();
+    let words: Vec<_> = invited.as_str().unwrap().split(' ').collect();
+    // The first secret is worth nothing any more, so only a new connection can be good.
+    cloud.account.lock().unwrap().is_first_away = true;
+    let joined = home.call(&words[1..]);
+    assert_eq!(joined["connection"], "connected", "{joined}");
+    home.call(&["project", "new", "shop"]);
+    eventually("the account hears of it", || cloud.names() == ["shop"]);
+}
+
 #[test]
 fn two_computers_ask_for_a_repository_that_is_just_being_made() {
     let (one, two) = (Home::new(), Home::new());
