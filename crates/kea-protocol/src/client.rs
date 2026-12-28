@@ -660,7 +660,11 @@ pub enum Event {
     ConnectBack {},
     /// On a lent connection: somebody here uses it now. Answer: [`Tell::Begun`].
     #[serde(rename = "connection.begin")]
-    Begin {},
+    Begin {
+        /// So many more wait here for another one. An older server does not say it.
+        #[serde(default)]
+        waits: usize,
+    },
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,

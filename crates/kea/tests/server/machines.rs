@@ -971,6 +971,45 @@ fn a_dead_login_that_connections_share_holds_up_no_new_one() {
     });
 }
 
+/// The first address is silent, as that of a network that is not there, and to open a connection takes a while.
+#[test]
+fn many_commands_at_once_get_through_over_lent_connections() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["main", "pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"main\", \"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host("main", "exec sleep 60");
+    near.host("pc", "sleep 0.2; far");
+    let _near_server = near.serve();
+    let list = || {
+        let list = far.run(&["machine", "list"]);
+        // It is empty at first.
+        list["machines"].get(0).cloned().unwrap_or_default()
+    };
+    eventually("it is connected", || {
+        list()["connection"] == "connected from there"
+    });
+    let host = list()["name"].as_str().unwrap().to_owned();
+    let begin = Instant::now();
+    let all: Vec<_> = (0..14)
+        .map(|_| {
+            let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+            kea.args(["--on", &host, "project", "list"]);
+            kea.stdout(Stdio::null()).stderr(Stdio::piped());
+            kea.spawn().unwrap()
+        })
+        .collect();
+    for one in all {
+        let out = one.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", said_by(&out));
+    }
+    // One after the other, they need more than a second each.
+    let took = begin.elapsed();
+    assert!(took < Duration::from_secs(6), "{took:?}");
+}
+
 /// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
 #[test]
 fn a_client_from_there_is_not_asked_again_and_again() {

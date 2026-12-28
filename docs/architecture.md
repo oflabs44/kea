@@ -165,6 +165,7 @@ profile = "main"
 - **A dead login holds up each new connection in it.** So when a lent one says nothing for 5 seconds, or a new one gets no answer in 10, the server takes the login out of use (`ssh -O stop`), and the next connection makes a new one. What still goes over the old one goes on.
 - **The price:** while the login stands, and up to a minute after its last connection, each program of the same user can open a shell on the other machine through its socket, without the key. The socket is in the folder of the profile, which no other user can open.
 - **A window, and each command of its own, still sign in themselves.** So does a lent connection when the other side takes no more on one login (`MaxSessions`, 10 as `sshd` comes).
+- **When many commands wait, the server lends several at the same time**, up to 8 in all, so that they fit in one login ([the protocol](protocol.md#the-way-back)).
 
 **Framing.** A length, a kind, and the content: a JSON-RPC 2.0 message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 

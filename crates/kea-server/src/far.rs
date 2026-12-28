@@ -2,7 +2,8 @@
 //!
 //! - It stays connected to each machine of its settings, and lends that connection to the server there.
 //! - That server uses it backwards: a command there with `--on` this machine goes over it. Then this server lends
-//!   the next one. So each use has a connection of its own, and none can hold up another.
+//!   the next one, or as many as are waited for there. So each use has a connection of its own, and none can hold up
+//!   another.
 //! - What comes backwards is a caller of that machine ([`crate::connection::serve_back`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,7 +22,7 @@ use kea_protocol::state::There;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::futures::Notified;
-use tokio::sync::{Notify, Semaphore, broadcast, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
 
@@ -44,6 +45,9 @@ const NEXT: Duration = Duration::from_secs(10);
 const EXPECTED: Duration = Duration::from_secs(15);
 /// So many lent connections wait at a machine, so that a second use right after one need not wait for a sign-in.
 const SPARES: usize = 2;
+/// More than the spares are lent only up to so many in all, so that they fit in one login: `sshd` takes 10 there as it
+/// comes, and one that has just ended can still count.
+const ONE_LOGIN: usize = 8;
 /// The pause after a try that can have asked the person, or that cannot help. A connection of
 /// somebody else that got through ends it, and whoever looks at the list.
 const QUIET: Duration = Duration::from_secs(60 * 60);
@@ -108,6 +112,8 @@ struct Lender {
     /// Those that nobody uses, each with its number.
     spares: Vec<(u64, oneshot::Sender<Wanted>)>,
     used: usize,
+    /// So many wait for the next one.
+    waits: usize,
     last: Last,
 }
 
@@ -145,7 +151,11 @@ enum Last {
     Lost(u64),
 }
 
-type Wanted = oneshot::Sender<UnixStream>;
+/// Somebody wants it, and so many more wait for another one.
+struct Wanted {
+    give: oneshot::Sender<UnixStream>,
+    waits: usize,
+}
 
 /// A connection that somebody here uses.
 pub struct Use {
@@ -158,6 +168,20 @@ impl Drop for Use {
     fn drop(&mut self) {
         if let Some(lender) = self.core.far.lock().lenders.get_mut(&self.machine) {
             lender.used -= 1;
+        }
+    }
+}
+
+/// Somebody waits for the next connection of this machine.
+struct Waits<'a> {
+    far: &'a Far,
+    machine: MachineId,
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        if let Some(lender) = self.far.lock().lenders.get_mut(&self.machine) {
+            lender.waits -= 1;
         }
     }
 }
@@ -251,46 +275,73 @@ pub fn agent(core: &Core) -> Option<OsString> {
 }
 
 /// Keeps connections lent to this machine, for as long as the server runs.
+///
+/// While nothing is lent, it opens one at a time: each try can ask the person for their key. After that, as many at once
+/// as somebody there waits for: they share the login of the first.
 async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
     let places = Arc::new(Semaphore::new(MOST_USED));
-    // Each one ends when it is used (`true`) or lost.
+    let mut opens = JoinSet::new();
+    // Each one ends when it is used or lost.
     let mut spares = JoinSet::new();
-    // When it was reached, until something fails.
-    let mut reached: Option<Instant> = None;
+    // So many wait there for one.
+    let mut waits = 0;
+    // When it was reached, and over which address, until something fails.
+    let mut reached: Option<(Instant, Option<String>)> = None;
     let mut tried: u32 = 0;
+    let woken = wake.notified();
+    tokio::pin!(woken);
     loop {
         // From before the try: what comes while it runs counts for the pause after it.
-        let woken = wake.notified();
-        tokio::pin!(woken);
-        woken.as_mut().enable();
-        let mut lost = false;
-        while let Some(ended) = spares.try_join_next() {
-            match ended {
-                Ok(true) => tried = 0,
-                _ => lost = true,
-            }
+        if opens.is_empty() {
+            woken.set(wake.notified());
+            woken.as_mut().enable();
         }
-        let was_lost = || NoLend::Away("the connection was lost".to_owned());
-        let failed = if lost {
-            was_lost()
-        } else if spares.len() < SPARES {
+        while opens.is_empty() || reached.is_some() {
+            let free = opens.len() + spares.len();
+            let taken = MOST_USED - places.available_permits();
+            if free >= SPARES && (free >= waits || taken >= ONE_LOGIN) {
+                break;
+            }
+            let Ok(place) = places.clone().try_acquire_owned() else {
+                break;
+            };
+            // One at a time takes the addresses in their order, and so finds a better one that works again. Those beside it
+            // do not wait for one that is silent.
+            let over = match &reached {
+                Some((_, over)) if !opens.is_empty() => over.clone(),
+                _ => None,
+            };
             core.far.begins(&name);
-            match lend(&core, &name, &places, &mut spares).await {
-                Ok(Reached::Other) => {
-                    reached.get_or_insert_with(Instant::now);
+            opens.spawn(lend(core.clone(), name.clone(), over, place));
+        }
+        let failed = tokio::select! {
+            Some(opened) = opens.join_next() => match opened {
+                Ok(Ok(Reached::Other(over, spare))) => {
+                    let since = reached.map_or_else(Instant::now, |(since, _)| since);
+                    reached = Some((since, over));
+                    spares.spawn(spare);
                     continue;
                 }
-                Ok(Reached::Itself) => return core.far.says(&name, MachineLink::Itself, None),
-                Err(why) => why,
-            }
-        } else if let Some(Ok(true)) = spares.join_next().await {
-            tried = 0;
-            continue;
-        } else {
-            was_lost()
+                Ok(Ok(Reached::Itself)) => return core.far.says(&name, MachineLink::Itself, None),
+                Ok(Err(why)) => why,
+                Err(e) => NoLend::Away(e.to_string()),
+            },
+            Some(ended) = spares.join_next() => match ended {
+                Ok(Some(more)) => {
+                    waits = more;
+                    tried = 0;
+                    continue;
+                }
+                _ => NoLend::Away("the connection was lost".to_owned()),
+            },
+            // All are used.
+            _ = places.acquire() => continue,
         };
+        // They go the same way, and the next try is alone again.
+        opens = JoinSet::new();
+        waits = 0;
         // Not the time of the try: one that hangs is no good connection.
-        if reached.take().is_some_and(|at| at.elapsed() >= LIVES) {
+        if reached.take().is_some_and(|(at, _)| at.elapsed() >= LIVES) {
             tried = 0;
         }
         // Nobody is told: a machine that sleeps is no error.
@@ -301,7 +352,7 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                     core.far.says(&name, MachineLink::Away { since, why }, None);
                 }
                 let pause = Duration::from_millis(500).saturating_mul(1 << tried.min(10));
-                tried = match rest(pause.min(LONGEST_PAUSE), woken).await {
+                tried = match rest(pause.min(LONGEST_PAUSE), woken.as_mut()).await {
                     Rest::Over => tried.saturating_add(1),
                     Rest::Changed => 0,
                 };
@@ -311,7 +362,7 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
             NoLend::TooOld => MachineLink::TooOld,
         };
         core.far.says(&name, link, None);
-        let _ = timeout(QUIET, woken).await;
+        let _ = timeout(QUIET, woken.as_mut()).await;
     }
 }
 
@@ -341,20 +392,22 @@ async fn rest(pause: Duration, mut woken: Pin<&mut Notified<'_>>) -> Rest {
 
 /// Which Kea a try reached.
 enum Reached {
-    Other,
+    /// Over this address. The connection waits until somebody there uses it, and gives how many more wait there then.
+    /// `None`: it is lost.
+    Other(Option<String>, Spare),
     /// The entry of the settings leads to this one.
     Itself,
 }
 
-/// Lends one more connection, which `spares` waits on.
+type Spare = Pin<Box<dyn Future<Output = Option<usize>> + Send>>;
+
+/// Lends one more connection. `first`: the address that it tries first.
 async fn lend(
-    core: &Arc<Core>,
-    name: &str,
-    places: &Arc<Semaphore>,
-    spares: &mut JoinSet<bool>,
+    core: Arc<Core>,
+    name: String,
+    first: Option<String>,
+    place: OwnedSemaphorePermit,
 ) -> Result<Reached, NoLend> {
-    let place = places.clone().acquire_owned().await;
-    let place = place.map_err(|e| NoLend::Away(e.to_string()))?;
     let own = There {
         machine: core.machine.clone(),
         host: sys::host_name(),
@@ -367,25 +420,22 @@ async fn lend(
         machine,
         over,
         begun,
-    } = (core.others.lends)(name.to_owned(), own, agent(core)).await?;
+    } = (core.others.lends)(name.clone(), own, agent(&core), first).await?;
     if machine == core.machine {
         return Ok(Reached::Itself);
     }
-    core.far
-        .says(name, MachineLink::Connected { over }, Some(&machine));
-    let (core, name) = (core.clone(), name.to_owned());
-    spares.spawn(async move {
-        let Ok((stream, keep)) = begun.await else {
-            return false;
-        };
+    let link = MachineLink::Connected { over: over.clone() };
+    core.far.says(&name, link, Some(&machine));
+    let spare = async move {
+        let (stream, keep, waits) = begun.await.ok()?;
         let serve = connection::serve_back(core, stream, machine, name);
         tokio::spawn(async move {
             serve.await;
             drop((keep, place));
         });
-        true
-    });
-    Ok(Reached::Other)
+        Some(waits)
+    };
+    Ok(Reached::Other(over, Box::pin(spare)))
 }
 
 /// A connection that another server lent to this one, until somebody takes it or it is lost.
@@ -403,6 +453,7 @@ pub async fn keep(core: &Arc<Core>, mut stream: UnixStream, buffer: Vec<u8>, the
                 host: String::new(),
                 spares: Vec::new(),
                 used: 0,
+                waits: 0,
                 last: Last::Lost(now()),
             });
         let was_there = lender.is_there();
@@ -421,7 +472,7 @@ pub async fn keep(core: &Arc<Core>, mut stream: UnixStream, buffer: Vec<u8>, the
     };
     match taken {
         // Nobody may wait any more.
-        Some(wanted) => drop(wanted.send(stream)),
+        Some(wanted) => drop(wanted.give.send(stream)),
         None => {
             if let Some(lender) = core.far.lock().lenders.get_mut(&machine) {
                 lender.spares.retain(|(one, _)| *one != number);
@@ -462,7 +513,8 @@ async fn park(
         }
     };
     let begins = async {
-        write(stream, Event::Begin {}.encode()).await?;
+        let waits = wanted.waits;
+        write(stream, Event::Begin { waits }.encode()).await?;
         loop {
             while let Some(message) = said(&mut buffer)? {
                 if let FromClient::Tell(Tell::Begun {}) = message {
@@ -502,6 +554,7 @@ pub async fn join(
     machine: Option<&MachineId>,
 ) -> Result<Use, &'static str> {
     let until = Instant::now() + NEXT;
+    let mut waiting: Option<Waits> = None;
     loop {
         let lent = core.far.lent.notified();
         tokio::pin!(lent);
@@ -521,20 +574,35 @@ pub async fn join(
                 return Err("none");
             };
             // Without a spare, the next one is on its way.
-            lender.spares.pop().map(|(_, spare)| {
-                lender.last = Last::Used(Instant::now());
-                lender.used += 1;
-                (id.clone(), spare)
-            })
+            match lender.spares.pop() {
+                Some((_, spare)) => {
+                    lender.last = Last::Used(Instant::now());
+                    lender.used += 1;
+                    let waits = lender.waits - usize::from(waiting.is_some());
+                    Some((id.clone(), spare, waits))
+                }
+                None => {
+                    if waiting.is_none() {
+                        lender.waits += 1;
+                        let machine = id.clone();
+                        waiting = Some(Waits {
+                            far: &core.far,
+                            machine,
+                        });
+                    }
+                    None
+                }
+            }
         };
-        let Some((machine, spare)) = spare else {
+        let Some((machine, spare, waits)) = spare else {
             match timeout_at(until, lent).await {
                 Ok(()) => continue,
                 Err(_) => return Err("none that is free"),
             }
         };
         let (give, given) = oneshot::channel();
-        let _ = spare.send(give);
+        drop(waiting.take());
+        let _ = spare.send(Wanted { give, waits });
         match given.await {
             Ok(stream) => {
                 return Ok(Use {
