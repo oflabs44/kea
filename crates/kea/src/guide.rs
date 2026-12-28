@@ -423,7 +423,7 @@ const EXAMPLES: [Example; 18] = [
         words: "capture 7",
     },
     plain(
-        "Open a file at a line, in an editor beside your pane",
+        "Open a file at a line, in an editor beside yours",
         "edit src/main.rs --line 20",
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),
