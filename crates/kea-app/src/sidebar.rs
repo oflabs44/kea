@@ -970,28 +970,27 @@ impl Sidebar<'_> {
 
     /// The tree alone holds an orchestrator and its agents together.
     fn build(&self, theme: &Theme) -> El {
-        let left = match self.leading > 0.0 {
-            true => self.leading + 12.0,
-            false => 2.0 * SIDE,
-        };
-        let name = named("Projects", sized(theme.strong, 1.5), theme.ink);
+        // Where the window has no buttons of its own at the left, the one of the sidebar stands there, as it does while
+        // the sidebar is hidden.
         let top = row()
             .w_full()
             .h(TITLE)
-            .pl(left)
-            .pr(12.0)
             .pb(LINE)
-            .border_sides([0.0, 0.0, LINE, 0.0], ground::hair(theme))
             .items_center()
-            .window_drag()
-            .child(name)
-            .child(spacer())
-            .child(
+            .window_drag();
+        let top = match self.leading > 0.0 {
+            true => top.pr(12.0).child(spacer()).child(
                 row()
                     .no_window_drag()
                     .child(tools::toggle(theme))
                     .child(self.plus(theme)),
-            );
+            ),
+            false => top
+                .px(STEP)
+                .child(el().no_window_drag().child(tools::toggle(theme)))
+                .child(spacer())
+                .child(el().no_window_drag().child(self.plus(theme))),
+        };
         let mut lines: Vec<El> = Vec::new();
         // The key of each project, and what stands below its name.
         let mut projects: Vec<(Option<&ProjectKey>, Vec<El>)> = Vec::new();
@@ -1036,7 +1035,7 @@ impl Sidebar<'_> {
         }
         lines.extend(self.listed.away.iter().map(|away| away.view(theme)));
         used += self.listed.away.len() as f32 * (ROW + BETWEEN);
-        // As much room below the line of the header as beside a row.
+        // As much room below the header as beside a row.
         let rest = col().w_full().grow(1.0).min_h(0.0).pt(SIDE).key("projects");
         let rest = rest
             .children(lines)
@@ -1179,7 +1178,7 @@ fn dragged(row: El, key: &ProjectKey, name: &str) -> El {
         let name = named(&name, sized(theme.strong, 0.5), theme.ink);
         let card = rune::row().w_full().h_full().px(SIDE).items_center();
         let card = card.radius(round::PART).fill(rgb(theme.floats));
-        ground::lifted(card.border(LINE, ground::hair(theme)), theme).child(name)
+        ground::lifted(ground::outlined(card, theme), theme).child(name)
     })
 }
 

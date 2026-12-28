@@ -192,6 +192,63 @@ pub fn process(id: u32) -> Option<Process> {
     })
 }
 
+/// The folder that a process is in.
+#[cfg(target_os = "linux")]
+pub fn folder_of(process: u32) -> Option<OsString> {
+    let folder = std::fs::read_link(format!("/proc/{process}/cwd")).ok()?;
+    Some(folder.into_os_string())
+}
+
+#[cfg(target_os = "macos")]
+pub fn folder_of(process: u32) -> Option<OsString> {
+    // SAFETY: It is plain data for which zeros are valid.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+    let id = i32::try_from(process).ok()?;
+    let to = (&raw mut info).cast();
+    // SAFETY: Writes to a local, at most as much as `size` says.
+    let got = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDVNODEPATHINFO, 0, to, size) };
+    let path = info.pvi_cdir.vip_path.as_flattened().iter();
+    let path: Vec<_> = path.map(|c| *c as u8).take_while(|c| *c != 0).collect();
+    (got == size && !path.is_empty()).then(|| OsString::from_vec(path))
+}
+
+/// What a process was started with, each word whole. Empty: nobody knows.
+pub fn args_of(process: u32) -> Vec<String> {
+    let words = |bytes: &[u8], count| {
+        let all = bytes.split(|byte| *byte == 0).take(count);
+        all.map(|word| String::from_utf8_lossy(word).into_owned())
+            .collect()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let all = std::fs::read(format!("/proc/{process}/cmdline")).unwrap_or_default();
+        // It has none for a moment while it starts.
+        all.strip_suffix(b"\0")
+            .map_or_else(Vec::new, |all| words(all, usize::MAX))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The most that a process can have, `ARG_MAX`.
+        let mut all = vec![0u8; 1 << 20];
+        let mut size = all.len();
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, process as i32];
+        let to = all.as_mut_ptr().cast();
+        // SAFETY: Reads the name, and writes to `all`, at most as much as `size` says.
+        let done =
+            unsafe { libc::sysctl(name.as_mut_ptr(), 3, to, &mut size, std::ptr::null_mut(), 0) };
+        all.truncate(size);
+        // Their number, the path of the program, zeros, and then the words.
+        let Some((count, rest)) = all.split_first_chunk().filter(|_| done == 0) else {
+            return Vec::new();
+        };
+        let path = rest.iter().position(|byte| *byte == 0).unwrap_or(0);
+        let rest = &rest[path..];
+        let zeros = rest.iter().take_while(|byte| **byte == 0).count();
+        words(&rest[zeros..], i32::from_ne_bytes(*count).max(0) as usize)
+    }
+}
+
 /// What [`Process::started`] would be for one that starts now.
 pub fn starts_now() -> u64 {
     match cfg!(target_os = "linux") {
@@ -340,4 +397,24 @@ pub fn host_name() -> String {
     let end = name.iter().position(|b| *b == 0).filter(|_| done == 0);
     let name = String::from_utf8_lossy(&name[..end.unwrap_or(0)]);
     name.split('.').next().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::*;
+
+    #[test]
+    fn the_words_of_a_process_stay_whole() {
+        let mut sleeps = Command::new("sleep").args(["1000"]).spawn().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut args = args_of(sleeps.id());
+        while args.is_empty() && std::time::Instant::now() < until {
+            args = args_of(sleeps.id());
+        }
+        sleeps.kill().unwrap();
+        sleeps.wait().unwrap();
+        assert_eq!(args, ["sleep", "1000"]);
+        let own: Vec<_> = std::env::args().collect();
+        assert_eq!(args_of(std::process::id()), own);
+    }
 }

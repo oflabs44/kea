@@ -206,8 +206,12 @@ async fn opens(core: &Core, program: ProgramId) -> Result<Vec<String>, Refusal> 
 pub fn go_on(core: &Arc<Core>) {
     let is_begun = |state| matches!(state, Life::Restarting { .. } | Life::StartingAgain);
     for program in core.look(|model| model.neovims_that(is_begun)) {
-        tokio::spawn(go(core.clone(), program, Leaves::Asked));
+        goes_on(core, program);
     }
+}
+
+pub fn goes_on(core: &Arc<Core>, program: ProgramId) {
+    tokio::spawn(go(core.clone(), program, Leaves::Asked));
 }
 
 /// From any state of a restart to its end.

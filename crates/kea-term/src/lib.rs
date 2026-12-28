@@ -29,6 +29,9 @@ pub const MOST_LINES: usize = 10_000;
 const MOST_BYTES: usize = 16 << 20;
 /// Nobody can draw images yet. So a program that asks for them hears no, and they take no memory.
 const IMAGES: u64 = 0;
+/// Of a sequence that the library does not know. The protocol for going on wants as much, and up to here the library
+/// takes no memory for it.
+const MOST_UNKNOWN: usize = 2048;
 
 /// The most bytes of a sequence that is not finished. The library keeps them, because it can copy a
 /// terminal in the middle of one only when it has them. Longer ones are images or very long titles.
@@ -150,6 +153,7 @@ struct Heard {
     /// Whether the window is light. `None`: nobody said it.
     is_light: Option<bool>,
     copied: Copied,
+    resumes: Vec<Vec<u8>>,
 }
 
 /// What a program put into the clipboards of the person (OSC 52), the last text for each.
@@ -263,9 +267,14 @@ impl Screen {
             *mut c_void,
             *mut ffi::ColorScheme::Type,
         ) -> bool = on_scheme;
+        let unknown: unsafe extern "C" fn(
+            ffi::Terminal,
+            *mut c_void,
+            *const ffi::TerminalUnknownSequence,
+        ) = on_unknown;
         let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, IMAGES);
-        let most_unfinished = MOST_UNFINISHED;
-        let options: [(ffi::TerminalOption::Type, *const c_void); 9] = [
+        let (most_unfinished, most_unknown) = (MOST_UNFINISHED, MOST_UNKNOWN);
+        let options: [(ffi::TerminalOption::Type, *const c_void); 11] = [
             (ffi::TerminalOption::USERDATA, screen.heard.cast()),
             (ffi::TerminalOption::WRITE_PTY, answer as *const c_void),
             (ffi::TerminalOption::PROGRAM_STATUS, status as *const c_void),
@@ -274,6 +283,14 @@ impl Screen {
                 prompt as *const c_void,
             ),
             (ffi::TerminalOption::COLOR_SCHEME, scheme as *const c_void),
+            (
+                ffi::TerminalOption::UNKNOWN_SEQUENCE,
+                unknown as *const c_void,
+            ),
+            (
+                ffi::TerminalOption::UNKNOWN_MAX_BYTES,
+                (&raw const most_unknown).cast(),
+            ),
             (
                 ffi::TerminalOption::SCROLLBACK_MAX_LINES,
                 (&raw const most_lines).cast(),
@@ -605,6 +622,12 @@ impl Screen {
     pub fn copied(&mut self) -> Copied {
         // SAFETY: It is valid until `Drop`, and no callback runs now.
         std::mem::take(unsafe { &mut (*self.heard).copied })
+    }
+
+    /// Takes the reports since the last time of how programs go on (OSC 7577), without their number. Nobody checked them.
+    pub fn resumes(&mut self) -> Vec<Vec<u8>> {
+        // SAFETY: It is valid until `Drop`, and no callback runs now.
+        std::mem::take(unsafe { &mut (*self.heard).resumes })
     }
 
     /// The folder that the program reported (OSC 7), as it wrote it, such as `file://host/path`. Empty:
@@ -1388,6 +1411,31 @@ unsafe extern "C" fn on_prompt(
     let (event, heard) = unsafe { (&*event, &mut *heard.cast::<Heard>()) };
     if event.kind == ffi::SemanticPromptKind::PROMPT_START {
         (heard.status).take_if(|said| !matches!(said.status, Status::Done | Status::Error));
+    }
+}
+
+/// A sequence that the library does not know. Only a whole report of how a program goes on counts.
+unsafe extern "C" fn on_unknown(
+    _terminal: ffi::Terminal,
+    heard: *mut c_void,
+    sequence: *const ffi::TerminalUnknownSequence,
+) {
+    // SAFETY: `sequence` is valid during the call, and `heard` as in `on_answer`.
+    let (sequence, heard) = unsafe { (&*sequence, &mut *heard.cast::<Heard>()) };
+    if sequence.tag != ffi::TerminalUnknownSequenceTag::OSC {
+        return;
+    }
+    // SAFETY: By the tag, it is this one, with its bytes during the call.
+    let (is_cut, content) = unsafe {
+        let osc = sequence.value.osc;
+        let bytes = match osc.content.len {
+            0 => &[][..],
+            len => std::slice::from_raw_parts(osc.content.ptr, len),
+        };
+        (osc.truncated, bytes)
+    };
+    if let (false, Some(report)) = (is_cut, content.strip_prefix(b"7577;")) {
+        heard.resumes.push(report.to_vec());
     }
 }
 

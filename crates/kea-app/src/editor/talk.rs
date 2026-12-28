@@ -749,7 +749,7 @@ fn full(
         .label(says.whole())
         .selection_group(true)
         .child(top.h(tall));
-    let divides = || el().w_full().h(LINE).fill(ground::hair(theme));
+    let divides = || ground::across(theme);
     // ---- The buttons ----
     let mut buttons = Vec::new();
     if let Some(offer) = note.offer {
