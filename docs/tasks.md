@@ -53,6 +53,7 @@ kea task list --mine                              # those that my pane gave or d
 **The Board is a page to read what the tasks do and did** (`tasks.show`: the leader and `T`, or "Board" at the bottom of the sidebar). What needs you, your orchestrator tells you, so nothing on the page asks for you. It opens with the project that you come from. `tab` (`look-into`, or `tasks.turn`) shows all projects and machines, and back. A task that is on each of your computers has one row.
 
 - **Now** has what works, then what waits, and then what is next. What waits or is next is quiet. **Finished** has the newest first.
+- **The words are for a person:** Working, Waits, Next, and Finished on the Board are `working`, `waits`, `next`, and `done` in the commands.
 - **A finished task shows its result,** and "How it went" below it opens what there was to do, also with the right arrow key. The left one folds it.
 - **Enter goes to the pane,** and in a narrow window first to the whole task.
 - **The magnifier** (`tasks.find`) finds a task by its title, its agent, or its state.
