@@ -136,7 +136,7 @@ fn agents_come_back_in_their_panes_with_their_conversations(way: Way) {
         "pane",
         "send",
         &shell.to_string(),
-        "cd /etc && claude x third",
+        "cd /usr/share && claude x third",
         "--enter",
     ]);
     let plain = tab(&home, &["--folder", "/usr"]);
@@ -153,7 +153,7 @@ fn agents_come_back_in_their_panes_with_their_conversations(way: Way) {
     let mut wanted = [
         "/usr: --resume first",
         "/: --resume second",
-        "/etc: --resume third",
+        "/usr/share: --resume third",
     ];
     wanted.sort_unstable();
     for _ in 0..2 {
