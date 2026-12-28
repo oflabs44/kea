@@ -594,13 +594,15 @@ impl Terminal {
     /// Moves the text on, for this frame.
     pub fn look(&mut self, now: f64) -> Step {
         let is_pulled = self.pull(now);
+        let is_moving = !self.drawn.get_mut().glide.rests();
         let mut step = self.glide_on(now);
         if is_pulled {
             step.next = Some(now);
         }
         let held = self.pane.shown().held();
-        // Other text can be under the mouse now.
-        if let Some((mouse, _)) = held
+        // Other text can be under the mouse now. When only the program moved it, the person selected nothing more.
+        if is_moving
+            && let Some((mouse, _)) = held
             && let Ok(true) = self.follow(mouse)
         {
             step.changed |= copy(&mut self.pane.shown(), self.drawn.get_mut()).is_ok();
@@ -1222,14 +1224,10 @@ mod tests {
         let mut back = says("one\r\ntwo\r\nthree");
         button(&mut back, Phase::Down, (0.5, 0.0), 1, false);
         button(&mut back, Phase::Move, (1.5, 9.0), 1, false);
-        // Not while the button is down.
-        assert_eq!(
-            selected(&mut back, "\x1b[2;1Hsix").as_deref(),
-            Some("one\nsix")
-        );
-        let six = button(&mut back, Phase::Up, (1.5, 9.0), 1, false);
-        assert_eq!(six.as_deref(), Some("one\nsix"));
-        assert_eq!(selected(&mut back, "\x1b[2;1Hsit"), None);
+        // While the button is down, it is what the person selected.
+        assert_eq!(selected(&mut back, "\x1b[2;1Hsix"), same);
+        assert_eq!(button(&mut back, Phase::Up, (1.5, 9.0), 1, false), same);
+        assert_eq!(back.terminal.selected(), None);
         // A key for the program ends it too.
         assert!(drags(&mut back, (0.5, 0.0), (0.5, 9.0), 1, false).is_some());
         back.terminal.send(Did::Text("a".to_owned()), true);
@@ -1237,6 +1235,41 @@ mod tests {
         // And a full-screen program.
         assert!(drags(&mut back, (0.5, 0.0), (0.5, 9.0), 1, false).is_some());
         assert_eq!(selected(&mut back, "\x1b[?1049h"), None);
+    }
+
+    #[test]
+    fn a_drag_copies_what_it_took_when_the_program_draws_before_the_button_is_up() {
+        // Each time, two rows are selected. Then the program writes, and only then the button goes up.
+        for output in [
+            // As Claude Code does while it works: it erases the row, or moves all of them.
+            "\x1b[1;1H\x1b[K\r\n\x1b[K",
+            &"\r\nmore".repeat(3),
+            "\x1b[H\x1b[2J\x1b[3J",
+            "\x1b[?1049h",
+        ] {
+            let mut back = says("one two\r\nthree\r\nfour\x1b[24;1H");
+            button(&mut back, Phase::Down, (0.5, 4.0), 1, false);
+            button(&mut back, Phase::Move, (1.5, 3.0), 1, false);
+            back.writes(output);
+            back.terminal.take();
+            back.terminal.look(back.now);
+            let copied = button(&mut back, Phase::Up, (1.5, 3.0), 1, false);
+            assert_eq!(copied.as_deref(), Some("two\nthr"), "{output:?}");
+        }
+        // A new width moves the text to other places.
+        let mut back = says("one two");
+        button(&mut back, Phase::Down, (0.5, 0.0), 1, false);
+        button(&mut back, Phase::Move, (0.5, 3.0), 1, false);
+        let size = Size {
+            cols: 40.try_into().unwrap(),
+            rows: 24.try_into().unwrap(),
+            cell_width: 0,
+            cell_height: 0,
+        };
+        back.terminal.pane.shown().resize(size).unwrap();
+        back.terminal.take();
+        let copied = button(&mut back, Phase::Up, (0.5, 3.0), 1, false);
+        assert_eq!(copied.as_deref(), Some("one"));
     }
 
     #[test]
