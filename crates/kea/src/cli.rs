@@ -1727,8 +1727,7 @@ fn agents(agents: Vec<Agent>) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |now| now.as_secs());
     let head = [
-        "PROJECT", "TAB", "PANE", "NAME", "ROLE", "AGENT", "MODEL", "STATUS",
-        "SINCE",
+        "PROJECT", "TAB", "PANE", "NAME", "ROLE", "AGENT", "MODEL", "STATUS", "SINCE",
     ];
     let mut rows = vec![head.map(str::to_owned)];
     for agent in agents {
