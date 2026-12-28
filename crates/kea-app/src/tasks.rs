@@ -694,9 +694,12 @@ impl Window {
         let room = (width - 2.0 * side).min(LONGEST).floor();
         let teams = Teams::new(&self.machines);
         let passed = passed(task.since, self.time);
-        let state = match (&task.state, self.wanted(id, task)) {
+        let wanted = self.wanted(id, task);
+        // All of what it waits for shows, so it has a line of its own.
+        let has_two = is_narrow || wanted.is_some();
+        let state = match (&task.state, wanted) {
             (TaskState::Done { .. }, _) => format!("Finished, {passed} ago"),
-            (_, Some(wanted)) => format!("Waits for {wanted}, {passed}"),
+            (_, Some(wanted)) => format!("Waits, {passed}, for {wanted}"),
             _ => format!("{}, {passed}", word(task)),
         };
         let from = match &task.giver {
@@ -715,9 +718,13 @@ impl Window {
         let does = does.map_or_else(String::new, |does| format!("{does}, "));
         let does = quiet(format!("{does}from {from}"));
         let title = text(task.title.clone()).font(theme.question);
-        let title = title.color(rgb(theme.ink));
-        let facts = match is_narrow {
-            true => col().child(quiet(state)).child(does),
+        let title = title.color(rgb(theme.ink)).wrap().w_full();
+        let facts = match has_two {
+            // As wide as the words can be, so that they go on in a new line.
+            true => col()
+                .w_full()
+                .child(quiet(state).wrap().w_full())
+                .child(does.wrap().w_full()),
             false => row()
                 .w_full()
                 .gap(EDGE)
@@ -803,7 +810,7 @@ impl Window {
         let task = match page.whole()? {
             Ok(task) if page.is_of(id, task) => task,
             Ok(_) => return None,
-            Err(why) => return Some(quiet(why).w(width)),
+            Err(why) => return Some(quiet(why).wrap().w(width)),
         };
         let (first, folds) = match &task.state {
             TaskState::Done { report, .. } => (report, true),

@@ -6329,6 +6329,31 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn long_words_of_a_task_go_on_in_a_new_line_before_the_buttons() {
+        let mut fake = Fake::new(1, pane(1));
+        let title = "a title of many words ".repeat(12);
+        let on = json!({ "for": "outside", "title": "an answer of many words ".repeat(12) });
+        let waits = json!({ "state": "waits", "pane": 1, "on": on, "title": title.trim() });
+        fake.has_tasks(&[(1, waits, 1)]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.frame();
+        let all = fake.window.elements();
+        let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
+        let more = more.unwrap().rect[0];
+        for begins in ["a title of", "Waits, "] {
+            // Right of the list.
+            let is_it = |one: &&rune::ElementInfo| {
+                let says = one.text.as_deref().unwrap_or_default();
+                says.starts_with(begins) && one.rect[0] > SIDE + 320.0
+            };
+            let [x, _, w, h] = all.iter().find(is_it).unwrap().rect;
+            assert!(x + w < more, "{begins}: {} of {more}", x + w);
+            // Words that stay in one line go on over the end of their place.
+            assert!(h > 30.0, "{begins}: {h} high");
+        }
+    }
+
+    #[test]
     fn a_late_text_of_a_task_is_not_that_of_the_one_chosen_since_then() {
         let next = json!({ "state": "next" });
         let mut fake = Fake::new(1, pane(1));
