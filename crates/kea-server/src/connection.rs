@@ -13,8 +13,8 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
-    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece,
-    RequestId, StreamId, Tell, Tries, encode_answer,
+    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource,
+    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -394,8 +394,19 @@ impl Connection {
         loop {
             // Answers never wait for the output of a terminal, except for one frame.
             if self.out.waits() == 0
-                && let Some(picked) = self.pick.as_ref().and_then(Pick::take)
+                && let Some(mut picked) = self.pick.as_ref().and_then(Pick::take)
             {
+                if self.allowed(Level::Control).is_err() {
+                    self.pick = None;
+                    picked = Picked {
+                        number: picked.number,
+                        state: PickState::Failed,
+                        total: 0,
+                        rows: Vec::new(),
+                        missing: Vec::new(),
+                        says: None,
+                    };
+                }
                 self.write(Event::Picked(picked).encode())?;
             }
             let pause = match self.out.waits() {
@@ -524,6 +535,23 @@ impl Connection {
 
     /// Takes one frame from the streams. When none has one, this can give the moment to ask again.
     fn take_turns(&mut self) -> io::Result<Option<Instant>> {
+        if !self.streams.turns.is_empty()
+            && let Err(Refusal { reason, why, .. }) = self.allowed(Level::Read)
+        {
+            while let Some(stream) = self.streams.turns.front().map(|stream| stream.id) {
+                self.detach(stream);
+                let why = why.clone();
+                self.write(
+                    Event::Over {
+                        stream,
+                        reason,
+                        why,
+                    }
+                    .encode(),
+                )?;
+            }
+            return Ok(None);
+        }
         let typed = self
             .streams
             .typed
@@ -971,6 +999,7 @@ impl Connection {
             crate::tasks::hide_texts(tasks);
             crate::notify::hide_texts(notifications);
         }
+        crate::tasks::hide_watches(tasks);
     }
 
     fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
@@ -1234,6 +1263,10 @@ impl Connection {
 
     fn tell_changes(&mut self) -> io::Result<()> {
         self.revisions.borrow_and_update();
+        // It stays subscribed: when the level goes up again, the next change brings all since the last one.
+        if self.allowed(Level::Read).is_err() {
+            return Ok(());
+        }
         match std::mem::replace(&mut self.subscription, Subscription::None) {
             Subscription::From(after) => self.tell(Some(after)),
             Subscription::None => Ok(()),

@@ -159,7 +159,7 @@ impl Thread {
         match said.is_empty() {
             true => said,
             false => {
-                format!("{head}, where only the person can approve something for them:\n{said}")
+                format!("{head}, where no entry can approve something for the person:\n{said}")
             }
         }
     }
