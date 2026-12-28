@@ -1,5 +1,6 @@
-//! Which agents work for which one, from the tasks of all servers, and the order of a project in the sidebar: each
-//! tab, and below it the agents that work for a pane in it, also those on another machine.
+//! Which agents work for which one, from the tasks of all servers, and who has a row in the sidebar, and where. Each
+//! agent has one, and so has each tab without an agent. The orchestrator comes first, then the agents that work for it,
+//! also those on another machine, and then the others in the order of their tabs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +15,9 @@ use crate::link::Work;
 use crate::machine::{At, Machine, On};
 use crate::sidebar::{Block, Member, Waiting, blocks};
 
+/// An orchestrator without a name of its own.
+pub const LEAD: &str = "Orchestrator";
+
 /// What a pane does for another one.
 #[derive(Clone, Copy)]
 struct Does<'a> {
@@ -27,15 +31,41 @@ pub struct Teams<'a> {
     /// The project of each pane that a tab shows.
     shown: HashMap<On<PaneId>, On<ProjectId>>,
     agents: HashMap<On<PaneId>, Does<'a>>,
+    /// The orchestrator of each project.
+    leads: HashSet<On<PaneId>>,
 }
 
-/// A tab, and who works for the panes in it.
+/// A row for some panes of a tab, and who works for them.
 pub struct Group<'a> {
     pub machine: At,
     pub tab: &'a Tab,
-    /// Those with no row of their own. There is always one.
+    /// Those that this row stands for. There is always one.
     pub panes: Vec<&'a Pane>,
+    /// The one of them that is an agent.
+    pub agent: Option<&'a Pane>,
+    pub row: Of,
+    pub stands: Stands,
     pub agents: Vec<Agent<'a>>,
+}
+
+/// What the row of a group is of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Of {
+    /// The tab: its orchestrator, or its first agent, with all that is no agent.
+    Tab,
+    /// One more agent in the same tab.
+    Agent,
+}
+
+/// Where a group stands in its project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stands {
+    /// In a plain list: no tab shows an orchestrator.
+    Alone,
+    /// It is the one of the orchestrator, where the line of the tree begins.
+    First,
+    /// On that line, after those who work for the orchestrator.
+    After,
 }
 
 /// It has a row of its own, below its orchestrator, also when it shares its tab.
@@ -94,7 +124,7 @@ impl<'a> Teams<'a> {
         }
         let mut newest: Vec<_> = newest.into_iter().collect();
         // Each machine counts its tasks from 1, so between two of them the number does not say which one is newer.
-        // An orchestrator comes last: a helper that asks it back does not get it below itself.
+        // An orchestrator comes last: a helper that asks it back does not take its place.
         newest.sort_by_key(|(pane, (_, task))| (leads.contains(pane), task.id, pane.machine.0));
         let mut from: HashMap<On<PaneId>, On<PaneId>> = HashMap::new();
         let mut agents = HashMap::new();
@@ -106,16 +136,28 @@ impl<'a> Teams<'a> {
             }
         }
         for does in agents.values_mut() {
-            does.lead = top(&from, does.lead);
+            // Whoever asks an orchestrator does not lead its helpers.
+            let mut up = std::iter::successors(Some(does.lead), |pane| from.get(pane).copied());
+            let lead = up.find(|pane| leads.contains(pane));
+            does.lead = lead.unwrap_or_else(|| top(&from, does.lead));
         }
         Teams {
             machines,
             shown,
             agents,
+            leads,
         }
     }
 
-    /// The tabs of a member of this block, in the order that one sees, also of what is folded.
+    /// All rows of this block, in the order that one sees, also of what is folded.
+    pub fn rows(&self, block: &[Member<'a>]) -> Vec<Group<'a>> {
+        let groups = block.iter().flat_map(|member| self.groups(block, *member));
+        let mut groups: Vec<_> = groups.collect();
+        groups.sort_by_key(|group| group.stands != Stands::First);
+        groups
+    }
+
+    /// Those of one member of the block, in the order of its tabs.
     pub fn groups(
         &self,
         block: &[Member<'a>],
@@ -125,27 +167,67 @@ impl<'a> Teams<'a> {
         let below: Vec<_> = below
             .filter(|agent| self.is_below(block, agent.id()))
             .collect();
-        let groups = project.tabs.iter().map(|tab| {
-            let panes: Vec<_> = shown(tab)
-                .filter(|pane| !self.is_below(block, machine.on(pane.id)))
-                .collect();
+        let mut all = block
+            .iter()
+            .filter_map(|(at, _, one)| Some(at.on(one.orchestrator?)));
+        let first = all.find(|pane| self.shown.contains_key(pane));
+        let group = |tab, row, panes: Vec<&'a Pane>, agent| {
+            let has = |id| panes.iter().any(|pane| machine.on(pane.id) == id);
             let is_ours = |agent: &&Agent| {
                 let lead = self.agents.get(&agent.id()).map(|does| does.lead);
-                lead.is_some_and(|lead| panes.iter().any(|pane| machine.on(pane.id) == lead))
+                lead.is_some_and(has)
             };
             Group {
                 machine,
                 tab,
+                agent,
+                row,
+                stands: match first {
+                    None => Stands::Alone,
+                    Some(first) if has(first) => Stands::First,
+                    Some(_) => Stands::After,
+                },
                 agents: below.iter().filter(is_ours).copied().collect(),
                 panes,
             }
-        });
-        groups.filter(|group| !group.panes.is_empty()).collect()
+        };
+        let mut groups = Vec::new();
+        for tab in &project.tabs {
+            let id = |pane: &Pane| machine.on(pane.id);
+            let own = shown(tab).filter(|pane| !self.is_below(block, id(pane)));
+            let (agents, mut panes): (Vec<_>, Vec<_>) =
+                own.partition(|pane| self.is_agent(id(pane)));
+            let lead = agents.iter().find(|pane| self.leads(id(pane)));
+            let main = lead.or(agents.first()).copied();
+            panes.extend(main);
+            if !panes.is_empty() {
+                groups.push(group(tab, Of::Tab, panes, main));
+            }
+            let others = agents
+                .into_iter()
+                .filter(|pane| Some(pane.id) != main.map(|main| main.id));
+            groups.extend(others.map(|pane| group(tab, Of::Agent, vec![pane], Some(pane))));
+        }
+        groups
     }
 
-    /// Whether this pane of the block has a row below its orchestrator. That one can also be hidden, or in another
-    /// project. Then the pane stays where it is.
+    /// Whether it is the orchestrator of its project.
+    pub fn leads(&self, pane: On<PaneId>) -> bool {
+        self.leads.contains(&pane)
+    }
+
+    /// An orchestrator stays one while its agent starts again.
+    fn is_agent(&self, pane: On<PaneId>) -> bool {
+        let reported = self.reported(pane);
+        self.leads(pane) || reported.is_some_and(|agent| agent.reported.app.is_some())
+    }
+
+    /// Whether this pane of the block has a row below the one that it works for. That one can also be hidden, or in
+    /// another project. Then the pane stays where it is, as an orchestrator always does.
     pub fn is_below(&self, block: &[Member], pane: On<PaneId>) -> bool {
+        if self.leads(pane) {
+            return false;
+        }
         let lead = self.agents.get(&pane).map(|does| does.lead);
         let project = lead.and_then(|lead| self.shown.get(&lead));
         project.is_some_and(|id| block.iter().any(|(at, _, one)| at.on(one.id) == *id))
@@ -226,13 +308,14 @@ impl<'a> Teams<'a> {
         Some(self.name(all.find(|agent| agent.id() == pane)?))
     }
 
-    /// Its own name, or that of a tab that has only this pane, or what runs in it.
+    /// Its own name, or that of a tab that has only this pane, or its role, or what runs in it.
     pub fn name(&self, agent: Agent) -> String {
         let of_tab = agent.tab.filter(|tab| shown(tab).count() == 1);
         let of_tab = of_tab.and_then(|tab| tab.name.clone());
         let reported = self.reported(agent.id()).map(|agent| &agent.reported);
         match (&agent.pane.name, of_tab) {
             (None, Some(name)) => name,
+            (None, None) if self.leads(agent.id()) => LEAD.to_owned(),
             _ => agent::title(agent.pane, reported),
         }
     }
@@ -275,17 +358,29 @@ fn top(from: &HashMap<On<PaneId>, On<PaneId>>, pane: On<PaneId>) -> On<PaneId> {
 }
 
 impl Group<'_> {
-    /// The pane that the row of the tab is about: the one that has the keys, unless that one has its own row.
+    /// Whether it stands for all panes of its tab.
+    fn is_whole(&self) -> bool {
+        self.panes.len() == shown(self.tab).count()
+    }
+
+    /// The pane that the row is about: its agent when others of the tab have rows too, and else the one that has the
+    /// keys.
     pub fn main(&self) -> &Pane {
+        if let Some(agent) = self.agent.filter(|_| !self.is_whole()) {
+            return agent;
+        }
         let focus = self.tab.focus;
         let main = self.panes.iter().find(|pane| Some(pane.id) == focus);
         main.unwrap_or(&self.panes[0])
     }
 
-    /// Where a click on the row of the tab goes. Without a pane, to the one that had the keys there.
+    pub fn has(&self, pane: On<PaneId>) -> bool {
+        (self.panes.iter()).any(|one| self.machine.on(one.id) == pane)
+    }
+
+    /// Where a click on the row goes. Without a pane, to the one that had the keys there.
     pub fn goes(&self) -> (On<TabId>, Option<On<PaneId>>) {
-        let is_whole = self.panes.len() == shown(self.tab).count();
-        let pane = (!is_whole).then(|| self.machine.on(self.main().id));
+        let pane = (!self.is_whole()).then(|| self.machine.on(self.main().id));
         (self.machine.on(self.tab.id), pane)
     }
 }
@@ -315,46 +410,44 @@ pub fn step(
     let mut rows = Vec::new();
     let mut at = 0;
     let is_there = |machine: At| machines[machine.0].server.now().is_some();
-    for member in block {
-        for group in teams.groups(block, *member) {
-            if is_there(group.machine) {
-                let has_focus = |pane: &&Pane| Some(group.machine.on(pane.id)) == focus;
-                if group.panes.iter().any(has_focus) {
-                    at = rows.len();
-                }
-                rows.push(group.goes());
+    for group in teams.rows(block) {
+        if is_there(group.machine) {
+            if focus.is_some_and(|focus| group.has(focus)) {
+                at = rows.len();
             }
-            for agent in group.agents {
-                // To show a hidden one would change the tab.
-                let Some(tab) = agent.tab.filter(|_| is_there(agent.machine)) else {
-                    continue;
-                };
-                if Some(agent.id()) == focus {
-                    at = rows.len();
-                }
-                rows.push((agent.machine.on(tab.id), Some(agent.id())));
+            rows.push(group.goes());
+        }
+        for agent in group.agents {
+            // To show a hidden one would change the tab.
+            let Some(tab) = agent.tab.filter(|_| is_there(agent.machine)) else {
+                continue;
+            };
+            if Some(agent.id()) == focus {
+                at = rows.len();
             }
+            rows.push((agent.machine.on(tab.id), Some(agent.id())));
         }
     }
     let next = (at as isize + by).checked_rem_euclid(rows.len() as isize)?;
     rows.get(next as usize).copied()
 }
 
-/// The helpers of this tab that are done, with what they did, in the order of the sidebar.
-pub fn done<'a>(teams: &Teams<'a>, blocks: &[Block<'a>], tab: On<TabId>) -> Vec<Agent<'a>> {
-    let mut groups = blocks.iter().flat_map(|block| {
-        let members = block.members.iter();
-        members.flat_map(|member| teams.groups(&block.members, *member))
-    });
-    let group = groups.find(|group| group.machine.on(group.tab.id) == tab);
+/// The helpers of this pane, or of one that shares its row, that are done, with what they did, in the order of the
+/// sidebar.
+pub fn done<'a>(teams: &Teams<'a>, blocks: &[Block<'a>], lead: On<PaneId>) -> Vec<Agent<'a>> {
+    let mut groups = (blocks.iter()).flat_map(|block| teams.rows(&block.members));
+    let group = groups.find(|group| group.has(lead));
     group.map_or(Vec::new(), |group| teams.done(&group))
 }
 
-/// Whether this pane has a row of its own.
+/// Whether this pane has a row of its own, and not that of its tab.
 pub fn has_row(machines: &[Machine], pane: On<PaneId>) -> bool {
     let teams = Teams::new(machines);
     let blocks = blocks(machines);
     let is_in = |(at, _, one): &Member| panes(*at, one).any(|agent| agent.id() == pane);
     let block = blocks.iter().find(|block| block.members.iter().any(is_in));
-    block.is_some_and(|block| teams.is_below(&block.members, pane))
+    block.is_some_and(|block| {
+        let is_it = |group: &Group| group.row == Of::Agent && group.has(pane);
+        teams.is_below(&block.members, pane) || teams.rows(&block.members).iter().any(is_it)
+    })
 }
