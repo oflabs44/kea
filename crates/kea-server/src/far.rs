@@ -296,6 +296,7 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
             woken.set(wake.notified());
             woken.as_mut().enable();
         }
+        let mut is_full = false;
         while opens.is_empty() || reached.is_some() {
             let free = opens.len() + spares.len();
             let taken = MOST_USED - places.available_permits();
@@ -303,6 +304,7 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                 break;
             }
             let Ok(place) = places.clone().try_acquire_owned() else {
+                is_full = true;
                 break;
             };
             // One at a time takes the addresses in their order, and so finds a better one that works again. Those beside it
@@ -312,7 +314,8 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                 _ => None,
             };
             core.far.begins(&name);
-            opens.spawn(lend(core.clone(), name.clone(), over, place));
+            let is_extra = free >= SPARES;
+            opens.spawn(lend(core.clone(), name.clone(), over, place, is_extra));
         }
         let failed = tokio::select! {
             Some(opened) = opens.join_next() => match opened {
@@ -327,15 +330,19 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                 Err(e) => NoLend::Away(e.to_string()),
             },
             Some(ended) = spares.join_next() => match ended {
-                Ok(Some(more)) => {
+                Ok(Ended::Used { more }) => {
                     waits = more;
                     tried = 0;
                     continue;
                 }
-                _ => NoLend::Away("the connection was lost".to_owned()),
+                Ok(Ended::Unneeded) => {
+                    waits = 0;
+                    continue;
+                }
+                Ok(Ended::Lost) | Err(_) => NoLend::Away("the connection was lost".to_owned()),
             },
-            // All are used.
-            _ = places.acquire() => continue,
+            // Until a use ends. Only then: else a place is free at once, and this would never rest.
+            _ = places.acquire(), if is_full => continue,
         };
         // They go the same way, and the next try is alone again.
         opens = JoinSet::new();
@@ -392,21 +399,33 @@ async fn rest(pause: Duration, mut woken: Pin<&mut Notified<'_>>) -> Rest {
 
 /// Which Kea a try reached.
 enum Reached {
-    /// Over this address. The connection waits until somebody there uses it, and gives how many more wait there then.
-    /// `None`: it is lost.
+    /// Over this address, and the connection that waits there now.
     Other(Option<String>, Spare),
     /// The entry of the settings leads to this one.
     Itself,
 }
 
-type Spare = Pin<Box<dyn Future<Output = Option<usize>> + Send>>;
+type Spare = Pin<Box<dyn Future<Output = Ended> + Send>>;
 
-/// Lends one more connection. `first`: the address that it tries first.
+/// What became of a connection that waited at the other machine.
+enum Ended {
+    /// Somebody there uses it, and so many more wait for another one.
+    Used {
+        more: usize,
+    },
+    /// It was one more than the spares, and nobody wanted it. Whoever waited can have gone.
+    Unneeded,
+    Lost,
+}
+
+/// Lends one more connection. `first`: the address that it tries first. `is_extra`: it is more than the spares, so it
+/// ends when nobody uses it for as long as somebody would wait.
 async fn lend(
     core: Arc<Core>,
     name: String,
     first: Option<String>,
     place: OwnedSemaphorePermit,
+    is_extra: bool,
 ) -> Result<Reached, NoLend> {
     let own = There {
         machine: core.machine.clone(),
@@ -427,13 +446,22 @@ async fn lend(
     let link = MachineLink::Connected { over: over.clone() };
     core.far.says(&name, link, Some(&machine));
     let spare = async move {
-        let (stream, keep, waits) = begun.await.ok()?;
+        let begun = match is_extra {
+            true => match timeout(NEXT, begun).await {
+                Ok(begun) => begun,
+                Err(_) => return Ended::Unneeded,
+            },
+            false => begun.await,
+        };
+        let Ok((stream, keep, more)) = begun else {
+            return Ended::Lost;
+        };
         let serve = connection::serve_back(core, stream, machine, name);
         tokio::spawn(async move {
             serve.await;
             drop((keep, place));
         });
-        Some(waits)
+        Ended::Used { more }
     };
     Ok(Reached::Other(over, Box::pin(spare)))
 }
