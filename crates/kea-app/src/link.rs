@@ -12,8 +12,8 @@ use std::time::Duration;
 use kea_client::dropped::What;
 use kea_client::{
     Command, Connection, Error, FooterWord, Look, Machine, MachineId, Notification, PaneId,
-    PaneName, PaneStatus, PluginView, ProgramId, Project, Question, Refused, Role, StateCopy,
-    Status, TabId, Task, Text,
+    PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey, Question, Refused, Role,
+    StateCopy, Status, TabId, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -91,6 +91,8 @@ pub struct Work {
     /// Which Kea it is. A place for guests elsewhere names it.
     pub machine: Option<MachineId>,
     pub projects: Vec<Project>,
+    /// How the person ordered the projects. The window follows that of its own machine.
+    pub order: Vec<ProjectKey>,
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
     pub questions: Vec<Question>,
@@ -520,6 +522,7 @@ impl Follower {
                     self.says(Server::Known(Arc::new(Work {
                         machine: Some(connection.identity().clone()),
                         projects: shown(self.copy.projects()),
+                        order: self.copy.order().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),

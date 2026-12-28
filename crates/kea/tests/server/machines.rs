@@ -973,6 +973,76 @@ fn a_dead_login_that_connections_share_holds_up_no_new_one() {
     });
 }
 
+/// The first address is silent, as that of a network that is not there, and to open a connection takes a while.
+#[test]
+fn many_commands_at_once_get_through_over_lent_connections() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["main", "pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"main\", \"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host("main", "exec sleep 60");
+    near.host("pc", "sleep 0.2; far");
+    let _near_server = near.serve();
+    let list = || {
+        let list = far.run(&["machine", "list"]);
+        // It is empty at first.
+        list["machines"].get(0).cloned().unwrap_or_default()
+    };
+    eventually("it is connected", || {
+        list()["connection"] == "connected from there"
+    });
+    let host = list()["name"].as_str().unwrap().to_owned();
+    let begin = Instant::now();
+    let all: Vec<_> = (0..14)
+        .map(|_| {
+            let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+            kea.args(["--on", &host, "project", "list"]);
+            kea.stdout(Stdio::null()).stderr(Stdio::piped());
+            kea.spawn().unwrap()
+        })
+        .collect();
+    for one in all {
+        let out = one.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", said_by(&out));
+    }
+    // One after the other, they need more than a second each.
+    let took = begin.elapsed();
+    assert!(took < Duration::from_secs(6), "{took:?}");
+}
+
+/// Processor time and not time, so a slow computer does not matter. Only Linux tells it of another process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_that_lends_connections_rests() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    let near_server = near.serve();
+    // Both spares are there.
+    eventually("two are lent", || {
+        let tried = fs::read_to_string(near.path.join("tried")).unwrap_or_default();
+        tried.lines().count() >= 2
+    });
+    // In hundredths of a second.
+    let used = || {
+        let path = format!("/proc/{}/stat", near_server.process.id());
+        let stat = fs::read_to_string(path).unwrap();
+        let (_, stat) = stat.rsplit_once(')').unwrap();
+        let fields: Vec<_> = stat.split_whitespace().collect();
+        fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    let before = used();
+    std::thread::sleep(Duration::from_secs(2));
+    let used = used() - before;
+    assert!(used < 50, "{used}");
+}
+
 /// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
 #[test]
 fn a_client_from_there_is_not_asked_again_and_again() {

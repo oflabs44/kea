@@ -1225,7 +1225,7 @@ impl Connection {
         let mut changed = self.core.since(after.as_ref());
         self.hide_comments(&mut changed.changed);
         self.subscription = Subscription::From(changed.position.clone());
-        self.write(Event::Changed(changed).encode())
+        self.write(Event::Changed(Box::new(changed)).encode())
     }
 
     fn write(&mut self, frame: Result<Vec<u8>, TooLong>) -> io::Result<()> {

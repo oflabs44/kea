@@ -265,7 +265,7 @@ pub struct Notification {
 }
 
 /// The next one weighs more.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     Info,
@@ -273,8 +273,9 @@ pub enum Level {
     Error,
 }
 
-/// What a plugin says in the header of the pane with the keys. The text is safe to show.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a plugin says in the header of the pane with the keys, or as a ring in the foot of the sidebar. The texts are
+/// safe to show.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FooterWord {
     /// The name of the plugin.
     pub plugin: String,
@@ -283,6 +284,18 @@ pub struct FooterWord {
     pub project: Option<ProjectId>,
     pub text: String,
     pub level: Level,
+    /// It shows as a ring, and not in the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<Ring>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Ring {
+    /// How much of it is full, in 1/10,000.
+    pub share: u16,
+    /// Over the ring, in the place of the text. It can have several lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
 }
 
 /// The server finds it out itself.
@@ -698,6 +711,10 @@ pub struct State {
     #[serde(flatten)]
     pub position: Position,
     pub projects: Vec<Project>,
+    /// The projects of the sidebar in the order that the person gave them, also those of other machines. One that is not
+    /// in it comes after them. It can name some that are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<ProjectKey>,
     /// Every worker that the server knows of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
@@ -765,7 +782,48 @@ pub struct Project {
     pub place: Place,
 }
 
+/// Which project it is on all machines of the person: its ID in their Cloudflare account, or for a local one
+/// `<machine>:<number>`. Only compare it: the account can have any text as an ID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectKey(String);
+
+impl ProjectKey {
+    pub fn local(machine: &MachineId, id: ProjectId) -> ProjectKey {
+        ProjectKey(format!("{}:{}", String::from(machine.clone()), id.0))
+    }
+
+    /// Where it is in this order. Those that are not in it are last, and stay as they are among each other.
+    pub fn rank(&self, order: &[ProjectKey]) -> usize {
+        let at = order.iter().position(|key| key == self);
+        at.unwrap_or(usize::MAX)
+    }
+}
+
+impl From<String> for ProjectKey {
+    fn from(key: String) -> ProjectKey {
+        ProjectKey(key)
+    }
+}
+
+impl From<ProjectKey> for String {
+    fn from(key: ProjectKey) -> String {
+        key.0
+    }
+}
+
 impl Project {
+    /// `machine`: the one that has it. A place for guests has the key of their project.
+    pub fn key(&self, machine: &MachineId) -> ProjectKey {
+        match (&self.owner, &self.place) {
+            (Owner::Guest { guest_of }, _) => {
+                ProjectKey::local(&guest_of.machine, guest_of.project.id)
+            }
+            (Owner::Here {}, Place::Cloud { id }) => ProjectKey(id.clone()),
+            (Owner::Here {}, Place::Local) => ProjectKey::local(machine, self.id),
+        }
+    }
+
     /// Those in the tabs, and then the hidden ones.
     pub fn panes(&self) -> impl Iterator<Item = &Pane> {
         fn all<'a>(layout: &'a Layout, to: &mut Vec<&'a Pane>) {

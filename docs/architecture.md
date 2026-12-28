@@ -165,6 +165,7 @@ profile = "main"
 - **A dead login holds up each new connection in it.** So when a lent one says nothing for 5 seconds, or a new one gets no answer in 10, the server takes the login out of use (`ssh -O stop`), and the next connection makes a new one. What still goes over the old one goes on.
 - **The price:** while the login stands, and up to a minute after its last connection, each program of the same user can open a shell on the other machine through its socket, without the key. The socket is in the folder of the profile, which no other user can open.
 - **A window, and each command of its own, still sign in themselves.** So does a lent connection when the other side takes no more on one login (`MaxSessions`, 10 as `sshd` comes).
+- **When many commands wait, the server lends several at the same time**, up to 8 in all, so that they fit in one login ([the protocol](protocol.md#the-way-back)).
 
 **Framing.** A length, a kind, and the content: a JSON-RPC 2.0 message, or raw bytes of a stream. This comes from `kea-v1` (`crates/serve/src/protocol.rs`).
 
@@ -246,6 +247,7 @@ profile = "main"
 | `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project in your Cloudflare account, or with `--local` only here, with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
 | `kea project local shop` | Makes a project local. With `--off`, it goes to your Cloudflare account. `project new` takes `--local` |
 | `kea cloud login` | Connects this computer to your Cloudflare account, once. `kea cloud invite` prints the command for each other computer, and `kea cloud show` says how it is connected and what waits |
+| `kea project move shop --before web` | Gives a project another place in the sidebar, or `--after` one. In the window: drag its row, or "Move this project up" and "down". A local project of another machine has no name here: move it in the window |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
@@ -409,7 +411,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 ## 9. Several machines
 
-- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
+- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. **The person gives the projects their order**, one over all machines: the server of the machine with the window keeps it, as a list of keys. The key of a project is its ID in the account, or its machine and its number there. A key that names nothing now, such as of a machine that is away, keeps its place, and a project without a place is last. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
 - When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the machine of their pane.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.

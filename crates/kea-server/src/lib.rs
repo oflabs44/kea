@@ -171,8 +171,10 @@ pub enum NoLend {
 }
 
 /// Connects to the machine with this name of the settings, and lends the connection to the server there. The second
-/// argument says which machine this is, and the third which program keeps the keys of the person.
-pub type Lends = Box<dyn Fn(String, There, Option<OsString>) -> Later<Lent> + Send + Sync>;
+/// argument says which machine this is, the third which program keeps the keys of the person, and the last which address
+/// is tried first, when it is not the first one of the settings.
+pub type Lends =
+    Box<dyn Fn(String, There, Option<OsString>, Option<String>) -> Later<Lent> + Send + Sync>;
 
 /// A connection that another server has now.
 pub struct Lent {
@@ -180,8 +182,9 @@ pub struct Lent {
     pub machine: MachineId,
     /// The address of the settings that it goes over.
     pub over: Option<String>,
-    /// Comes when somebody there uses it: the connection, and what must live as long.
-    pub begun: Later<(tokio::net::UnixStream, Box<dyn Send>)>,
+    /// Comes when somebody there uses it: the connection, what must live as long, and how many more wait there for
+    /// another one.
+    pub begun: Later<(tokio::net::UnixStream, Box<dyn Send>, usize)>,
 }
 
 /// The name of the machine of the settings that was met as this Kea.

@@ -516,12 +516,12 @@ A command with `--on` that runs in a pane says so first on each connection, also
 A server stays connected to each machine of its settings (`connect = false` in an entry switches that off), so that the other one needs no way of its own. It is a client there as any other, with the role `server`, and starts no server.
 
 1. It runs `ssh … kea connect --no-start`, says hello, and asks `connection.lend` with `machine`, `host`, and no `pane`. The answer is `{}`. From then on, only `connection.alive` goes both ways, each second.
-2. A command there with `--on` this machine asks its own server `connection.join`, with `name` and, when it met the machine before, `machine`. The name is a host name. The server takes a lent connection of that Kea, and sends the notification `connection.begin` on it.
+2. A command there with `--on` this machine asks its own server `connection.join`, with `name` and, when it met the machine before, `machine`. The name is a host name. The server takes a lent connection of that Kea, and sends the notification `connection.begin` on it, with `waits`: so many more commands wait there for another one. Without it, none.
 3. The lender answers `connection.begun`, its last frame there. Then the server answers `connection.join` with `{}`, and passes bytes on in both directions. So the command says hello again, to the server of the other machine, and goes on as over SSH.
-4. The lender serves that connection itself, and lends the next one at once.
+4. The lender serves that connection itself, and lends the next one at once, or as many at the same time as `waits` says.
 
 - **What comes backwards is a caller of another machine, always**: also a person in a usual terminal, and also without `connection.caller`. Its level is that of the Kea that it was lent to. `connection.caller` can add its pane and host, but not another `machine`. It is never a window.
-- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. Two wait at the other server, so a second use right after one does not wait for a sign-in. When both are taken, a use waits up to 10 seconds for the next. At most 32 are used at once.
+- **A connection is used once.** So a slow or full one holds up no other, and there is no flow control besides that of streams. Two wait at the other server, so a second use right after one does not wait for a sign-in. When both are taken, a use waits up to 10 seconds for the next. For those that wait, the lender opens more at the same time, up to 8 connections in all, so that they fit in one login. Above that it only keeps the two ready. One more than the two that nobody uses for 10 seconds ends again. At most 32 are used at once. While nothing is lent, it opens only one: each try can ask the person for their key.
 - **A host name counts up to its first dot**, and capitals do not: `Name.local` is `name`.
 - **Which way `--on` takes:** a lent connection when there is one, else SSH. The error names both.
 - A caller of another machine can neither lend nor join, also one that may do all, and a program in a pane cannot lend.
@@ -529,7 +529,7 @@ A server stays connected to each machine of its settings (`connect = false` in a
 - **After a refused sign-in** (`ssh` ends with 255 and says `Permission denied (` or `Too many authentication failures`) it does not try by itself: each try can ask the person for their key. It tries again when another connection from this computer got through to that machine, such as that of the window after the person unlocked their keys, when somebody asks for `connection.list`, or an hour later. The first two also end a pause after a loss, and count when they come during a try. The same for a Kea there that is too old. **Not told apart:** a program that keeps keys and waits for the person, without an answer, is a try that timed out.
 - **Each client that reached a machine of the settings over SSH says so** to the server of its own computer: `connection.list` with `reached`, the name of the machine. Then only that one is tried, so no other machine makes a program that keeps keys ask.
 - **A person need not wait:** `connection.connect` ends the pause at once and answers after a try that began after it, 30 seconds at most. When this computer does not reach the machine and nothing from there is connected, the server sends `connection.connect_back` to each client from another computer (one that says `connection.alive`), and waits 15 seconds. Such a client, for example the window there, tells the server of its own computer that the way is free, as after a sign-in, at most once in 15 seconds: each try can ask the person there for their key. `asked` says how many got it: the server does not know which computer each one is on.
-- **Which address:** each new connection begins with the first one of the settings, and the next one is tried when it failed or said nothing for a second. So after the first one works again, what is new goes over it. A connection that is open stays where it is.
+- **Which address:** each new connection begins with the first one of the settings, and the next one is tried when it failed or said nothing for a second. So after the first one works again, what is new goes over it. Of several that a server opens at the same time to lend them, only one does that. The others begin with the address that answered last, so they do not wait for one that is silent. A connection that is open stays where it is.
 - A server from before refuses `connection.lend` with `unknown_message`, and a command then uses SSH.
 - A machine that lent nothing for a day is forgotten.
 
@@ -867,7 +867,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, and `footer`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `order`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, and `footer`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -899,7 +899,8 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **A task** of such a project that a pane of another computer does has `does_there`, in the form of `from_there`. Its `pane` is then the number there, and none of this machine.
 - **A project** has `guest_of` when it is a place for guests: `machine`, `host`, and `project` with `id`, `name`, and `cloud` when it is not local, those of its owner. An older client reads it as a project like the others.
 - **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), or in its place `from_there` for a pane of another machine (`machine`, `host`, `pane`, `name`; an older client reads it as neither), `since`, `no_agent`, optional (true: nothing runs in the pane that does it, or only a shell in the place of the agent that ended), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`. Long texts are not here.
-- **`footer`**, left out when there is none, has what plugins say in the header of the pane that has the keys, by their names: `plugin`, `text` (at most 30 characters, safe to show), `level` (`info`, `warning`, `error`), and `project`, optional. A plugin has one at most for the machine, and one for each project. A window shows the one for the project in front, or else the one for the machine. It is not saved. It changes once a second at most.
+- **`order`**, left out when nobody ordered them, has the keys of the projects as the sidebar shows them, also of other machines. The key of a project is its ID in the account (`cloud`), or for a local one `<machine>:<id>`. Only compare them. A project that is not in it comes after the others, and a key can name a project that is gone or away. `project.move` changes it. A window takes the order of the server of its own machine.
+- **`footer`**, left out when there is none, has what plugins say in the header of the pane that has the keys, by their names: `plugin`, `text` (at most 30 characters, safe to show), `level` (`info`, `warning`, `error`), `project`, optional, and `ring`, optional. With `ring`, a window draws a ring in the foot of its sidebar in the place of the text: `share` is how much of it is full, in 1/10,000, and `about`, optional, is what shows over it, with at most 4 lines of 40 characters. An older client shows the text. A plugin has one at most for the machine, and one for each project. A window shows the one for the project in front, or else the one for the machine. It is not saved. It changes once a second at most.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
 - `share` in a layout is in 1/10,000 of the split. All shares of a split together are 10,000.
@@ -1264,6 +1265,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | --- | --- |
 | `run`, `revision` | The state that the client has after this event |
 | `projects` | The ID of every project, in order |
+| `order` | The keys of projects in the order of the sidebar, always all of them, as in the state. Left out when there is none. |
 | `changed` | Each project that is new or different, whole |
 | `workers` | Every worker, whole. Left out when there is none. |
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
@@ -1273,7 +1275,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `tasks` | [The tasks](#tasks), all of them, as in the state, also when there is none. Left out when they are as before, because they are many and change seldom. |
 | `footer` | What plugins say in the header of the pane that has the keys, all of it, as in the state. Left out when there is nothing. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, `questions`, and `footer` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `order`, `workers`, `statuses`, `seen`, `questions`, and `footer` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.
