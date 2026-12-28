@@ -50,6 +50,7 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
+use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::new_project::{NewProject, Wrote};
@@ -140,6 +141,8 @@ pub struct Window {
     pub sends: Option<(At, Answer)>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
+    /// What is wrong with a logo of the person.
+    wrong_logo: Option<String>,
     pub settings: Kept<Settings>,
     colours: Kept<Colours>,
     pub changes: Changes,
@@ -203,6 +206,7 @@ pub struct Changes {
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
+    logos: mpsc::Receiver<logos::Read>,
     /// To the server of each machine, for the programs there.
     look: watch::Sender<Look>,
 }
@@ -441,11 +445,14 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     };
     let colours = Kept::new(colours, Colours::of_kea);
     let (tell_look, looks) = watch::channel(look(&colours.now));
+    let (own, logos) = logos::follow(&profile, wake.clone())?;
+    let wrong_logo = own.show();
     let changes = Changes {
         wake: wake.clone(),
         profile: profile.clone(),
         keys,
         settings,
+        logos,
         look: tell_look,
     };
     let settings = Kept::new(read, Settings::default);
@@ -463,7 +470,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             At(1 + at.ok_or_else(|| format!("no machine '{name}' is in the settings"))?)
         }
     };
-    let window = Window::new(
+    let mut window = Window::new(
         (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
@@ -471,6 +478,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         changes,
         paths,
     );
+    window.wrong_logo = wrong_logo;
     #[cfg(not(feature = "timing"))]
     let app = app.on_frame_drawn(|_| crate::glide::drawn());
     #[cfg(feature = "timing")]
@@ -543,6 +551,12 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new |= closed;
     if let Some(until) = until {
         tx.wake_at_key(SAID, until);
+    }
+    while let Ok(read) = s.changes.logos.try_recv() {
+        s.wrong_logo = read.show();
+        // The footer can come or go.
+        s.resize();
+        is_new = true;
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
         s.colours.take(colours);
@@ -1060,6 +1074,7 @@ impl Window {
             draft_of_project: None,
             sends: None,
             wrong_key: None,
+            wrong_logo: None,
             changes,
             paths,
             page: None,
@@ -1597,6 +1612,7 @@ impl Window {
         (self.shortcuts.trouble("keys").or_else(keys))
             .or_else(settings)
             .or_else(colours)
+            .or_else(|| self.wrong_logo.clone())
     }
 
     /// Without the status bar, nothing else would say what is wrong.
@@ -4493,6 +4509,7 @@ pub mod tests {
                     }),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
+                    logos: std::sync::mpsc::channel().1,
                     look: watch::channel(look(&Colours::of_kea())).0,
                 },
                 Paths {

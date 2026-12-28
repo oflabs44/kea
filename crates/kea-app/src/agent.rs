@@ -11,11 +11,12 @@ use crate::draw::rgb;
 use crate::editor::talk;
 use crate::files::File;
 use crate::footer;
+use crate::logos;
 use crate::shortcuts::Runs;
 use crate::theme::Theme;
 
 /// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
-/// own logo (see `NOTICE.md`).
+/// own logo (see `NOTICE.md`), or the person has a file with one.
 static AGENT: Icon = Icon::svg(
     "agent",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m8 2 6 6-6 6-6-6zM6 8h4"/></svg>"#,
@@ -132,6 +133,8 @@ pub enum Sign {
     View,
     Agent,
     Pi,
+    /// The logo that the person has for this agent, by its number in [`logos`].
+    Own(u64),
     Page,
     File(File),
     /// That of its card. Only a warning and an error have one, and the others keep the place.
@@ -148,8 +151,16 @@ impl Sign {
                 Content::View(_) => Self::View,
                 Content::Terminal(_) | Content::Unknown(_) => Self::Terminal,
             },
-            Some("pi") => Self::Pi,
-            Some(_) => Self::Agent,
+            Some(app) => Self::of_agent(app),
+        }
+    }
+
+    /// `app`: as it calls itself. The file of the person counts first.
+    fn of_agent(app: &str) -> Self {
+        match logos::of(app) {
+            Some(logo) => Self::Own(logo),
+            None if app == "pi" => Self::Pi,
+            None => Self::Agent,
         }
     }
 
@@ -162,8 +173,8 @@ impl Sign {
         };
         let name = program.and_then(|program| std::path::Path::new(program).file_name());
         match name.and_then(|name| name.to_str()) {
-            Some("pi") => Self::Pi,
-            Some("claude" | "codex" | "opencode") => Self::Agent,
+            Some("claude") => Self::of_agent("claude-code"),
+            Some(app @ ("pi" | "codex" | "opencode")) => Self::of_agent(app),
             _ => Self::Terminal,
         }
     }
@@ -190,6 +201,11 @@ impl Sign {
             // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
             // its edges are sharp.
             Self::Pi => icon(&PI, 12.0),
+            // The same for any other logo. One without colours of its own has that of the text.
+            Self::Own(logo) => match logos::get(logo) {
+                Some(logo) => icon(logo, 12.0).color(rgb(theme.ink)),
+                None => icon(&AGENT, 16.0).color(rgb(color)),
+            },
             Self::File(file) => icon(file.icon(), 16.0),
         };
         place.child(sign)

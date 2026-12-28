@@ -61,6 +61,11 @@ impl Profile {
         self.of_the_person("themes")
     }
 
+    /// The folder with the logos that the person has for agents. It need not be there.
+    pub fn logos(&self) -> Result<PathBuf, String> {
+        self.of_the_person("logos")
+    }
+
     fn of_the_person(&self, name: &str) -> Result<PathBuf, String> {
         let folder = self.in_folder("XDG_CONFIG_HOME", ".config")?;
         Ok(folder.join(name))
