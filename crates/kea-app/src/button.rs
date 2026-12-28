@@ -154,7 +154,7 @@ mod tests {
         }
         let names = SHIPPED.iter().map(|(name, _)| *name);
         for name in names.chain(own.map(|(name, ..)| name)) {
-            let theme = read(&folder, name).0.unwrap();
+            let theme = read(&folder, name).colours.unwrap();
             for rank in [Rank::Main, Rank::Other, Rank::Danger] {
                 let Fills {
                     rest,

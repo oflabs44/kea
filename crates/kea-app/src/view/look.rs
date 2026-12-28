@@ -8,7 +8,6 @@ use rune::{
 use serde_json::{Map, Value};
 
 use crate::draw::rgb;
-use crate::editor::look::Mark;
 use crate::editor::markdown::is_link;
 use crate::layout::{EDGE, ROW, STEP};
 use crate::theme::{Theme, row_of};
@@ -483,16 +482,21 @@ impl Prop<'_> {
     }
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 18] = [
     "ink",
     "quiet",
     "surface",
     "floats",
+    "sidebar",
+    "hover",
+    "chosen",
     "selected",
+    "selection",
     "line",
     "active",
     "done",
     "warning",
+    "info",
     "failed",
     "needs_you",
     "blue",
@@ -506,15 +510,20 @@ pub fn color(own: &str, theme: &Theme) -> Option<Color> {
         None => (own, 100),
     };
     let color = match name {
-        "ink" => rgb(theme.ink),
-        "quiet" => rgb(theme.quiet),
+        "ink" => rgb(theme.grounds.view.ink),
+        "quiet" => rgb(theme.grounds.view.quiet),
         "surface" => rgb(theme.surface),
         "floats" => rgb(theme.floats),
+        "sidebar" => rgb(theme.sidebar),
+        "hover" => rgb(theme.grounds.plain(theme.grounds.view.hover)),
+        "chosen" => rgb(theme.grounds.plain(theme.grounds.view.chosen)),
         "selected" => rgb(theme.selected),
+        "selection" => rgb(theme.selection),
         "line" => rgb(theme.line),
         "active" => rgb(theme.active),
         "done" => rgb(theme.done),
-        "warning" => rgb(Mark::Warning.color(theme)),
+        "warning" => rgb(theme.warning),
+        "info" => rgb(theme.info),
         "failed" => rgb(theme.failed),
         "needs_you" => rgb(theme.needs_you),
         "blue" => rgb(theme.terminal[kea_client::theme::BLUE]),

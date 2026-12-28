@@ -735,7 +735,7 @@ impl Terminal {
             let selected = selected.and_then(|ends| columns(ends, line + i64::from(y), cols));
             let selected = selected.map(|cols| Selected {
                 cols,
-                behind: theme.selected,
+                behind: theme.selection,
                 ink: theme.ink,
             });
             match &row.drawn {

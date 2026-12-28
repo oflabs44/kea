@@ -777,7 +777,7 @@ impl Sidebar<'_> {
             let rows = team.iter().map(|row| row.view(theme, pad));
             let rows = col().mx(SIDE).mt(above).mb(BELOW).py(pad).children(rows);
             lines.push(match count > 0 {
-                true => rows.radius(round::GROUP).fill(ground::team(theme)),
+                true => rows.radius(round::GROUP).fill(rgb(theme.grounds.team)),
                 false => rows,
             });
             let heights: f32 = team.iter().map(Row::height).sum();
@@ -830,7 +830,7 @@ impl Sidebar<'_> {
             .center()
             .hover_group()
             .radius(round::PART)
-            .hover_fill(ground::wash(theme, ground::HOVER))
+            .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| {
                 s.does(Did::Chose(Choice::Act(Action::NewProject)), tx);
             })
@@ -959,7 +959,7 @@ impl Row<'_> {
         // A folded project has what the window shows.
         let line = match self.is_current && !matches!(self.is, Is::Open(_)) {
             true => line.fill(ground::chosen(theme)).current(Current::Page),
-            false => line.hover_fill(ground::wash(theme, ground::HOVER)),
+            false => line.hover_fill(ground::hover(theme)),
         };
         let trouble = self.under.as_ref().and_then(Place::help);
         let help = match self.is {

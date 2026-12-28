@@ -3,19 +3,19 @@
 use std::ops::Deref;
 
 use kea_client::look::{CurrentLine, CursorStyle};
-use kea_client::theme::{Colours, Rgb};
+use kea_client::theme::Colours;
+use kea_client::theme::ground::{Ground, Grounds};
 use kea_client::{Look, Settings};
 use kea_term::Colors;
 use rune::{Family, TextStyle};
-
-use crate::ground;
 
 #[derive(Clone)]
 pub struct Theme {
     /// As the person has them: the window compares them to see whether its look is another one.
     pub colours: Colours,
-    /// The ground of what floats, see [`ground::raised`].
-    pub floats: Rgb,
+    pub grounds: Grounds,
+    /// The one of [`Theme::grounds`] that the words and layers of this theme are for.
+    pub ground: Ground,
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
@@ -110,8 +110,10 @@ impl Theme {
             let style = TextStyle::new(size as f32, settings.font.weight as f32).family(code);
             style.lh(row(size, line_height))
         };
+        let grounds = colours.grounds();
         Theme {
-            floats: ground::raised(&colours),
+            ground: grounds.content,
+            grounds,
             colours,
             font,
             strong: ui(0.0, 600.0),
@@ -124,6 +126,14 @@ impl Theme {
             current_line: settings.current_line,
             block: settings.cursor.style,
         }
+    }
+
+    /// For what stands on this ground: its words, and its layers. What Kea draws there takes the theme from here.
+    pub fn on(&self, ground: &Ground) -> Theme {
+        let mut own = self.clone();
+        own.ground = *ground;
+        (own.colours.ink, own.colours.quiet) = (ground.ink, ground.quiet);
+        own
     }
 
     pub fn terminal(&self) -> Colors {

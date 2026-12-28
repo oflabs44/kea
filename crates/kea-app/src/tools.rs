@@ -160,10 +160,7 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
             .hover_group();
         let (button, color) = match one.is_shown {
             true => (button.fill(ground::chosen(theme)), theme.ink),
-            false => (
-                button.hover_fill(ground::wash(theme, ground::HOVER)),
-                theme.quiet,
-            ),
+            false => (button.hover_fill(ground::hover(theme)), theme.quiet),
         };
         let sign = icon(which.sign(), layout::icon::FULL).color(rgb(color));
         acts(button, which.action())
@@ -192,7 +189,7 @@ pub fn toggle(theme: &Theme) -> El {
         .center()
         .radius(round::PART)
         .hover_group()
-        .hover_fill(ground::wash(theme, ground::HOVER));
+        .hover_fill(ground::hover(theme));
     let sign = icon(&SIDEBAR, layout::icon::FULL).color(rgb(theme.quiet));
     acts(toggle, Action::Sidebar).child(sign.group_color(rgb(theme.ink)))
 }
@@ -209,7 +206,7 @@ pub fn more(title: &str, is_active: bool, theme: &Theme) -> El {
         .center()
         .hover_group()
         .radius(round::SMALL)
-        .hover_fill(ground::wash(theme, ground::HOVER))
+        .hover_fill(ground::hover(theme))
         .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
         .child(sign.group_color(rgb(theme.ink)))
 }

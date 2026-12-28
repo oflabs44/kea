@@ -160,7 +160,7 @@ impl Shown {
         window: (f32, f32),
         shows: &Shows,
     ) -> (Rect, Vec<El>) {
-        let theme = shows.theme;
+        let theme = &shows.theme.on(&shows.theme.grounds.floats);
         let height = shows.cell.1.round();
         let below = window.1 - EDGE - (word.y + word.h + BESIDE) - 2.0 * LINE;
         let above = word.y - BESIDE - EDGE - 2.0 * LINE;

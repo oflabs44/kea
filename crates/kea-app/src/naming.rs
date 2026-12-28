@@ -69,7 +69,7 @@ impl Naming {
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
             .caret_blink(false)
-            .selection_color(rgb(theme.selected))
+            .selection_color(rgb(theme.selection))
             .placeholder(runs, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| match &mut s.hears {

@@ -113,14 +113,14 @@ fn theme_of(profile: &str, asked: Option<&str>) -> Result<Theme, String> {
     let settings = std::fs::read_to_string(profile.settings()?).unwrap_or_default();
     let settings = Settings::read(&settings, &profile).unwrap_or_default();
     let folder = profile.themes()?;
-    let own = || theme::read(&folder, &settings.theme).0;
+    let own = || theme::read(&folder, &settings.theme).colours;
     let colours = match asked {
         None => own().unwrap_or_else(|_| Colours::of_kea()),
         Some(kind @ ("light" | "dark")) => match own() {
             Ok(own) if own.is_light() == (kind == "light") => own,
-            _ => theme::read(&folder, &format!("kea-{kind}")).0?,
+            _ => theme::read(&folder, &format!("kea-{kind}")).colours?,
         },
-        Some(name) => theme::read(&folder, name).0?,
+        Some(name) => theme::read(&folder, name).colours?,
     };
     Ok(Theme::new(&settings, colours))
 }
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(at(&page, 10, 100), [0, 255, 0]);
         let surface = |name: &str| {
             theme::read(std::path::Path::new("/nothing"), name)
-                .0
+                .colours
                 .unwrap()
                 .surface
         };

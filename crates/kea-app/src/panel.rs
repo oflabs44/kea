@@ -744,7 +744,7 @@ impl Panel {
             .caret_color(rgb(theme.ink))
             // As in the command line of an editor: one always sees where one types.
             .caret_blink(false)
-            .selection_color(rgb(theme.selected))
+            .selection_color(rgb(theme.selection))
             .placeholder(asks, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| s.panel().map(|panel| &mut panel.typed))
@@ -978,7 +978,7 @@ pub fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
 
 /// The command line of Neovim, with its completion or history. All keys go to Neovim. `shows`: that of the editor.
 pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
-    let theme = shows.theme;
+    let theme = &shows.theme.on(&shows.theme.grounds.floats);
     let stand = home.stand(&COMMAND);
     let list = line.list.as_ref().filter(|list| !list.rows.is_empty());
     let all = list.map_or(0, |list| list.all);

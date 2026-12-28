@@ -125,10 +125,12 @@ active = "#2f6b78"
 ```
 
 - **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, those of programs under `[terminal]`, and those of the word for the mode of an editor under `[mode]`: `normal`, `insert`, `visual`, `replace`, `command`, and `terminal`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code, of modes, and of states, where the file does not give them.
+- **What is chosen or under the mouse has no colour in a file.** Kea makes it for each ground, from `active` and `ink`, and so strong that one sees it. The thin lines and the quiet text on it follow the same rule. `selected` is only the line of the cursor in an editor, and `selection` is behind selected text.
+- **`sidebar`, `selection`, `warning`, and `info`** are made too where a file does not have them. In a dark theme, `floats` counts only when it is clearly brighter than `surface`: what floats has to stand out, and a shadow says little there.
 - **`from = "kea-dark"`** starts from all that another theme says, and the file changes some of it.
 - **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it. Where a program has one of the 16 colours behind its text, such as the bar of `tmux`, and one could not read it there, Kea draws the text in `surface`.
 - **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the sidebar says why.
-- **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read.
+- **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read. It also says how well one sees what is chosen or under the mouse, and names each colour that Kea does not know. Such a colour is left out, and the rest of the theme works.
 - A file with the name of one of Kea's themes takes its place.
 - The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.
 - **A program that asks its terminal for colours, or for light or dark, hears those of the window.** So one that chooses its look that way, such as Claude Code with the theme `auto`, follows each change. With two windows in different themes, it follows the one that you typed in last.

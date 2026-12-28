@@ -19,8 +19,9 @@ const CURSOR_LINE: f32 = 2.0;
 
 /// The look of all that floats over the rest: a ground of its own, round corners, a thin line around it, and a shadow.
 pub fn floating(card: El, theme: &Theme) -> El {
-    let card = card.fill(rgb(theme.floats));
-    let card = card.radius(round::FLOATS).border(LINE, ground::hair(theme));
+    let card = card.fill(rgb(theme.floats)).radius(round::FLOATS);
+    let line = theme.grounds.floats.line;
+    let card = card.border(LINE, ground::layer(line));
     ground::lifted(card, theme)
 }
 

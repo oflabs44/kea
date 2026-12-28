@@ -443,7 +443,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         if let Ok(settings) = &settings {
             name.clone_from(&settings.theme);
         }
-        let (colours, files) = theme::read(&themes, &name);
+        let theme::Read { colours, files, .. } = theme::read(&themes, &name);
         ((settings, colours), files)
     };
     let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
@@ -758,7 +758,7 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .center()
         .hover_group()
         .radius(round::SMALL)
-        .hover_fill(rgb(theme.selected))
+        .hover_fill(ground::hover(theme))
         // Under the mouse, or when it is the active one.
         .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
         .child(
@@ -778,7 +778,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // On a Mac, the system draws it.
     cx.help_look(
         HelpLook::system(true)
-            .fill(rgb(theme.selected))
+            .fill(rgb(theme.floats))
             .ink(rgb(theme.ink))
             .font(theme.font)
             .radius(round::SMALL)
@@ -805,8 +805,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             h,
             ..Rect::default()
         };
-        let own = ground::of_sidebar(theme);
-        at(place).fill(rgb(own.surface)).child(sidebar.view(&own))
+        let own = theme.on(&theme.grounds.sidebar);
+        at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own))
     });
     let shows = Shows {
         pane: None,
@@ -830,7 +830,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, h), theme))
         }
         Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
-        Hears::Panel(panel) => Some(panel.view((w, h), &ground::on_cards(theme, theme.floats))),
+        Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
     };
     let own = &s.said;
@@ -883,7 +883,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         buttons.leading = first + layout::BUTTON;
         buttons.trailing += end;
         let toggle = el().absolute(first, (TITLE - layout::BUTTON) / 2.0);
-        let all = tools::view(&all, left, w, Names::Below, &ground::of_sidebar(theme));
+        let all = tools::view(
+            &all,
+            left,
+            w,
+            Names::Below,
+            &theme.on(&theme.grounds.sidebar),
+        );
         let all = el().absolute(left, (TITLE - tools::SIZE) / 2.0).child(all);
         let both = el().absolute(0.0, 0.0).size(0.0, 0.0);
         both.child(toggle.child(tools::toggle(theme))).child(all)
@@ -1277,7 +1283,7 @@ impl Window {
         if area.x > 0.0 {
             return None;
         }
-        let wrong = footer::wrong(self.trouble()?, &ground::in_header(&self.theme));
+        let wrong = footer::wrong(self.trouble()?, &self.theme.on(&self.theme.grounds.content));
         let wrong = row().gap(STEP).items_center().children(wrong);
         Some(wrong.ml(BESIDE).min_w(0.0).max_w(room.max(0.0)))
     }
@@ -1887,7 +1893,7 @@ impl Window {
     /// Opens the panel with the themes. One that is wrong is not among them.
     pub fn find_theme(&mut self, tx: &mut Tx) {
         let folder = self.changes.profile.themes().unwrap_or_default();
-        let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
+        let colours = |name: String| Some((theme::read(&folder, &name).colours.ok()?, name));
         let all = theme::names(&folder).into_iter().filter_map(colours);
         let all = all.map(|(colours, name)| (name, colours)).collect();
         self.composed.clear();
@@ -4249,7 +4255,7 @@ impl Window {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
         };
-        let in_header = ground::in_header(theme);
+        let in_header = theme.on(&theme.grounds.content);
         let (font, color) = match is_awake {
             true => (theme.medium, in_header.ink),
             false => (theme.medium, in_header.quiet),
@@ -4284,7 +4290,7 @@ impl Window {
         let bar = bar(buttons, theme);
         // An only pane is the active one without a sign.
         let bar = match is_active && self.count() > 1 {
-            true => bar.fill(ground::active(theme)),
+            true => bar.fill(rgb(theme.grounds.header)),
             false => bar,
         };
         let bar = bar

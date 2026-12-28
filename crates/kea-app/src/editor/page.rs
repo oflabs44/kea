@@ -490,10 +490,7 @@ impl Laid {
                 let back = el()
                     .absolute(*left, above)
                     .size(width - left, self.height - above);
-                all.child(
-                    back.radius(round::GROUP)
-                        .fill(ground::wash(theme, ground::CARD)),
-                )
+                all.child(back.radius(round::GROUP).fill(ground::card(theme)))
             }
             Around::Sign(sign, left) => {
                 let width = 2.0 * INDENT;
@@ -1188,7 +1185,7 @@ impl Reading {
                 Some(self.byte(self.place(from).0, 0)..self.byte(self.place(to).0 + 1, 0))
             }
         };
-        lit.extend(selected.map(|at| (at, rgb(theme.selected), None)));
+        lit.extend(selected.map(|at| (at, rgb(theme.selection), None)));
         lit
     }
 

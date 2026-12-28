@@ -477,7 +477,7 @@ impl Search {
                         .child(line.nowrap()),
                 );
             match is_chosen {
-                true => whole.fill(rgb(theme.selected)),
+                true => whole.fill(rgb(theme.grounds.floats.chosen.over(theme.floats))),
                 false => whole,
             }
         });
