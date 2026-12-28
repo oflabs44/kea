@@ -2,8 +2,10 @@
 //! its input and output. So a connection reads and writes the same kind of socket as on this
 //! machine. All about keys, hosts, and ways around is left to `ssh` and its own settings.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,21 +20,19 @@ use crate::machine::{Machine, Start};
 /// What `ssh` does in every case, whatever the settings of the person say.
 ///
 /// - `BatchMode`: it never asks. A question inside another program would wait for ever.
-/// - No shared connection (`ControlMaster`): after a sleep, a dead one would hold up each new one.
+/// - No shared login (`ControlMaster`) but [our own](SHARES): a dead one holds up each new connection.
 /// - `ServerAlive`: only for an `ssh` that is left alone, when this process ended while the network was
 ///   gone. While it runs, the connection finds that out itself, and sooner.
 /// - `StdinNull` and `SessionType`: a person can have set them for a host that only forwards ports. Then
 ///   nothing would reach `kea connect`, or it would not run. Both are as old as OpenSSH 8.7.
 /// - The rest: nothing of a normal login, such as forwarded ports or keys, comes along.
-const OPTIONS: [&str; 16] = [
+const OPTIONS: [&str; 13] = [
     "-T",
     "-a",
     "-x",
     "-oBatchMode=yes",
     "-oConnectTimeout=10",
     "-oConnectionAttempts=1",
-    "-oControlMaster=no",
-    "-oControlPath=none",
     "-oClearAllForwardings=yes",
     "-oPermitLocalCommand=no",
     "-oRemoteCommand=none",
@@ -40,9 +40,19 @@ const OPTIONS: [&str; 16] = [
     "-oSessionType=default",
     "-oServerAliveInterval=5",
     "-oServerAliveCountMax=3",
-    // The end of the options. The address comes next.
-    "--",
 ];
+
+/// One login for all connections that a server lends over one address. Each of them is used once, so without this
+/// each use would need the key of the person again. The login stays for a minute after the last one, because the next
+/// can begin a moment later.
+const SHARES: [&str; 2] = ["-oControlMaster=auto", "-oControlPersist=60"];
+const SHARES_NOT: [&str; 2] = ["-oControlMaster=no", "-oControlPath=none"];
+
+/// The most bytes of the path of a shared login: macOS allows 104 for a socket, and `ssh` adds 17 while it makes one.
+const LONGEST: usize = 86;
+
+/// How long a shared login has to say that it takes no more.
+const LEAVES: Duration = Duration::from_secs(1);
 
 /// The exit code of a shell that did not find a program.
 const NOT_FOUND: i32 = 127;
@@ -69,6 +79,8 @@ enum Phase {
 
 pub struct Ssh {
     child: Child,
+    /// The socket of the login that it shares, and the address.
+    shares: Option<Box<(String, String)>>,
     phase: Phase,
     start: Start,
     said: Arc<Mutex<Vec<u8>>>,
@@ -84,13 +96,25 @@ pub enum Failed {
 }
 
 impl Ssh {
-    pub fn start(machine: &Machine, address: &str, start: Start) -> io::Result<(UnixStream, Ssh)> {
+    /// `shares`: the socket of the login that it shares.
+    pub fn start(
+        machine: &Machine,
+        address: &str,
+        start: Start,
+        shares: Option<PathBuf>,
+    ) -> io::Result<(UnixStream, Ssh)> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         ours.set_nonblocking(true)?;
         let theirs = OwnedFd::from(theirs);
         let mut ssh = Command::new("ssh");
-        ssh.args(OPTIONS)
-            .arg(address)
+        ssh.args(OPTIONS);
+        let shares = shares.map(|path| path.to_string_lossy().replace('%', "%%"));
+        match &shares {
+            Some(path) => ssh.args(SHARES).args(["-S", path]),
+            None => ssh.args(SHARES_NOT),
+        };
+        // The end of the options.
+        ssh.args(["--", address])
             .arg(command(machine, start))
             .stdin(theirs.try_clone()?)
             .stdout(theirs)
@@ -118,6 +142,7 @@ impl Ssh {
         let phase = Phase::Begins;
         let ssh = Ssh {
             child,
+            shares: shares.map(|path| Box::new((path, address.to_owned()))),
             phase,
             start,
             said,
@@ -128,6 +153,19 @@ impl Ssh {
     /// The other side said hello.
     pub fn works(&mut self) {
         self.phase = Phase::Works;
+    }
+
+    /// The login that it shares can be dead, and then each new `ssh` would wait in it. So the next one makes a new
+    /// login. What still goes over this one goes on.
+    pub async fn leave_login(&mut self) {
+        if let Some(shares) = self.shares.take() {
+            let (path, address) = *shares;
+            let mut leaves = Command::new("ssh");
+            leaves.args(["-S", &path, "-O", "stop", "--", &address]);
+            leaves.stdin(Stdio::null()).stdout(Stdio::null());
+            leaves.stderr(Stdio::null()).kill_on_drop(true);
+            let _ = timeout(LEAVES, leaves.status()).await;
+        }
     }
 
     /// Nothing comes over it any more, also when it does not know that yet.
@@ -185,6 +223,15 @@ impl Ssh {
             None => format!("it closed the connection: {all}"),
         })
     }
+}
+
+/// The socket of the login that connections over this address share, in the folder of the profile, which nobody else can
+/// open. `None`: its path would be too long, so each has its own login.
+pub fn login(folder: &Path, address: &str) -> Option<PathBuf> {
+    let mut hash = DefaultHasher::new();
+    address.hash(&mut hash);
+    let path = folder.join(format!("ssh-{:x}", hash.finish()));
+    (path.as_os_str().len() <= LONGEST).then_some(path)
 }
 
 impl Drop for Ssh {
