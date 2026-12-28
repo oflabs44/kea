@@ -177,6 +177,7 @@ profile = "main"
 | `commands.list`, `.describe`, `.call` | Every action |
 | `state.get` | The whole state, with a revision number |
 | `events.subscribe` | Changes after a revision |
+| `events.subscribe_account` | The same without what is only on this computer, for a computer that is known only from the account |
 | `stream.attach`, `editor.attach` | The content of a pane: terminal bytes, or the editor's grids |
 
 **Reconnecting is normal.** After sleep or lost Wi-Fi, a client says the last revision it saw. It gets the changes since then, or the whole state again. A terminal comes back as its full state, then live output. An editor comes back as its full grids from the server, then the changes. Neither SSH nor TCP notices a lost network quickly. So both sides check that the other one is alive, and give up after about 5 seconds.

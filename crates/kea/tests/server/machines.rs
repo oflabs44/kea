@@ -7,6 +7,7 @@ use std::os::unix::net::UnixListener;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use kea_client::{Machine, Profile, Role};
 use kea_protocol::client::{Ask, FromClient};
 use kea_protocol::frame;
 use kea_protocol::rpc::{Reason, Refused};
@@ -14,6 +15,7 @@ use kea_protocol::state::There;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home, Server, eventually};
+use crate::events::block_on;
 use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::home;
@@ -524,6 +526,59 @@ fn whoever_comes_backwards_has_the_level_of_its_machine() {
         "{why}"
     );
     assert!(back.there(&["agents"]).status.success());
+}
+
+/// Else the person loses sight of an agent that they started. No other computer hears of it.
+#[test]
+fn work_for_a_local_project_shows_on_its_own_computer_and_on_no_other() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let third = Home::new();
+    let _third = third.serve();
+    back.near.leads_to("studio", &third);
+    let entry = |name: &str, profile: &str| {
+        format!("[machines.{name}]\naddresses = [\"{name}\"]\nprofile = {profile:?}\n")
+    };
+    let both = entry("pc", far.profile()) + &entry("studio", third.profile());
+    back.near.settings(&both);
+    eventually("the third one is connected too", || {
+        back.near.kea(&["machine", "list"]);
+        third.run(&["machine", "list"])["machines"][0]["connection"] == "connected from there"
+    });
+
+    let new = format!(
+        "\"$KEA_BIN\" tab new --on {} --name prices -- sh -c '{DOES}'",
+        back.host
+    );
+    let lead = tab(&far, DOES);
+    let said = in_far_pane(&far, lead, "starts", &new);
+    let near = kea_client::MachineId::try_from(id_of(&back.near))
+        .ok()
+        .unwrap();
+    let hears = |home: &Home| {
+        let profile = Profile::choose(Some(home.profile().into())).unwrap();
+        let mut machine = Machine::named(&profile, &back.host).unwrap().unwrap();
+        machine.through(home.socket());
+        block_on(async {
+            let connection = machine.connect_to(Role::App, &near).await.unwrap();
+            let mut changes = connection.subscribe_account(None).await.unwrap();
+            changes.next().await.unwrap()
+        })
+    };
+    let own = hears(&far);
+    let [project] = &own.changed[..] else {
+        panic!("{said} {own:?}");
+    };
+    assert_eq!(project.name, "shop");
+    assert_eq!(project.tabs[0].name.as_deref(), Some("prices"));
+    let other = hears(&third);
+    assert!(
+        other.projects.is_empty() && other.changed.is_empty(),
+        "{other:?}"
+    );
+    let all = serde_json::to_string(&other).unwrap();
+    assert!(!all.contains("shop") && !all.contains("prices"), "{all}");
 }
 
 /// The whole way of an orchestrator here with a worker there, with no line in any settings, by the lines of the guide.

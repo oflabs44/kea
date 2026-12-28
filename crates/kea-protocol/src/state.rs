@@ -867,6 +867,20 @@ pub struct Project {
     pub place: Place,
 }
 
+impl Project {
+    /// Whether that other computer hears of it without a line in any settings: it is in the account, or it is the place
+    /// here for the work of a project that is in the account or on that computer.
+    pub fn is_shown_to(&self, other: Option<&MachineId>) -> bool {
+        let is_theirs = match &self.owner {
+            Owner::Guest { guest_of } => {
+                guest_of.project.cloud.is_some() || other == Some(&guest_of.machine)
+            }
+            Owner::Here {} => false,
+        };
+        !self.place.is_local() || is_theirs
+    }
+}
+
 /// Which project it is on all machines of the person: its ID in their Cloudflare account, or for a local one
 /// `<machine>:<number>`. Only compare it: the account can have any text as an ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

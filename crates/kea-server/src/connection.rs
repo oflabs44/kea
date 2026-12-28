@@ -68,7 +68,15 @@ const MOST_DROPS: usize = 16;
 enum Subscription {
     None,
     /// It has everything up to here.
-    From(Position),
+    From(Which, Position),
+}
+
+/// Of which projects a client hears.
+#[derive(Clone, Copy)]
+enum Which {
+    All,
+    /// See [`Ask::SubscribeAccount`].
+    Account,
 }
 
 /// What the client can still do.
@@ -413,7 +421,7 @@ impl Connection {
                 return Ok(After::Ends);
             }
             let mut revisions = self.revisions.clone();
-            let is_subscribed = matches!(self.subscription, Subscription::From(_));
+            let is_subscribed = matches!(self.subscription, Subscription::From(..));
             let Connection {
                 core,
                 id: own,
@@ -1085,7 +1093,12 @@ impl Connection {
             Ask::Subscribe { after } => {
                 self.done(id, Ok(Done {}))?;
                 self.revisions.borrow_and_update();
-                self.tell(after)
+                self.tell(Which::All, after)
+            }
+            Ask::SubscribeAccount { after } => {
+                self.done(id, Ok(Done {}))?;
+                self.revisions.borrow_and_update();
+                self.tell(Which::Account, after)
             }
             Ask::Attach {
                 stream,
@@ -1235,13 +1248,17 @@ impl Connection {
     fn tell_changes(&mut self) -> io::Result<()> {
         self.revisions.borrow_and_update();
         match std::mem::replace(&mut self.subscription, Subscription::None) {
-            Subscription::From(after) => self.tell(Some(after)),
+            Subscription::From(which, after) => self.tell(which, Some(after)),
             Subscription::None => Ok(()),
         }
     }
 
-    fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
-        let mut changed = self.core.since(after.as_ref());
+    fn tell(&mut self, which: Which, after: Option<Position>) -> io::Result<()> {
+        let mut changed = match which {
+            Which::All => self.core.since(after.as_ref()),
+            // Only what this server knows by itself, and never what a caller says that it is.
+            Which::Account => (self.core).since_for_account(after.as_ref(), self.unnamed.as_ref()),
+        };
         let tasks = changed.tasks.as_deref_mut().unwrap_or_default();
         let notifications = changed.notifications.as_deref_mut().unwrap_or_default();
         self.hide(
@@ -1250,7 +1267,7 @@ impl Connection {
             tasks,
             notifications,
         );
-        self.subscription = Subscription::From(changed.position.clone());
+        self.subscription = Subscription::From(which, changed.position.clone());
         self.write(Event::Changed(Box::new(changed)).encode())
     }
 

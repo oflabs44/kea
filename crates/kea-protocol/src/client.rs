@@ -365,6 +365,14 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Position>,
     },
+    /// The same with only the projects of the account, the work here for projects of the computer that asks, and what
+    /// belongs to them. For a window that knows this machine only from the account: nothing says to it that there is
+    /// another local project. An older server refuses it.
+    #[serde(rename = "events.subscribe_account")]
+    SubscribeAccount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Position>,
+    },
     /// Shows a terminal: a picture of its screen, and then its output. Answer:
     /// [`crate::worker::Done`].
     #[serde(rename = "stream.attach")]

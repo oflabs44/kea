@@ -310,6 +310,12 @@ impl Connection {
         Ok(Changes(self.clone()))
     }
 
+    /// The same with only the projects of the account.
+    pub async fn subscribe_account(&self, after: Option<Position>) -> Result<Changes, Error> {
+        let Done {} = self.ask(Ask::SubscribeAccount { after }).await?;
+        Ok(Changes(self.clone()))
+    }
+
     /// Shows the terminal of a pane. `size`: that of this client, or nothing for one that only
     /// looks. `from`: the pane that this program runs in, as in `KEA_PANE`.
     pub async fn attach(

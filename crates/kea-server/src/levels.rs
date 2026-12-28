@@ -26,6 +26,7 @@ pub fn of_ask(ask: &Ask) -> Level {
         // The state has the titles of programs, comments on lines of files, and questions.
         Ask::GetState {}
         | Ask::Subscribe { .. }
+        | Ask::SubscribeAccount { .. }
         | Ask::Attach { .. }
         | Ask::Earlier { .. }
         | Ask::AttachEditor { .. } => Level::Read,
