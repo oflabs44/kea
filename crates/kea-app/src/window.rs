@@ -65,7 +65,7 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Folded, Landing, Sidebar, Waiting};
+use crate::sidebar::{self, Folded, Landing, Shimmer, Sidebar, Waiting};
 use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -849,6 +849,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             height: h,
             landing: s.landing.as_ref().map(|(_, landing)| landing),
             glides: s.glides,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
         };
         let place = Rect {
             w: sidebar::WIDTH,
@@ -8696,7 +8697,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_ring_turns_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
+    fn a_name_moves_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();

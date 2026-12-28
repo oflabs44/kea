@@ -444,7 +444,7 @@ impl Card<'_> {
         if !says.is_empty() {
             let sign = match row.status {
                 // One that only rests has no dot, and its ring is quiet.
-                Some(status) => sidebar::state(status, row.is_old, theme).unwrap_or_else(|| {
+                Some(status) => sidebar::state(status, theme).unwrap_or_else(|| {
                     let ring = el().size(8.0, 8.0).radius(4.0);
                     ring.border(1.5, rgb(theme.quiet))
                 }),

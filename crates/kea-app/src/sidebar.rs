@@ -14,8 +14,8 @@ use kea_client::{
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
-    Current, Cursor, El, Icon, PayloadHover, PointerEvent, ScrollSpec, TextStyle, Tx, col, el,
-    icon, memo, row, spacer, text, tok,
+    Current, Cursor, Easing, El, Icon, LoopSpec, PayloadHover, PointerEvent, ScrollSpec, TextStyle,
+    Tx, col, el, icon, memo, row, spacer, text, tok,
 };
 
 use crate::about::{self, About};
@@ -86,6 +86,15 @@ const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 const TWO: f32 = 46.0;
 const FIRST: f32 = 30.0;
 const SECOND: f32 = 16.0;
+/// The band of light over the name of an agent that works: how wide it is with its soft sides, and how far it goes. That
+/// is the same for each name, also a short one, so that all of them are one movement.
+const BAND: f32 = 40.0;
+const SPAN: f32 = WIDTH - 2.0 * SIDE - SIDE - BOX - 2.0 * STEP - STATE - 12.0;
+/// How long the band needs for one pass, and then the rest, in milliseconds.
+const CROSS: u32 = 2000;
+const REST: u32 = 4000;
+/// Frames in a second while it passes. In the rest, nothing is drawn.
+const RATE: f32 = 24.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The line from an orchestrator to its agents is below the middle of its sign. Their grounds begin right of it, so it
@@ -99,6 +108,68 @@ static ELBOW: Icon = Icon::svg(
     "elbow",
     r#"<svg viewBox="0 0 10.5 10.5"><path fill="none" stroke="currentColor" stroke-width="1" d="M.5 0V5A5 5 0 0 0 5.5 10H10.5"/></svg>"#,
 );
+
+/// How the name of an agent that works looks: dimmed, and a soft band of light crosses it, then rests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shimmer {
+    /// The person wants less motion.
+    Still,
+    /// A band that starts now waits so many seconds, to be in step with the others.
+    Moves { wait: f64 },
+}
+
+impl Shimmer {
+    /// `now`: the time of the clock, in milliseconds.
+    pub fn new(is_still: bool, now: i64) -> Self {
+        let period = i64::from(CROSS + REST);
+        match is_still {
+            true => Self::Still,
+            false => Self::Moves {
+                wait: (-now).rem_euclid(period) as f64 / 1000.0,
+            },
+        }
+    }
+
+    /// `room`: how wide the name can be. A longer one goes out softly, as any name.
+    fn over(self, name: &str, font: TextStyle, color: Rgb, under_mouse: Rgb, room: f32) -> El {
+        let (width, height) = measure(name, &[], font, None);
+        let width = width.ceil().min(room.max(0.0));
+        let written = |alpha| {
+            named(name, font, color)
+                .color(rgb(color).alpha(alpha))
+                .w(width)
+        };
+        let Self::Moves { wait } = self else {
+            return named(name, font, color).group_color(rgb(under_mouse));
+        };
+        // A window slides over the name, and the bright name in it slides back by as much, so it stays
+        // in its place. Rune moves such a pair without drawing the rest of the window again, and draws
+        // nothing while the curve is flat.
+        const MOVE_THEN_REST: Easing = Easing::Piecewise(&[
+            [0.0, 0.0],
+            [CROSS as f32 / (CROSS + REST) as f32, 1.0],
+            [1.0, 1.0],
+        ]);
+        let slide = |from: f32, to: f32| {
+            let period = f64::from(CROSS + REST) / 1000.0;
+            let slide = LoopSpec::slide(period, [from / BAND, 0.0], [to / BAND, 0.0]);
+            LoopSpec {
+                delay: wait,
+                ..slide.easing(MOVE_THEN_REST).fps(RATE)
+            }
+        };
+        let part = || el().absolute(0.0, 0.0).size(BAND, height);
+        let bright = written(1.0).absolute(0.0, 0.0);
+        let bright = part().looping(slide(BAND, -SPAN)).child(bright);
+        let band = part()
+            .clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0)
+            .looping(slide(-BAND, SPAN))
+            .a11y_hidden()
+            .child(bright);
+        let dim = written(0.65).group_color(rgb(under_mouse));
+        el().size(width, height).child(dim).child(band)
+    }
+}
 
 /// The projects that a person folded. They last as long as the window.
 #[derive(Debug, Default, PartialEq)]
@@ -851,6 +922,7 @@ pub struct Sidebar<'a> {
     pub landing: Option<&'a Landing>,
     /// The order just changed, so each project moves to its new place.
     pub glides: bool,
+    pub shimmer: Shimmer,
 }
 
 impl Sidebar<'_> {
@@ -890,6 +962,8 @@ impl Sidebar<'_> {
             (&self.new_project, &self.tools, &self.rings, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
             (self.landing, self.glides),
+            // Not the wait: a band that runs goes on.
+            std::mem::discriminant(&self.shimmer),
         );
         memo("sidebar", version, || self.build(theme))
     }
@@ -941,7 +1015,7 @@ impl Sidebar<'_> {
                 after_open = matches!(first.is, Is::Open(_));
             }
             let line = mix(theme.quiet, theme.surface, 0.45);
-            let rows = team.iter().map(|row| row.view(theme, line));
+            let rows = team.iter().map(|row| row.view(theme, line, self.shimmer));
             let rows = col()
                 .mx(SIDE)
                 .mt(above)
@@ -1163,9 +1237,7 @@ impl Row<'_> {
 
     /// At the right end of the first line, the same in each row: how the agent does.
     fn end(&self, theme: &Theme) -> El {
-        let state = self
-            .status
-            .and_then(|status| state(status, self.is_old, theme));
+        let state = self.status.and_then(|status| state(status, theme));
         let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         // The cross takes the place of the state, so nothing moves.
         let closes = self.closes.map(|closes| self.cross(closes, theme));
@@ -1223,8 +1295,18 @@ impl Row<'_> {
         part.opacity(if self.is_old { 0.5 } else { 1.0 })
     }
 
+    /// The name of a tab or an agent, which begins `left` from the edge of the row. One that is known to work moves.
+    fn written(&self, left: f32, font: TextStyle, ink: Rgb, shimmer: Shimmer, theme: &Theme) -> El {
+        if self.status != Some(ProgramStatus::Working) || self.is_old {
+            return named(&self.name, font, ink).group_color(rgb(theme.ink));
+        }
+        // After the name: the sign of its files, the state, and the edge.
+        let room = WIDTH - 2.0 * SIDE - left - self.files.width() - STEP - STATE - 12.0;
+        shimmer.over(&self.name, font, ink, theme.ink, room)
+    }
+
     /// `line`: the colour of the line from an orchestrator to its agents.
-    fn view(&self, theme: &Theme, line_colour: Rgb) -> El {
+    fn view(&self, theme: &Theme, line_colour: Rgb, shimmer: Shimmer) -> El {
         let under = match self.is {
             Is::Agent { .. } => self.task(),
             _ => self.beside.clone(),
@@ -1315,8 +1397,8 @@ impl Row<'_> {
             }
             Is::Tab { id, goes, .. } => {
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
-                let name = named(&self.name, sized(theme.medium, 1.0), ink);
-                let name = name.group_color(rgb(theme.ink));
+                let font = sized(theme.medium, 1.0);
+                let name = self.written(SIDE + BOX + STEP, font, ink, shimmer, theme);
                 let name = row().grow(1.0).min_w(0.0).items_center().child(name);
                 let words = name.children(self.files.view(theme));
                 line.key(tab_key(id))
@@ -1340,8 +1422,9 @@ impl Row<'_> {
                     }
                 };
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
-                let name = named(&self.name, sized(theme.medium, 0.5), ink);
-                let name = name.group_color(rgb(theme.ink));
+                let font = sized(theme.medium, 0.5);
+                let left = INDENT + SIDE + BOX + STEP;
+                let name = self.written(left, font, ink, shimmer, theme);
                 let name = row().grow(1.0).min_w(0.0).items_center().child(name);
                 line.pl(INDENT + SIDE)
                     .children(sign.map(|sign| self.aged(sign.mr(STEP))))
@@ -1456,10 +1539,10 @@ impl Row<'_> {
     }
 }
 
-/// How an agent does, at the right end of its row. `is_old`: its machine went away, so nothing is known to go on.
-pub fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
+/// How an agent does, at the right end of its row.
+pub fn state(status: ProgramStatus, theme: &Theme) -> Option<El> {
     match status {
-        ProgramStatus::Working => Some(agent::working(!is_old, theme)),
+        ProgramStatus::Working => Some(agent::working(theme)),
         _ => agent::dot(status, theme),
     }
 }
