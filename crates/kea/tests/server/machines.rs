@@ -8,14 +8,15 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kea_protocol::client::{
-    Ask, Event, FromClient, FromServer, PaneName, PickSource, PickState, RequestId, StreamId,
+    Ask, Changed, Event, FromClient, FromServer, PaneName, PickSource, PickState, RequestId,
+    StreamId, Tell,
 };
 use kea_protocol::frame;
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{PaneId, There};
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, eventually};
+use crate::client::{Client, Home, LIMIT, Server, eventually};
 use crate::messages::{DOES, asks, is_linked};
 use crate::pick;
 use crate::remote::Near;
@@ -482,6 +483,87 @@ fn a_level_that_goes_down_counts_for_what_is_open_already() {
     let told = listens.changed();
     let names: Vec<_> = told.changed.iter().map(|one| one.name.as_str()).collect();
     assert!(names.contains(&"hidden"), "nothing is lost: {names:?}");
+}
+
+/// The next change that is so, for a client that says that it is there, as each one on another machine does.
+fn change_comes(client: &mut Client, so: impl Fn(&Changed) -> bool) -> Changed {
+    let until = Instant::now() + LIMIT;
+    while Instant::now() < until {
+        match client.next() {
+            Some(FromServer::Event(Event::Alive {})) => {
+                client.send(&Tell::Alive {}.encode().unwrap());
+            }
+            Some(FromServer::Event(Event::Changed(told))) if so(&told) => return *told,
+            Some(FromServer::Event(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("the change never comes");
+}
+
+#[test]
+fn a_level_that_goes_up_again_brings_what_was_hidden_without_another_change() {
+    let (far, server) = home();
+    let (mut listens, id) = far_client(&server);
+    let pane = tab(&far, DOES);
+    let task = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
+    in_far_pane(
+        &far,
+        pane,
+        "claims",
+        &format!("\"$KEA_BIN\" task claim {task}"),
+    );
+    listens.subscribe(None);
+    listens.send(&Tell::Alive {}.encode().unwrap());
+
+    allow(&far, id, "message");
+    far.run(&["project", "new", "--local", "hidden"]);
+    std::thread::sleep(Duration::from_millis(300));
+    allow(&far, id, "read");
+    change_comes(&mut listens, |told| {
+        told.changed.iter().any(|one| one.name.as_str() == "hidden")
+    });
+
+    far.run(&["task", "wait", &task, "--until", "test -e /secret"]);
+    let title = |told: &Changed| json!(told.tasks)[0]["on"]["title"].clone();
+    change_comes(&mut listens, |told| title(told) == "a command");
+    allow(&far, id, "control");
+    change_comes(&mut listens, |told| title(told) == "test -e /secret");
+}
+
+#[test]
+fn a_giver_that_may_only_read_does_not_hear_the_command() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let (near, pane) = (&back.near, back.near_pane());
+    let worker = tab(&far, DOES);
+    let next = near_next(near, pane);
+    let (code, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let id = &task["task"];
+    in_far_pane(
+        &far,
+        worker,
+        "claims",
+        &format!("\"$KEA_BIN\" task claim {id}"),
+    );
+    let settings = far
+        .path
+        .join(format!(".config/kea-{}/settings.toml", far.profile()));
+    let old = fs::read_to_string(&settings).unwrap_or_default();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        format!("{old}\n[allow]\n\"{}\" = \"read\"\n", id_of(near)),
+    )
+    .unwrap();
+    let wait = format!("\"$KEA_BIN\" task wait {id} --for person --until 'test -e /secret'");
+    in_far_pane(&far, worker, "waits", &wait);
+    let said = next();
+    assert!(
+        said.contains("waits for the person") && !said.contains("secret"),
+        "{said}"
+    );
 }
 
 #[test]

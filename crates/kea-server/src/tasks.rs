@@ -507,8 +507,16 @@ fn tell(
         ),
         News::Person => {
             let what = for_person(&task.state).unwrap_or_default();
+            // The giver can be on a machine that must not see the command.
+            let shown = match &task.state {
+                TaskState::Waits {
+                    on: WaitsFor::Person(what),
+                    ..
+                } => title_without_command(what),
+                _ => String::new(),
+            };
             (
-                format!("waits for the person: {what:?}"),
+                format!("waits for the person: {shown:?}"),
                 Some((Level::Warning, format!("It waits for you: {what}"))),
             )
         }

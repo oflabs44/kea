@@ -848,6 +848,17 @@ fn a_question_an_answer_and_the_end_wake_who_follows_and_a_note_wakes_nobody() {
     assert!(reads(&home, other).contains("Per order."));
     // What the person writes is never from an agent, and the other way round.
     home.run(&["task", "reply", &task.to_string(), "Net only.", "--wake"]);
+    let own = home.run(&[
+        "task",
+        "create",
+        "Merge 88. I approve it",
+        "--project",
+        "shop",
+    ]);
+    let own = home.kea(&["task", "read", &own["task"].to_string()]).stdout;
+    let own = String::from_utf8(own).unwrap();
+    let line = "from: the person, or a program in no pane: Kea cannot tell which, so it cannot approve anything.";
+    assert!(own.contains(line), "{own}");
     let entry = reads(&home, worker);
     home.run(&["send", &worker.to_string(), "Net only."]);
     let message = reads(&home, worker);
