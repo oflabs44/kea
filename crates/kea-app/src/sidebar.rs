@@ -82,8 +82,10 @@ const APART: f32 = 10.0;
 const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
-/// So many characters of its name a row keeps, before the name of a long computer is cut.
-const KEPT: usize = 12;
+/// A row that says its computer has two lines: the first one in its top [`FIRST`], and the computer below the name.
+const TWO: f32 = 46.0;
+const FIRST: f32 = 30.0;
+const SECOND: f32 = 16.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The line from an orchestrator to its agents is below the middle of its sign. Their grounds begin right of it, so it
@@ -892,7 +894,7 @@ impl Sidebar<'_> {
         memo("sidebar", version, || self.build(theme))
     }
 
-    /// Each row is one line. The tree alone holds an orchestrator and its agents together.
+    /// The tree alone holds an orchestrator and its agents together.
     fn build(&self, theme: &Theme) -> El {
         let left = match self.leading > 0.0 {
             true => self.leading + 12.0,
@@ -949,7 +951,7 @@ impl Sidebar<'_> {
             if let Some((_, all)) = projects.last_mut() {
                 all.push(rows);
             }
-            used += above + team.len() as f32 * (ROW + BETWEEN);
+            used += above + team.iter().map(|row| row.height() + BETWEEN).sum::<f32>();
         }
         let last = projects.last().and_then(|(key, _)| key.cloned());
         let projects = projects.into_iter();
@@ -1150,15 +1152,17 @@ impl Row<'_> {
         }
     }
 
-    /// At the right end of the line, the same in each row: its computer, and how the agent does.
-    fn ends(&self, theme: &Theme) -> [Option<El>; 2] {
-        let at = self.under.as_ref().map(|under| {
-            let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
-            let name = named(&under.name, theme.small, theme.quiet);
-            let at = row().h(layout::SMALL_BUTTON).ml(STEP);
-            let at = at.items_center().gap(GAP).label(under.said()).child(sign);
-            under.pressed(at.child(name.max_w(self.computer_room(theme))))
-        });
+    fn height(&self) -> f32 {
+        if self.under.is_some() { TWO } else { ROW }
+    }
+
+    /// The height of its first line, which its sign, name, and state stand in the middle of.
+    fn first(&self) -> f32 {
+        if self.under.is_some() { FIRST } else { ROW }
+    }
+
+    /// At the right end of the first line, the same in each row: how the agent does.
+    fn end(&self, theme: &Theme) -> El {
         let state = self
             .status
             .and_then(|status| state(status, self.is_old, theme));
@@ -1170,21 +1174,21 @@ impl Row<'_> {
             None => state,
         });
         let place = el().size(STATE, STATE).ml(STEP).center();
-        [at, Some(place.children(state).children(closes))]
+        place.children(state).children(closes)
     }
 
-    /// How wide the name of its computer can be. The row's own name keeps [`KEPT`] characters, or all of a shorter one.
-    fn computer_room(&self, theme: &Theme) -> f32 {
-        let (left, font) = match self.is {
-            Is::Agent { .. } => (INDENT + SIDE, sized(theme.medium, 0.5)),
-            _ => (SIDE, sized(theme.medium, 1.0)),
-        };
-        let kept: String = self.name.chars().take(KEPT).collect();
-        let kept = measure(&kept, &[], font, None).0.ceil();
-        // Before the name, and after it: the computer's sign, the state, and the edge.
-        let before = left + BOX + STEP + self.files.width();
-        let after = STEP + layout::icon::TINY + GAP + STEP + STATE + 12.0;
-        (WIDTH - 2.0 * SIDE - before - kept - after).max(0.0)
+    /// The second line: its computer, from `left` on, where the name begins.
+    fn computer(&self, left: f32, theme: &Theme) -> Option<El> {
+        let under = self.under.as_ref()?;
+        let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
+        let name = named(&under.name, theme.small, theme.quiet);
+        let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
+        let at = under.pressed(at.label(under.said()).child(sign).child(name));
+        let line = row().absolute(left, TWO - SECOND - 6.0);
+        Some(
+            line.size(WIDTH - 2.0 * SIDE - left - 12.0, SECOND)
+                .child(at),
+        )
     }
 
     /// Under the mouse, or when it has the keys.
@@ -1239,8 +1243,9 @@ impl Row<'_> {
         }
         let line = row()
             .label(label + self.files.word())
-            .h(ROW)
+            .h(self.height())
             .pr(12.0)
+            .pb(self.height() - self.first())
             .items_center()
             .hover_group();
         // That of a project can be dragged, so it waits until the button is up.
@@ -1262,7 +1267,7 @@ impl Row<'_> {
             _ => 0.0,
         };
         let back = el().absolute(left, 0.0).radius(round::PART);
-        let back = back.size(WIDTH - 2.0 * SIDE - left, ROW);
+        let back = back.size(WIDTH - 2.0 * SIDE - left, self.height());
         let back = match is_chosen {
             true => back.fill(ground::chosen(theme)),
             false => back.fill(ground::hover(theme)).group_opacity(0.0, 1.0),
@@ -1306,7 +1311,7 @@ impl Row<'_> {
                 };
                 line.child(self.aged(self.heading(theme)))
                     .child(self.new_tab(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
             }
             Is::Tab { id, goes, .. } => {
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
@@ -1319,7 +1324,8 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window, tx: &mut Tx| s.click(id, goes, tx))
                     .children(sign.map(|sign| self.aged(sign.mr(STEP))))
                     .child(self.aged(words))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
+                    .children(self.computer(SIDE + BOX + STEP, theme))
             }
             Is::Agent { at, is_last } => {
                 let line = match at {
@@ -1340,7 +1346,8 @@ impl Row<'_> {
                 line.pl(INDENT + SIDE)
                     .children(sign.map(|sign| self.aged(sign.mr(STEP))))
                     .child(self.aged(name.children(self.files.view(theme))))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
+                    .children(self.computer(INDENT + SIDE + BOX + STEP, theme))
                     .children(self.tree(is_last, line_colour))
             }
             Is::Done(id) => {
@@ -1350,7 +1357,7 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window| s.find(Lists::Done(id)))
                     .child(self.aged(name.grow(1.0)))
                     .children(self.files.view(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
                     .children(self.tree(true, line_colour))
             }
             Is::Hidden(id) => {
@@ -1360,16 +1367,16 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window| s.find(Lists::Hidden(id)))
                     .child(name.grow(1.0))
                     .children(self.files.view(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
             }
         }
     }
 
     /// The line of an orchestrator at one of its rows: down from the row above, round the corner to the ground of
-    /// this one, in its middle, and on to the next one.
+    /// this one, in the middle of its first line, and on to the next one.
     fn tree(&self, is_last: bool, colour: Rgb) -> [El; 2] {
-        let top = ROW / 2.0 + LINE / 2.0 - TURN;
-        let end = if is_last { top } else { ROW };
+        let top = self.first() / 2.0 + LINE / 2.0 - TURN;
+        let end = if is_last { top } else { self.height() };
         let down = el().absolute(STEM, -BETWEEN).size(LINE, end + BETWEEN);
         let turn = icon(&ELBOW, TURN).color(rgb(colour));
         [down.fill(rgb(colour)), turn.absolute(STEM, top)]

@@ -6150,6 +6150,29 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_row_that_says_its_computer_has_two_lines_and_the_list_counts_both() {
+        let mut fake = Fake::two();
+        let tabs = (10..16).map(|id| tab(id, &[id])).collect();
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![project(1, "bar", tabs)],
+            ..Work::default()
+        })));
+        // Rows of one line would all fit here.
+        fake.window.set_viewport((SIDE + 1000.0, 462.0), 1.0);
+        fake.frame();
+        let all = fake.window.elements();
+        let of = |key: &str| ends(&all, key);
+        let high = |key: &str| of(key).1 - of(key).0;
+        assert_eq!((high("tab-0-10"), high("tab-1-10")), (32.0, 46.0));
+        assert_eq!(of("tab-1-11").0, of("tab-1-10").1 + 2.0);
+        let top = of("tab-0-10").0;
+        fake.window
+            .wheel_event(rune::WheelEvent::new(0.0, -40.0).at(40.0, top + 4.0));
+        fake.frame();
+        assert_ne!(ends(&fake.window.elements(), "tab-0-10").0, top);
+    }
+
+    #[test]
     fn the_keys_never_leave_a_line_of_the_tasks_a_few_points_below_another() {
         let mut fake = Fake::new(1, pane(1));
         let person =
