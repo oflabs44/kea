@@ -46,7 +46,7 @@ pub enum Role {
 ///
 /// A server makes it at its first start and keeps it with its state, so it is one for each user,
 /// machine, and profile. A worker gets it from the server that starts it.
-#[derive(Debug, Clone, PartialEq, Hash, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct MachineId(String);
 

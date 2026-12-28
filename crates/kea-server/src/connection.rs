@@ -37,7 +37,7 @@ use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
 use crate::pick::given::{Given, What};
-use crate::pick::{self, Pick, harmless};
+use crate::pick::{self, Pick};
 use crate::plugin::view;
 use crate::streams::{Next, Source, Stream};
 use crate::{commands, comments, levels, sys};
@@ -959,21 +959,9 @@ impl Connection {
         }
     }
 
-    fn says_caller(&mut self, mut there: There) -> Result<Done, Refusal> {
+    fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
-        let is_host = |host: &str| {
-            let is_fine = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
-            (1..=64).contains(&host.len()) && host.bytes().all(is_fine) && !host.starts_with('-')
-        };
-        let owner = there.guest_of.as_ref();
-        if !is_host(&there.host) || owner.is_some_and(|owner| !is_host(&owner.host)) {
-            return refuse("`host` is no name of a machine");
-        }
-        let owner = there.guest_of.as_mut().map(|owner| &mut owner.project);
-        for project in there.project.as_mut().into_iter().chain(owner) {
-            // It has the name of a folder, so it can be any text.
-            project.name = harmless(&project.name).chars().take(100).collect();
-        }
+        let there = crate::messages::checked(there)?;
         if let Some(machine) = self.unnamed.take() {
             // Its pane and its host are what it says. Which Kea it is, is not.
             let there = There { machine, ..there };

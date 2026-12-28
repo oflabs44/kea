@@ -583,7 +583,11 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
     }
     let place = match on {
         Some(name) => {
-            let mut machine = crate::machines::find(&profile, &name.to_string_lossy())?;
+            let name = name.to_string_lossy();
+            let mut machine = match crate::machines::find(&profile, &name) {
+                Ok(machine) => machine,
+                Err(failure) => return leave(&profile, &name, &wanted, json).await.ok_or(failure),
+            };
             machine.through(profile.socket().map_err(Failure::Other)?);
             if let Some(there) = own_pane(&profile).await? {
                 machine.calls_from(there);
@@ -593,6 +597,11 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         None => Place::Here(profile.socket().map_err(Failure::Other)?),
     };
     let tried = attempts(&profile, &place, json, &wanted, until).await;
+    if let (Place::There(machine), Err(Failure::NoWay(NoWay::Unreachable, _))) = (&place, &tried)
+        && let Some(done) = leave(&profile, machine.name(), &wanted, json).await
+    {
+        return Ok(done);
+    }
     tried.map_err(|failure| match (place, failure) {
         (Place::There(_), Failure::NoWay(no, why)) => {
             let why = match not_delivered(&wanted) {
@@ -604,6 +613,38 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         }
         (_, failure) => failure,
     })
+}
+
+/// Gives a message for a computer that cannot be reached to the Cloudflare account of the person, which keeps it.
+/// `None`: it is no message, or that computer is not in the account.
+async fn leave(profile: &Profile, name: &str, wanted: &Wanted, json: bool) -> Option<Done> {
+    let Wanted::Call(words) = wanted else {
+        return None;
+    };
+    if !sends(wanted) {
+        return None;
+    }
+    let commands = kea_server::commands();
+    let Asked::Call(_, mut args) = read(&commands, words, json, true).ok()? else {
+        return None;
+    };
+    args.insert("computer".to_owned(), json!(name));
+    let line = Place::Here(profile.socket().ok()?)
+        .connect(Start::Never)
+        .await
+        .ok()?;
+    let left = line
+        .connection()
+        .call("message.leave".to_owned(), args)
+        .await
+        .ok()?;
+    Some(Done::said(match json {
+        true => format!("{}\n", Value::Object(left.result)),
+        false => format!(
+            "state: waiting\n{} cannot be reached now. Your Cloudflare account keeps the message for it.\n",
+            clean(name)
+        ),
+    }))
 }
 
 async fn attempts(

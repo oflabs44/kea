@@ -204,7 +204,7 @@ fn a_task_outlives_its_pane_and_goes_with_its_project() {
 // ---- Waking ----
 
 /// A server whose pauses are so many times shorter.
-fn serve_faster(home: &Home, by: u32) -> Server {
+pub fn serve_faster(home: &Home, by: u32) -> Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
     serve.arg("serve").env("KEA_WATCH_FASTER", by.to_string());
     Server::start(serve, home.socket())
@@ -225,7 +225,7 @@ fn given(home: &Home, title: &str) -> (u64, u64) {
 }
 
 /// The texts of all messages to a pane.
-fn lines(home: &Home, pane: u64) -> Vec<String> {
+pub fn lines(home: &Home, pane: u64) -> Vec<String> {
     let all = home.run(&["messages"])["messages"].clone();
     let own = all
         .as_array()
@@ -397,7 +397,7 @@ fn what_hangs_ends_and_what_does_not_come_is_said_once() {
 // ---- Who gave it hears of it ----
 
 /// A pane whose shell has a link, as an agent has one.
-fn agent(home: &Home) -> u64 {
+pub fn agent(home: &Home) -> u64 {
     let pane = tab(home, DOES);
     asks(
         home,
@@ -423,7 +423,7 @@ fn between(home: &Home, lead: u64, worker: u64, title: &str) -> u64 {
 }
 
 /// Each time in a file of its own.
-fn does(home: &Home, pane: u64, command: &str) -> Value {
+pub fn does(home: &Home, pane: u64, command: &str) -> Value {
     let name = (0..).map(|n| format!("does{n}"));
     let name = { name }.find(|name| !home.path.join(name).exists());
     asks(home, pane, &name.unwrap(), command)()

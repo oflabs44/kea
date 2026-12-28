@@ -1,10 +1,11 @@
 //! Projects that are not local. Two servers here are the two computers, and a stand-in is the Cloudflare
 //! account: it speaks as `crates/kea/src/cloud/worker.js` does, with real repositories of Git.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,7 +16,9 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
-use crate::client::{Home, eventually};
+use crate::client::{Home, Server, eventually};
+use crate::notify::list;
+use crate::tasks::{agent, does, lines, serve_faster};
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -26,13 +29,27 @@ struct Account {
     /// The ID, the name, and the newest commit.
     projects: Vec<(String, String, Option<String>)>,
     sockets: Vec<mpsc::Sender<String>>,
+    machines: BTreeMap<String, String>,
+    /// Those that said hello, with their machine.
+    greeted: Vec<(String, mpsc::Sender<String>)>,
+    /// The rows, each with its number. The last one is the newest.
+    tasks: Vec<Value>,
+    seq: u64,
+    /// For which machine, and what.
+    mail: Vec<(String, Value)>,
 }
 
 impl Account {
     fn list(&self) -> String {
         let all = self.projects.iter();
         let all = all.map(|(id, name, head)| json!({ "id": id, "name": name, "head": head }));
-        json!({ "t": "projects", "version": 1, "all": all.collect::<Vec<_>>() }).to_string()
+        let machines = self.machines.iter();
+        let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
+        json!({
+            "t": "projects", "version": 2, "account": "a", "all": all.collect::<Vec<_>>(),
+            "computers": computers.collect::<Vec<_>>(),
+        })
+        .to_string()
     }
 }
 
@@ -83,7 +100,8 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
             use sha2::{Digest, Sha256};
             format!("{:x}", Sha256::digest(secret))
         };
-        let knows = secret == FIRST || account.lock().unwrap().computers.contains(&hash);
+        let account = account.lock().unwrap();
+        let knows = secret == FIRST || account.computers.contains(&hash);
         let mut no = ErrorResponse::new(None);
         *no.status_mut() = 404.try_into().unwrap();
         knows.then_some(response).ok_or(no)
@@ -137,6 +155,60 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                 let git =
                     json!({ "t": "git", "id": id, "remote": place, "token": "a", "lives": 60 });
                 to.send(git.to_string()).unwrap();
+                continue;
+            }
+            ("hello", _) => {
+                account.machines.insert(field("machine"), field("host"));
+                let is_new = |row: &&Value| row["seq"].as_u64() > said["after"].as_u64();
+                for row in account.tasks.iter().filter(is_new) {
+                    to.send(row.to_string()).unwrap();
+                }
+                for (_, letter) in account
+                    .mail
+                    .iter()
+                    .filter(|(to, _)| *to == field("machine"))
+                {
+                    to.send(letter.to_string()).unwrap();
+                }
+                to.send(json!({ "t": "synced" }).to_string()).unwrap();
+                account.greeted.push((field("machine"), to.clone()));
+            }
+            ("task", _) => {
+                let old = account.tasks.iter().position(|row| row["id"] == *id);
+                let seq = old.map_or(0, |at| account.tasks[at]["seq"].as_u64().unwrap());
+                if said["base"] != seq {
+                    if let Some(at) = old {
+                        to.send(account.tasks[at].to_string()).unwrap();
+                    }
+                    continue;
+                }
+                account.seq += 1;
+                let mut row = said.clone();
+                row["seq"] = json!(account.seq);
+                account.tasks.retain(|row| row["id"] != *id);
+                account.tasks.push(row.clone());
+                account
+                    .greeted
+                    .retain(|(_, to)| to.send(row.to_string()).is_ok());
+                continue;
+            }
+            ("mail", _) => {
+                account.seq += 1;
+                let letter = json!({ "t": "mail", "seq": account.seq, "body": said["body"] });
+                to.send(json!({ "t": "mailed", "id": id }).to_string())
+                    .unwrap();
+                for (machine, to) in &account.greeted {
+                    if *machine == field("to") {
+                        let _ = to.send(letter.to_string());
+                    }
+                }
+                account.mail.push((field("to"), letter));
+                continue;
+            }
+            ("got", _) => {
+                account
+                    .mail
+                    .retain(|(_, letter)| letter["seq"] != said["seq"]);
                 continue;
             }
             ("add", None) => all.push((id, field("name"), None)),
@@ -302,4 +374,192 @@ fn a_project_gets_another_name_or_becomes_local() {
     }
     assert_eq!(named(&one, "store"), None);
     assert_eq!(projects(&two).len(), 2);
+}
+
+fn tasks(home: &Home) -> Vec<Value> {
+    let all = home.call(&["task", "list"])["tasks"].take();
+    serde_json::from_value(all).unwrap()
+}
+
+fn task(home: &Home, id: u64) -> Value {
+    let found = tasks(home).into_iter().find(|one| one["id"] == id);
+    found.unwrap_or_default()
+}
+
+#[test]
+fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
+    let (one, two) = (Home::new(), Home::new());
+    let (first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    let (lead, worker) = (agent(&one), agent(&two));
+    assert_eq!(lead, worker, "another pane with the same number");
+    let new = does(&one, lead, "task new 'Prices with tax'");
+    let id = new["task"].as_u64().unwrap();
+    eventually("the task is there", || task(&two, id)["state"] == "next");
+    assert_eq!(does(&two, worker, &format!("task take {id}")), json!({}));
+    eventually("the first one sees who does it", || {
+        task(&one, id)["does_there"]["pane"] == worker
+    });
+    let takes = format!("task take {id}");
+    let other = agent(&one);
+    let refused = does(&one, other, &takes).to_string();
+    assert!(refused.contains("task_state"), "{refused}");
+    assert_eq!(task(&two, id)["state"], "working");
+
+    // The giver was off, and hears it when it is back.
+    first.kill();
+    let done = format!("task done {id} --report 'All 30 are right.'");
+    assert_eq!(does(&two, worker, &done), json!({}));
+    let first = one.serve();
+    eventually("the result arrives", || task(&one, id)["state"] == "done");
+    let shown = one.call(&["task", "show", &id.to_string()]);
+    assert_eq!(shown["task"]["report"], "All 30 are right.");
+    let is_done = format!("task {id} \"Prices with tax\" is done");
+    let hears = |home: &Home, text: &str| {
+        let all = lines(home, lead);
+        all.iter().filter(|line| line.contains(text)).count()
+    };
+    eventually("its giver gets a line", || hears(&one, &is_done) == 1);
+    assert_eq!(hears(&two, &is_done), 0);
+
+    // Both take the same one while they are apart. One counts, and both know which.
+    let socks = one.call(&["task", "new", "Socks", "--project", "shop"])["task"].take();
+    let socks = socks.as_u64().unwrap();
+    eventually("the task is there", || task(&two, socks)["state"] == "next");
+    first.kill();
+    second.kill();
+    let apart = cloud.account.lock().unwrap();
+    let (_first, second) = (one.serve(), two.serve());
+    for (home, pane) in [(&one, lead), (&two, worker)] {
+        assert_eq!(does(home, pane, &format!("task take {socks}")), json!({}));
+    }
+    drop(apart);
+    let is_there = |home: &Home| {
+        let task = task(home, socks);
+        assert_eq!(task["state"], "working");
+        task.get("does_there").is_some()
+    };
+    eventually("one of them has it", || is_there(&one) != is_there(&two));
+    let loser = if is_there(&one) { &one } else { &two };
+    eventually("the other one hears it", || {
+        hears(loser, &format!("task {socks}")) == 1
+    });
+
+    // Cancelled on one, it is gone on both.
+    one.call(&["task", "cancel", &socks.to_string()]);
+    eventually("it is gone", || task(&two, socks).is_null());
+
+    // A message waits in the account for a computer that is off, and comes once.
+    second.kill();
+    let machine = cloud.account.lock().unwrap().machines.clone();
+    let host = machine.values().next().unwrap();
+    // Nothing leads to it now.
+    let ssh = one.path.join("bin/ssh");
+    fs::create_dir(ssh.parent().unwrap()).unwrap();
+    fs::write(&ssh, "#!/bin/sh\nexit 255\n").unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("export PATH='{}':$PATH", ssh.parent().unwrap().display());
+    one.run(&["pane", "send", &lead.to_string(), &path, "--enter"]);
+    let send = format!("send --on '{host}' {worker} 'Is the price list there?'");
+    assert_eq!(does(&one, lead, &send)["state"], "waiting");
+    eventually("the account has it", || {
+        cloud.account.lock().unwrap().mail.len() == 1
+    });
+    let second = two.serve();
+    eventually("it arrives", || hears(&two, "price list") == 1);
+    eventually("the account forgets it", || {
+        cloud.account.lock().unwrap().mail.is_empty()
+    });
+    second.kill();
+    let _second = serve_faster(&two, 60);
+    eventually("it is connected again", || {
+        two.call(&["cloud", "show"])["connection"] == "connected"
+    });
+    assert_eq!(hears(&two, "price list"), 1);
+
+    // Only the server of the pane that does a task sees that its agent ended. The giver hears it all the same.
+    let new = does(&one, lead, "task new 'Shoes'");
+    let shoes = new["task"].as_u64().unwrap();
+    // Messages count too, so it has another number there.
+    let there = || tasks(&two).into_iter().find(|one| one["title"] == "Shoes");
+    eventually("the task is there", || there().is_some());
+    let there = there().unwrap()["id"].take();
+    assert_eq!(does(&two, worker, &format!("task take {there}")), json!({}));
+    two.run(&["pane", "end", &worker.to_string()]);
+    let ended = format!("task {shoes} \"Shoes\" is not done, and its agent ended");
+    eventually("its giver hears that", || hears(&one, &ended) == 1);
+}
+
+/// Without a network. It goes on alone, until `is_back`.
+fn is_away(cloud: &Cloud, home: &Home, server: Server) -> (Server, BTreeSet<String>) {
+    server.kill();
+    let known = std::mem::take(&mut cloud.account.lock().unwrap().computers);
+    let server = home.serve();
+    eventually("it is alone", || {
+        home.call(&["cloud", "show"])["connection"] == "refused"
+    });
+    (server, known)
+}
+
+fn is_back(cloud: &Cloud, home: &Home, (server, known): (Server, BTreeSet<String>)) -> Server {
+    server.kill();
+    cloud.account.lock().unwrap().computers = known;
+    home.serve()
+}
+
+#[test]
+fn a_result_that_does_not_count_still_comes_to_who_gave_the_task() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    let (lead, worker) = (agent(&one), agent(&two));
+    let of_lead = does(&one, lead, "task new Prices")["task"]
+        .as_u64()
+        .unwrap();
+    let of_person = one.call(&["task", "new", "Socks", "--project", "shop"])["task"].take();
+    let of_person = of_person.as_u64().unwrap();
+    for id in [of_lead, of_person] {
+        eventually("the task is there", || !task(&two, id).is_null());
+        assert_eq!(does(&two, worker, &format!("task take {id}")), json!({}));
+        eventually("one sees it", || task(&one, id)["state"] == "working");
+    }
+
+    let away = is_away(&cloud, &two, second);
+    for id in [of_lead, of_person] {
+        let done = format!("task done {id} --report 'Report {id}'");
+        assert_eq!(does(&two, worker, &done), json!({}));
+    }
+    one.call(&["task", "free", &of_lead.to_string()]);
+    one.call(&["task", "cancel", &of_person.to_string()]);
+    let _second = is_back(&cloud, &two, away);
+
+    eventually("the one that was freed is free on both", || {
+        task(&two, of_lead)["state"] == "next" && task(&one, of_lead)["state"] == "next"
+    });
+    let report = |id: u64| format!("Report {id}");
+    eventually("its giver gets the report", || {
+        lines(&one, lead)
+            .iter()
+            .any(|line| line.ends_with(&report(of_lead)))
+    });
+    eventually("the cancelled one is gone", || {
+        task(&two, of_person).is_null()
+    });
+    // The person gave it.
+    eventually("the person sees the report", || {
+        let mut all = list(&two).into_iter();
+        all.any(|one| {
+            one["text"]
+                .as_str()
+                .is_some_and(|text| text.ends_with(&report(of_person)))
+        })
+    });
 }

@@ -356,6 +356,9 @@ pub struct Task {
     pub since: u64,
     #[serde(flatten)]
     pub state: TaskState,
+    /// The pane in `state` is one of another computer, for a project that is not local. This has it whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub does_there: Option<There>,
     /// Nothing runs any more in the pane that does it, so another one can take it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent: bool,
@@ -487,17 +490,19 @@ impl Told {
 }
 
 impl Task {
-    /// The pane that does it, or did when its program ended.
+    /// The pane of this machine that does it, or did when its program ended.
     pub fn pane(&self) -> Option<PaneId> {
         match self.state {
+            _ if self.does_there.is_some() => None,
             TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
             TaskState::Next | TaskState::Done { .. } => None,
         }
     }
 
-    /// The pane that does it, or that did it.
+    /// The pane of this machine that does it, or that did it.
     pub fn by(&self) -> Option<PaneId> {
         match self.state {
+            _ if self.does_there.is_some() => None,
             TaskState::Done { pane, .. } => pane,
             _ => self.pane(),
         }

@@ -13,6 +13,7 @@ use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
+use crate::cloud::work;
 use crate::core::{Core, Phase};
 use crate::messages::{self, Caller, LONGEST, Saved, change};
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
@@ -131,7 +132,7 @@ pub enum Event {
 }
 
 /// What no agent hears, so that the person must. In words for a person: no number and no command.
-struct Unheard {
+pub struct Unheard {
     task: u64,
     project: ProjectId,
     level: Level,
@@ -170,7 +171,7 @@ fn line(
 
 /// The agent that did this task until now hears that it can stop, but not of its own doing. Without an agent there,
 /// nobody needs to hear it.
-fn stop(saved: &mut Saved, model: &Model, before: &Task, why: &str, caller: Option<PaneId>) {
+pub fn stop(saved: &mut Saved, model: &Model, before: &Task, why: &str, caller: Option<PaneId>) {
     if let Some(pane) = before.pane().filter(|pane| Some(*pane) != caller)
         && saved.count(caller, pane, now()).is_ok()
     {
@@ -266,8 +267,9 @@ enum News {
 }
 
 /// Of the agent that does a task.
-#[derive(Clone, Copy, PartialEq)]
-enum Silence {
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Silence {
     /// It ended its turn, and the task still says that it works. It can have helpers or commands in the background:
     /// nothing tells the server of those.
     Rests,
@@ -417,6 +419,15 @@ fn tell(
     };
     let title = task.title.clone();
     let what = format!("task {id} {title:?} {what}");
+    if let Giver::There { from_there: to } = &giver
+        && saved.cloud.is_heard_by(id, to)
+    {
+        // The rest it hears from its own server, with the new state of the task.
+        if let News::Silent(silence) = news {
+            work::post_silence(saved, id, to, silence)?;
+        }
+        return Ok(None);
+    }
     if let Giver::There { from_there: to } = giver {
         // Only the newest of a task counts.
         saved.owed.retain(|one| one.task != id);
@@ -605,7 +616,7 @@ async fn say_silence(core: &Arc<Core>, id: u64, found: Silence, times: (u64, u64
 }
 
 /// In place of the agent, the person hears of it.
-async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
+pub async fn tell_person(core: &Arc<Core>, unheard: impl IntoIterator<Item = Unheard>) {
     for one in unheard {
         notify::of_task(
             core,
@@ -798,7 +809,82 @@ async fn change_by<R: Send + 'static>(
     .await
 }
 
-fn title(title: String) -> Result<String, Refusal> {
+/// [`change_by`] for one task. When its project is not local, another computer can have been first: then this is
+/// refused, and what that one did is here.
+async fn change_task<R: Send + 'static>(
+    core: &Arc<Core>,
+    task: u64,
+    by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
+) -> Result<R, Refusal> {
+    let own = core.machine.clone();
+    let (result, wish) = change_by(core, move |saved, model, caller| {
+        let result = by(saved, model, caller)?;
+        Ok((result, work::wish(saved, task, &own)))
+    })
+    .await?;
+    if let Some(wish) = wish {
+        work::counts(core, wish).await?;
+    }
+    Ok(result)
+}
+
+/// The server of the agent that does this task says that it is silent, and the pane that gave the task is here.
+pub fn silent_there(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    silence: Silence,
+) -> Result<Option<Unheard>, Refusal> {
+    match saved.tasks[at(saved, id)?].giver.pane() {
+        Some(_) => tell(saved, model, id, News::Silent(silence), None),
+        None => Ok(None),
+    }
+}
+
+/// What another computer did with a task, for the agents of this one. `before`: as it was here.
+pub fn changed_there(
+    saved: &mut Saved,
+    model: &Model,
+    before: Option<&Task>,
+    after: &Task,
+) -> Result<Vec<Unheard>, Refusal> {
+    let id = after.id;
+    let mut unheard = Vec::new();
+    let Some(before) = before else {
+        return Ok(unheard);
+    };
+    saved.forget(id, &[before.giver.pane(), before.pane()]);
+    if before.pane().is_some() && after.pane() != before.pane() && !is_done(after) {
+        stop(saved, model, before, NOT_YOURS, None);
+    }
+    let news = match &after.state {
+        TaskState::Done { .. } if !is_done(before) => Some(News::Done),
+        TaskState::Next if before.state != TaskState::Next => Some(News::Free),
+        state if for_person(state).is_some() && for_person(state) != for_person(&before.state) => {
+            Some(News::Person)
+        }
+        _ => None,
+    };
+    // The person hears of it from the server where it happened.
+    if let Some(news) = news
+        && after.giver.pane().is_some()
+    {
+        unheard.extend(tell(saved, model, id, news, None)?);
+    }
+    if news == Some(News::Done) {
+        let wait = saved
+            .tasks
+            .iter()
+            .filter(|task| waits_for(task) == Some(id));
+        let wait: Vec<_> = wait.map(|task| task.id).collect();
+        for task in wait {
+            unheard.extend(hear(saved, model, task, Event::Done(id), None)?);
+        }
+    }
+    Ok(unheard)
+}
+
+pub fn title(title: String) -> Result<String, Refusal> {
     let fits = (1..=LONGEST_TITLE).contains(&title.chars().count());
     if fits && title.trim() == title && harmless(&title) == title {
         return Ok(title);
@@ -844,6 +930,9 @@ fn own(saved: &mut Saved, id: u64, caller: Option<PaneId>) -> Result<&mut Task, 
         Some(PaneId(pane)) if !task.no_agent => {
             format!("and pane {pane} does it. Tell them: kea send")
         }
+        None if let Some(there) = &task.does_there => {
+            format!("and an agent on {} does it", there.host)
+        }
         _ => format!("and nobody does it now. To do it yourself: kea task take {id}"),
     };
     let why = format!("task {id} is not yours: {gave} gave it, {how}");
@@ -866,6 +955,8 @@ enum Way {
 /// Each way from one state to another one.
 fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> {
     let id = task.id;
+    // Each way but these two leaves the task where it is.
+    let comes_here = matches!(way, Way::Take(_) | Way::Free) && task.does_there.is_some();
     let next = match (&task.state, way) {
         (TaskState::Done { .. }, _) => return is_over(id),
         (TaskState::Next, Way::Wait(_) | Way::Free | Way::End { .. }) => {
@@ -875,11 +966,15 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             return refuse(Reason::TaskState, why);
         }
         (TaskState::Working { pane: old } | TaskState::Waits { pane: old, .. }, Way::Take(new))
-            if *old != new && !is_of(task, caller) && !task.no_agent =>
+            if (*old != new || task.does_there.is_some())
+                && !is_of(task, caller)
+                && !task.no_agent =>
         {
             let PaneId(old) = old;
+            let on = task.does_there.as_ref();
+            let on = on.map_or(String::new(), |there| format!(" on {}", there.host));
             let why = format!(
-                "pane {old} does task {id}, and its program runs. Only that pane, the one that gave the task, and the person can give it away: kea split --task {id}"
+                "pane {old}{on} does task {id}, and its program runs. Only that pane, the one that gave the task, and the person can give it away: kea split --task {id}"
             );
             return refuse(Reason::TaskState, why);
         }
@@ -893,7 +988,10 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             TaskState::Done { pane, report }
         }
     };
-    if task.state != next {
+    if task.state != next || comes_here {
+        if comes_here {
+            task.does_there = None;
+        }
         if !matches!(next, TaskState::Working { .. }) {
             task.output = None;
         }
@@ -914,9 +1012,9 @@ fn step(
 ) -> Result<TaskState, Refusal> {
     let at = at(saved, id)?;
     let task = &mut Arc::make_mut(&mut saved.tasks)[at];
-    let (old, before) = (task.state.clone(), task.pane());
+    let (old, before, was_there) = (task.state.clone(), task.pane(), task.does_there.is_some());
     go(task, way, caller)?;
-    if task.state != old {
+    if task.state != old || was_there != task.does_there.is_some() {
         let panes = [task.giver.pane(), before, task.pane()];
         saved.forget(id, &panes);
     }
@@ -962,6 +1060,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             giver,
             since: now(),
             state: TaskState::Next,
+            does_there: None,
             no_agent: false,
             about,
             output: None,
@@ -1042,7 +1141,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
 
 /// The new pane of `kea split --task` does it.
 pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal> {
-    change_by(core, move |saved, model, caller| {
+    change_task(core, id, move |saved, model, caller| {
         let before = saved.tasks[at(saved, id)?].clone();
         step(saved, id, Way::Take(pane), caller)?;
         if before.pane() != Some(pane) {
@@ -1055,13 +1154,13 @@ pub async fn give(core: &Arc<Core>, id: u64, pane: PaneId) -> Result<(), Refusal
 
 async fn hand_over(core: Arc<Core>, args: Give) -> Result<Answer<Nothing>, Refusal> {
     let (id, pane) = (args.task, core.look(|model| model.resolve(&args.pane))?);
-    change_by(&core, move |saved, model, caller| {
+    change_task(&core, id, move |saved, model, caller| {
         if caller == Some(pane) {
             let why = format!("this is your own pane. To do the task here: kea task take {id}");
             return refuse(Reason::OwnPane, why);
         }
         let before = own(saved, id, caller)?.clone();
-        if before.state == (TaskState::Working { pane }) {
+        if before.pane() == Some(pane) && matches!(before.state, TaskState::Working { .. }) {
             let why = format!("pane {} does task {id} already", pane.0);
             return refuse(Reason::TaskState, why);
         }
@@ -1087,7 +1186,7 @@ async fn hand_over(core: Arc<Core>, args: Give) -> Result<Answer<Nothing>, Refus
 
 async fn free(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
     let id = args.task;
-    let unheard = change_by(&core, move |saved, model, caller| {
+    let unheard = change_task(&core, id, move |saved, model, caller| {
         let before = own(saved, id, caller)?.clone();
         step(saved, id, Way::Free, caller)?;
         stop(saved, model, &before, NOT_YOURS, caller);
@@ -1210,7 +1309,7 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
             return refuse(Reason::InvalidParams, why);
         }
     };
-    let unheard = change_by(&core, move |saved, model, caller| {
+    let unheard = change_task(&core, args.task, move |saved, model, caller| {
         if let WaitsFor::Task { task } = on {
             if is_done(&saved.tasks[at(saved, task)?]) {
                 let why = format!("task {task} is done, so there is nothing to wait for");
@@ -1244,7 +1343,7 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     let report = text(args.report)?;
-    let unheard = change_by(&core, move |saved, model, caller| {
+    let unheard = change_task(&core, args.task, move |saved, model, caller| {
         let from = own(saved, args.task, caller)?.giver.pane();
         step(saved, args.task, Way::End { report }, caller)?;
         let wait = saved
@@ -1266,6 +1365,7 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
             && ends.len() > MOST_DONE
         {
             let oldest = oldest.id;
+            saved.cloud.forget(oldest);
             Arc::make_mut(&mut saved.tasks).retain(|task| task.id != oldest);
         }
         Ok(unheard)
@@ -1276,7 +1376,7 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
 }
 
 async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
-    change_by(&core, move |saved, model, caller| {
+    change_task(&core, args.task, move |saved, model, caller| {
         let id = args.task;
         let before = own(saved, id, caller)?.clone();
         if let Some(other) = saved.tasks.iter().find(|task| waits_for(task) == Some(id)) {
