@@ -34,7 +34,7 @@ impl Unit {
 }
 
 /// `None` → `Dragging` with a press → `Held` when the button is up, or `None` when nothing is in it. A press with
-/// Shift makes `Held` `Dragging` again. Each becomes `None` when its text is gone.
+/// Shift makes `Held` `Dragging` again. When its text is gone, `Dragging` becomes `Gone`, and `Held` `None`.
 #[derive(Default)]
 pub enum Selection {
     #[default]
@@ -44,7 +44,11 @@ pub enum Selection {
         range: Range,
         /// Where the mouse is, in points from the first cell that shows.
         mouse: (f32, f32),
+        /// What it took, from before the program wrote more. `None`: it wrote nothing since then.
+        text: Option<String>,
     },
+    /// The button is still down, and copies this.
+    Gone(String),
     Held {
         range: Range,
         /// What one copies: as it shows, also while a program draws and holds the new picture back.
@@ -89,7 +93,7 @@ impl Range {
 impl Selection {
     pub fn range(&self) -> Option<&Range> {
         match self {
-            Selection::None => None,
+            Selection::None | Selection::Gone(_) => None,
             Selection::Dragging { range, .. } | Selection::Held { range, .. } => Some(range),
         }
     }

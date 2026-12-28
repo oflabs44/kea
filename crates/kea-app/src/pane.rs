@@ -165,7 +165,7 @@ impl Shown {
             _ => true,
         };
         if !is_same {
-            self.selection = Selection::None;
+            self.lose();
             return Ok(None);
         }
         Ok(ends.filter(|(from, to)| from < to))
@@ -187,15 +187,19 @@ impl Shown {
             }
             _ => self.text().range(unit, row, x)?,
         };
-        self.selection = Selection::Dragging { range, mouse };
+        self.selection = Selection::Dragging {
+            range,
+            mouse,
+            text: None,
+        };
         Ok(())
     }
 
     /// Where the mouse holds the selection, and what it takes there.
     pub fn held(&self) -> Option<((f32, f32), Unit)> {
         match &self.selection {
-            Selection::Dragging { range, mouse } => Some((*mouse, range.unit())),
-            Selection::None | Selection::Held { .. } => None,
+            Selection::Dragging { range, mouse, .. } => Some((*mouse, range.unit())),
+            Selection::None | Selection::Gone(_) | Selection::Held { .. } => None,
         }
     }
 
@@ -211,32 +215,77 @@ impl Shown {
             selection,
             ..
         } = self;
-        let Selection::Dragging { range, mouse: at } = selection else {
+        let Selection::Dragging {
+            range,
+            mouse: at,
+            text,
+        } = selection
+        else {
             return Ok(false);
         };
         *at = mouse;
-        let text = Text { screen, earlier };
-        text.extend(range, row, x)
+        let is_other = Text { screen, earlier }.extend(range, row, x)?;
+        if is_other {
+            *text = None;
+        }
+        Ok(is_other)
     }
 
     /// The button is up. Gives the text when there is some.
     pub fn release(&mut self) -> Result<Option<String>, kea_term::Error> {
-        if let Selection::Dragging { range, .. } = std::mem::take(&mut self.selection) {
-            let Some((from, to)) = self.text().ends(&range)?.filter(|(from, to)| from < to) else {
-                return Ok(None);
-            };
-            let text = self.text().read(from, to)?;
+        let (range, kept) = match std::mem::take(&mut self.selection) {
+            Selection::Dragging { range, text, .. } => (range, text),
+            Selection::Gone(text) => return Ok(Some(text).filter(|text| !text.is_empty())),
+            other => {
+                self.selection = other;
+                return self.selected();
+            }
+        };
+        let ends = self.text().ends(&range)?.filter(|(from, to)| from < to);
+        let now = ends.map(|(from, to)| self.text().read(from, to));
+        let now = now.transpose()?;
+        if now.is_some() && (kept.is_none() || kept == now) {
             let live = self.text().live(&range)?;
+            let text = now.unwrap_or_default();
             self.selection = Selection::Held { range, text, live };
+            return self.selected();
         }
-        self.selected()
+        Ok(kept.filter(|text| !text.is_empty()))
+    }
+
+    /// Before the screen changes: the person selected what was there, and a program can erase it before the button
+    /// is up.
+    fn keep(&mut self) -> Result<(), kea_term::Error> {
+        if let Selection::Dragging { text: None, .. } = self.selection {
+            let now = self.selected()?.unwrap_or_default();
+            if let Selection::Dragging { text, .. } = &mut self.selection {
+                *text = Some(now);
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows of the selection are gone.
+    fn lose(&mut self) {
+        self.is_new |= self.selection.range().is_some();
+        self.selection = match std::mem::take(&mut self.selection) {
+            Selection::Dragging {
+                text: Some(text), ..
+            }
+            | Selection::Gone(text) => Selection::Gone(text),
+            _ => Selection::None,
+        };
     }
 
     /// The text that is selected. `None`: nothing is, or only blanks are.
     pub fn selected(&self) -> Result<Option<String>, kea_term::Error> {
         let text = match &self.selection {
             Selection::None => return Ok(None),
-            Selection::Held { text, .. } => text.clone(),
+            Selection::Held { text, .. }
+            | Selection::Gone(text)
+            | Selection::Dragging {
+                text: Some(text), ..
+            } => text.clone(),
             Selection::Dragging { range, .. } => match self.text().ends(range)? {
                 Some((from, to)) => self.text().read(from, to)?,
                 None => return Ok(None),
@@ -253,7 +302,7 @@ impl Shown {
     /// The earlier rows go, and what is selected in them.
     fn forget_earlier(&mut self, more: More) {
         if self.selection.needs_earlier() {
-            self.unselect();
+            self.lose();
         }
         self.earlier = Earlier::new(more);
     }
@@ -300,12 +349,13 @@ impl Shown {
 
     /// The pane has a new size. The text that one reads stays where it is.
     pub fn resize(&mut self, size: Size) -> Result<(), kea_term::Error> {
+        self.keep()?;
         let (cols, rows) = (size.cols.get(), size.rows.get());
         // The server answers here too.
         let cell = (size.cell_width, size.cell_height);
         // The lines wrap in other places then, so the columns are of other characters.
         if self.screen.size()?.0 != cols {
-            self.unselect();
+            self.lose();
         }
         let was_full = self.screen.is_at_last_row()? && !self.screen.is_alternate()?;
         let _answers = self.screen.resize(cols, rows, cell)?;
@@ -382,6 +432,7 @@ impl Shown {
     /// Reads output. When the program begins to draw, what it finished before is taken first, so that
     /// a program that draws without a pause does not hide all that it finishes.
     pub fn read(&mut self, mut bytes: &[u8]) -> Result<(), kea_term::Error> {
+        self.keep()?;
         // The server answers what a program asks its terminal, so the answers go nowhere here.
         if let Draws::AfterPicture(left) = self.draws {
             let len = usize::try_from(left).map_or(bytes.len(), |left| left.min(bytes.len()));
@@ -828,9 +879,10 @@ async fn read(
                 let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
                 screen.set_colors(&shown.colors)?;
                 screen.hear_copies()?;
+                shown.keep()?;
                 (shown.screen, shown.contact) = (screen, Contact::Showing);
                 shown.earlier = Earlier::new(More::Open);
-                shown.unselect();
+                shown.lose();
                 shown.is_short = false;
                 shown.pictures += 1;
                 shown.draws = match bytes {
