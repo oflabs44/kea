@@ -666,6 +666,15 @@ fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
     // This one is still there, at its own prompt.
     // A copy of `sleep` would not do: where one program is all of coreutils, it goes by the name that it is called.
     fs::copy("/bin/bash", home.path.join("claude")).unwrap();
+    // macOS ends a copy of a system program, unless it is signed again.
+    if cfg!(target_os = "macos") {
+        let copy = home.path.join("claude");
+        let signed = Command::new("codesign")
+            .args(["-s", "-", "-f"])
+            .arg(copy)
+            .status();
+        assert!(signed.unwrap().success());
+    }
     let rests = format!("{done}; ../claude -c \"read x\"");
     let (pane, pid) = typed(&home, &mut client, "rests", &once(&rests), &["bash"]);
     eventually("it runs", || processes_of(pid) > 1);
