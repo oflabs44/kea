@@ -480,7 +480,7 @@ fn task(home: &Home, id: u64) -> Value {
 /// A computer with the project "shop" in the account.
 fn with_shop(home: &Home) -> Cloud {
     let cloud = Cloud::start(home);
-    cloud.first_joins(&home);
+    cloud.first_joins(home);
     home.call(&["project", "new", "shop"]);
     folder(home, "shop");
     cloud
