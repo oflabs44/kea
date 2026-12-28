@@ -223,7 +223,9 @@ pub fn args_of(process: u32) -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
         let all = std::fs::read(format!("/proc/{process}/cmdline")).unwrap_or_default();
-        words(all.strip_suffix(b"\0").unwrap_or(&all), usize::MAX)
+        // It has none for a moment while it starts.
+        all.strip_suffix(b"\0")
+            .map_or_else(Vec::new, |all| words(all, usize::MAX))
     }
     #[cfg(target_os = "macos")]
     {
@@ -404,7 +406,11 @@ mod args_tests {
     #[test]
     fn the_words_of_a_process_stay_whole() {
         let mut sleeps = Command::new("sleep").args(["1000"]).spawn().unwrap();
-        let args = args_of(sleeps.id());
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut args = args_of(sleeps.id());
+        while args.is_empty() && std::time::Instant::now() < until {
+            args = args_of(sleeps.id());
+        }
         sleeps.kill().unwrap();
         sleeps.wait().unwrap();
         assert_eq!(args, ["sleep", "1000"]);

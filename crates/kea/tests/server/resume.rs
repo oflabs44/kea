@@ -293,7 +293,8 @@ fn an_agent_that_cannot_start_again_says_why_and_leaves_a_shell() {
     let server = serve(&home);
     let is_ended = |life| matches!(life, Some(Life::Ended(_)));
     becomes(&mut home.client(), pane, "ended", is_ended);
-    shows(&home, pane, "claude --resume first");
+    let says = "This did not start again after a restart: claude --resume first";
+    shows(&home, pane, says);
     // Never again by itself.
     sleep(NO_SHUTDOWN);
     let _server = restart(&home, server);
