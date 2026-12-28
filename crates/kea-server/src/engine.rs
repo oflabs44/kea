@@ -919,6 +919,7 @@ impl State {
             self.reported = said.map(|(status, app)| Reported {
                 status,
                 app: app.clone(),
+                model: None,
                 since,
             });
         }

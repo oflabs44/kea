@@ -436,6 +436,7 @@ impl Core {
             && same_order
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
+            && model.models == current.model.models
             && model.person == current.model.person
             && model.questions == current.model.questions
             && model.tasks == current.model.tasks
