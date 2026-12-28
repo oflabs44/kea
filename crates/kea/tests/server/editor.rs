@@ -114,6 +114,24 @@ impl Editors {
         self.server = Some(Server::start(kea, self.home.socket()));
     }
 
+    /// The login shell of the next server hangs once, and then waits for the file `go`. Then it has `more` too.
+    pub fn serve_with_slow_login(&mut self, folder: &Path, more: &str) {
+        let login = self.home.path.join("login");
+        let script = fs::read_to_string(&login).unwrap();
+        let at = self.home.path.display();
+        let slow = format!(
+            "#!/bin/sh\nmkdir '{at}/first' 2>/dev/null && exec sleep 600\n\
+             until [ -e '{at}/go' ]; do sleep 0.02; done\n{more}\n"
+        );
+        fs::write(&login, script.replacen("#!/bin/sh\n", &slow, 1)).unwrap();
+        let mut kea = self.home.command(env!("CARGO_BIN_EXE_kea"));
+        kea.arg("serve").env("SHELL", login);
+        kea.env("PATH", format!("{}:/usr/bin:/bin", folder.display()));
+        kea.env("XDG_CONFIG_HOME", self.home.path.join("config"));
+        kea.env("KEA_LOGIN_LIMIT", "1000");
+        self.server = Some(Server::start(kea, self.home.socket()));
+    }
+
     pub fn kill_server(&mut self) {
         self.server.take().unwrap().kill();
     }

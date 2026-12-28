@@ -248,6 +248,28 @@ local function first_words(name, log)
   end
 end
 
+-- The login shell was too slow when this Neovim began. Each of `news` is a name, the value that Neovim got, and the right
+-- one. What the setup or the person changed since stays, and in the PATH only Kea's part changes.
+function M.environment_there(news)
+  for _, one in ipairs(news) do
+    local name, old, new = one[1], one[2] ~= vim.NIL and one[2] or nil, one[3]
+    local now = vim.env[name]
+    if name:find('^XDG_%u+_HOME$') then
+      -- Neovim has its files there already, and must not look for them in another place in the middle.
+    elseif now == old then
+      vim.env[name] = new
+    elseif name == 'PATH' and now and old and not now:find(new, 1, true) then
+      local from, to = now:find(old, 1, true)
+      if from then
+        vim.env.PATH = now:sub(1, from - 1) .. new .. now:sub(to + 1)
+      end
+    end
+  end
+  M.tools_there()
+  -- As `vim.lsp.enable()` does it for the files that are open. One that runs already goes on.
+  pcall(vim.cmd, 'silent! doautoall nvim.lsp.enable FileType')
+end
+
 -- For `K` on a word that has no manual page: also why no language server knows it.
 local function nothing_known()
   local language = M.language(vim.bo.filetype)
