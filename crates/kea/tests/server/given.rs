@@ -12,7 +12,7 @@ use kea_protocol::client::{PickSource, PickState};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use crate::client::eventually;
+use crate::client::{LIMIT, eventually};
 use crate::editor::Editors;
 use crate::knows::editors;
 use crate::pick::{open as open_pick, pick, picked, query, result, shop, write};
@@ -43,7 +43,7 @@ impl Editors {
     /// The window goes on meanwhile.
     async fn until_at(&self, pane: &str, file: &str, line: u64, column: u64) {
         let wanted = (file.to_owned(), line, column);
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + LIMIT;
         while self.stands(pane) != wanted {
             assert!(
                 Instant::now() < until,
@@ -68,7 +68,7 @@ async fn types(window: &mut Window, text: &str) {
 fn wants_list(window: &mut Window) -> impl Future<Output = ()> {
     let caller = std::panic::Location::caller();
     async move {
-        let wish = timeout(Duration::from_secs(5), window.clipboard.next()).await;
+        let wish = timeout(LIMIT, window.clipboard.next()).await;
         assert_eq!(wish, Ok(Some(Wish::List)), "{caller}");
     }
 }

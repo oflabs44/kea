@@ -11,6 +11,7 @@ use kea_nvim::screen::Screen;
 use serde_json::Value;
 use tokio::time::{Instant, sleep};
 
+use crate::client::LIMIT;
 use crate::editor::{Editors, neovims, setup_folder};
 use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
@@ -415,7 +416,7 @@ fn a_quit_that_somebody_types_closes_the_pane_and_asks_about_text() {
             let connection = open(&editors.home).await;
             // Not a wait that holds this thread: the keys go out on it.
             let gone = async |pane: &str, how: &str| {
-                let until = Instant::now() + Duration::from_secs(15);
+                let until = Instant::now() + LIMIT;
                 let is_there = || {
                     let (shown, hidden) = panes(&editors);
                     [shown, hidden].concat().contains(&pane.to_owned())
@@ -541,7 +542,7 @@ fn change_unseen(editors: &Editors, pane: &str, file: &str) {
 
 /// Not a wait that holds this thread: the keys go out on it.
 async fn until_gone(editors: &Editors, pane: &str) {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + LIMIT;
     while panes(editors).0.contains(&pane.to_owned()) {
         assert!(Instant::now() < until, "the pane is still there");
         sleep(Duration::from_millis(50)).await;
