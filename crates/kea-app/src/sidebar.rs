@@ -1123,7 +1123,7 @@ fn agent_key(pane: On<PaneId>) -> String {
 
 fn named(name: &str, font: TextStyle, color: Rgb) -> El {
     let name = text(name.to_owned()).font(font).color(rgb(color));
-    name.min_w(0.0).truncate()
+    name.min_w(0.0).truncate_fade()
 }
 
 pub fn chevron(is_open: bool, theme: &Theme) -> El {
