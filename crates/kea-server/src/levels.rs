@@ -10,8 +10,8 @@ pub fn of_command(name: &str) -> Level {
         "agent.list" | "project.list" | "project.show" | "plugin.list" | "message.send"
         | "message.list" => Level::Message,
         // What is on the screen of a pane.
-        "pane.capture" | "pane.wait" | "editor.show" | "editor.read" | "editor.diagnostics"
-        | "editor.messages" | "task.list" => Level::Read,
+        "pane.capture" | "pane.again" | "pane.wait" | "editor.show" | "editor.read"
+        | "editor.diagnostics" | "editor.messages" | "task.list" => Level::Read,
         _ => Level::Control,
     }
 }

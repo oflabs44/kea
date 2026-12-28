@@ -127,7 +127,9 @@ impl Running {
             _ if is_ending => Waits::End,
             (Contact::Connecting, _) => Waits::Screen,
             (Contact::Showing, What::Editor(editor)) if editor.is_elsewhere() => Waits::Elsewhere,
-            (Contact::Showing | Contact::Lost(_) | Contact::Over(_), _) => Waits::Nothing,
+            (Contact::Showing | Contact::Lost(_) | Contact::Over(_) | Contact::Gone(_), _) => {
+                Waits::Nothing
+            }
         };
         if waits != self.waits {
             (self.waits, self.since) = (waits, now);

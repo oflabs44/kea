@@ -26,7 +26,9 @@ use tokio::sync::Semaphore;
 use tokio::time::sleep;
 
 use crate::core::{Core, Phase};
+use crate::environment::quoted;
 use crate::file::{self, Saver};
+use crate::pick::harmless;
 use crate::{commands, restart, sys};
 
 const NAME: &str = "resume.json";
@@ -114,13 +116,19 @@ pub struct Again {
 }
 
 impl Again {
+    /// The whole command for a person: each word as a shell takes it, with a sign for each character that a terminal
+    /// would obey, or that turns or hides others.
+    pub fn line(&self) -> String {
+        let words = self.command.iter().map(|word| match word {
+            Text::Utf8(word) => harmless(&quoted(word)),
+            other => harmless(&quoted(&OsString::from(other.clone()).to_string_lossy())),
+        });
+        words.collect::<Vec<_>>().join(" ")
+    }
+
     /// A small program in its place, that says why it did not start.
     fn says(&self, why: &str) -> Again {
-        let words = self.command.iter().map(|word| match word {
-            Text::Utf8(word) => word.clone(),
-            other => OsString::from(other.clone()).to_string_lossy().into_owned(),
-        });
-        let line = words.collect::<Vec<_>>().join(" ");
+        let line = self.line();
         let says = format!("This did not start again after a restart: {line}\n{why}");
         let script = r#"printf '%s\n' "$1"; exit 1"#;
         let command = ["/bin/sh", "-c", script, "sh", &says];
@@ -288,6 +296,12 @@ impl Resumes {
         let owner = sys::process(report.process).filter(|owner| {
             is_here && (report.process == leader || is_shell && owner.parent == leader)
         });
+        let args = sys::args_of(report.process);
+        if let (Some(_), Ok(Says::Command(command))) = (owner, &report.says)
+            && !is_of(command, &args)
+        {
+            return;
+        }
         self.change(|all| {
             let Some(kept) = all.get_mut(&program.0) else {
                 return;
@@ -309,7 +323,7 @@ impl Resumes {
             // It knows best, also when it says that there is nothing.
             kept.from = From::Start;
             if let Ok(Says::Command(command)) = report.says
-                && let Some(command) = agreed(command, &sys::args_of(report.process))
+                && let Some(command) = agreed(command, &args)
             {
                 kept.said.push(Said {
                     process: report.process,
@@ -361,6 +375,16 @@ impl Resumes {
     }
 }
 
+/// Whether a report with this command can be from the process with these `args`. What runs in the terminal of an agent
+/// can write one in its name, and must not take its place. Nor is another program an agent because it says so.
+fn is_of(command: &[String], args: &[String]) -> bool {
+    let trusted = |words: &[String]| {
+        let name = words.first()?.rsplit('/').next()?;
+        TRUSTED.into_iter().find(|trusted| *trusted == name)
+    };
+    trusted(command) == trusted(args)
+}
+
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
 /// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
 /// something, so with it nothing comes back. `None`: it does not come back so.
@@ -379,10 +403,9 @@ fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
         ["claude" | "codex" | "pi", ..] => return None,
         _ => return Some(command),
     };
-    // Such as the shell around it, whose own arguments forbid nothing. An empty word is what a program leaves that writes
-    // a title over its arguments.
-    let (program, args) = args.split_first()?;
-    if program.rsplit('/').next() != Some(words[0]) || args.iter().any(String::is_empty) {
+    // An empty word is what a program leaves that writes a title over its arguments.
+    let (_, args) = args.split_first()?;
+    if args.iter().any(String::is_empty) {
         return None;
     }
     let said_again = options.among(args)?;
@@ -789,8 +812,11 @@ mod tests {
     fn a_report_gives_an_agent_no_message_and_no_rights() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let agreed = |report: &str, args: &str| {
-            let command = agreed(words(report), &words(args));
-            command.map_or("nothing".to_owned(), |command| command.join(" "))
+            let (report, args) = (words(report), words(args));
+            let command = is_of(&report, &args).then(|| agreed(report, &args));
+            command
+                .flatten()
+                .map_or("nothing".to_owned(), |command| command.join(" "))
         };
         let goes_on = "claude --resume 7";
         for (report, args, wanted) in [
@@ -814,6 +840,10 @@ mod tests {
             ),
             ("pi --session 9", "pi Do", "pi --session 9"),
             ("lazygit -p x", "lazygit", "lazygit -p x"),
+            // A program that an agent runs, and one that is not the agent that it names.
+            ("lazygit -p x", "/opt/claude", "nothing"),
+            ("codex resume 8", "claude", "nothing"),
+            ("claude", "lazygit", "nothing"),
             // What it forbids would get lost.
             (goes_on, "claude --disallowedTools Bash", "nothing"),
             (goes_on, "claude Do --disallowedTools=Bash", "nothing"),
@@ -839,6 +869,22 @@ mod tests {
         }
         // One that is gone.
         assert_eq!(super::agreed(words(goes_on), &[]), None);
+    }
+
+    #[test]
+    fn the_command_that_a_person_sees_hides_nothing() {
+        let line = |words: &[&str]| {
+            let words = words.iter().map(|word| Text::Utf8((*word).to_owned()));
+            let kept = Kept::new(words.collect(), None, After::Nothing);
+            kept.comes(false).0.line()
+        };
+        assert_eq!(line(&["claude", "--resume", "7"]), "claude --resume 7");
+        assert_eq!(line(&["rm", "a b", ""]), "rm 'a b' ''");
+        assert_eq!(
+            line(&["sh", "-c", "a\n\u{1b}[8mb"]),
+            "sh -c 'a\u{fffd}\u{fffd}[8mb'"
+        );
+        assert_eq!(line(&["ls", "\u{202e}x\u{200b}"]), "ls '\u{fffd}x\u{fffd}'");
     }
 
     #[test]

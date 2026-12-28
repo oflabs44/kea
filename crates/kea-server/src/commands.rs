@@ -129,6 +129,12 @@ pub fn all() -> Registry {
          pane stays as it was",
         pane_start,
     );
+    all.add_wait(
+        "pane.again",
+        "Say what `pane start --again` starts in a pane whose program was lost: the whole command, with a sign for each \
+         character that would hide something",
+        pane_again,
+    );
     all.add_work(
         "pane.edit",
         "Open a file in an editor, in a new pane beside another one. The editor is your Neovim with \
@@ -731,8 +737,18 @@ fields! {
         env: Option<Environment>,
         /// When the program ends, the shell of the user goes on in the pane, without `env`. For a program that a person uses, because the pane then does not keep how it ended
         shell_after: Option<bool>,
-        /// Start what ran there once more, when it was lost with a restart: an agent with its conversation, when it said how. Without anything known: the shell of the user
+        /// Start what ran there once more, when it was lost with a restart: an agent with its conversation, when it said how. `pane again` shows the command first. Without anything known: the shell of the user
         again: Option<bool>,
+    }
+
+    struct PaneAgain {
+        /// The pane. Its program ended, or was lost
+        pane: PaneRef,
+    }
+
+    struct WhatAgain {
+        /// The command, as one would type it in a shell. Without it: nobody knows, and the shell of the user starts
+        command: Option<String>,
     }
 
     struct PaneEdit {
@@ -3334,6 +3350,25 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
         again: None,
     };
     start_in(core, pane, opening).await
+}
+
+/// The person sees it before they start it: a program can have named the command itself.
+async fn pane_again(core: Arc<Core>, args: PaneAgain) -> Result<Answer<WhatAgain>, Refusal> {
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let Some((over, _)) = core.look(|model| model.over_in(pane)) else {
+        return refuse(
+            Reason::NotEmpty,
+            "no program ended or was lost in this pane",
+        );
+    };
+    let command = core.resumes.of(&over).map(|again| again.line());
+    if command
+        .as_ref()
+        .is_some_and(|line| room_of(line) > MOST_TEXT)
+    {
+        return refuse(Reason::NoRoom, "the command is too long to show");
+    }
+    Ok(WhatAgain { command }.into())
 }
 
 /// Starts what ran in this pane, after it was lost.

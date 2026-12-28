@@ -397,7 +397,7 @@ const EXAMPLES: [Example; 18] = [
         "split --name tests -- npm test",
     ),
     plain(
-        "Never give the person a command to copy. Run it beside you, when it needs them (a login) or they want to watch it (a server)",
+        "Never give the person a command to copy. Run it beside you, when it needs them (a login) or they want to watch (a server)",
         "split --name login -- gh auth login",
     ),
     plain(
@@ -411,7 +411,7 @@ const EXAMPLES: [Example; 18] = [
     plain("Press keys in it", "pane press 7 ctrl+c"),
     plain("Read its screen. More: '--lines 200'", "capture 7"),
     plain(
-        "Wait until its program ends. With its exit code, or 124 when the time is over",
+        "Wait until its program ends. With its exit code, or 124 when time is over",
         "wait 7 --timeout 5m",
     ),
     Example {
