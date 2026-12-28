@@ -19,6 +19,8 @@ const TAKES: &str = r#"while :; do "$KEA_BIN" message next --json >"$0$$"
 /// What a command of Kea says in this pane, which goes on meanwhile. The shell itself starts it, as an agent does.
 pub fn asks(home: &Home, pane: u64, name: &str, command: &str) -> impl Fn() -> Value + use<> {
     let file = home.path.join(name);
+    // An answer from before under this name is not the one to this command.
+    let _ = fs::remove_file(&file);
     let line = format!(
         r#""$KEA_BIN" {command} --json >'{}' 2>&1 &"#,
         file.display()
