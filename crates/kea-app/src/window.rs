@@ -7737,7 +7737,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         release(&mut fake, top);
         let all = json!([shop, site, bar]);
         let args = json!({ "project": bar, "before": shop, "among": all });
-        assert_eq!(moves(&mut fake), [args.clone()]);
+        assert_eq!(moves(&mut fake), [args]);
         assert!(!has_line(&fake));
 
         // Into the empty room below them, that is the end.
@@ -7745,7 +7745,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-0-1", below);
         release(&mut fake, below);
         let args = json!({ "project": shop, "after": bar, "among": all });
-        assert_eq!(moves(&mut fake), [args.clone()]);
+        assert_eq!(moves(&mut fake), std::slice::from_ref(&args));
 
         // The desktop takes the keys for a moment when the button comes up, and Rune ends the drag.
         drag(&mut fake, "project-0-1", below);
@@ -7753,7 +7753,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.window.state.landing = Some((shop.clone(), Landing::After(bar.clone())));
             fake.window.state.keeps_drag(false, 5.0);
             fake.window.state.keeps_drag(true, 5.0 + away);
-            assert_eq!(moves(&mut fake) == [args.clone()], is_drop);
+            assert_eq!(moves(&mut fake) == std::slice::from_ref(&args), is_drop);
         }
         fake.system_key(rune::Key::Escape);
         fake.frame();
