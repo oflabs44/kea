@@ -133,6 +133,34 @@ impl Landing {
     }
 }
 
+static CLOUD: Icon = Icon::svg(
+    "cloud",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 12.75a3 3 0 0 1-.4-5.97 4 4 0 0 1 7.8-.03 3 3 0 0 1-.4 6z"/></svg>"#,
+);
+
+/// Where a project is kept. Its row has a sign for it, and the card says it in words.
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
+pub enum Kept {
+    Local,
+    Account,
+}
+
+impl Kept {
+    pub fn of(place: &kea_client::Place) -> Kept {
+        match place.is_local() {
+            true => Kept::Local,
+            false => Kept::Account,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Kept::Local => "local",
+            Kept::Account => "in your account",
+        }
+    }
+}
+
 /// A line of the sidebar.
 #[derive(Debug, PartialEq)]
 pub struct Row<'a> {
@@ -144,6 +172,8 @@ pub struct Row<'a> {
     pub sign: Option<Sign>,
     /// The tab that the window shows, or the folded project that has it.
     pub is_current: bool,
+    /// Of the row of a project only.
+    pub kept: Option<Kept>,
     /// Of the agent in it that matters most. An open project has none, because its tabs say it.
     pub status: Option<ProgramStatus>,
     /// The orchestrator of its project is in it. Only a tab or an agent says it.
@@ -429,6 +459,7 @@ fn rows<'a>(
             key: block.key(),
             takes_tab: takes_tab.map(|(at, _, project)| at.on(project.id)),
             beside: gone.clone(),
+            kept: Some(Kept::of(&project.place)),
             gone: why,
             is_old: match block.owner {
                 Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
@@ -609,6 +640,7 @@ impl<'a> Row<'a> {
             leads: false,
             files: Files::None,
             beside: None,
+            kept: None,
             under: None,
             is_old: false,
             closes: match is {
@@ -834,7 +866,7 @@ impl Sidebar<'_> {
                     row.leads,
                 ),
                 (status, row.files, &row.beside, &row.under, row.is_old),
-                (row.takes_tab, &row.gone, row.closes.is_some()),
+                (row.takes_tab, &row.gone, row.closes.is_some(), row.kept),
             )
         });
         let rows: Vec<_> = rows.collect();
@@ -1201,6 +1233,7 @@ impl Row<'_> {
             (self.status.filter(|_| !self.is_unsure())).map(word),
             under.as_deref(),
             place.as_deref(),
+            self.kept.map(Kept::word),
         ] {
             label.extend(more.map(|more| format!(", {more}")));
         }
@@ -1369,8 +1402,8 @@ impl Row<'_> {
     fn heading(&self, theme: &Theme) -> El {
         let (strong, font) = (sized(theme.strong, 0.5), sized(theme.font, -1.0));
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
-        // The plus, the sign of the state, and the arrow behind the name.
-        let ends = STEP + STATE + layout::SMALL_BUTTON + layout::icon::TINY + GAP;
+        // The plus, the sign of the state, and the two signs behind the name.
+        let ends = STEP + STATE + layout::SMALL_BUTTON + 2.0 * (layout::icon::TINY + GAP);
         let room = WIDTH - 2.0 * SIDE - SIDE - 12.0 - ends - wide(&self.name, strong) - STEP;
         let room = room - self.files.width();
         // That it is gone always has room, and the name gives way.
@@ -1387,7 +1420,18 @@ impl Row<'_> {
             .child(named(&self.name, strong, theme.ink))
             .children(self.files.view(theme))
             .children(self.arrow(theme))
+            .children(self.kept_sign(theme))
             .children(says)
+    }
+
+    /// Behind the arrow of a project: the cloud, or the computer that it is on.
+    fn kept_sign(&self, theme: &Theme) -> Option<El> {
+        let sign = match self.kept? {
+            Kept::Local => sign_of_machine(self.is.machine()),
+            Kept::Account => &CLOUD,
+        };
+        let sign = icon(sign, layout::icon::TINY).color(rgb(theme.quiet));
+        Some(sign.ml(GAP))
     }
 
     /// Behind the name of a project, small. One with nothing to fold has none.
@@ -2153,6 +2197,27 @@ pub mod tests {
             machine("pc", owned('a', work)),
         ];
         assert_eq!(places(&there), ["shop", "sh @ pc", "sh @ pc"]);
+    }
+
+    #[test]
+    fn the_row_of_a_project_says_where_it_is_kept() {
+        let mut cloud = project(2, "site", vec![tab(20, &[2])]);
+        cloud.place = kea_client::Place::Cloud { id: "a".into() };
+        let work = Work {
+            projects: vec![project(1, "shop", vec![tab(10, &[1])]), cloud],
+            ..Work::default()
+        };
+        let machines = [machine("mac", work)];
+        let kept = |folded: &Folded| {
+            let rows = listed(&machines, None, folded, &HashSet::new(), true, 0).rows;
+            let kept = rows.into_iter().filter_map(|row| row.kept);
+            kept.collect::<Vec<_>>()
+        };
+        let mut folded = Folded::default();
+        assert_eq!(kept(&folded), [Kept::Local, Kept::Account]);
+        folded.turn(HERE.on(ProjectId(1)));
+        folded.turn(HERE.on(ProjectId(2)));
+        assert_eq!(kept(&folded), [Kept::Local, Kept::Account]);
     }
 
     #[test]
