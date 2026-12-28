@@ -2,8 +2,8 @@
 
 use kea_protocol::client::Changed;
 use kea_protocol::state::{
-    FooterWord, Notification, PaneStatus, PluginView, Position, Project, Question, Seen, Task,
-    Worker,
+    FooterWord, Notification, PaneStatus, PluginView, Position, Project, ProjectKey, Question,
+    Seen, Task, Worker,
 };
 
 use crate::Error;
@@ -14,6 +14,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
     let Changed {
         position,
         projects,
+        order,
         mut changed,
         workers,
         statuses,
@@ -32,6 +33,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
     Changed {
         position,
         projects,
+        order,
         changed,
         workers,
         statuses,
@@ -50,6 +52,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
 pub struct StateCopy {
     position: Option<Position>,
     projects: Vec<Project>,
+    order: Vec<ProjectKey>,
     workers: Vec<Worker>,
     statuses: Vec<PaneStatus>,
     seen: Option<Seen>,
@@ -68,6 +71,11 @@ impl StateCopy {
 
     pub fn projects(&self) -> &[Project] {
         &self.projects
+    }
+
+    /// The order of the sidebar.
+    pub fn order(&self) -> &[ProjectKey] {
+        &self.order
     }
 
     pub fn workers(&self) -> &[Worker] {
@@ -113,6 +121,7 @@ impl StateCopy {
         let Changed {
             position,
             projects,
+            order,
             changed,
             workers,
             statuses,
@@ -132,6 +141,7 @@ impl StateCopy {
         };
         self.position = Some(position);
         self.projects = projects;
+        self.order = order;
         self.workers = workers;
         self.statuses = statuses;
         self.seen = seen.map(|seen| *seen);

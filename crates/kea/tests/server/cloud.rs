@@ -304,9 +304,10 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
     one.call(&["project", "new", "own", "--local"]);
     one.call(&new);
     let (here, there) = (folder(&one, "shop"), folder(&two, "shop"));
-    eventually("the README arrives", || there.join("README.md").exists());
-    let shown = two.call(&["project", "show", "shop"]);
-    assert_eq!(shown["goal"], "Sell socks.");
+    // Not only the file: it is there before Git has written it.
+    eventually("the README arrives", || {
+        two.call(&["project", "show", "shop"])["goal"] == "Sell socks."
+    });
     assert_eq!(named(&two, "own"), None);
 
     // The other way round, also what an agent commits itself, and a file that goes.
@@ -315,7 +316,7 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
     git(&there, &["add", "gone.md"]);
     git(&there, &["commit", "-q", "-m", "Mine"]);
     eventually("both files arrive", || {
-        has(&here, "a *.md", "one\ntwo\nthree\n") && here.join("gone.md").exists()
+        has(&here, "a *.md", "one\ntwo\nthree\n") && has(&here, "gone.md", "x")
     });
     fs::remove_file(here.join("gone.md")).unwrap();
     eventually("the file goes there too", || {
@@ -338,7 +339,8 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
         has(&here, "there.md", "there") && has(&there, "here.md", "here")
     });
     eventually("both have the same", || {
-        let text = fs::read_to_string(here.join("a *.md")).unwrap();
+        // It is away for a moment while Git writes the new one.
+        let text = fs::read_to_string(here.join("a *.md")).unwrap_or_default();
         text.contains("TWO here") && text.contains("TWO there") && has(&there, "a *.md", &text)
     });
 }

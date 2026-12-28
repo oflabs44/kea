@@ -327,6 +327,7 @@ fn changed(revision: u64) -> Changed {
     Changed {
         position: Position { run, revision },
         projects: Vec::new(),
+        order: Vec::new(),
         changed: Vec::new(),
         workers: Vec::new(),
         statuses: Vec::new(),
@@ -482,10 +483,14 @@ fn a_client_finds_its_answer_by_the_id_and_keeps_the_events() {
                 _ => refuse(None),
             };
             let frames = [
-                Event::Changed(changed(asked * 2)).encode().unwrap(),
+                Event::Changed(Box::new(changed(asked * 2)))
+                    .encode()
+                    .unwrap(),
                 refuse(Some(other())),
                 encode_answer(&other(), &Value::Null).unwrap(),
-                Event::Changed(changed(asked * 2 + 1)).encode().unwrap(),
+                Event::Changed(Box::new(changed(asked * 2 + 1)))
+                    .encode()
+                    .unwrap(),
                 own,
             ];
             stream.write_all(&frames.concat()).unwrap();
