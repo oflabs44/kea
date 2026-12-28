@@ -429,6 +429,12 @@ fn a_worker_of_another_kea_is_left_alone(way: Way) {
         client.call("pane.split", args).unwrap_err(),
         Reason::NoWorker
     );
+    // Nothing of it can end, so its project stays, with its tasks.
+    home.run(&["task", "new", "Prices", "--project", "shop"]);
+    let (_, reason, _) = home.fails(&["project", "remove", "shop", "--open", "end"]);
+    assert_eq!(reason, "no_worker");
+    let tasks = home.run(&["task", "list"])["tasks"].take();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
     goes_on(&home);
     server.kill();
     fs::write(&machine, own).unwrap();
@@ -640,6 +646,51 @@ fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
     let kept = json!({"closed": "kept", "panes": [pane], "busy": [pane], "why": ["runs sleep"]});
     assert_eq!(close("ask"), kept);
     assert_eq!(close("end"), json!({"closed": "ended"}));
+
+    // An agent said that it is done, and went. What the person started since is not that agent.
+    let done = r#"printf "\033]7501;state=done:app=claude-code\033\\""#;
+    let since = format!("{done}; sleep 1000");
+    let (pane, pid) = typed(&home, &mut client, "since", &once(&since), &["bash"]);
+    eventually("it runs", || processes_of(pid) > 1);
+    let has_status = || {
+        !home.run(&["agent", "list"])["agents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    };
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    assert_eq!(closed["why"], json!(["runs sleep"]));
+    home.run(&["pane", "close", &pane.to_string(), "--busy", "end"]);
+
+    // This one is still there, at its own prompt.
+    // A copy of `sleep` would not do: where one program is all of coreutils, it goes by the name that it is called.
+    fs::copy("/bin/bash", home.path.join("claude")).unwrap();
+    // macOS ends a copy of a system program, unless it is signed again.
+    if cfg!(target_os = "macos") {
+        let copy = home.path.join("claude");
+        let signed = Command::new("codesign")
+            .args(["-s", "-", "-f"])
+            .arg(copy)
+            .status();
+        assert!(signed.unwrap().success());
+    }
+    let rests = format!("{done}; ../claude -c \"read x\"");
+    let (pane, pid) = typed(&home, &mut client, "rests", &once(&rests), &["bash"]);
+    eventually("it runs", || processes_of(pid) > 1);
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    assert_eq!(closed, json!({"closed": "ended"}));
+
+    // With a job of the shell behind it. `set -m`: as at a prompt, the job has a group of its own.
+    let job = format!("set -m; sleep 1000 & {done}; ../claude -c \"read x\"");
+    let (pane, pid) = typed(&home, &mut client, "job", &once(&job), &["bash"]);
+    eventually("both run", || processes_of(pid) > 2);
+    eventually("the server knows the status", has_status);
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    let why = "rests, and runs sleep in the background";
+    assert_eq!(closed["why"], json!([why]));
+    home.run(&["pane", "close", &pane.to_string(), "--busy", "end"]);
 
     let (pane, pid) = typed(&home, &mut client, "idle", &once(":"), &["bash"]);
     eventually("it is at its prompt", || is_at_prompt(pid));

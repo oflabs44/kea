@@ -76,6 +76,8 @@ const BETWEEN: f32 = 2.0;
 const APART: f32 = 10.0;
 /// The size of the sign of a state. Without one, its place stays free, so that the machines stand below each other.
 const STATE: f32 = 10.0;
+/// So far the cross in its place reaches over each side of it.
+const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The line from an orchestrator to its agents is below the middle of its sign. Their grounds begin right of it, so it
@@ -765,10 +767,20 @@ impl Sidebar<'_> {
         });
         let rows: Vec<_> = rows.collect();
         let TextStyle { size, family, .. } = theme.font;
+        // Its layers can change while its colours stay.
+        let ground = &theme.ground;
+        let layers = [
+            ground.line,
+            ground.control,
+            ground.hover,
+            ground.pressed,
+            ground.chosen,
+        ];
+        let layers = layers.map(|layer| (layer.color, layer.share.to_bits()));
         let version = (
             (rows, &self.listed.away),
             (size.to_bits(), family),
-            &theme.colours,
+            (&theme.colours, layers),
             (&self.new_project, &self.tools, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
         );
@@ -965,7 +977,9 @@ impl Row<'_> {
         let at = under.map(|under| {
             // The name is enough, until something is wrong there.
             let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
-            let at = row().child(sign);
+            // The sign alone is small to hit, and says nothing to a screen reader.
+            let at = el().size(layout::SMALL_BUTTON, layout::SMALL_BUTTON);
+            let at = at.center().label(under.said()).child(sign);
             under.pressed(at.ml(STEP))
         });
         let state = self.status.and_then(|status| state(status, theme));
@@ -988,18 +1002,17 @@ impl Row<'_> {
             Closes::Project(id) => ("Remove", format!("project-{}-{}", id.machine.0, id.id.0)),
         };
         let key = format!("close-{key}");
-        let out = (STATE - layout::SMALL_BUTTON) / 2.0;
         cross(format!("{does} {}", self.name), false, theme)
             .key(key.clone())
             .role("button")
             .focusable(true)
             .group_focus_within(key)
             .focus_ring(2.0, 0.0, rgb(theme.active))
-            .absolute(out, out)
+            .absolute(-OVER_STATE, -OVER_STATE)
             .on_press(move |s: &mut Window, tx: &mut Tx| {
                 // Else the cross stays there when the mouse is gone.
                 tx.blur();
-                s.does(Did::Chose(Choice::CloseForGood(closes)), tx);
+                s.click_to_close(closes, tx);
             })
     }
 
@@ -1039,7 +1052,7 @@ impl Row<'_> {
             .press_on_down();
         let line = match self.closes {
             Some(closes) => line.on_middle_press(move |s: &mut Window, tx: &mut Tx| {
-                s.does(Did::Chose(Choice::CloseForGood(closes)), tx);
+                s.click_to_close(closes, tx);
             }),
             None => line,
         };

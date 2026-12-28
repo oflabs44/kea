@@ -79,3 +79,13 @@ fn wait_while(
     let free = CHANGED.wait_while(tests, |tests| busy(tests));
     free.unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Where each test makes its folder: `KEA_TEST_FOLDER`, or `TMPDIR`, or `/tmp`. The path of a socket has
+/// at most 103 bytes on macOS, and the tests need up to 70 of them. The `TMPDIR` of a Mac is longer.
+pub fn root() -> String {
+    let short = |folder: &String| (1..=33).contains(&folder.len());
+    let folder = (std::env::var("KEA_TEST_FOLDER").ok())
+        .or_else(|| std::env::var("TMPDIR").ok().filter(short))
+        .unwrap_or_else(|| "/tmp".to_owned());
+    folder.trim_end_matches('/').to_owned()
+}

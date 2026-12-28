@@ -173,6 +173,8 @@ pub struct Window {
     order: Order,
     /// What closes for good now, or waits until the window can ask about it.
     pub closings: Vec<Closing>,
+    /// When the person last clicked to close a row.
+    pub clicked_close: Option<f64>,
     /// `None`: a pane with a program has the keys, or there is no pane.
     empty: Option<Empty>,
     moving: Moving,
@@ -1176,6 +1178,7 @@ impl Window {
             sought: String::new(),
             order: Order::Direct,
             closings: Vec::new(),
+            clicked_close: None,
             empty: None,
             moving: Moving::No,
             renamed: Renamed::No,
@@ -5842,7 +5845,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn the_first_row_touches_the_header_and_the_buttons_stand_in_one_line() {
+    fn the_first_row_has_room_below_the_header_and_the_buttons_stand_in_one_line() {
         let mut fake = Fake::new(1, pane(1));
         let two = [(1000, "shop", 1), (1001, "bar", 2)]
             .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
@@ -5853,7 +5856,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         let all = fake.window.elements();
         // The line of the header is its last point.
-        assert_eq!(ends(&all, "project-0-1000").0, TITLE);
+        // As much room as beside a row.
+        assert_eq!(ends(&all, "project-0-1000").0, TITLE + 8.0);
         assert_eq!(ends(&all, "tasks-done").0, TITLE);
         let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
         assert_eq!(foot, [(620.0, 652.0); 4]);
@@ -7975,14 +7979,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     fn one_click_connects_with_a_machine_that_is_away() {
         let mut fake = Fake::two();
         fake.other_called();
-        // The name of the machine, below that of its project. The mouse counts from the left edge of the panes.
-        let all = fake.window.elements();
-        let is_it = |one: &&rune::ElementInfo| one.text.as_deref() == Some("pc");
-        let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
-        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
-        fake.mouse(below_name, below_name);
-        assert!(!fake.other_called().1.contains(&"connect"));
+        // No row names a machine that is there.
+        let sign = |fake: &Fake| {
+            let all = fake.window.elements();
+            let is_it = |one: &&rune::ElementInfo| {
+                one.role == "button" && one.label.as_deref().is_some_and(|l| l.starts_with("pc,"))
+            };
+            all.iter().find(is_it).map(|one| one.rect)
+        };
+        assert_eq!(sign(&fake), None);
         fake.other_away();
+        fake.frame();
+        // Its sign, on the row of what is there. The mouse counts from the left edge of the panes.
+        let [x, y, w, h] = sign(&fake).unwrap();
+        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
         fake.mouse(below_name, below_name);
         assert_eq!(fake.other_called().1, ["connect"]);
         fake.window
@@ -9127,6 +9137,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.typed_into(), [1]);
         fake.did(json!({ "closed": "ended" }));
         assert!(!fake.asks_to_close());
+        // Half of a double click: the next row can be there by now.
+        fake.press("close-tab-0-20");
+        assert_eq!(fake.called(), []);
+        fake.waits_for(1.0);
         // The middle button does the same.
         let all = fake.window.elements();
         let row = all
@@ -9165,12 +9179,14 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(!fake.has_text("Something still runs"));
 
         // Escape changes nothing.
+        fake.waits_for(1.0);
         fake.press("close-tab-0-20");
         fake.keeps(3, "runs npm");
         fake.gets(rune::Key::Escape, false);
         assert!(!fake.asks_to_close());
         assert_eq!(fake.called(), []);
 
+        fake.waits_for(1.0);
         // To the end by the arrow, with the text that the question named.
         fake.press("close-tab-0-20");
         fake.did(json!({
@@ -9182,7 +9198,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.waits_for(1.0);
         enter(&mut fake);
         let end = json!({
-            "pane": 3, "with": [4], "busy": "end", "unsaved": "drop", "buffers": [7],
+            "pane": 3, "with": [4], "busy": "end", "unsaved": "drop", "buffers": [7], "seen": [4],
         });
         assert_eq!(fake.called(), [("pane.close", end)]);
         // More is not saved by now: it asks again.
@@ -9255,11 +9271,12 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let one = all.iter().find(|one| one.key.as_deref() == Some(key));
             one.unwrap().rect
         };
-        let ([plus, _, wide, _], [cross, ..]) = (rect("new-tab-0-2"), rect("close-project-0-2"));
-        assert!(plus + wide <= cross);
+        let ([plus, _, wide, _], cross) = (rect("new-tab-0-2"), rect("close-project-0-2"));
+        assert!(plus + wide <= cross[0]);
         fake.press("close-project-0-2");
         assert_eq!(fake.called(), [("project.remove", json!({ "project": 2 }))]);
         fake.did(json!({}));
+        fake.waits_for(1.0);
         fake.press("close-project-0-1000");
         let ask = json!({ "project": 1000, "open": "ask" });
         assert_eq!(fake.called(), [("project.remove", ask)]);
@@ -9276,12 +9293,54 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, false);
         assert_eq!(fake.called(), []);
         fake.press("close-project-0-1000");
-        fake.did(json!({ "busy": [3], "why": ["is working"] }));
+        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"] }));
+        // The second half of a double click falls beside the question.
+        fake.mouse((500.0, 640.0), (500.0, 640.0));
+        assert!(fake.asks_to_close());
         fake.waits_for(1.0);
         fake.system_key(rune::Key::Tab);
         fake.gets(rune::Key::Enter, false);
-        let end = json!({ "project": 1000, "open": "end" });
+        let end = json!({ "project": 1000, "open": "end", "panes": [1, 3], "seen": [3] });
         assert_eq!(fake.called(), [("project.remove", end)]);
+        // Another tab opened since: the new question counts it.
+        let tabs = vec![tab(10, &[1]), tab(20, &[3]), tab(30, &[4])];
+        fake.has(vec![project(1000, "shop", tabs)]);
+        fake.did(json!({ "panes": [1, 3, 4], "busy": [3], "why": ["is working"] }));
+        assert!(fake.has_text("Close 3 tabs and remove shop?"));
+    }
+
+    #[test]
+    fn the_person_hears_what_stays_open_and_which_computer_was_not_asked() {
+        let mut fake = two_tabs();
+        fake.press("close-tab-0-20");
+        // One of its two panes ended by itself, and the server closed nothing.
+        fake.called();
+        let gone = Refused {
+            reason: Reason::NoSuchPane,
+            ..no()
+        };
+        fake.waits.pop().unwrap().send(Err(gone)).unwrap();
+        fake.frame();
+        fake.frame();
+        assert!(fake.has_text("the rest is still open"));
+
+        let mut fake = Fake::two();
+        let shared = |mut project: Project| {
+            project.place = kea_client::Place::Cloud { id: "a".into() };
+            project
+        };
+        fake.has(vec![shared(project(1, "shop", vec![]))]);
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![shared(project(1, "shop", vec![]))],
+            ..Work::default()
+        })));
+        fake.other_away();
+        fake.called();
+        fake.press("close-project-0-1");
+        let ask = json!({ "project": 1, "open": "ask" });
+        assert_eq!(fake.called(), [("project.remove", ask)]);
+        fake.did(json!({ "panes": [], "busy": [], "why": [] }));
+        assert!(fake.has_text("“pc” is away"));
     }
 
     #[test]

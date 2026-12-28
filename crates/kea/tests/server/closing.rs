@@ -170,3 +170,63 @@ fn a_project_goes_with_its_panes_and_tasks_and_leaves_its_folders() {
         "{heard:?}"
     );
 }
+
+#[test]
+fn a_project_whose_editor_does_not_end_keeps_its_tasks() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.type_text(&pane, ":execute 'terminal echo runs-here; sleep 1000'");
+        editors.press(&pane, &["enter"]);
+        eventually("the terminal is there", || {
+            let captured = editors.capture(&pane);
+            let rows = crate::editor::rows(&captured);
+            rows.iter()
+                .any(|row| row.contains("runs-here") && !row.contains("sleep"))
+        });
+        let home = &editors.home;
+        home.call(&["task", "new", "Tests", "--project", "shop"]);
+        home.fails(&["project", "remove", "shop", "--open", "end"]);
+        let tasks = home.call(&["task", "list"])["tasks"].take();
+        assert_eq!(tasks.as_array().unwrap().len(), 1);
+        assert_eq!(home.client().state().projects.len(), 1);
+    }
+}
+
+#[test]
+fn what_came_since_the_question_ends_only_after_a_new_one() {
+    let (home, _server) = home();
+    let first = agent(&home);
+    is(&home, first, "done");
+    let asked = home.run(&["project", "remove", "shop", "--open", "ask"]);
+    assert_eq!(
+        (&asked["panes"], &asked["busy"]),
+        (&json!([first]), &json!([]))
+    );
+    let mut client = home.client();
+    let mut end = |command: &str, args: Value| {
+        let answer = client.call(command, args).unwrap();
+        Value::Object(answer.result)
+    };
+
+    // It began to work.
+    is(&home, first, "working");
+    let known = json!({"project": "shop", "open": "end", "panes": [first], "seen": []});
+    assert_eq!(end("project.remove", known)["why"], json!(["is working"]));
+    let known = json!({"pane": first, "busy": "end", "seen": []});
+    assert_eq!(end("pane.close", known)["closed"], "kept");
+
+    // Another one opened.
+    let second = tab(&home, DOES);
+    let known =
+        json!({"project": "shop", "open": "end", "panes": [first], "seen": [first, second]});
+    assert_eq!(
+        end("project.remove", known)["panes"],
+        json!([first, second])
+    );
+    assert!(is_there(&home, first) && is_there(&home, second));
+    let known = json!({
+        "project": "shop", "open": "end", "panes": [first, second], "seen": [first, second],
+    });
+    assert_eq!(end("project.remove", known), json!({}));
+}

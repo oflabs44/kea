@@ -19,7 +19,7 @@ use kea_protocol::state::PaneId;
 use kea_protocol::worker::ProgramId;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, Way, eventually};
+use crate::client::{Client, Home, LIMIT, Server, Way, copy_program, eventually};
 use crate::screens::{capture, home, shows, signal};
 use crate::streams::{View, block_on, earlier, numbers, open, size};
 use crate::workers::tab;
@@ -28,7 +28,10 @@ use crate::workers::tab;
 /// what happens on the way there.
 const SSH: &str = r#"#!/bin/sh
 near=${0%/bin/ssh}
-echo "$*" >> "$near/calls"
+said="$*"
+echo "$said" >> "$near/calls"
+# No try: it ends a login that connections share.
+case "$said" in *"-O stop"*) rm -f "$near/dead"; exit;; esac
 while [ "$1" != -- ]; do shift; done
 echo "$2" >> "$near/tried"
 command=$3
@@ -88,7 +91,7 @@ impl Near<'_> {
         for folder in ["bin", "hosts"] {
             fs::create_dir_all(back.join(folder)).unwrap();
         }
-        fs::copy(self.path.join("bin/ssh"), back.join("bin/ssh")).unwrap();
+        copy_program(self.path.join("bin/ssh"), &back.join("bin/ssh"));
         let places = self.path.join(".local/bin");
         fs::create_dir_all(&places).unwrap();
         symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();
@@ -183,10 +186,14 @@ impl Near<'_> {
 
     /// Ends every `ssh` that was started and still runs.
     pub fn end_every_ssh(&self) {
+        self.signal_every_ssh("-KILL");
+    }
+
+    pub fn signal_every_ssh(&self, name: &str) {
         let pids = fs::read_to_string(self.path.join("pids")).unwrap_or_default();
         for pid in pids.lines() {
             // Most of them ended long ago.
-            let _ = Command::new("kill").args(["-KILL", pid]).output();
+            let _ = Command::new("kill").args([name, pid]).output();
         }
     }
 
@@ -634,7 +641,7 @@ const AWAY: &str = "Not connected to pc. The program goes on there.";
 /// It lets the client work meanwhile.
 async fn typed(far: &Home, is: &str) {
     let path = far.path.join("typed");
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + LIMIT;
     loop {
         let typed = fs::read_to_string(&path).unwrap_or_default();
         if typed == is {

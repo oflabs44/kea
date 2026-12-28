@@ -15,7 +15,8 @@ use crate::layout::{EDGE, STEP};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE, On};
-use crate::order::To;
+use crate::order::{Did, To};
+use crate::panel::Choice;
 use crate::shortcuts::InList;
 use crate::sidebar::{Owned, Waiting, blocks, find};
 use crate::team::{self, Teams};
@@ -57,6 +58,8 @@ enum What {
         tasks: usize,
         /// It is not local.
         is_shared: bool,
+        /// The computers that have it and cannot be asked now.
+        away: Vec<String>,
     },
 }
 
@@ -146,7 +149,7 @@ impl Asks {
                 Is::Ready
             };
             button(says, rank, is, theme)
-                .on_press(move |s: &mut Window, tx: &mut Tx| s.answer_closing(spot, tx))
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.click_in_closing(spot, tx))
         });
         let card = col()
             .key("closing")
@@ -173,7 +176,7 @@ impl Asks {
             .size(w, h)
             .center()
             .fill(ground::behind(theme))
-            .on_press(|s: &mut Window, tx: &mut Tx| s.answer_closing(Spot::Cancel, tx))
+            .on_press(|s: &mut Window, tx: &mut Tx| s.click_in_closing(Spot::Cancel, tx))
             .child(floating(card, theme))
     }
 }
@@ -184,6 +187,16 @@ fn list(result: &Map<String, Value>, name: &str) -> Vec<Value> {
 }
 
 impl Window {
+    /// The cross or the middle button on a row. The rows move up when one goes, so the second half of a double click would
+    /// close the next one.
+    pub fn click_to_close(&mut self, what: Closes, tx: &mut Tx) {
+        let now = tx.clock();
+        if self.clicked_close.is_none_or(|last| now >= last + UNREAD) {
+            self.clicked_close = Some(now);
+            self.does(Did::Chose(Choice::CloseForGood(what)), tx);
+        }
+    }
+
     /// The person closes this. What rests ends at once.
     pub fn close_for_good(&mut self, what: Closes, tx: &mut Tx) {
         let made = match what {
@@ -246,6 +259,10 @@ impl Window {
             return None;
         }
         let is_there = |at: At| self.machines[at.0].server.now().is_some();
+        let away = block.members.iter().filter(|(at, ..)| !is_there(*at));
+        let away: Vec<_> = away
+            .map(|(at, ..)| self.machines[at.0].name.clone())
+            .collect();
         let members = block.members.iter().filter(|(at, ..)| is_there(*at));
         let (mut tabs, mut hidden) = (0, 0);
         let mut tasks = Vec::new();
@@ -268,6 +285,7 @@ impl Window {
         let open = [(tabs, "tab"), (hidden, "hidden pane")];
         let open = open.into_iter().filter(|(count, _)| *count > 0);
         let open: Vec<_> = open.map(|(count, one)| counted(count, one)).collect();
+        let is_asked = !open.is_empty() || !tasks.is_empty() || !away.is_empty();
         let about = About {
             title: match open.is_empty() {
                 true => format!("Remove {name}?"),
@@ -276,10 +294,11 @@ impl Window {
             is: What::Project {
                 tasks: tasks.len(),
                 is_shared: !project.place.is_local(),
+                away,
             },
         };
         let args = |project: ProjectId| Map::from_iter([("project".to_owned(), json!(project))]);
-        if open.is_empty() && tasks.is_empty() {
+        if !is_asked {
             return Some((about, vec![(*first, "project.remove", args(project.id))]));
         }
         let calls = members.map(|(at, _, project)| {
@@ -312,8 +331,12 @@ impl Window {
                 calls.any(|(at, _, args)| *at == project.machine && args["project"] == id)
             }),
         };
+        let mut away = Vec::new();
         let parts = calls.into_iter().filter_map(|(machine, command, args)| {
-            let answer = self.call(command, machine, None, args.clone())?;
+            let Some(answer) = self.call(command, machine, None, args.clone()) else {
+                away.push(self.machines[machine.0].name.clone());
+                return None;
+            };
             let step = Step::Sent(answer);
             Some(Part {
                 machine,
@@ -325,6 +348,13 @@ impl Window {
         let parts: Vec<_> = parts.collect();
         if parts.is_empty() {
             return self.complain("Not connected.", tx.clock());
+        }
+        if !away.is_empty() {
+            let why = format!(
+                "Not connected with {}: nothing closes there.",
+                away.join(", ")
+            );
+            self.complain(&why, tx.clock());
         }
         // What one types now is for the pane that comes next.
         let holds = has_keys.then(|| {
@@ -363,12 +393,22 @@ impl Window {
                         if result.get("closed") == Some(&json!("hidden"))
                             && part.args.contains_key("busy") =>
                     {
-                        wrong.push("Something still runs there, so it is hidden.".to_owned());
+                        wrong.push("It did not end. It goes on, hidden.".to_owned());
                     }
                     Ended::Did(_) => {}
-                    // It went by itself, or with the same project on another computer.
-                    Ended::Refused(why)
-                        if matches!(why.reason, Reason::NoSuchPane | Reason::NoSuchProject) => {}
+                    // It went by itself.
+                    Ended::Refused(why) if why.reason == Reason::NoSuchPane => {
+                        let is_there = |pane: &On<PaneId>| find(&self.machines, *pane).is_some();
+                        if let What::Panes { panes, .. } = &closing.about.is
+                            && !panes.iter().any(is_there)
+                        {
+                            return false;
+                        }
+                        let why = "A part of it ended just now, and the rest is still open. Close it again.";
+                        wrong.push(why.to_owned());
+                    }
+                    // With the same project on another computer.
+                    Ended::Refused(why) if why.reason == Reason::NoSuchProject => {}
                     Ended::Refused(why) => wrong.push(clean(&why.why)),
                     Ended::Lost => wrong.push("The connection ended. It can still close.".into()),
                 }
@@ -402,7 +442,14 @@ impl Window {
         is_new
     }
 
-    fn asks_closing(&self, closing: Closing, now: f64) -> Asks {
+    fn asks_closing(&self, mut closing: Closing, now: f64) -> Asks {
+        // It can have more tabs and tasks than when the person last saw it.
+        if let (What::Project { .. }, [part, ..]) = (&closing.about.is, &closing.parts[..])
+            && let Some(id) = part.args["project"].as_u64()
+            && let Some((about, _)) = self.closes_project(part.machine.on(ProjectId(id)))
+        {
+            closing.about = about;
+        }
         let teams = Teams::new(&self.machines);
         let is_one = matches!(&closing.about.is, What::Panes { panes, .. } if panes.len() == 1);
         let mut lines = Vec::new();
@@ -431,12 +478,21 @@ impl Window {
         if loses {
             lines.push("What is not saved is lost when it ends.".to_owned());
         }
-        let at = match closing.about.is {
+        let at = match &closing.about.is {
             What::Panes {
                 is_hidden: false, ..
             } => Spot::Keep,
             What::Panes { .. } => Spot::Cancel,
-            What::Project { tasks, is_shared } => {
+            What::Project {
+                tasks,
+                is_shared,
+                away,
+            } => {
+                for name in away {
+                    lines.push(format!(
+                        "“{name}” is away, so nobody knows what is open there."
+                    ));
+                }
                 match tasks {
                     0 => {}
                     1 => lines.push("Its open task is cancelled.".to_owned()),
@@ -481,6 +537,14 @@ impl Window {
         }
     }
 
+    fn click_in_closing(&mut self, spot: Spot, tx: &mut Tx) {
+        match &self.hears {
+            // The second half of a double click on the cross.
+            Hears::Closing(asks) if tx.clock() < asks.since + UNREAD => {}
+            _ => self.answer_closing(spot, tx),
+        }
+    }
+
     fn answer_closing(&mut self, spot: Spot, tx: &mut Tx) {
         if !matches!(self.hears, Hears::Closing(_)) {
             return;
@@ -512,12 +576,17 @@ impl Window {
                 let is_project = matches!(about.is, What::Project { .. });
                 let name = if is_project { "open" } else { "busy" };
                 args.insert(name.to_owned(), json!("end"));
-                if let Step::Kept(result) = part.step
-                    && let Some(buffers) = result.get("buffers")
-                {
-                    args.insert("buffers".to_owned(), buffers.clone());
-                    if !is_project {
-                        args.insert("unsaved".to_owned(), json!("drop"));
+                if let Step::Kept(mut result) = part.step {
+                    // What came since the question gets a new one.
+                    args.insert("seen".to_owned(), json!(list(&result, "busy")));
+                    if is_project {
+                        args.insert("panes".to_owned(), json!(list(&result, "panes")));
+                    }
+                    if let Some(buffers) = result.remove("buffers") {
+                        args.insert("buffers".to_owned(), buffers);
+                        if !is_project {
+                            args.insert("unsaved".to_owned(), json!("drop"));
+                        }
                     }
                 }
             }

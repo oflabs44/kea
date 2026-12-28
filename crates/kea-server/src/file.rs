@@ -348,7 +348,18 @@ pub fn swap(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         .mode(0o600)
         .open(&new)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    sync(&file)?;
     fs::rename(&new, folder.join(name))?;
-    File::open(folder)?.sync_all()
+    sync(&File::open(folder)?)
+}
+
+/// For tests: a server that has it does all in the same order, but does not wait until the disk has it. Only a power cut
+/// or a crash of the system shows the difference, and no test has one. A release build does not know it.
+const NO_SYNC: &str = "KEA_TEST_NO_SYNC";
+
+fn sync(file: &File) -> io::Result<()> {
+    match cfg!(debug_assertions) && std::env::var_os(NO_SYNC).is_some_and(|no| no == "1") {
+        true => Ok(()),
+        false => file.sync_all(),
+    }
 }

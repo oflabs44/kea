@@ -1376,24 +1376,43 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     Ok(Nothing {}.into())
 }
 
+/// The open tasks of a project, when all of them can be cancelled.
+fn open_of(
+    saved: &mut Saved,
+    project: ProjectId,
+    caller: Option<PaneId>,
+) -> Result<Vec<Task>, Refusal> {
+    let open = saved.tasks.iter();
+    let open = open.filter(|task| task.project == project && !is_done(task));
+    let open: Vec<_> = open.cloned().collect();
+    for task in &open {
+        own(saved, task.id, caller)?;
+    }
+    let is_ours = |id| open.iter().any(|task| task.id == id);
+    let mut others = (saved.tasks.iter()).filter(|task| task.project != project);
+    if let Some(other) = others.find(|task| waits_for(task).is_some_and(is_ours)) {
+        let why = format!(
+            "task {} of another project waits for a task of this one. First end or cancel it",
+            other.id
+        );
+        return refuse(Reason::TaskState, why);
+    }
+    Ok(open)
+}
+
+/// Whether [`cancel_all`] would do it. Changes nothing.
+pub async fn can_cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
+    change_by(core, move |saved, _, caller| {
+        open_of(saved, project, caller).map(drop)
+    })
+    .await
+}
+
 /// Cancels all open tasks of a project that goes. Only an agent in another project hears it: the others end with it.
 pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
     let wishes = change_by(core, move |saved, model, caller| {
-        let open = saved.tasks.iter();
-        let open = open.filter(|task| task.project == project && !is_done(task));
-        let open: Vec<_> = open.cloned().collect();
-        for task in &open {
-            own(saved, task.id, caller)?;
-        }
+        let open = open_of(saved, project, caller)?;
         let is_ours = |id| open.iter().any(|task| task.id == id);
-        let mut others = (saved.tasks.iter()).filter(|task| task.project != project);
-        if let Some(other) = others.find(|task| waits_for(task).is_some_and(is_ours)) {
-            let why = format!(
-                "task {} of another project waits for a task of this one. First end or cancel it",
-                other.id
-            );
-            return refuse(Reason::TaskState, why);
-        }
         Arc::make_mut(&mut saved.tasks).retain(|task| !is_ours(task.id));
         let mut wishes = Vec::new();
         for task in &open {
