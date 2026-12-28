@@ -55,7 +55,8 @@ Machine: pc
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
 - **A new project gets a small folder** for what is not code: `~/kea/<name>/README.md`, with the headings Goal, Decisions, and Notes. `project_folder` in the settings of its machine says where. Kea never changes a folder that is there: the next one gets a number. It stays when the project is renamed or removed. It is not in the folder list, so the file picker and the search do not look in it. The README is the only place of the goal, so a person or an agent changes it there. A project that was made of a folder, or before this, has none until `kea project notes <project>`. A place for guests never has one: the README is with the owner.
-- **A project has one owner:** the machine that it was made on. Its name, folders, tabs, and tasks are there. What it starts on another machine is in a place for guests there (section 9, [decision 18](decisions/18-one-owner-and-helpers.md)).
+- **A project is in the person's Cloudflare account, unless they make it local** ([decision 19](decisions/19-local-or-in-cloudflare.md)). In the account, its small folder is a Git repository, and a normal clone on each computer. Kea keeps them the same.
+- **A local project has one owner:** the machine that it was made on. Its name, folders, tabs, and tasks are there. What it starts on another machine is in a place for guests there (section 9, [decision 18](decisions/18-one-owner-and-helpers.md)).
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
 - **A project has one orchestrator or none:** the pane whose agent leads the work. It is a field of the project, so there are never two. `kea pane orchestrator 7` says it, for a person and for an agent, and who types to an agent changes nothing (Oladayo, 27 December 2026: "i really think we should "mark" the orcheestrator agents"). The pane has the role, and not the program in it: it stays after a restart, and when its agent ends and starts again there. It goes with the pane. A place for guests has none, because the orchestrator is with the owner.
 - **A helper is a pane that got a task from another agent.** The tasks say it, so it is stored nowhere else. One function gives the role of a pane: `AgentRole::of` in `kea-protocol`. [What an agent hears of it](agents.md#who-leads-the-work).
@@ -238,7 +239,9 @@ profile = "main"
 | `kea pane drop 3 ~/a.png` | Pastes the paths of files, as when a person drops them on the pane. For a pane on another machine, `--on pc` with `--from-here` copies the files there first, as a drop in the window does. The paste key of the window does the same with files in the clipboard, and with an image that has no text |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
-| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
+| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project in your Cloudflare account, or with `--local` only here, with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
+| `kea project local shop` | Makes a project local. With `--off`, it goes to your Cloudflare account. `project new` takes `--local` |
+| `kea cloud login` | Connects this computer to your Cloudflare account, once. `kea cloud invite` prints the command for each other computer, and `kea cloud show` says how it is connected and what waits |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder and an empty pane. In the window: "Open a folder as a project" |
 | `kea pick folders --folder ~/code` | The folders in a folder: the rows from which a person picks one to open |
@@ -249,7 +252,7 @@ profile = "main"
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |
 | `kea events` | Prints each change as it comes |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
-| `kea machine list`, `kea machine forget pc` | The other machines, which Kea each one is, and whether it is connected. Forgets which Kea it was |
+| `kea machine list`, `kea machine connect pc`, `kea machine forget pc` | The other machines, which Kea each one is, and whether it is connected. Connects now, without waiting for the next try. Forgets which Kea it was |
 | `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
 | `kea theme list`, `set kea-light`, `print`, `check foggy` | The colours of the window of this machine: a file for each theme |
 | `kea connect` | What `ssh` runs on the other machine. Not for a person |
@@ -402,7 +405,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 ## 9. Several machines
 
-- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end.
+- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
 - When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the machine of their pane.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.
@@ -415,7 +418,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 ### Servers that talk to each other
 
 - A server can be a client of another server, with the same protocol. `kea agents --on pc` works from an agent on the Mac.
-- Each server is the only owner of its projects. Nothing is merged or copied.
+- Each server is the only owner of its local projects. One that is not local has the same name and files on each computer: every server keeps one WebSocket to the Worker in the person's Cloudflare account, which has the list and says at once what is new (`cloud.rs` and `cloud/files.rs` in `kea-server`, `worker.js` in `kea`). The same Worker has the tasks of these projects, and the messages for a computer that is off (`cloud/work.rs`). Panes and code are never copied.
 - **A pane that starts something on another machine, and names no project there, gets a place for guests:** a project that says whose it is (the machine and the project). `tab new` and `task new` make it or use it again. It goes with its last pane, once each of its tasks is done for 7 days, and the window does not show it without a pane. What a helper starts back on the machine of the owner goes to the project itself. It has no folder, so a pane there begins in the home folder unless one is named.
 - **A server stays connected to the machines of its settings, and the other one can use that connection backwards.** So a machine that takes no SSH from outside can still be answered, and asked first. What comes backwards is always a caller of another machine, also a person there. Each use has a connection of its own ([the protocol](protocol.md#the-way-back)). `connect = false` switches it off for a machine.
 - **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.** A message from another machine says the pane and machine, and the command that answers it. A machine that is away gets nothing, and the sender hears that.
@@ -505,4 +508,4 @@ Agents can change settings with a command. No command limits or unlimits a machi
 
 ## 13. Not now
 
-Several people on one server, Windows, a web or phone client, MCP, a plugin store, typing prediction, moving a project to another machine, one list of the tasks of a project over two machines.
+Several people on one server, Windows, a web or phone client, MCP, a plugin store, typing prediction, one list of the tasks of a project over two machines.

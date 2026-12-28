@@ -2,6 +2,7 @@
 
 mod attach;
 mod cli;
+mod cloud;
 mod connect;
 mod events;
 mod guide;
@@ -26,8 +27,10 @@ Kea, an agentic developer environment.
 
 Usage: kea <command> [arguments]
        kea attach <pane>
+       kea cloud login
        kea events
        kea guide
+       kea machine connect
        kea machine list
        kea serve
        kea server start
@@ -43,14 +46,15 @@ not for 'kea server show' and 'kea server stop'.
 
 Built in:
   attach         Shows the terminal of a pane here: see 'kea attach --help'
+  cloud login    Connects this computer to your Cloudflare account, for each
+                 project that is not local: see 'kea cloud login --help'
   connect        Joins its input and output to the server, for the Kea of another
                  machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see
                  'kea events --help'
   guide          Tells an agent how to work with panes and files here
-  machine list   Shows the other machines of your settings. With 'forget <name>'
-                 in the place of 'list', the next connection remembers anew which
-                 Kea is there: see 'kea machine --help'
+  machine list   Shows the other machines of your settings. 'connect' and 'forget'
+                 are for one of these: see 'kea machine --help'
   serve          Runs the server of a profile, in the foreground
   server start   Makes sure that a server runs, in the background. Its output is
                  in 'server.log' in the folder that 'kea server show' names
@@ -141,6 +145,7 @@ enum Invocation {
     StartJob(Vec<OsString>),
     Command(cli::Invocation),
     Connect(Profile, Start),
+    Login(cli::Options),
 }
 
 fn main() -> ExitCode {
@@ -161,6 +166,7 @@ fn main() -> ExitCode {
             return done(kea_server::START_JOB, kea_server::start_job(&args));
         }
         Ok(Invocation::Command(command)) => return cli::run(command),
+        Ok(Invocation::Login(options)) => return cloud::login(options),
         Ok(Invocation::Connect(profile, start)) => return connect::run(&profile, start),
         Err(why) => {
             eprintln!("kea: {why}\nTry 'kea --help'.");
@@ -215,6 +221,19 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 Profile::choose(options.profile)?,
                 start,
             ))
+        }
+        Some("cloud") if words.get(1).is_some_and(|word| word == "login") => {
+            if words[2..].iter().any(is_help) {
+                return Ok(Invocation::Say(cloud::HELP.to_owned()));
+            }
+            if options.on.is_some() {
+                let why = "'kea cloud login' works only on this machine: run it there";
+                return Err(why.to_owned());
+            }
+            match words.get(2) {
+                Some(extra) => Err(unknown(extra)),
+                None => Ok(Invocation::Login(options)),
+            }
         }
         Some("machine") if words[1..].iter().any(is_help) => {
             Ok(Invocation::Say(machines::HELP.to_owned()))
@@ -323,13 +342,17 @@ fn others(profile: &Profile) -> kea_server::Others {
         lends: Box::new(move |name, own, agent| {
             let machine = kea_client::Machine::named(&lends, &name);
             Box::pin(async move {
-                let mut machine = machine.ok().flatten().ok_or(kea_server::NoLend::Away)?;
+                let gone = || kea_server::NoLend::Away("it is not in the settings".to_owned());
+                let mut machine = machine
+                    .map_err(kea_server::NoLend::Away)?
+                    .ok_or_else(gone)?;
                 if let Some(agent) = agent {
                     machine.uses_agent(agent);
                 }
                 let lent = machine.lend(own).await.map_err(no_lend)?;
                 Ok(kea_server::Lent {
                     machine: lent.machine().clone(),
+                    over: lent.address().map(str::to_owned),
                     begun: Box::pin(async move { lent.begun().await.map_err(no_lend) }),
                 })
             })
@@ -390,7 +413,10 @@ fn no_lend(error: kea_client::Error) -> kea_server::NoLend {
     match error {
         kea_client::Error::SignInRefused(why) => NoLend::SignInRefused(why),
         error if error.is_too_old() => NoLend::TooOld,
-        _ => NoLend::Away,
+        kea_client::Error::NoServer => {
+            NoLend::Away("the computer was reached, but no Kea server runs there".to_owned())
+        }
+        error => NoLend::Away(error.to_string()),
     }
 }
 

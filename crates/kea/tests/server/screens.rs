@@ -22,7 +22,14 @@ pub fn home_alone() -> (Home, Server) {
 
 fn with_project(home: Home) -> (Home, Server) {
     let server = home.serve();
-    home.run(&["project", "new", "shop", "--folder", &home.mark()]);
+    home.run(&[
+        "project",
+        "new",
+        "--local",
+        "shop",
+        "--folder",
+        &home.mark(),
+    ]);
     (home, server)
 }
 
@@ -289,7 +296,14 @@ fn a_costly_flood_stops_nobody(project: &str) {
         r#"$x = "\ec" x 32768"#,
     ];
     let (home, _server) = home_alone();
-    home.run(&["project", "new", "other", "--folder", &home.mark()]);
+    home.run(&[
+        "project",
+        "new",
+        "--local",
+        "other",
+        "--folder",
+        &home.mark(),
+    ]);
     fs::write(home.path.join("asks.pl"), ASKS_ON).unwrap();
     tab(&home, r#"exec perl "$0asks.pl" "$0""#);
     let quiet = tab(

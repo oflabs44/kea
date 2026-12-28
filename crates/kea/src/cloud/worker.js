@@ -1,0 +1,149 @@
+// Kea in the person's own Cloudflare account. `kea cloud login` puts it there.
+// One Durable Object has the computers that joined and the list of the projects. The files of each project are a
+// repository on Artifacts, and this only makes it and gives a token for it. A task is one row, and a change of it counts
+// only when it was made on the newest one. A message stays until the other computer has it.
+import { DurableObject } from "cloudflare:workers";
+
+// Kea compares it with its own. Raise it with each change of this file.
+const VERSION = 2;
+const TOKEN_LIVES = 30 * 24 * 60 * 60;
+
+async function hash(text) {
+  const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(sum)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const row = ({ id, project, seq, body }) => JSON.stringify({ t: "task", id, project, seq, body: body && JSON.parse(body) });
+const letter = ({ seq, body }) => JSON.stringify({ t: "mail", seq, body: JSON.parse(body) });
+
+export default {
+  async fetch(request, env) {
+    const secret = request.headers.get("Authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
+    if (!secret || request.headers.get("Upgrade") !== "websocket") return new Response(null, { status: 404 });
+    // Only `fetch` can hand over a WebSocket. This replaces a header of that name from outside.
+    const headers = new Headers(request.headers);
+    headers.set("Kea-Computer", await hash(secret));
+    return env.KEA.get(env.KEA.idFromName("kea")).fetch(new Request(request, { headers }));
+  },
+};
+
+export class Kea extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS computers (hash TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE IF NOT EXISTS machines (machine TEXT PRIMARY KEY NOT NULL, host TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT);
+      CREATE INDEX IF NOT EXISTS tasks_by_seq ON tasks (seq);
+      CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
+      CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
+      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
+    `);
+    this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
+    this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async fetch(request) {
+    const computer = request.headers.get("Kea-Computer");
+    const knows = this.sql.exec("SELECT 1 FROM computers WHERE hash = ?", computer).toArray().length > 0;
+    if (!knows) return new Response(null, { status: 404 });
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    server.send(this.projects());
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** The whole list, each time: a computer that missed something needs nothing else. */
+  projects() {
+    const all = this.sql.exec("SELECT id, name, head, origin FROM projects ORDER BY rowid").toArray();
+    // The place of a computer in this list never changes, so none is ever taken out.
+    const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
+    const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
+    return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
+  }
+
+  /** Those that said hello, so each has all rows before a new one. `machine`: only that one. */
+  tell(text, machine) {
+    for (const ws of this.ctx.getWebSockets()) {
+      const own = ws.deserializeAttachment()?.machine;
+      if (own && (!machine || own === machine) && ws.readyState === WebSocket.OPEN) ws.send(text);
+    }
+  }
+
+  async webSocketMessage(ws, data) {
+    const message = JSON.parse(data);
+    switch (message.t) {
+      case "join":
+        this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", message.hash);
+        ws.send(JSON.stringify({ t: "joined", hash: message.hash }));
+        return;
+      case "git": {
+        try {
+          await this.env.PROJECTS.create(message.id, { setDefaultBranch: "main" });
+        } catch (error) {
+          if (!/exist/i.test(`${error.code} ${error}`)) throw error;
+        }
+        using repo = await this.env.PROJECTS.get(message.id);
+        const [{ remote }, token] = [await repo.info(), await repo.createToken("write", TOKEN_LIVES)];
+        ws.send(JSON.stringify({ t: "git", id: message.id, remote, token: token.plaintext, lives: TOKEN_LIVES }));
+        return;
+      }
+      case "hello": {
+        this.sql.exec("INSERT INTO machines VALUES (?, ?) ON CONFLICT DO UPDATE SET host = excluded.host", message.machine, message.host);
+        ws.serializeAttachment({ machine: message.machine });
+        for (const one of this.sql.exec("SELECT * FROM tasks WHERE seq > ? ORDER BY seq", message.after)) ws.send(row(one));
+        const mail = this.sql.exec("SELECT * FROM mail WHERE machine = ? AND seq > ? AND body IS NOT NULL ORDER BY seq", message.machine, message.mail);
+        for (const one of mail) ws.send(letter(one));
+        ws.send(JSON.stringify({ t: "synced" }));
+        break;
+      }
+      case "task": {
+        const { id, project, base, body } = message;
+        const [old] = this.sql.exec("SELECT * FROM tasks WHERE id = ?", id).toArray();
+        if ((old?.seq ?? 0) !== base) {
+          if (old) ws.send(row(old));
+          return;
+        }
+        if (this.sql.exec("SELECT 1 FROM projects WHERE id = ?", project).toArray().length === 0) return;
+        const { seq } = this.sql.exec("UPDATE last SET seq = seq + 1 RETURNING seq").one();
+        const text = body && JSON.stringify(body);
+        this.sql.exec("INSERT INTO tasks VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET seq = excluded.seq, body = excluded.body", id, project, seq, text);
+        this.tell(row({ id, project, seq, body: text }));
+        return;
+      }
+      case "mail": {
+        // It keeps the ID of each one, so that none comes twice when a computer did not hear that it is here.
+        const [one] = this.sql.exec("INSERT OR IGNORE INTO mail (id, machine, body) VALUES (?, ?, ?) RETURNING *", message.id, message.to, JSON.stringify(message.body)).toArray();
+        ws.send(JSON.stringify({ t: "mailed", id: message.id }));
+        if (one) this.tell(letter(one), message.to);
+        return;
+      }
+      // Of the projects in the sidebar, also local ones. It is a list of words that only Kea reads.
+      case "order":
+        this.sql.exec("UPDATE last SET sidebar = ?", JSON.stringify(message.all));
+        break;
+      case "got":
+        this.sql.exec("UPDATE mail SET body = NULL WHERE seq = ? AND machine = ?", message.seq, ws.deserializeAttachment()?.machine);
+        return;
+      case "add":
+        // `origin`: which project of which computer it was before.
+        this.sql.exec("INSERT OR IGNORE INTO projects VALUES (?, ?, NULL, ?)", message.id, message.name, message.origin ?? null);
+        break;
+      case "rename":
+        this.sql.exec("UPDATE projects SET name = ? WHERE id = ?", message.name, message.id);
+        break;
+      case "pushed":
+        this.sql.exec("UPDATE projects SET head = ? WHERE id = ?", message.head, message.id);
+        break;
+      case "take":
+        this.sql.exec("DELETE FROM projects WHERE id = ?", message.id);
+        this.sql.exec("DELETE FROM tasks WHERE project = ?", message.id);
+        break;
+      default:
+        return;
+    }
+    for (const each of this.ctx.getWebSockets()) if (each.readyState === WebSocket.OPEN) each.send(this.projects());
+  }
+}

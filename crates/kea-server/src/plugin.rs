@@ -733,13 +733,13 @@ pub fn node_of(folder: &Path) -> Result<PathBuf, String> {
     Pin::here().map(|pin| pin.path(folder))
 }
 
-/// A program from the PATH of an environment, which it gets too. It and its group end when its input closes, so also
-/// when somebody kills the server.
-fn watched(env: Environment, program: &str) -> Result<std::process::Command, String> {
-    // With a `.` on the PATH, it could be a file of a project.
-    let found = editor::on_path(&env, program).filter(|found| found.is_absolute());
-    let found =
-        found.ok_or_else(|| format!("no '{program}' is on the PATH of your login shell"))?;
+/// With a `.` on the PATH, it could be a file of a project.
+fn on_path(env: &Environment, program: &str) -> Option<PathBuf> {
+    editor::on_path(env, program).filter(|found| found.is_absolute())
+}
+
+/// A program with its environment. It and its group end when its input closes, so also when somebody kills the server.
+fn watched(env: Environment, found: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("/bin/sh");
     command.args(["-c", login::WATCHED]).arg(found).env_clear();
     let env = env.0.into_iter();
@@ -747,7 +747,7 @@ fn watched(env: Environment, program: &str) -> Result<std::process::Command, Str
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     sys::lead_a_session(&mut command);
-    Ok(command)
+    command
 }
 
 /// `kept`: what it may do, when nobody asked for this load. Else it gets what its manifest has now.

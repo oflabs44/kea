@@ -70,7 +70,11 @@ fn ten_commands_at_once_get_one_server(way: Way) {
         for number in 0..10 {
             let (home, kea) = (&home, &kea);
             scope.spawn(move || {
-                let out = run(home, kea, &["project", "new", &format!("p{number}")]);
+                let out = run(
+                    home,
+                    kea,
+                    &["project", "new", "--local", &format!("p{number}")],
+                );
                 assert!(out.status.success(), "{out:?}");
             });
         }
@@ -91,7 +95,7 @@ fn a_server_outlives_the_terminal_of_its_command(way: Way) {
     let (home, kea) = home(way);
     let kea = kea.to_str().unwrap();
     let line = format!(
-        "{kea} project new shop; echo > {}made; sleep 1000",
+        "{kea} project new --local shop; echo > {}made; sleep 1000",
         home.mark()
     );
     // A real terminal, whose shell leads the session.
@@ -122,7 +126,7 @@ fn a_server_outlives_the_scope_of_its_command() {
     }
     let (home, kea) = home(Way::Systemd);
     let scope = format!("kea-{}-terminal.scope", home.profile());
-    let line = format!("{} project new shop; sleep 1000", kea.display());
+    let line = format!("{} project new --local shop; sleep 1000", kea.display());
     let mut terminal = home.command("systemd-run");
     terminal.args([
         "--user",
@@ -343,7 +347,7 @@ fn a_stopped_server_leaves_the_programs(way: Way) {
     let (home, kea) = home(way);
     let started = run(&home, &kea, &["server", "start"]);
     assert!(started.status.success(), "{started:?}");
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let (counts, stubborn) = (tab(&home, COUNT), tab(&home, STUBBORN));
     exists(&home, "stubborn");
     goes_on(&home);
@@ -462,7 +466,7 @@ fn the_server_and_each_worker_have_a_group_of_their_own() {
     let mut client = home.client();
     let mut panes = Vec::new();
     for name in ["one", "two"] {
-        home.run(&["project", "new", name]);
+        home.run(&["project", "new", "--local", name]);
         let script = r#"env > "$0$1_"; echo $$ > "$0$1pid"; mv "$0$1_" "$0$1"; exec sleep 1000"#;
         // Without an environment, so it gets the one of the login shell.
         let program = json!(["sh", "-c", script, home.mark(), name]);
@@ -568,7 +572,7 @@ fn a_program_gets_the_environment_of_the_login_shell() {
          export SECRET='two\nlines-xyzzy' PATH=\"/mine:$PATH\"\n",
     );
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     for env in environments(&home, &server) {
         assert!(env.contains("SECRET=two\nlines-xyzzy\n"), "{env}");
         let own = home.folder().join("bin");
@@ -593,7 +597,7 @@ fn a_program_gets_the_environment_of_the_login_shell() {
 fn a_program_gets_a_variable_of_its_caller_only_by_name() {
     let home = home_with_login("export FROM=login BOTH=login\n");
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let asks = |file: &str, args: &[&str]| {
         let script = format!(r#"env > "$0{file}_"; mv "$0{file}_" "$0{file}"; sleep 1000"#);
         let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
@@ -678,7 +682,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
 fn the_login_environment_is_read_when_the_server_starts() {
     let home = home_with_login("until [ -e ~/go ]; do sleep 0.02; done; export MINE=1\n");
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     assert_eq!(shown(&home)["environment"], "not_read");
     // A program that comes too early waits for it.
     thread::scope(|scope| {
@@ -715,7 +719,7 @@ fn a_login_shell_that_hangs_costs_a_program_5_seconds_once() {
     let home = home_with_login(&format!("{SAY}{hangs}"));
     let begin = Instant::now();
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     for env in environments(&home, &server) {
         assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.contains("xyzzy"), "{env}");
@@ -761,7 +765,7 @@ fn a_login_environment_that_could_not_be_read_is_read_again() {
         "export SECRET=xyzzy; mkdir ~/first 2>/dev/null && {hangs}; {SAY}{waits}; export MINE=1\n"
     ));
     let server = serve_within(&home, 2000);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let is_short = |(env, notices): (String, Vec<String>)| {
         assert!(begins_with_the_few(&home, &env), "{env}");
         assert!(!env.contains("MINE=1") && !env.contains("xyzzy"), "{env}");
@@ -788,7 +792,7 @@ fn a_login_environment_that_could_not_be_read_is_read_again() {
 fn a_login_shell_that_always_hangs_is_tried_seldom() {
     let home = home_with_login("trap '' HUP TERM; : > ~/read.$$; while :; do sleep 0.1; done");
     let server = serve_within(&home, 500);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let reads = || {
         let files = fs::read_dir(&home.path).unwrap().map(Result::unwrap);
         let mut reads: Vec<_> = files
@@ -830,7 +834,7 @@ fn a_later_login_shell_dies_with_its_server() {
                 let first = "mkdir ~/first 2>/dev/null && exit";
                 let home = home_with_login(&format!("{first}; {SAY}{stubborn}"));
                 let server = serve_within(&home, 2000);
-                home.run(&["project", "new", "shop"]);
+                home.run(&["project", "new", "--local", "shop"]);
                 environments(&home, &server);
                 exists(&home, "shell");
                 assert!(!is_gone(&home));
@@ -866,7 +870,7 @@ fn a_login_shell_that_hangs_at_its_end_is_ended() {
     let ends = "trap 'while :; do sleep 0.1; done' EXIT";
     let home = home_with_login(&format!("{SAY}sh -c '{daemon}' ~/ & {ends}"));
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     environments(&home, &server);
     assert_eq!(shown(&home)["environment"], "login");
     eventually("the shell is gone", || is_gone(&home));
@@ -893,7 +897,7 @@ fn an_environment_is_whole_or_not_taken() {
             scope.spawn(move || {
                 let home = home_with_login(&format!("export MINE=1; {startup}\n"));
                 let server = serve(&home);
-                home.run(&["project", "new", "shop"]);
+                home.run(&["project", "new", "--local", "shop"]);
                 let [env, _] = environments(&home, &server);
                 let has = |line: &str| env.lines().any(|has| has == line);
                 assert!(begins_with_the_few(&home, &env), "{startup}: {env}");
@@ -918,7 +922,7 @@ fn a_startup_file_that_prints_much_stops_nobody() {
     let much = "head -c 7500000 /dev/zero | tr '\\0' x";
     let home = with_login(Home::alone(Way::Session), &format!("{waits}; {much}\n"));
     let server = serve(&home);
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     fs::write(home.path.join("go"), "").unwrap();
     let slowest = thread::scope(|scope| {
         let read = scope.spawn(|| environments(&home, &server));
@@ -958,7 +962,7 @@ fn a_logout_that_ends_the_programs_is_told_once() {
     serve.arg("serve").env("PATH", path);
     let _server = crate::client::Server::start(serve, home.socket());
     assert_eq!(shown(&home)["lingering"], "off");
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let new = || {
         let out = home.kea(&["tab", "new", "shop", "--", "sleep", "1000"]);
         assert!(out.status.success(), "{out:?}");

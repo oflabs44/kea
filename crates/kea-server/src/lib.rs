@@ -11,6 +11,7 @@
 
 mod background;
 mod claude;
+mod cloud;
 mod colours;
 mod commands;
 mod comments;
@@ -75,6 +76,7 @@ use kea_protocol::client::Command;
 use kea_protocol::text::Environment;
 
 pub use background::{Outcome, start};
+pub use cloud::{VERSION as CLOUD_VERSION, secret as cloud_secret};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
 pub use plugin::{is_added, node_of};
@@ -160,8 +162,8 @@ pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, NoLend>> + Send>>;
 
 /// Why no connection was lent.
 pub enum NoLend {
-    /// The machine was not reached, or the connection was lost.
-    Away,
+    /// The machine was not reached, or the connection was lost, and why.
+    Away(String),
     /// `ssh` was not let in, with what it said.
     SignInRefused(String),
     /// The Kea there does not know how.
@@ -176,6 +178,8 @@ pub type Lends = Box<dyn Fn(String, There, Option<OsString>) -> Later<Lent> + Se
 pub struct Lent {
     /// Its Kea.
     pub machine: MachineId,
+    /// The address of the settings that it goes over.
+    pub over: Option<String>,
     /// Comes when somebody there uses it: the connection, and what must live as long.
     pub begun: Later<(tokio::net::UnixStream, Box<dyn Send>)>,
 }
@@ -284,6 +288,7 @@ pub fn run(config: Config) -> io::Result<()> {
         tokio::spawn(watch::run(core.clone()));
         tokio::spawn(watch::agents(core.clone()));
         far::connect(&core);
+        tokio::spawn(cloud::run(core.clone()));
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
         tokio::spawn(dropped::tidy(core.clone()));

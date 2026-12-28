@@ -239,6 +239,16 @@ fn giver(machines: &[Machine], at: At, task: &Task) -> Option<On<PaneId>> {
     }
 }
 
+/// The pane that does a task of this machine, or did it. `None` also when the window does not have its machine.
+pub fn doer(machines: &[Machine], at: At, task: &Task) -> Option<On<PaneId>> {
+    let Some(does) = &task.does_there else {
+        return Some(at.on(task.by()?));
+    };
+    let is_it = |work: &Work| work.machine.as_ref() == Some(&does.machine);
+    let (there, _) = last(machines).find(|(_, work)| is_it(work))?;
+    Some(there.on(does.pane?))
+}
+
 /// Who gave the first of the tasks that led to this pane.
 fn top(from: &HashMap<On<PaneId>, On<PaneId>>, pane: On<PaneId>) -> On<PaneId> {
     std::iter::successors(Some(pane), |pane| from.get(pane).copied())

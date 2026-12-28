@@ -184,7 +184,14 @@ fn with_program(way: Way, script: &str) -> (Home, Server, u64) {
 
 fn with_program_in(home: Home, script: &str) -> (Home, Server, u64) {
     let server = home.serve();
-    home.run(&["project", "new", "shop", "--folder", &home.mark()]);
+    home.run(&[
+        "project",
+        "new",
+        "--local",
+        "shop",
+        "--folder",
+        &home.mark(),
+    ]);
     let pane = tab(&home, script);
     (home, server, pane)
 }
@@ -336,7 +343,7 @@ fn a_worker_without_a_project_is_an_orphan(way: Way) {
     assert_eq!(found.others.len(), 1);
     goes_on(&home);
     // A new project can get the numbers of the old one, and still is another.
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let new = tab(&home, "exec sleep 1000");
     assert_eq!(new, pane);
     assert_eq!(client.state().workers.len(), 2);
@@ -389,7 +396,7 @@ fn a_silent_worker_stops_nobody(way: Way) {
         assert_eq!(closed, json!({"closed": "hidden"}));
     }
     // What needs no worker works.
-    home.run(&["project", "new", "other"]);
+    home.run(&["project", "new", "--local", "other"]);
     drop(server);
     let server = home.serve();
     let mut client = server.client();
@@ -511,7 +518,7 @@ fn closing_ends_only_an_idle_shell(way: Way) {
     let home = Home::with_workers(way);
     let server = home.serve();
     let mut client = server.client();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     #[derive(PartialEq)]
     enum Now {
         /// At the prompt, where it edits the line.
@@ -627,7 +634,7 @@ fn a_shell_that_gets_work_while_its_pane_closes_goes_on() {
     let home = Home::with_workers(Way::Session);
     let server = home.serve();
     let mut client = server.client();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     // It looks idle until `go` is there: only the shell runs, and the terminal is as at a prompt.
     let waits = "stty -icanon; while [ ! -e go ]; do read -t 0.05 x; done";
     let works = once(&format!("{waits}; echo > busy; sleep 1000"));
@@ -711,7 +718,7 @@ fn ending_a_pane_kills_after_5_seconds(way: Way) {
             life == Some(Life::Ending)
         });
         // The server goes on in the meantime.
-        (client.call("project.new", json!({"name": "other"}))).unwrap();
+        (client.call("project.new", json!({"local": true, "name": "other"}))).unwrap();
         assert_eq!(life(&mut client, pane), Some(Life::Ending));
     });
     assert!(begin.elapsed() >= Duration::from_secs(5));
@@ -829,7 +836,7 @@ fn a_server_that_is_killed_while_it_ends_a_pane_finishes_it(way: Way) {
 fn a_server_that_is_killed_while_it_starts_a_program_loses_none(way: Way) {
     let home = Home::with_workers(way);
     let mut server = home.serve();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let args = json!({"project": "shop", "app": "terminal", "program": ["sleep", "1000"]});
     let mut found = Vec::new();
     for round in 0..12 {
@@ -891,6 +898,7 @@ fn a_program_knows_its_pane(way: Way) {
     home.run(&[
         "project",
         "new",
+        "--local",
         "shop",
         "--folder",
         folder.to_str().unwrap(),
@@ -969,7 +977,7 @@ fn a_program_knows_its_pane(way: Way) {
 fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
     let home = Home::with_workers(way);
     let server = home.serve();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let mut client = server.client();
     // It is there, and the program in its first line is not.
     let script = home.path.join("script");
@@ -1008,7 +1016,7 @@ fn a_program_that_cannot_start_leaves_no_pane(way: Way) {
 fn an_empty_pane_waits_for_one_program(way: Way) {
     let home = Home::with_workers(way);
     let server = home.serve();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let made = ["tab", "new", "shop", "--folder", "/"];
     let pane = home.call(&made)["pane"].as_u64().unwrap();
     drop(server);
@@ -1080,7 +1088,7 @@ fn a_shell_goes_on_below_the_agent_that_ended(way: Way) {
     let agent = agent.to_str().unwrap();
     let server = home.serve();
     let mut client = server.client();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let made = ["tab", "new", "shop", "--folder", "/usr"];
     let pane = home.call(&made)["pane"].as_u64().unwrap();
     let start = json!({"pane": pane, "program": [agent], "shell_after": true});
@@ -1187,7 +1195,7 @@ fn a_pane_whose_program_ended_takes_the_next_one(way: Way) {
     let home = Home::with_workers(way);
     let server = home.serve();
     let mut client = server.client();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let script = "echo went wrong; exit 7";
     let made = [
         "tab", "new", "shop", "--folder", "/usr", "--", "sh", "-c", script,
@@ -1234,7 +1242,7 @@ fn what_an_ended_program_left_running_is_never_lost_sight_of(way: Way) {
     let home = Home::with_workers(way);
     let server = home.serve();
     let mut client = server.client();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let script = "nohup sleep 1000 >/dev/null 2>&1 & sleep 0.3; exit 0";
     let made = ["tab", "new", "shop", "--", "sh", "-c", script];
     let pane = home.run(&made)["pane"].as_u64().unwrap();
@@ -1273,7 +1281,7 @@ fn a_worker_that_dies_at_once_is_told_at_once(way: Way) {
     let server = Server::start(serve, home.socket());
     fs::remove_file(&kea).unwrap();
     std::os::unix::fs::symlink("/usr/bin/false", &kea).unwrap();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let mut client = server.client();
     let begin = Instant::now();
     let args = json!({"project": "shop", "app": "terminal", "program": ["sh"]});
@@ -1339,7 +1347,7 @@ fn a_program_gets_nothing_that_belongs_to_the_server() {
     // Of the shell that ran `kea serve`, such as a key of an agent.
     serve.env("MINE", "1");
     let server = Server::start(serve, home.socket());
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let script = r#"env > "$0env_"; mv "$0env_" "$0env"; sleep 1000"#;
     let program = json!(["sh", "-c", script, home.mark()]);
     let args = json!({"project": "shop", "app": "terminal", "program": program});
@@ -1364,7 +1372,7 @@ fn a_worker_that_is_a_child_gets_nothing_of_the_server() {
     let script = r#"exec 7> "$0-open"; exec "$0" serve"#;
     shell.args(["-c", script, &home.own_kea()]);
     let server = Server::start(shell, home.socket());
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     tab(&home, "exec sleep 1000");
     let worker = worker(&mut server.client());
     let WorkerState::Running { pid } = worker.state else {
@@ -1421,7 +1429,7 @@ fn workers_outlive_the_service_of_the_server() {
     eventually("the server", || {
         home.kea(&["server", "show"]).status.success()
     });
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let pane = tab(&home, COUNT);
     goes_on(&home);
     manager(&["stop", &unit]);

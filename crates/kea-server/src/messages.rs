@@ -20,6 +20,7 @@ use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
+use crate::cloud::work;
 use crate::core::{Core, Phase};
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -159,6 +160,9 @@ pub struct Saved {
     /// Lines about tasks for givers of other machines that did not arrive yet.
     #[serde(default)]
     pub owed: Vec<tasks::Owed>,
+    /// What the Cloudflare account of the person and this computer have of each other.
+    #[serde(default)]
+    pub cloud: work::Shared,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,11 +198,34 @@ impl Default for Saved {
             sent_there: Vec::new(),
             tasks: Arc::default(),
             owed: Vec::new(),
+            cloud: work::Shared::default(),
         }
     }
 }
 
 impl Saved {
+    /// The next number of a task or a message.
+    pub fn number(&mut self) -> u64 {
+        let number = self.next;
+        self.go_past(number);
+        number
+    }
+
+    /// The next number is higher than this one, and ends in the digit of this computer, if it has one.
+    pub fn go_past(&mut self, number: u64) {
+        let next = self.next.max(number + 1);
+        self.next = match self.cloud.digit() {
+            Some(digit) => next + (digit + 10 - next % 10) % 10,
+            None => next,
+        };
+    }
+
+    /// Whether no task and no message here has this number.
+    pub fn is_free(&self, number: u64) -> bool {
+        !self.tasks.iter().any(|task| task.id == number)
+            && !self.messages.iter().any(|one| one.message.id == number)
+    }
+
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
         for Kept { program, message } in &mut self.messages {
@@ -278,7 +305,7 @@ impl Saved {
     }
 
     /// The same for a pane of another machine.
-    fn count_there(&mut self, from: &There, to: PaneId, now: u64) -> Result<(), Refusal> {
+    pub fn count_there(&mut self, from: &There, to: PaneId, now: u64) -> Result<(), Refusal> {
         self.sent_there.retain(|(.., sent)| sent + 3600 > now);
         let from = (&from.machine, from.pane);
         let same = self.sent_there.iter();
@@ -445,7 +472,7 @@ pub async fn change<R: Send + 'static>(
 }
 
 /// Waits until `find` finds something.
-async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
+pub async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
     let mut changes = core.messages.changes.subscribe();
     loop {
         changes.borrow_and_update();
@@ -459,6 +486,12 @@ async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
 }
 
 pub fn add(all: &mut Registry) {
+    all.add_work(
+        "message.leave",
+        "Leave a message for an agent on another computer of yours that cannot be reached now. 'kea send --on' does it \
+         by itself",
+        leave,
+    );
     all.add_wait(
         "pane.own",
         "Says in which pane this program runs, as the system knows it: what 'kea --on' tells another machine",
@@ -496,6 +529,22 @@ fields! {
         text: String,
         /// The number of the message that this one answers
         answer: Option<u64>,
+    }
+
+    struct Leaves {
+        /// The other computer: its host name, or its name in the settings here
+        computer: String,
+        /// The number of the pane there
+        pane: u64,
+        /// The message, 16 KiB at most
+        text: String,
+        /// The number of the message that this one answers
+        answer: Option<u64>,
+    }
+
+    struct Left {
+        /// `waiting`: your Cloudflare account keeps the message until the other computer takes it
+        state: String,
     }
 
     struct Sent {
@@ -643,7 +692,7 @@ pub fn post(
             "32 messages wait for this pane already. Its agent takes them when it is at its prompt";
         return refuse(Reason::NoRoom, why);
     }
-    saved.next += 1;
+    saved.go_past(id);
     saved.messages.push(Kept { program, message });
     Ok(id)
 }
@@ -742,6 +791,65 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
     let result = Sent { message: id, state };
     let notices = notices.into_iter().chain(no_way_back).collect();
     Ok(Answer { result, notices })
+}
+
+/// What another machine says of a pane there. Kea writes these names into its own lines.
+pub fn checked(mut there: There) -> Result<There, Refusal> {
+    let is_host = |host: &str| {
+        let is_fine = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        (1..=64).contains(&host.len()) && host.bytes().all(is_fine) && !host.starts_with('-')
+    };
+    let owner = there.guest_of.as_ref();
+    if !is_host(&there.host) || owner.is_some_and(|owner| !is_host(&owner.host)) {
+        return refuse(Reason::InvalidParams, "`host` is no name of a machine");
+    }
+    let owner = there.guest_of.as_mut().map(|owner| &mut owner.project);
+    for project in there.project.as_mut().into_iter().chain(owner) {
+        // It has the name of a folder, so it can be any text.
+        project.name = harmless(&project.name).chars().take(100).collect();
+    }
+    Ok(there)
+}
+
+/// For a computer that cannot be reached now.
+async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
+    let Leaves {
+        computer,
+        pane,
+        text,
+        answer,
+    } = args;
+    if text.trim().is_empty() || text.len() > LONGEST {
+        return refuse(Reason::InvalidParams, "a message has 1 byte to 16 KiB");
+    }
+    let Some(to) = core.cloud.computer(&core, &computer) else {
+        let why = format!("no computer of your Cloudflare account is called {computer:?}");
+        return refuse(Reason::InvalidParams, why);
+    };
+    // One that calls from another machine stays the one that writes.
+    let far = Caller::there();
+    let (chain, own) = (Caller::chain(), core.machine.clone());
+    change(&core, move |saved, model| {
+        let from = chain.iter().find_map(|id| model.pane_of_process(*id));
+        let there = There {
+            machine: own,
+            host: sys::host_name(),
+            pane: from,
+            name: from.and_then(|from| model.name_of(from)),
+            project: None,
+            guest_of: None,
+        };
+        work::post_text(
+            saved,
+            far.unwrap_or(there),
+            (to, PaneId(pane)),
+            text,
+            answer,
+        )
+    })
+    .await?;
+    let state = "waiting".to_owned();
+    Ok(Left { state }.into())
 }
 
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {

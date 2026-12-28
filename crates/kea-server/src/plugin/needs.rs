@@ -6,12 +6,12 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 
 use kea_protocol::state::PaneId;
-use kea_protocol::text::split;
+use kea_protocol::text::{Environment, split};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::watched;
+use super::{on_path, watched};
 use crate::core::Core;
 use crate::environment;
 use crate::registry::Object;
@@ -115,19 +115,23 @@ impl Needs {
         {
             return Err("a plugin notifies only through the Kea that runs it".to_owned());
         }
-        let (login, _) = core.login.get().await;
-        let pane = from.and_then(|id| {
-            core.look(|model| {
-                let (pane, worker) = model.look(id).ok()?;
-                let env = environment::for_pane(&login, &core.starter, id, worker?, None);
-                Some((env, PathBuf::from(OsString::from(pane.folder.clone()))))
-            })
-        });
-        let (env, folder) = pane.unwrap_or_else(|| {
-            let env = environment::for_program(&login, &core.starter);
-            (env, core.home.clone())
-        });
-        let mut command = watched(env, &words[0])?;
+        let look = |login: &Environment| {
+            let pane = from.and_then(|id| {
+                core.look(|model| {
+                    let (pane, worker) = model.look(id).ok()?;
+                    let env = environment::for_pane(login, &core.starter, id, worker?, None);
+                    Some((env, PathBuf::from(OsString::from(pane.folder.clone()))))
+                })
+            });
+            let (env, folder) = pane.unwrap_or_else(|| {
+                let env = environment::for_program(login, &core.starter);
+                (env, core.home.clone())
+            });
+            let found = on_path(&env, &words[0])?;
+            Some((env, folder, found))
+        };
+        let ((env, folder, found), _) = core.login.find(&words[0], look).await?;
+        let mut command = watched(env, &found);
         command.args(&words[1..]);
         command.current_dir(if folder.is_dir() { &folder } else { &core.home });
         let mut child = (tokio::process::Command::from(command).spawn())

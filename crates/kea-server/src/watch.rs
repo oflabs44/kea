@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::core::{Core, Phase};
+use crate::login::State;
 use crate::tasks::{self, Event};
 use crate::{environment, login, sys};
 
@@ -241,6 +242,10 @@ enum Ended {
 /// end when this is dropped, and also when somebody kills the server.
 async fn look(core: &Core, run: &str, folder: PathBuf, limit: Duration) -> (Ended, Option<String>) {
     let (login, _) = core.login.get().await;
+    let short = match &*core.login.state() {
+        State::Failed(failure) | State::Again(failure) => Some(failure.why.clone()),
+        State::NotRead | State::Reading | State::Good(_) => None,
+    };
     let env = environment::for_program(&login, &core.starter)
         .0
         .into_iter();
@@ -276,7 +281,15 @@ async fn look(core: &Core, run: &str, folder: PathBuf, limit: Duration) -> (Ende
     match status.map(|status| status.map(|status| status.code())) {
         Ok(Ok(Some(0))) => (Ended::Well, said),
         // sh(1) has these two for it.
-        Ok(Ok(Some(126 | 127))) => (Ended::CannotRun, said),
+        Ok(Ok(Some(code @ (126 | 127)))) => match short {
+            // Only the login shell can know where the program is, and it was too slow. A later look has what it says.
+            Some(why) if code == 127 => {
+                let said = said.unwrap_or_default();
+                let late = format!("{said}\nThe login environment could not be read: {why}");
+                (Ended::NotYet, Some(late.trim_start().to_owned()))
+            }
+            _ => (Ended::CannotRun, said),
+        },
         Ok(_) => (Ended::NotYet, said),
         Err(_) => {
             let late = format!("{}\nKea ended it after {limit:?}", said.unwrap_or_default());

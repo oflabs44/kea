@@ -14,7 +14,7 @@ use std::time::Duration;
 use kea_protocol::text::{Environment, Text};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use crate::{Begun, More, environment, sys};
 
@@ -27,6 +27,9 @@ const SHORTER: &str = "KEA_LOGIN_LIMIT";
 /// How many times the [`LIMIT`] a later read may take: 3 minutes. Nobody waits for it. A busy machine
 /// is why the first one can fail, or a password manager that waits for a yes of the person.
 const AGAIN: u32 = 36;
+/// How many times the [`LIMIT`] a program that is not found waits for a later read: 20 seconds. So the call of a plugin
+/// (30 seconds) can still answer.
+const FINDS: u32 = 4;
 /// The pause after each failure, in the same unit: 5 seconds, because most trouble is short, then 30
 /// seconds, and then always 5 minutes. So a shell that always hangs runs for less than half of the time.
 const PAUSES: [u32; 3] = [1, 6, 60];
@@ -171,8 +174,58 @@ impl Login {
     /// With what the person adds, and what somebody should tell them.
     pub async fn get(self: &Arc<Self>) -> (Environment, Vec<String>) {
         let (login, failed) = self.read_one().await;
-        let (all, wrong) = (self.more)(&login);
-        let not_given = environment::not_given(&login, &all);
+        self.with_more(&login, failed)
+    }
+
+    /// What `look` finds in the environment of [`Login::get`], for the program with this name. A short environment can
+    /// lack it only because the shell was slow. So then this waits for a later read, and never says that the program is
+    /// not on the PATH of a shell that nobody could ask.
+    pub async fn find<T>(
+        self: &Arc<Self>,
+        program: &str,
+        look: impl Fn(&Environment) -> Option<T>,
+    ) -> Result<(T, Vec<String>), String> {
+        let mut states = self.state.subscribe();
+        let mut until = None;
+        loop {
+            // Before the look, so that no later change is missed.
+            states.borrow_and_update();
+            let (login, failed) = self.read_one().await;
+            let (all, notices) = self.with_more(&login, failed.clone());
+            if let Some(found) = look(&all) {
+                return Ok((found, notices));
+            }
+            let Some(why) = failed else {
+                return Err(format!(
+                    "there is no '{program}' on the PATH of your login shell"
+                ));
+            };
+            let until = *until.get_or_insert_with(|| Instant::now() + self.limit * FINDS);
+            let comes_later = match &*self.state.borrow() {
+                State::Failed(failure) | State::Again(failure) => failure.next > until,
+                State::NotRead | State::Reading | State::Good(_) => false,
+            };
+            if comes_later || timeout_at(until, states.changed()).await.is_err() {
+                return Err(format!(
+                    "Kea does not know where '{program}' is, because the login environment could not be read \
+                     ({why}). Kea tries again, so try this again in a moment"
+                ));
+            }
+        }
+    }
+
+    /// Waits until the login shell said it, and begins no read for that.
+    pub async fn is_read(&self) {
+        let mut states = self.state.subscribe();
+        // The sender is in `self`.
+        let _ = states
+            .wait_for(|state| matches!(state, State::Good(_)))
+            .await;
+    }
+
+    fn with_more(&self, login: &Environment, failed: Option<String>) -> (Environment, Vec<String>) {
+        let (all, wrong) = (self.more)(login);
+        let not_given = environment::not_given(login, &all);
         let short = failed.map(|why| {
             format!(
                 "the login environment could not be read ({why}), so this program has a short one. \

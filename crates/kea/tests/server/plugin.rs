@@ -649,7 +649,7 @@ fn a_claude_code_in_a_new_pane_gets_the_mods_of_plugins() {
         mods.push(folder.join("mod").display().to_string());
     }
     for name in ["shop", "other"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     home.call(&["plugin", "off", "b", "--project", "other"]);
     // Only a load gives a plugin more.
@@ -685,7 +685,7 @@ fn a_word_in_the_footer_can_belong_to_a_project() {
         words.map(|word| word.text).collect::<Vec<_>>()
     };
     for name in ["shop", "kea"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     let code = r#"
 export const start = async ({ run, footer }) => {
@@ -924,6 +924,47 @@ export const own = () => JSON.stringify(process.env);"#;
     assert!(token.contains("auth"), "{token}");
 }
 
+/// On a busy machine, the first read of the login environment can take too long.
+#[test]
+fn a_program_that_only_the_login_shell_knows_is_found_when_that_was_slow_once() {
+    let home = home_with_node();
+    write_program(&home, "mine", "echo \"$A_TOKEN\"");
+    let file = home.path.join(".bash_profile");
+    let startup = fs::read_to_string(&file).unwrap();
+    let slow = "mkdir ~/first 2>/dev/null && while :; do sleep 0.1; done";
+    fs::write(&file, format!("{slow}\n{startup}")).unwrap();
+    let _server = serve_with_login(&home);
+    let code = r#"export const asks = async (_, { run }) => (await run("mine")).output;"#;
+    let folder = write(&home, "tool", &["asks"], code);
+    ask_for(&home, "tool", "run", json!(["mine"]));
+    home.call(&["plugin", "add", &folder]);
+    assert_eq!(home.call(&["tool", "asks"])["text"], "secret-1\n");
+}
+
+/// It hangs each time, so nobody can say what is on its PATH.
+#[test]
+fn a_program_that_is_not_found_without_the_login_shell_says_so() {
+    let home = home_with_node();
+    write_program(&home, "mine", "");
+    let hangs = "while :; do sleep 0.1; done";
+    fs::write(home.path.join(".bash_profile"), hangs).unwrap();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("SHELL", "/bin/bash");
+    serve
+        .env("PATH", "/usr/bin:/bin")
+        .env("KEA_LOGIN_LIMIT", "500");
+    let _server = Server::start(serve, home.socket());
+    let code = r#"export const asks = async (_, { run }) => (await run("mine")).output;"#;
+    let folder = write(&home, "tool", &["asks"], code);
+    ask_for(&home, "tool", "run", json!(["mine"]));
+    home.call(&["plugin", "add", &folder]);
+    let why = home.fails(&["tool", "asks"]).2;
+    assert!(
+        why.contains("could not be read") && why.contains("Kea tries again"),
+        "{why}"
+    );
+}
+
 #[test]
 fn a_program_ends_with_its_call_and_with_the_plugin_and_with_the_server() {
     let home = home_with_node();
@@ -1066,7 +1107,7 @@ fn a_plugin_can_be_off_in_one_project() {
         fs::read_to_string(out).unwrap()
     };
     for name in ["shop", "other"] {
-        home.call(&["project", "new", name, "--folder", &home.mark()]);
+        home.call(&["project", "new", "--local", name, "--folder", &home.mark()]);
     }
     let line = "Plugins: tool (changes something). ";
     let off = home.call(&["plugin", "off", "tool", "--project", "shop"]);
@@ -1267,9 +1308,11 @@ fn a_plugin_works_by_itself_and_only_its_newest_version_does() {
     let home = home_with_node();
     write_program(&home, "looks", "echo seen");
     write_program(&home, "stays", r#"echo $$ >> "$1"; exec sleep 300"#);
+    let holds = r#": > "$1.held"; until [ -e "$1" ]; do sleep 0.05; done; echo slow"#;
+    write_program(&home, "holds", holds);
     let _server = serve_with_login(&home);
     let code = r#"
-export const slow = () => new Promise((yes) => setTimeout(yes, 5000, "slow"));
+export const slow = async (_, { run }) => (await run("holds {to}", { to: GO })).output;
 export function start({ run, notify }) {
 	run("stays {to}", { to: FILE }).catch(() => {});
 	setInterval(async () => {
@@ -1278,9 +1321,16 @@ export function start({ run, notify }) {
 	}, 100);
 }"#;
     let ids = home.path.join("ids");
+    let go = home.path.join("go");
     let code = code.replace("FILE", &json!(ids).to_string());
+    let code = code.replace("GO", &json!(go).to_string());
     let folder = write(&home, "w", &["slow"], &code.replace("VERSION", "1"));
-    ask_for(&home, "w", "run", json!(["looks", "stays {to}"]));
+    ask_for(
+        &home,
+        "w",
+        "run",
+        json!(["looks", "stays {to}", "holds {to}"]),
+    );
     home.call(&["plugin", "add", &folder]);
     let times = |title: &str| {
         let all = home.call(&["notify", "list"])["notifications"].clone();
@@ -1293,7 +1343,7 @@ export function start({ run, notify }) {
     fs::write(&file, code.replace("VERSION", "2")).unwrap();
     std::thread::scope(|scope| {
         let slow = scope.spawn(|| home.call(&["w", "slow"]));
-        std::thread::sleep(Duration::from_millis(500));
+        eventually("the slow call runs", || home.path.join("go.held").exists());
         home.call(&["plugin", "load", "w"]);
         let old = times("1 seen");
         eventually("the second works", || times("2 seen") > 5);
@@ -1309,7 +1359,8 @@ export function start({ run, notify }) {
             state.trim().is_empty() || state.starts_with('Z')
         });
         assert!(!slow.is_finished());
-        assert_eq!(slow.join().unwrap()["text"], "slow");
+        fs::write(&go, "").unwrap();
+        assert_eq!(slow.join().unwrap()["text"], "slow\n");
     });
     // It breaks when nobody asks.
     let code = "export const slow = () => 1;\nexport const start = () => { null.x; };";
@@ -1430,7 +1481,7 @@ fn with_view(home: &Home, name: &str) -> PathBuf {
 fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     let home = home_with_node();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     // It can say that the view is not checked: `kea-app` can be missing here, or be an old one.
     let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
@@ -1498,7 +1549,7 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
 fn a_view_gets_only_the_pictures_of_its_plugin() {
     let home = home_with_node();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     let png = b"\x89PNG\r\n\x1a\nrest";
     fs::write(folder.join("logo.png"), png).unwrap();
@@ -1570,7 +1621,7 @@ esac
     serves.arg("serve");
     let _server = Server::start(serves, home.socket());
 
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
     home.call(&["plugin", "add", folder.to_str().unwrap()]);
     let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].to_string();

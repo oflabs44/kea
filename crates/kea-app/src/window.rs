@@ -705,6 +705,14 @@ fn hears(view: El, pane: On<PaneId>, spot: Spot, is_calm: bool) -> El {
         })
 }
 
+/// A pane that shows.
+struct Stand<'a> {
+    pane: &'a kea_client::Pane,
+    place: Rect,
+    /// See [`layout::rest`].
+    rest: f32,
+}
+
 fn at(place: Rect) -> El {
     el().absolute(place.x, place.y).size(place.w, place.h)
 }
@@ -810,6 +818,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         is_lit: s.is_lit,
         composed: &s.composed,
         is_calm: cx.is_reduced_motion(),
+        rest: 0.0,
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
@@ -942,10 +951,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     let places = s.zoomed(place(&layout, area), area);
     // They have their places in the window, and are cut at the edges of the tab.
-    let floats = s.floats(&s.lowered(&places.panes), area, &shows);
-    let cards = s.cards(&s.lowered(&places.panes), (w, h), &shows);
-    let panes = places.panes.iter();
-    let panes = panes.map(|(pane, place)| {
+    let stands = s.stands(&places.panes);
+    let floats = s.floats(&stands, area, &shows);
+    let cards = s.cards(&stands, (w, h), &shows);
+    let panes = stands.iter().map(|Stand { pane, place, rest }| {
+        let shows = Shows {
+            rest: *rest,
+            ..shows
+        };
         at(*place)
             .clip_corners([0.0; 4])
             .child(s.pane(
@@ -2327,6 +2340,11 @@ impl Window {
         if let Did::Chose(Choice::NewProject(machine)) = did {
             return self.new_project(machine, tx);
         }
+        if let Did::Chose(Choice::Connect(machine)) = did {
+            // Without a thread, no try can help, and the row says why.
+            let _ = self.machines[machine.0].link.want(Want::Connect);
+            return;
+        }
         // What is typed while the box is open is for nobody else.
         if matches!(self.hears, Hears::NewProject(_)) && !matches!(did, Did::Chose(_)) {
             return;
@@ -2414,7 +2432,7 @@ impl Window {
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // They wait for nothing, so they are done above.
-                Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
+                Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) | Choice::Connect(_) => {}
                 Choice::Project(machine, folder) => self.chose_folder(machine, folder, tx),
                 Choice::Notice(id, action) => self.go_to_notice(id, action, tx),
                 Choice::Act(action) => self.act(action, tx),
@@ -2692,67 +2710,26 @@ impl Window {
         places
     }
 
-    /// See [`layout::rest`], and the height of a row.
-    fn rest(&self, running: &Running, height: f32) -> (f32, f32) {
-        let font = match &running.what {
-            What::Terminal(_) => self.theme.mono,
-            What::Editor(_) => self.theme.text,
+    /// `panes`: those that show, as only they are beside each other.
+    fn stands<'a>(&self, panes: &[(&'a kea_client::Pane, Rect)]) -> Vec<Stand<'a>> {
+        let height = |pane| {
+            let running = self.running.iter().find(|one| one.id == self.on(pane))?;
+            Some(match running.what {
+                What::Terminal(_) => cell(self.theme.mono).1,
+                What::Editor(_) => cell(self.theme.text).1,
+            })
         };
-        (layout::rest(height, cell(font).1), cell(font).1)
-    }
-
-    /// What each pane leaves free above its first row. Those beside each other begin at the same height, so the one with
-    /// more of it has the rest below.
-    fn rests(&self, panes: &[(&kea_client::Pane, Rect)]) -> Vec<(On<PaneId>, f32)> {
-        let all = panes.iter().filter_map(|(pane, at)| {
-            let id = self.on(pane);
-            let running = self.running.iter().find(|one| one.id == id)?;
-            Some((id, at.y, self.rest(running, at.h)))
+        let rows = |(pane, place): &(_, Rect)| Some((*place, height(*pane)?));
+        let all: Vec<_> = panes.iter().filter_map(rows).collect();
+        let stands = panes.iter().map(|(pane, place)| Stand {
+            pane,
+            place: *place,
+            rest: height(pane).map_or(0.0, |height| layout::rest((*place, height), &all)),
         });
-        let all: Vec<_> = all.collect();
-        let rests = all.iter().map(|(id, y, (own, cell))| {
-            let beside = || all.iter().filter(|(_, other, _)| (other - y).abs() < 1.0);
-            let least = beside().fold(f32::MAX, |least, (.., (rest, _))| least.min(*rest));
-            let tallest = beside().fold(0.0f32, |most, (.., (_, cell))| most.max(*cell));
-            // The words stand in the middle of their row, and the rows of an editor are higher.
-            (*id, (least + ((tallest - cell) / 2.0).floor()).min(*own))
-        });
-        rests.collect()
+        stands.collect()
     }
 
-    fn rest_of(&self, id: On<PaneId>) -> f32 {
-        let (Some(layout), Some((area, _))) = (self.layout(), self.area()) else {
-            return 0.0;
-        };
-        let rests = self.rests(&self.zoomed(place(&layout, area), area).panes);
-        rests
-            .iter()
-            .find(|(pane, _)| *pane == id)
-            .map_or(0.0, |(_, rest)| *rest)
-    }
-
-    /// The panes for what counts from the first row of an editor.
-    fn lowered<'a>(
-        &self,
-        panes: &[(&'a kea_client::Pane, Rect)],
-    ) -> Vec<(&'a kea_client::Pane, Rect)> {
-        let rests = self.rests(panes);
-        let lowered = panes.iter().map(|(pane, at)| {
-            let own = rests.iter().find(|(id, _)| *id == self.on(pane));
-            let rest = own.map_or(0.0, |(_, rest)| *rest);
-            (
-                *pane,
-                Rect {
-                    y: at.y + rest,
-                    h: at.h - rest,
-                    ..*at
-                },
-            )
-        });
-        lowered.collect()
-    }
-
-    /// Without the sidebar, and the pixels of a point.
+    /// Without the sidebar and the footer, and the pixels of a point.
     pub fn area(&self) -> Option<(Rect, f32)> {
         let (size, scale) = self.size?;
         Some((beside(size, self.has_sidebar), scale))
@@ -3168,14 +3145,9 @@ impl Window {
     }
 
     /// The questions of the editors, and the command line of the active one. `size`: of the window.
-    fn cards(
-        &self,
-        panes: &[(&kea_client::Pane, Rect)],
-        size: (f32, f32),
-        shows: &Shows,
-    ) -> Vec<El> {
+    fn cards(&self, panes: &[Stand], size: (f32, f32), shows: &Shows) -> Vec<El> {
         let mut cards = Vec::new();
-        for (pane, place) in panes {
+        for Stand { pane, place, rest } in panes {
             let id = self.on(pane);
             let running = self.running.iter().find(|running| running.id == id);
             // Without its connection nobody could close it. The text of a comment is in this window.
@@ -3189,17 +3161,20 @@ impl Window {
                 continue;
             };
             let is_active = Some(id) == self.focus();
-            let shows = self.shows(running, is_active, shows);
+            let shows = Shows {
+                rest: *rest,
+                ..self.shows(running, is_active, shows)
+            };
             let home = Home {
                 place: *place,
                 window: size,
-                line: editor.sees(*place, shows.cell.1),
+                line: editor.sees(*place, &shows),
                 is_active,
             };
             if let Some(asked) = editor.asked.as_ref().filter(|_| is_connected) {
                 cards.extend(panel::question(asked, id, &home, &shows));
             } else if let Some(writing) = writing {
-                let target = editor.target(*place, shows.cell, shows.theme);
+                let target = editor.target(*place, &shows);
                 // Without a line that one sees, it is at the bottom.
                 let target = target.unwrap_or(*place);
                 cards.push(writing.view(*place, target, shows.theme));
@@ -3680,6 +3655,19 @@ impl Window {
                     self.folded.turn(head);
                 }
             }
+            Action::Local => {
+                if let Some((project, _)) = self.project() {
+                    let mut args = Map::new();
+                    args.insert("project".to_owned(), json!(project.id.id));
+                    if project.id.place.is_local() {
+                        args.insert("off".to_owned(), json!(true));
+                    }
+                    // Such as what to do without a login.
+                    let failed = self.failed.0.clone();
+                    let failed = Box::new(move |why| drop(failed.send(why)));
+                    drop(self.want("project.local".into(), project.machine, args, failed));
+                }
+            }
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
             Action::TurnTasks => self.turn_tasks(),
@@ -4008,10 +3996,7 @@ impl Window {
 
     /// A button on a terminal. All but the left one are only for a program that asked for the mouse.
     fn press(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
-        let mut mouse = Mouse::new(drag, tx.button(), tx.mods());
-        let rest = self.rest_of(pane);
-        mouse.at.1 -= rest;
-        mouse.from.1 -= rest;
+        let mouse = Mouse::new(drag, tx.button(), tx.mods());
         let is_heard = match self.what(pane) {
             Some(What::Terminal(terminal)) => {
                 mouse.button == PointerButton::Primary || terminal.gives_mouse(mouse.has_shift)
@@ -4046,11 +4031,10 @@ impl Window {
     /// The mouse moved over a terminal, without a button.
     fn hover(&mut self, pane: On<PaneId>, event: PointerEvent, tx: &mut Tx) {
         let cell = cell(self.theme.mono);
-        let rest = self.rest_of(pane);
         if !event.pressing
             && let Some(What::Terminal(terminal)) = self.what(pane)
         {
-            terminal.hover((event.x, event.y - rest), tx.mods(), cell);
+            terminal.hover((event.x, event.y), tx.mods(), cell);
         }
         tx.live_only();
     }
@@ -4101,11 +4085,7 @@ impl Window {
         let now = tx.clock();
         #[cfg(feature = "timing")]
         crate::timing::wheel::heard(event, tx.input_time());
-        let mut event = self.scaled(event, spot.is_some());
-        if spot.is_none() {
-            event.y -= self.rest_of(pane);
-        }
-        let event = &event;
+        let event = &self.scaled(event, spot.is_some());
         let program = (self.running.iter().find(|t| t.id == pane)).map(|t| t.program);
         let (_, height) = cell(self.theme.text);
         let mut changed = false;
@@ -4345,8 +4325,6 @@ impl Window {
             ));
         }
         let terminal = self.running.iter().find(|terminal| terminal.id == id);
-        // What makes no whole row is above the first one, and the mouse there is still for the program.
-        let rest = self.rest_of(id);
         let body = terminal.map(|running| {
             let shows = self.shows(running, is_active, shows);
             let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
@@ -4361,7 +4339,6 @@ impl Window {
                         false => body.cursor(Cursor::Text),
                     };
                     body.key("text")
-                        .pt(rest)
                         .fill(rgb(terminal.background()))
                         .pointer_buttons([
                             PointerButton::Primary,
@@ -4392,11 +4369,7 @@ impl Window {
                 What::Editor(editor) => {
                     let (view, spot) = editor.view(&shows);
                     let body = body.child(view.opacity(opacity));
-                    let above = |body| {
-                        let all = col().w_full().grow(1.0).min_h(0.0);
-                        all.child(el().h(rest)).child(body)
-                    };
-                    above(match spot {
+                    match spot {
                         Some(spot) => hears(body.key("text"), id, spot, shows.is_calm)
                             .cursor(Cursor::Text)
                             .on_pointer_move_local(move |s: &mut Window, event, tx| {
@@ -4409,7 +4382,7 @@ impl Window {
                                 }
                             }),
                         None => body,
-                    })
+                    }
                 }
             }
         });
@@ -4538,20 +4511,21 @@ impl Window {
     }
 
     /// What the editors of the tab have over the panes. `panes`: those that show.
-    fn floats(&self, panes: &[(&kea_client::Pane, Rect)], area: Rect, shows: &Shows) -> Vec<El> {
+    fn floats(&self, panes: &[Stand], area: Rect, shows: &Shows) -> Vec<El> {
         let mut floats = Vec::new();
         for running in &self.running {
             let What::Editor(editor) = &running.what else {
                 continue;
             };
             let id = running.id;
-            let own = panes.iter().find(|(pane, _)| self.on(pane) == id);
+            let own = panes.iter().find(|one| self.on(one.pane) == id);
             let is_active = Some(id) == self.focus();
             let shows = Shows {
                 pane: None,
+                rest: own.map_or(0.0, |own| own.rest),
                 ..self.shows(running, is_active, shows)
             };
-            let over = editor.over(own.map(|(_, place)| *place), area, &shows);
+            let over = editor.over(own.map(|own| own.place), area, &shows);
             floats.extend(over.into_iter().map(|(view, key, spot)| {
                 hears(view, id, spot, shows.is_calm).key(format!("float-{}-{key}", id.id.0))
             }));
@@ -4646,6 +4620,7 @@ pub mod tests {
             notes_folder: None,
             orchestrator: None,
             worker: None,
+            place: Default::default(),
         }
     }
 
@@ -4929,7 +4904,7 @@ pub mod tests {
                 match want {
                     Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
                     Want::Edit(pane, reader) => self.editors.push((pane.0, *reader)),
-                    Want::Pick(_) | Want::Copy(_) => {}
+                    Want::Pick(_) | Want::Copy(_) | Want::Connect => {}
                     Want::Call {
                         command,
                         args,
@@ -6739,6 +6714,48 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn the_mouse_selects_the_row_that_it_is_on_in_a_pane_of_any_height() {
+        let two = || split(kea_client::Axis::Column, [(4990, pane(1)), (5010, pane(2))]);
+        for (layout, is_zoomed) in [(pane(1), false), (two(), false), (two(), true)] {
+            let mut fake = Fake::new(2, layout.clone());
+            let id = HERE.on(PaneId(if has(&layout, PaneId(2)) { 2 } else { 1 }));
+            if is_zoomed {
+                fake.presses("^z");
+            }
+            let Some(What::Terminal(terminal)) = fake.window.state.what(id) else {
+                panic!("no terminal");
+            };
+            let rows: Vec<_> = (0..24).map(|row| format!("row{row}")).collect();
+            terminal.writes(&rows.join("\r\n"));
+            fake.frame();
+            let (area, _) = fake.window.state.area().unwrap();
+            let places = fake.window.state.zoomed(place(&layout, area), area);
+            let stands = fake.window.state.stands(&places.panes);
+            let stand = stands.iter().find(|one| one.pane.id == id.id).unwrap();
+            let (x, first) = (stand.place.x - SIDE, stand.place.y + TITLE);
+            let first = first + layout::ROOM[0] + stand.rest;
+            let height = cell(fake.window.state.theme.mono).1;
+            assert!(stand.rest > 0.0, "a height without a rest shows nothing");
+            let mut selects = |y: f32, row: usize| {
+                fake.mouse((x + 300.0, y), (x + 1.0, y));
+                let copy = fake.window.take_copy_request();
+                let text = copy.map(|copy| copy.content().text().to_owned());
+                assert_eq!(text, Some(format!("row{row}")), "{y} in {is_zoomed}");
+            };
+            // From the title on, the room above is for the first row.
+            selects(stand.place.y + TITLE + 1.0, 0);
+            selects(first + 1.0, 0);
+            selects(first + height - 1.0, 0);
+            selects(first + height + 1.0, 1);
+            // The program has 24 rows, and only the whole tab has room for them.
+            if stand.place.h == area.h {
+                selects(first + 24.0 * height - 1.0, 23);
+                selects(stand.place.y + stand.place.h - 1.0, 23);
+            }
+        }
+    }
+
+    #[test]
     fn a_program_sets_the_clipboard_only_while_its_pane_has_the_keys() {
         for (focus, is_in_front, sets) in [(1, true, true), (2, true, false), (1, false, false)] {
             let mut fake = fake_shop();
@@ -7105,16 +7122,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.system_key(Enter);
         let args = json!({ "name": "shop", "goal": "socks", "agent": "claude" });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
-        // Refused for a folder: the box stays with all that was written, and the keys go there. The agent is one
-        // further, and without one, "Create project" is two further than that.
+        // Refused for a folder: the box stays with all that was written, and the keys go there. "Local" is one
+        // further, then the agent, and without one, "Create project" is two further than that.
         fake.refuses();
+        fake.system_key(Tab);
+        fake.system_key(rune::Key::Text(" ".into()));
         fake.system_key(Tab);
         fake.system_key(Right);
         fake.system_key(Right);
         fake.system_key(Tab);
         fake.system_key(Tab);
         fake.system_key(Enter);
-        let args = json!({ "name": "shop", "goal": "socks" });
+        let args = json!({ "name": "shop", "goal": "socks", "local": true });
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
         let tab = json!({ "project": 1, "app": "empty" });
@@ -7144,8 +7163,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.called();
         fake.system_key(Enter);
         fake.writes("shop");
-        // Past the goal and the row that adds a folder. Beyond the first and the last value is nothing.
-        for key in [Tab, Tab, Tab, Left, Tab, Left, Right, Right] {
+        // Past the goal, the row that adds a folder, and "Local". Beyond the first and the last value is nothing.
+        for key in [Tab, Tab, Tab, Tab, Left, Tab, Left, Right, Right] {
             fake.system_key(key);
         }
         fake.system_key(Enter);
@@ -7153,7 +7172,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.refuses();
         // Pi has a field. A letter there is no key of the box, and each agent keeps its own model.
-        // The refusal is about a folder, so the keys are before the agent.
+        // The refusal is about a folder, so the keys are two before the agent.
+        fake.system_key(Tab);
         fake.system_key(Tab);
         fake.system_key(Right);
         fake.system_key(Tab);
@@ -7189,7 +7209,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let pi = json!({ "name": "socks", "agent": "pi", "model": "openai/o" });
         assert_eq!(next(&mut fake, &[]), pi);
         let claude = json!({ "name": "socks", "agent": "claude" });
-        assert_eq!(next(&mut fake, &[Tab, Tab, Tab, Left]), claude);
+        assert_eq!(next(&mut fake, &[Tab, Tab, Tab, Tab, Left]), claude);
         assert_eq!(next(&mut fake, &[]), pi);
         // As after a restart, from a file with a word that is gone.
         let gone = "[new_project]\nagent = 'gone'\nclaude_model = 'gone'\npi_model = 'gone'";
@@ -7426,6 +7446,34 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_project_goes_to_the_account_or_becomes_local() {
+        let mut fake = Fake::empty();
+        let mut shop = project(1, "shop", Vec::new());
+        fake.has(vec![shop.clone()]);
+        let turns = |fake: &mut Fake| {
+            fake.window.update(|s, tx| s.act(Action::Local, tx));
+            fake.called()
+        };
+        let args = json!({ "project": 1, "off": true });
+        assert_eq!(turns(&mut fake), [("project.local", args)]);
+        // Such as without a login. The person reads why, as the link says it.
+        fake.window.update(|s, tx| s.act(Action::Local, tx));
+        let Ok(Want::Call { failed, .. }) = fake.wants.try_recv() else {
+            panic!("no call")
+        };
+        failed("connect first".to_owned());
+        fake.frame();
+        assert_eq!(
+            fake.window.state.said.borrow().first(),
+            Some("Connect first")
+        );
+        shop.place = kea_client::Place::Cloud { id: "a".into() };
+        fake.has(vec![shop]);
+        let args = json!({ "project": 1 });
+        assert_eq!(turns(&mut fake), [("project.local", args)]);
+    }
+
+    #[test]
     fn without_a_pane_the_window_says_for_a_while_why_a_command_failed() {
         let mut fake = Fake::empty();
         fake.has(vec![project(1, "shop", Vec::new())]);
@@ -7578,6 +7626,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 since: 0,
                 why: "no route".to_owned(),
                 work,
+                is_hurried: false,
             });
         }
 
@@ -7589,6 +7638,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                     Want::Show(_, reader) => readers.push(*reader),
                     Want::Edit(..) | Want::Pick(_) => {}
                     Want::Copy(copies) => self.copies.push(copies),
+                    Want::Connect => called.push("connect"),
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
                         called.push(name(command));
@@ -7615,6 +7665,15 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.window.drag_files(files(), Some((SIDE + 50.0, 300.0)));
         frames(&mut fake);
         assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(1))));
+        // The room above and below the rows is a part of the pane.
+        for y in [TITLE + 1.0, 659.0, 300.0] {
+            fake.window.drag_files_to(Some((SIDE + 750.0, y)));
+            frames(&mut fake);
+            assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(2))));
+            fake.window.drag_files_to(Some((SIDE + 50.0, y)));
+            frames(&mut fake);
+            assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(1))));
+        }
         fake.window.drag_files_to(over);
         frames(&mut fake);
         assert_eq!(fake.window.state.dragged_over, Some(HERE.on(PaneId(2))));
@@ -7747,6 +7806,25 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn one_click_connects_with_a_machine_that_is_away() {
+        let mut fake = Fake::two();
+        fake.other_called();
+        // The name of the machine, below that of its project. The mouse counts from the left edge of the panes.
+        let all = fake.window.elements();
+        let is_it = |one: &&rune::ElementInfo| one.text.as_deref() == Some("pc");
+        let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
+        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(below_name, below_name);
+        assert!(!fake.other_called().1.contains(&"connect"));
+        fake.other_away();
+        fake.mouse(below_name, below_name);
+        assert_eq!(fake.other_called().1, ["connect"]);
+        fake.window
+            .update(|s, tx| s.pick(Choice::Connect(At(1)), tx));
+        assert_eq!(fake.other_called().1, ["connect"]);
+    }
+
+    #[test]
     fn the_window_begins_with_the_first_machine_that_has_a_tab() {
         let mut fake = Fake::with(2);
         let projects = vec![project(1, "bar", vec![tab(10, &[1])])];
@@ -7761,6 +7839,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             since: 0,
             why: "no Kea server runs".to_owned(),
             work: None,
+            is_hurried: false,
         });
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
@@ -7814,6 +7893,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             since: footer::time(),
             why: "no route".to_owned(),
             work: Some(work),
+            is_hurried: false,
         });
         assert!(is_still(&mut fake));
     }

@@ -23,7 +23,7 @@ use crate::footer::{self, short};
 use crate::ground;
 use crate::layout::{self, EDGE, LINE, OVER, ROW, Rect, SIGN, STEP, TITLE, place, round};
 use crate::link::{Server, Work};
-use crate::machine::{At, Machine, On, works};
+use crate::machine::{At, HERE, Machine, On, works};
 use crate::order::Did;
 use crate::page;
 use crate::panel::{Choice, Lists};
@@ -171,7 +171,29 @@ impl Place<'_> {
     /// For the pointer.
     fn help(&self) -> Option<String> {
         let trouble = self.trouble.as_ref()?;
-        Some(trouble.reason.clone().unwrap_or_else(|| self.said()))
+        let says = trouble.reason.clone().unwrap_or_else(|| self.said());
+        Some(match self.connects() {
+            Some(_) => format!("{says}\nClick the name of the machine to try now."),
+            None => says,
+        })
+    }
+
+    /// The machine that a click connects with.
+    fn connects(&self) -> Option<At> {
+        (self.at != HERE && self.trouble.is_some()).then_some(self.at)
+    }
+
+    /// One click ends the pause before the next try.
+    fn pressed(&self, line: El) -> El {
+        let Some(at) = self.connects() else {
+            return line;
+        };
+        line.role("button")
+            .cursor(Cursor::Pointer)
+            .press_on_down()
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                s.does(Did::Chose(Choice::Connect(at)), tx);
+            })
     }
 
     fn sign(&self) -> &'static Icon {
@@ -218,7 +240,8 @@ impl Is {
 
 pub type Member<'a> = (At, &'a Work, &'a Project);
 
-/// A project and what stands below it: itself first, then the places for its guests on other machines.
+/// A project and what stands below it: itself first, then the places for its guests on other machines. One that is not
+/// local is the same project on each of them, so all of these are in one block.
 pub struct Block<'a> {
     pub members: Vec<Member<'a>>,
     pub owner: Owned<'a>,
@@ -271,17 +294,24 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
             owner,
         }
     };
-    let mut blocks: Vec<_> = own.into_iter().map(block(Owned::Here)).collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    for one in own {
+        let id = one.2.place.id();
+        let mut same = blocks.iter_mut();
+        match same.find(|block| id.is_some() && block.members[0].2.place.id() == id) {
+            Some(block) => block.members.push(one),
+            None => blocks.push(block(Owned::Here)(one)),
+        }
+    }
     for guest in guests {
         let Owner::Guest { guest_of } = &guest.2.owner else {
             continue;
         };
         let is_of = |block: &&mut Block| match block.owner {
-            Owned::Here => {
-                let (_, work, project) = block.members[0];
+            Owned::Here => block.members.iter().any(|(_, work, project)| {
                 work.machine.as_ref() == Some(&guest_of.machine)
                     && project.id == guest_of.project.id
-            }
+            }),
             Owned::Away(other) | Owned::Removed(other) => {
                 (&other.machine, other.project.id) == (&guest_of.machine, guest_of.project.id)
             }
@@ -313,6 +343,8 @@ fn rows<'a>(
     for block in blocks(machines) {
         let (first, _, project) = block.members[0];
         let id = block.turns(folded);
+        // Of no machine.
+        let is_everywhere = !project.place.is_local();
         // The project itself, or what a guest says of the one that is not there. Where it runs, its agents and tabs say.
         let (name, gone) = match block.owner {
             Owned::Here => (&project.name, None),
@@ -322,7 +354,11 @@ fn rows<'a>(
         let gone = gone.map(str::to_owned);
         let head = Row {
             beside: gone.clone(),
-            is_old: matches!(block.owner, Owned::Here) && is_old(first),
+            is_old: match block.owner {
+                Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
+                Owned::Here => is_old(first),
+                Owned::Away(_) | Owned::Removed(_) => false,
+            },
             ..Row::new(Is::Open(id), name.into())
         };
         if folded.projects.contains(&id) {
@@ -815,7 +851,7 @@ pub fn on_machine(sign: &'static Icon, says: &str, theme: &Theme) -> El {
 pub fn sign_of_machine(at: At) -> &'static Icon {
     match at {
         #[cfg(target_os = "macos")]
-        crate::machine::HERE => &MAC,
+        HERE => &MAC,
         _ => &MACHINE,
     }
 }
@@ -823,7 +859,7 @@ pub fn sign_of_machine(at: At) -> &'static Icon {
 impl Place<'_> {
     /// As a row of its own.
     fn view(&self, theme: &Theme) -> El {
-        row()
+        let line = row()
             .key(format!("machine-{}", self.at.0))
             .label(self.said())
             .help(self.help().unwrap_or_default())
@@ -833,7 +869,8 @@ impl Place<'_> {
             .gap(STEP)
             .px(2.0 * SIDE)
             .child(icon(self.sign(), layout::icon::FULL).color(rgb(theme.quiet)))
-            .child(named(&self.name, theme.font, theme.quiet))
+            .child(named(&self.name, theme.font, theme.quiet));
+        self.pressed(line)
     }
 }
 
@@ -882,7 +919,7 @@ impl Row<'_> {
                 Some(_) => on_machine(under.sign(), &under.name, theme),
                 None => row().child(named(&under.name, theme.small, theme.quiet)),
             };
-            at.max_w(MACHINE_ROOM).ml(STEP)
+            under.pressed(at.max_w(MACHINE_ROOM).ml(STEP))
         });
         let state = self.status.and_then(|status| state(status, theme));
         let state = el().w(STATE).ml(STEP).center().children(state);
@@ -1097,7 +1134,6 @@ pub fn chevron(is_open: bool, theme: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::HERE;
     use crate::window::tests::{hidden, machine, project, tab};
     use kea_client::Task;
     use serde_json::json;
@@ -1444,6 +1480,7 @@ mod tests {
             since: 1000,
             why: "no route".to_owned(),
             work: machine.server.now().cloned(),
+            is_hurried: false,
         }
     }
 
@@ -1514,6 +1551,7 @@ mod tests {
             since: 1000,
             why: "no route".to_owned(),
             work: None,
+            is_hurried: false,
         };
         let (rows, away, _) = said(&machines);
         assert_eq!(rows, all(true)[..2]);
@@ -1773,5 +1811,98 @@ mod tests {
         // With one machine alone, no name of a machine is anywhere.
         let alone = [machine("mac", mac)];
         assert_eq!(places(&alone), ["shop", "lead"]);
+    }
+
+    #[test]
+    fn a_project_that_is_not_local_stands_once_and_its_rows_say_where_they_run() {
+        let shop = |id, pane| {
+            let mut shop = project(id, "shop", vec![tab(pane, &[pane])]);
+            shop.place = kea_client::Place::Cloud { id: "a".into() };
+            shop
+        };
+        let work = |projects| Work {
+            projects,
+            ..Work::default()
+        };
+        let mac = work(vec![project(1, "own", vec![]), shop(2, 10)]);
+        let pc = work(vec![shop(1, 20), project(2, "own", vec![])]);
+        let machines = [
+            machine("mac", owned('a', mac)),
+            machine("pc", owned('b', pc)),
+        ];
+        let seen = places(&machines);
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        assert_eq!([&*seen[0], &*seen[1], &*seen[4]], ["own", "shop", "own"]);
+        assert!(
+            seen[2].ends_with(" @ mac") && seen[3].ends_with(" @ pc"),
+            "{seen:?}"
+        );
+        // The same task is in both, and has one row on its page: that of the first one that is connected.
+        let with = |machine: char, number: u64, state: serde_json::Value| {
+            let task = task(number, 10, state);
+            let mut work =
+                Work::clone(machines[usize::from(machine == 'b')].server.last().unwrap());
+            work.tasks = vec![Task {
+                project: ProjectId(if machine == 'a' { 2 } else { 1 }),
+                ..task
+            }];
+            work
+        };
+        let mac = with('a', 5, json!({ "state": "next" }));
+        let pc = with('b', 9, json!({ "state": "next" }));
+        let mut both = [machine("mac", mac), machine("pc", pc)];
+        let rows = |all: &[Machine]| {
+            let groups = crate::tasks::groups(all, None);
+            let own = groups.iter().flat_map(|(.., own)| own);
+            own.map(|(id, _)| id.id).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&both), [5]);
+        both[0].server = lost(&both[0]);
+        assert_eq!(rows(&both), [9]);
+        let [mac, _] = machines;
+        assert!(places(&[mac]).iter().all(|row| !row.contains('@')));
+    }
+
+    #[test]
+    fn a_helper_on_another_machine_stands_below_its_lead_in_one_project() {
+        let [mut pc, mut mac] = far_team();
+        for work in [&mut pc, &mut mac] {
+            work.projects[0].place = kea_client::Place::Cloud { id: "a".into() };
+            work.projects[0].owner = Owner::Here {};
+        }
+        // Each computer has both tasks, as its server writes them.
+        let on_mac = json!({ "machine": "b".repeat(32), "host": "mac-host", "pane": 2 });
+        let merge = json!({ "for": "person", "title": "Merge it" });
+        let waits = json!({ "state": "waits", "pane": 2, "on": merge, "does_there": on_mac });
+        pc.tasks.push(task(3, 1, waits));
+        let on_pc = json!({ "machine": "a".repeat(32), "host": "pc-host", "pane": 2 });
+        let works =
+            json!({ "state": "working", "pane": 2, "does_there": on_pc, "from_there": from_pc() });
+        mac.tasks.push(task(7, 0, works));
+        for pc_at in [At(0), At(1)] {
+            let mut machines = vec![machine("pc", pc.clone()), machine("mac", mac.clone())];
+            machines.rotate_left(pc_at.0);
+            // What this computer has comes first, also below the lead.
+            let rows = match pc_at {
+                HERE => [
+                    "v shop",
+                    "- lead* [leads] @ pc",
+                    "├ prices (task 7) @ pc",
+                    "└ build Needs you (Merge it) @ mac",
+                    "- server @ pc",
+                    "- logs @ mac",
+                ],
+                _ => [
+                    "v shop",
+                    "- logs @ mac",
+                    "- lead* [leads] @ pc",
+                    "├ build Needs you (Merge it) @ mac",
+                    "└ prices (task 7) @ pc",
+                    "- server @ pc",
+                ],
+            };
+            let seen = said_of(&machines, pc_at.on(PaneId(1)), &Folded::default());
+            assert_eq!(seen, rows);
+        }
     }
 }

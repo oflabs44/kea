@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
@@ -17,8 +18,9 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::There;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::ssh::{Failed, Ssh};
 use crate::task::Carrier;
@@ -32,6 +34,8 @@ const LIMIT_WITH_START: Duration = Duration::from_secs(30);
 /// not its whole time. The idea is that of RFC 8305 ("Happy Eyeballs"), with a longer time: the order
 /// is a wish of the person, and SSH needs several round trips.
 const HEAD_START: Duration = Duration::from_secs(1);
+/// The most that a connection waits for the server here to hear of it.
+const HEARS: Duration = Duration::from_millis(500);
 
 /// The longest pause between two tries.
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
@@ -53,7 +57,7 @@ pub enum Status {
         pause: Duration,
         why: Error,
     },
-    Connected(Link),
+    Connected(Box<Link>),
     /// No try can help: another Kea is there now, or one side needs an update.
     Over(Error),
 }
@@ -107,13 +111,15 @@ pub struct Machine {
     pub(crate) through: Option<PathBuf>,
     /// The `SSH_AUTH_SOCK` for `ssh`, when that of this process is not the person's.
     pub(crate) agent: Option<OsString>,
+    /// Ends the pause before the next try of [`Machine::wait`] and [`Link::again`].
+    pub(crate) hurry: Arc<Notify>,
 }
 
 /// Where a machine is from.
 #[derive(Clone)]
 pub(crate) enum From {
-    /// The settings file.
-    Settings,
+    /// The settings file. The server of this socket stays connected to it.
+    Settings { server: PathBuf },
     /// Only its name, which `ssh` gets as the one address.
     Name,
 }
@@ -156,6 +162,28 @@ impl Machine {
     /// The program that keeps the keys of the person.
     pub fn uses_agent(&mut self, socket: OsString) {
         self.agent = Some(socket);
+    }
+
+    /// A person does not want to wait: a pause ends at once. During a try, the pause after it.
+    pub fn hurry(&self) {
+        self.hurry.notify_one();
+    }
+
+    /// The server here tries at once to connect with it too, if it does not have a connection.
+    pub async fn wake_server(&self) {
+        if let Some(home) = self.at_home() {
+            home.got_through().await;
+        }
+    }
+
+    fn at_home(&self) -> Option<AtHome> {
+        let From::Settings { server } = &self.from else {
+            return None;
+        };
+        Some(AtHome {
+            server: server.clone(),
+            name: self.name.clone(),
+        })
     }
 
     /// Whether the server here stays connected to it.
@@ -216,7 +244,14 @@ impl Machine {
     /// The first request of a pane. An older server does not know it, and could not hold the pane to what it may
     /// do, so nothing else is asked there.
     async fn introduce(&self, met: Met) -> Result<Connection, Error> {
-        let connection = met.begin();
+        let home = match met.carrier {
+            Carrier::Ssh(_) => self.at_home(),
+            Carrier::Socket | Carrier::Back => None,
+        };
+        if let Some(home) = &home {
+            home.got_through().await;
+        }
+        let connection = met.begin(home);
         let Some(there) = self.caller.as_deref().cloned() else {
             return Ok(connection);
         };
@@ -263,10 +298,10 @@ impl Machine {
                             .map(|(connection, _)| connection),
                     };
                     match connection {
-                        Ok(connection) => Status::Connected(Link {
+                        Ok(connection) => Status::Connected(Box::new(Link {
                             tried,
                             ..Link::new(self.clone(), role.clone(), connection)
-                        }),
+                        })),
                         Err(why) if why.needs_update() || matches!(why, Error::WrongMachine(_)) => {
                             Status::Over(why)
                         }
@@ -279,10 +314,10 @@ impl Machine {
                     }
                 }
                 Status::Waiting { tried, pause, .. } => {
-                    sleep(pause).await;
+                    let _ = timeout(pause, self.hurry.notified()).await;
                     Status::Trying(tried.saturating_add(1))
                 }
-                Status::Connected(link) => return Ok(link),
+                Status::Connected(link) => return Ok(*link),
                 Status::Over(why) => return Err(why),
             }
         }
@@ -358,7 +393,7 @@ impl Machine {
         let from = server.connections().await.ok()?.from;
         let it = from.iter().find(|one| same_host(&one.host, &self.name))?;
         match it.link {
-            MachineLink::Away { since } => Some(since),
+            MachineLink::Away { since, .. } => Some(since),
             _ => None,
         }
     }
@@ -403,6 +438,7 @@ impl Machine {
             buffer,
             carrier: Carrier::Back,
             machine,
+            address: None,
         })
     }
 
@@ -458,6 +494,7 @@ impl Machine {
             buffer,
             carrier: Carrier::Ssh(ssh),
             machine,
+            address: Some(address.to_owned()),
         })
     }
 
@@ -522,6 +559,30 @@ struct Met {
     buffer: Vec<u8>,
     carrier: Carrier,
     machine: MachineId,
+    /// Which one of the settings answered. None for a connection that came from there.
+    address: Option<String>,
+}
+
+/// The server of this computer, which stays connected to the machine with this name.
+#[derive(Clone)]
+pub(crate) struct AtHome {
+    server: PathBuf,
+    name: String,
+}
+
+impl AtHome {
+    /// Tells it that it can reach the machine now. It can have given up for a while, such as when the program that
+    /// keeps the keys was locked. No server here is fine too.
+    pub async fn got_through(&self) {
+        let says = async {
+            let mut stream = UnixStream::connect(&self.server).await?;
+            let mut buffer = Vec::new();
+            greet(&mut stream, &mut buffer, Role::CommandLine, Expects::Hello).await?;
+            let reached = Some(self.name.clone());
+            request(&mut stream, &mut buffer, Ask::Connections { reached }).await
+        };
+        let _ = timeout(HEARS, says).await;
+    }
 }
 
 /// What the server here had for another machine.
@@ -542,6 +603,11 @@ impl Lent {
     /// Which Kea it was lent to.
     pub fn machine(&self) -> &MachineId {
         &self.met.machine
+    }
+
+    /// The address that it goes over.
+    pub fn address(&self) -> Option<&str> {
+        self.met.address.as_deref()
     }
 
     /// Waits until somebody there uses it. Then the stream is a connection from that server, and whoever holds it
@@ -601,11 +667,11 @@ async fn request(stream: &mut UnixStream, buffer: &mut Vec<u8>, ask: Ask) -> Res
 
 impl Met {
     /// Only for the right one: from now on, something is sent.
-    fn begin(mut self) -> Connection {
+    fn begin(mut self, home: Option<AtHome>) -> Connection {
         if let Carrier::Ssh(ssh) = &mut self.carrier {
             ssh.works();
         }
-        Connection::begin(self.stream, self.buffer, self.carrier, self.machine)
+        Connection::begin(self.stream, self.buffer, self.carrier, self.machine, home)
     }
 }
 

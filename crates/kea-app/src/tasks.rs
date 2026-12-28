@@ -1,6 +1,8 @@
 //! The tasks of all projects and machines as a tab of this window alone: what needs the person comes first. The rows
 //! come from the state of each server. The long texts come from `task.show`, only for the chosen task.
 
+use std::collections::HashMap;
+
 use kea_client::theme::Rgb;
 use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
@@ -20,7 +22,7 @@ use crate::page;
 use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
 use crate::sidebar::{self, Waiting, chevron};
-use crate::team::Teams;
+use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::{Which, Window, bar, cross};
 
@@ -54,7 +56,7 @@ const DONE: usize = 20;
 
 /// In the order of the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Group {
+pub enum Group {
     NeedsYou,
     Working,
     Waits,
@@ -140,16 +142,44 @@ pub struct Tasks {
 
 type Item<'a> = (On<u64>, &'a Task);
 
+/// Each machine has the tasks of a project that is not local. They count once: on the first one that is connected. Has
+/// each such project, with the one that counts for it.
+fn shared(machines: &[Machine]) -> HashMap<On<ProjectId>, On<ProjectId>> {
+    let mut first = HashMap::new();
+    let mut all = Vec::new();
+    for (at, machine) in machines.iter().enumerate() {
+        // Also what one that is away had last: its copy of a task must not come back beside the other one.
+        for project in machine.server.last().iter().flat_map(|work| &work.projects) {
+            let Some(id) = project.place.id() else {
+                continue;
+            };
+            let one = At(at).on(project.id);
+            if machine.server.now().is_some() {
+                first.entry(id).or_insert(one);
+            }
+            all.push((one, id));
+        }
+    }
+    let all = all.into_iter();
+    all.map(|(one, id)| (one, first.get(id).copied().unwrap_or(one)))
+        .collect()
+}
+
 /// All tasks by their groups, or those of `only` this project. What is oldest comes first, but what was done last.
-fn groups(
+pub fn groups(
     machines: &[Machine],
     only: Option<On<ProjectId>>,
 ) -> Vec<(Group, &'static str, Vec<Item<'_>>)> {
+    let shared = shared(machines);
+    let counts = |project| shared.get(&project).copied().unwrap_or(project);
+    let only = only.map(counts);
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
         work.flat_map(move |work| {
-            let own = (work.tasks.iter())
-                .filter(move |task| only.is_none_or(|only| only == At(at).on(task.project)));
+            let own = (work.tasks.iter()).filter(move |task| {
+                let project = At(at).on(task.project);
+                counts(project) == project && only.is_none_or(|only| only == project)
+            });
             own.map(move |task| (At(at).on(task.id), task))
         })
     });
@@ -312,10 +342,10 @@ impl Window {
     }
 
     pub fn tasks_for_person(&self) -> usize {
-        let work = self.machines.iter().filter_map(|one| one.server.now());
-        let tasks = work.flat_map(|work| &work.tasks);
-        tasks
-            .filter(|task| Group::of(task) == Group::NeedsYou)
+        let all = groups(&self.machines, None);
+        let all = all.iter().filter(|(group, ..)| *group == Group::NeedsYou);
+        let all = all.flat_map(|(.., own)| own);
+        all.filter(|(id, _)| self.machines[id.machine.0].server.now().is_some())
             .count()
     }
 
@@ -496,7 +526,7 @@ impl Window {
     /// Where the pane is that does the chosen task, or did it.
     fn place_of(&self, (id, task): Item) -> Option<Waiting> {
         self.machines[id.machine.0].server.now()?;
-        let pane = id.machine.on(task.by()?);
+        let pane = team::doer(&self.machines, id.machine, task)?;
         Some(sidebar::find(&self.machines, pane)?.0)
     }
 
@@ -636,7 +666,7 @@ impl Window {
             let mut rows = vec![head.sticky_top(0.0)];
             for (id, task) in page.shown(*group, own) {
                 let at = Spot::Task(id);
-                let who = who(Some(&teams), id.machine, task);
+                let who = who(Some((&teams, &self.machines)), id.machine, task);
                 let title = text(task.title.clone()).font(theme.font);
                 let title = title.color(rgb(theme.ink)).min_w(0.0).truncate();
                 // The switch says it when there is only one.
@@ -738,6 +768,7 @@ impl Window {
         let machine = &self.machines[id.machine.0];
         let mut projects = machine.server.last().into_iter().flat_map(|w| &w.projects);
         let project = projects.find(|project| project.id == task.project);
+        let is_everywhere = project.is_some_and(|project| !project.place.is_local());
         let project = match (&task.giver, project) {
             // That of the one that gave it: a place for guests can have a number, and is not shown without a pane.
             (Giver::There { from_there }, None) => from_there.project.as_ref().map(|one| &one.name),
@@ -747,6 +778,9 @@ impl Window {
             }),
         };
         let project = project.map_or("", |name| &name[..]);
+        if is_everywhere {
+            return project.to_owned();
+        }
         match self.machines.len() {
             1 => project.to_owned(),
             _ => format!("{project}, {}", machine.name),
@@ -789,7 +823,10 @@ impl Window {
         let facts = [
             ("State", Some(state)),
             ("Waits for", self.wanted(id, task)),
-            ("Agent", who(Some(&teams), id.machine, task)),
+            (
+                "Agent",
+                who(Some((&teams, &self.machines)), id.machine, task),
+            ),
             ("From", Some(from)),
             ("Project", Some(self.project_of(id, task))),
         ];
@@ -832,7 +869,7 @@ impl Window {
         let line = row().h(layout::BUTTON).mt(EDGE).gap(STEP).items_center();
         let machine = &self.machines[item.0.machine.0];
         if machine.server.now().is_none() {
-            let pane = item.1.by().map(|pane| item.0.machine.on(pane));
+            let pane = team::doer(&self.machines, item.0.machine, item.1);
             let had_some = group != Group::Done
                 || pane.is_some_and(|pane| sidebar::find(&self.machines, pane).is_some());
             // In their place, so that nothing moves.
@@ -867,7 +904,9 @@ impl Window {
             let done = button("Done", theme);
             done.on_press(|s: &mut Window, tx: &mut Tx| s.end_task(tx))
         });
-        let free = item.1.pane().is_some().then(|| {
+        let is_done = group == Group::Done && item.1.does_there.is_some();
+        let has_agent = item.1.pane().is_some() || item.1.does_there.is_some();
+        let free = (has_agent && !is_done).then(|| {
             let free = button("Take back", theme);
             free.on_press(|s: &mut Window, tx: &mut Tx| s.free_task(tx))
         });
@@ -955,7 +994,12 @@ fn called(teams: Option<&Teams>, pane: On<kea_client::PaneId>) -> String {
 }
 
 /// Who does it, or did it. `None`: nobody yet.
-fn who(teams: Option<&Teams>, machine: At, task: &Task) -> Option<String> {
+fn who(teams: Option<(&Teams, &[Machine])>, machine: At, task: &Task) -> Option<String> {
+    if let Some(there) = &task.does_there {
+        let known = teams.and_then(|(teams, all)| teams.called(team::doer(all, machine, task)?));
+        return Some(known.unwrap_or_else(|| format!("An agent on {}", there.host)));
+    }
+    let teams = teams.map(|(teams, _)| teams);
     Some(match task.by() {
         Some(pane) if task.no_agent => format!("{}, no agent", called(teams, machine.on(pane))),
         Some(pane) => called(teams, machine.on(pane)),

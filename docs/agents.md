@@ -42,6 +42,8 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 The first command answers with the number of the project and its small folder.
 
+**Where it is:** in your Cloudflare account, and so on each of your computers: its small folder is a Git repository there, and Kea keeps it the same. Connect them once: `kea cloud login` on one, and on each other one the command that `kea cloud invite` prints. With `--local`, or the checkbox "Local" in the window, a project is only on this computer. `kea project local shop` changes that later, and with `--off` it goes to the account. In the window, that is "Make this project local, or end that" in the command panel ([decision 19](decisions/19-local-or-in-cloudflare.md)).
+
 **With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
 
 - `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.
@@ -104,14 +106,17 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 
 `"$KEA_BIN" send --on pc 7 "Which port does the API use?"` reaches the agent in pane 7 of the other machine. It reads who wrote it, the pane and the machine, and the command that answers, such as `"$KEA_BIN" send --on mac 3 --answer 14 -`. That `mac` is the name of a machine in its settings that it met as yours, or else your host name, which `ssh` must know there. Both machines need this version of Kea.
 
-- **One machine need not reach the other by SSH.** The server of a machine stays connected to each machine in its settings, and the other one uses that connection for `--on`. There, the name is your host name. `kea machine list` says what is connected. `connect = false` in an entry switches it off.
+- **One machine need not reach the other by SSH.** The server of a machine stays connected to each machine in its settings, and the other one uses that connection for `--on`. There, the name is your host name. `kea machine list` says what is connected, and over which address. `connect = false` in an entry switches it off.
 - **An agent over there can do what it does at home:** start a worker, type into it, read its screen. There is no question and no line to write. So files and screens can go from one machine to the other, also between work and personal.
 - **To give a machine less,** write its ID in the settings of the machine that is called: `[allow]`, then `"<id>" = "message"` (names, status, messages: it sees no folders, and `messages` shows it only its own) or `"read"` (also screens, and each file that an editor has open). `kea machine list` has the IDs. It counts at once. A file with a mistake changes nothing: the last good one holds. An older Kea does not know `[allow]` and cannot read such a file. **A limit holds when both machines have this version.**
-- **A refused sign-in** is not tried again by itself, because your key agent can ask you each time. `kea machine list` says so, and asking for it tries again.
-- **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps no message for later. When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
+- **To connect now,** run `kea machine connect`, or with a name. It ends every pause, waits, and says the address, or what each address said. It also works on a computer that cannot open a connection to the other one: then a window of Kea there that is connected to here lets its own server connect.
+- **A refused sign-in** is not tried again by itself, because your key agent can ask you each time. `kea machine list` says so, and `kea machine connect` tries again. So does each connection from that computer that gets through, such as that of the window after you unlocked your keys.
+- **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps the message for later only when both are connected to your Cloudflare account (see below). When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
 - A limit is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
 
 **A worker on another machine:** `"$KEA_BIN" machine --help` has each line. `"$KEA_BIN" tab new --on pc -- claude '…'` needs no project there: the pane goes to a place for your own project, which [stands below it in the window](decisions/18-one-owner-and-helpers.md). Without a pane nobody sees it, and it goes when each of its tasks is done for 7 days, so the report can be read until then. From there, `--on` your machine goes to your own project. Update Kea on both machines together: an older `kea` cannot name the project of a new tab on a newer server. The orchestrator [hears of its task as at home](tasks.md), such as when it is done.
+
+**When the other computer is off:** `kea send --on mac 14 '…'` leaves the message in your Cloudflare account and says `waiting`, when both computers are connected to it. The agent gets it when that computer is back. When there is no agent in that pane any more, you get a notification there.
 
 ## Claude Code hears it by itself
 

@@ -1,6 +1,7 @@
 //! What an editor says and asks: a window gets it as data, and Neovim never waits for "Press ENTER".
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -658,6 +659,30 @@ fn of_two_lost_editors_each_text_comes_back_and_no_name_runs_a_command() {
     });
 }
 
+/// The question comes right after the file, and Neovim says both at once when it was slow. So the file is open, and
+/// nobody hears that Neovim waits for a key.
+#[test]
+fn a_file_that_opens_slowly_and_then_asks_is_open() {
+    on_each(|folder| {
+        let editors = editors(folder);
+        let slow = "vim.api.nvim_create_autocmd('BufReadPost', { callback = function() vim.uv.sleep(300) end })";
+        let init = setup_folder(&editors.home).join("init.lua");
+        fs::write(init, slow).unwrap();
+        let pane = editors.edit("shop/b.txt", &[]);
+        let mut other = other_neovim(&editors, folder, "lua vim.uv.kill(vim.fn.getpid(), 9)");
+        other.wait().unwrap();
+        let file = editors.home.path.join("shop/a.txt");
+        let opened = (editors.home).call(&["edit", &pane, file.to_str().unwrap(), "--reuse"]);
+        assert_eq!(opened["pane"].to_string(), pane);
+        eventually("it asks", || {
+            let shown = editors.home.call(&["editor", "show", &pane]);
+            shown["editor"]["question"]
+                .to_string()
+                .contains("An editor ended")
+        });
+    });
+}
+
 /// Another Neovim with a.txt, and with `script` run in it, that has its swap file where Kea has them.
 fn other_neovim(editors: &Editors, folder: &Path, script: &str) -> Child {
     let file = editors.home.path.join("shop/a.txt");
@@ -823,6 +848,51 @@ fn text_that_no_pane_shows_comes_back_from_its_note() {
             let gone = ["editor", "bring", &pane, "999"];
             assert_eq!(editors.home.fails(&gone).0, 1);
         });
+    });
+}
+
+/// On a busy machine, Neovim can begin before the login shell said what its PATH is.
+#[test]
+fn an_editor_that_began_too_early_gets_the_environment_and_its_language_servers() {
+    on_each(|folder| {
+        let mut editors = editors(folder);
+        let home = editors.home.path.clone();
+        let init =
+            "vim.env.PATH = '/theirs:' .. vim.env.PATH .. ':/last'\nvim.env.MINE = 'theirs'\n";
+        fs::write(setup_folder(&editors.home).join("init.lua"), init).unwrap();
+        fs::create_dir_all(home.join("bin")).unwrap();
+        let helper = home.join("bin/lua-language-server");
+        let script = format!(
+            "#!/bin/sh\necho x >>'{}/began'\nexec cat >/dev/null\n",
+            home.display()
+        );
+        fs::write(&helper, script).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(home.join("shop/a.lua"), "x = 1\n").unwrap();
+        editors.kill_server();
+        editors.serve_with_slow_login(folder, "export MINE=login LATE=1");
+        let out = editors
+            .home
+            .kea(&["edit", &editors.first, "shop/a.lua", "--json"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("so this program has a short one"), "{said}");
+        let opened: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let pane = opened["pane"].to_string();
+        let runs = "vim.fn.executable('lua-language-server')";
+        assert_eq!(editors.lua(&pane, runs), "0");
+
+        fs::write(home.join("go"), "").unwrap();
+        eventually("its server starts", || home.join("began").exists());
+        assert_eq!(editors.lua(&pane, runs), "1");
+        assert_eq!(editors.lua(&pane, "vim.env.LATE"), "1");
+        assert_eq!(editors.lua(&pane, "vim.env.MINE"), "theirs");
+        let path = editors.lua(&pane, "vim.env.PATH");
+        assert!(
+            path.starts_with("/theirs:") && path.ends_with(":/last"),
+            "{path}"
+        );
+        let once = |one: &str| path.split(':').filter(|folder| *folder == one).count();
+        assert_eq!((once("/bin"), once("/theirs")), (1, 1), "{path}");
     });
 }
 

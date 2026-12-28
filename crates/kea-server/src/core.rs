@@ -22,6 +22,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 use crate::Begun;
 use crate::Others;
 use crate::claude::Claude;
+use crate::cloud::Cloud;
 use crate::commands;
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
@@ -94,6 +95,7 @@ pub struct Core {
     pub settings: PathBuf,
     pub others: Others,
     pub far: crate::far::Far,
+    pub cloud: Cloud,
     claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
@@ -157,6 +159,7 @@ impl Core {
         (settings, others): (PathBuf, Others),
         messages: Messages,
     ) -> io::Result<Core> {
+        let cloud = Cloud::load(&starter.folder)?;
         let Loaded {
             revision,
             saved,
@@ -184,6 +187,7 @@ impl Core {
             settings,
             others,
             far: Default::default(),
+            cloud,
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),

@@ -111,6 +111,70 @@ impl Default for Owner {
     }
 }
 
+/// Where a project is, as the person chose it. In a message, one that is not local has `local: false` and `cloud`. A
+/// local one has neither, as each project from before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PlaceFields", into = "PlaceFields")]
+pub enum Place {
+    /// Only on this computer.
+    #[default]
+    Local,
+    /// In the Cloudflare account of the person, and so on each computer that is connected to it.
+    Cloud {
+        /// The same on each of them, unlike [`ProjectId`].
+        id: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlaceFields {
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(local: &bool) -> bool {
+    *local
+}
+
+impl From<PlaceFields> for Place {
+    fn from(fields: PlaceFields) -> Place {
+        match fields.cloud {
+            Some(id) if !fields.local => Place::Cloud { id },
+            _ => Place::Local,
+        }
+    }
+}
+
+impl From<Place> for PlaceFields {
+    fn from(place: Place) -> PlaceFields {
+        let cloud = place.id().map(str::to_owned);
+        PlaceFields {
+            local: cloud.is_none(),
+            cloud,
+        }
+    }
+}
+
+impl Place {
+    pub fn is_local(&self) -> bool {
+        *self == Place::Local
+    }
+
+    /// In the account.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Place::Local => None,
+            Place::Cloud { id } => Some(id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guest {
     pub machine: MachineId,
@@ -292,6 +356,9 @@ pub struct Task {
     pub since: u64,
     #[serde(flatten)]
     pub state: TaskState,
+    /// The pane in `state` is one of another computer, for a project that is not local. This has it whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub does_there: Option<There>,
     /// Nothing runs any more in the pane that does it, so another one can take it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent: bool,
@@ -423,17 +490,19 @@ impl Told {
 }
 
 impl Task {
-    /// The pane that does it, or did when its program ended.
+    /// The pane of this machine that does it, or did when its program ended.
     pub fn pane(&self) -> Option<PaneId> {
         match self.state {
+            _ if self.does_there.is_some() => None,
             TaskState::Working { pane } | TaskState::Waits { pane, .. } => Some(pane),
             TaskState::Next | TaskState::Done { .. } => None,
         }
     }
 
-    /// The pane that does it, or that did it.
+    /// The pane of this machine that does it, or that did it.
     pub fn by(&self) -> Option<PaneId> {
         match self.state {
+            _ if self.does_there.is_some() => None,
             TaskState::Done { pane, .. } => pane,
             _ => self.pane(),
         }
@@ -689,6 +758,8 @@ pub struct Project {
     pub orchestrator: Option<PaneId>,
     #[serde(flatten)]
     pub owner: Owner,
+    #[serde(flatten)]
+    pub place: Place,
 }
 
 impl Project {

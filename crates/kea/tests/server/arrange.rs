@@ -37,7 +37,11 @@ fn run(client: &mut Client, command: &str, args: Value) -> Value {
 
 /// A project 1 with a tab 2, which has pane 3 left of pane 4.
 fn two_panes(client: &mut Client) {
-    run(client, "project.new", json!({"name": "shop"}));
+    run(
+        client,
+        "project.new",
+        json!({"local": true, "name": "shop"}),
+    );
     run(client, "tab.new", json!({"project": 1, "name": "work"}));
     run(
         client,
@@ -221,7 +225,11 @@ fn panes_that_come_back_in_another_order_get_a_fair_share() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    run(&mut client, "project.new", json!({"name": "shop"}));
+    run(
+        &mut client,
+        "project.new",
+        json!({"local": true, "name": "shop"}),
+    );
     // Four equal panes in a row, and splits inside each other.
     let row: &[_] = &[(0, "right"), (0, "right"), (1, "right")];
     let nested: &[_] = &[(0, "right"), (1, "down"), (2, "right"), (0, "down")];
@@ -369,7 +377,7 @@ fn a_project_has_the_folders_that_a_person_gives_it() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    home.call(&["project", "new", "shop", "--folder", "/usr"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "/usr"]);
     home.call(&["folder", "add", "shop", "/web"]);
     home.call(&["tab", "new", "shop"]);
     let folders = |client: &mut Client| json!(client.state().projects[0].folders);
@@ -493,7 +501,11 @@ fn a_command_for_a_pane_in_the_wrong_place_changes_nothing() {
     let mut client = server.client();
     two_panes(&mut client);
     run(&mut client, "pane.hide", json!({"pane": 4}));
-    run(&mut client, "project.new", json!({"name": "site"}));
+    run(
+        &mut client,
+        "project.new",
+        json!({"local": true, "name": "site"}),
+    );
     run(&mut client, "tab.new", json!({"project": "site"}));
     let before = client.state();
     assert_eq!(look(&before.projects[1]), "6=7, hidden ");
@@ -773,7 +785,7 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
             })
             .expect("a mix has 100 percent");
         let args = match *command {
-            "project.new" => json!({"name": format!("p{step}")}),
+            "project.new" => json!({"local": true, "name": format!("p{step}")}),
             "project.rename" => json!({"project": project, "name": format!("q{step}")}),
             "project.remove" | "tab.new" => json!({"project": project}),
             "folder.add" | "folder.remove" => json!({"project": project, "folder": folder}),

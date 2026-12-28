@@ -35,7 +35,7 @@ pub mod icon {
     /// Beside small words, and a logo, which fills its box.
     pub const TINY: f32 = 12.0;
 }
-/// The room around the rows of an editor: top, right, bottom, left.
+/// The room around the rows of an editor: top, right, bottom, left. Above that is [`rest`].
 pub const ROOM: [f32; 4] = [10.0, EDGE, 8.0, EDGE];
 /// Around those of a terminal. Programs write from edge to edge, so it has more at the sides.
 pub const TERMINAL: [f32; 4] = [10.0, INNER, 8.0, INNER];
@@ -224,16 +224,6 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
     }
 }
 
-/// The part of the height of a pane that makes no whole row. It is above the first one.
-pub fn rest(height: f32, cell: f32) -> f32 {
-    let [top, _, bottom, _] = ROOM;
-    let room = height - TITLE - top - bottom;
-    match cell > 0.0 && room > cell {
-        true => (room % cell).floor(),
-        false => 0.0,
-    }
-}
-
 /// The size of the terminal or the editor in a pane, with this room around its rows. `cell` is in points, and `scale` has
 /// the pixels of one.
 pub fn size(pane: Rect, room: [f32; 4], cell: (f32, f32), scale: f32) -> Size {
@@ -249,6 +239,26 @@ pub fn size(pane: Rect, room: [f32; 4], cell: (f32, f32), scale: f32) -> Size {
         cell_width: (cell.0 * scale).round() as u16,
         cell_height: (cell.1 * scale).round() as u16,
     }
+}
+
+/// What a pane has free above its first row, besides [`ROOM`]: the part of its height that makes no whole row. So the
+/// room below the last row stays the same. The first lines of panes beside each other are level, so the least of theirs
+/// counts, and the others have more below. Each pane has the height of its rows, and is one of `all`.
+pub fn rest(pane: (Rect, f32), all: &[(Rect, f32)]) -> f32 {
+    let own = |(at, height): (Rect, f32)| {
+        let room = at.h - TITLE - ROOM[0] - ROOM[2];
+        // The one row that is always there can be higher than the room.
+        if room > height {
+            (room % height).floor()
+        } else {
+            0.0
+        }
+    };
+    let beside = || all.iter().filter(|other| other.0.y == pane.0.y);
+    let least = beside().map(|other| own(*other)).fold(f32::MAX, f32::min);
+    let highest = beside().map(|(_, height)| *height).fold(0.0, f32::max);
+    // The words stand in the middle of a row, and the rows of an editor are higher.
+    (least + ((highest - pane.1) / 2.0).floor()).min(own(pane))
 }
 
 /// What fits over the whole tab, with the room around it that an editor has.
@@ -434,5 +444,26 @@ pub mod tests {
         assert_eq!(size(w, h), (80, 24, 12));
         assert_eq!(size(w - 0.5, h - 0.5), (79, 23, 12));
         assert_eq!(size(3.0, 3.0), (1, 1, 12));
+    }
+
+    #[test]
+    fn the_height_that_makes_no_whole_row_is_above_the_first_one() {
+        let at = |y, h| Rect { y, h, ..AREA };
+        let rests = |all: &[_]| all.iter().map(|one| rest(*one, all)).collect::<Vec<_>>();
+        // 24 rows of 20, and the room around them.
+        let whole = 24.0 * 20.0 + TITLE + 18.0;
+        for more in [0.0, 1.0, 7.5, 19.0] {
+            assert_eq!(rests(&[(at(0.0, whole + more), 20.0)]), [more.floor()]);
+        }
+        assert_eq!(rests(&[(at(0.0, whole + 20.0), 20.0)]), [0.0]);
+        assert_eq!(rests(&[(at(0.0, 3.0), 20.0)]), [0.0]);
+        // Beside a split, the first lines are level, and the pane below has its own.
+        let split = [
+            (0.0, whole + 15.0),
+            (0.0, whole + 4.0),
+            (whole, whole + 9.0),
+        ];
+        let split = split.map(|(y, h)| (at(y, h), 20.0));
+        assert_eq!(rests(&split), [4.0, 4.0, 9.0]);
     }
 }

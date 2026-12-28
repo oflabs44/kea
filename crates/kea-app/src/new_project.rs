@@ -4,7 +4,8 @@
 use kea_client::look::{AGENTS, CLAUDE_MODELS, OWN_DEFAULT, Setting, word};
 use kea_client::{Harness, PaneId, Refused, Settings};
 use rune::{
-    El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text, text_input,
+    El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, auto_grow, col, el, icon, row, text,
+    text_input,
 };
 use serde_json::{Map, Value, json};
 
@@ -29,6 +30,11 @@ const WIDEST: f32 = 480.0;
 /// Around the box.
 const AIR: f32 = 16.0;
 
+static CHECK: Icon = Icon::svg(
+    "check",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="2" d="m3 8 3.5 3.5L13 5"/></svg>"#,
+);
+
 /// Without `--model`.
 const SAYS_DEFAULT: &str = "Its own default";
 
@@ -45,6 +51,8 @@ pub struct Wrote {
     name: TextEdit,
     goal: TextEdit,
     folders: Vec<String>,
+    /// Only on its computer. Else it is in the Cloudflare account of the person.
+    local: bool,
     /// `None`: the empty pane, which asks what goes in it.
     agent: Option<Harness>,
     /// One of [`CLAUDE_MODELS`].
@@ -67,6 +75,7 @@ impl Wrote {
             name: TextEdit::default(),
             goal: TextEdit::default(),
             folders: Vec::new(),
+            local: false,
             agent: Harness::from_word(agent.unwrap_or(&AGENTS[0])),
             claude_model: model.unwrap_or(&OWN_DEFAULT),
             pi_model: TextEdit::new(pi_model.unwrap_or_default()),
@@ -105,6 +114,7 @@ enum Spot {
     /// The cross of this folder.
     Folder(usize),
     Add,
+    Local,
     Agent,
     /// Not there without an agent.
     Model,
@@ -158,7 +168,7 @@ impl NewProject {
     fn spots(&self) -> Vec<Spot> {
         let mut all = vec![Spot::Name, Spot::Goal];
         all.extend((0..self.words.folders.len()).map(Spot::Folder));
-        all.extend([Spot::Add, Spot::Agent]);
+        all.extend([Spot::Add, Spot::Local, Spot::Agent]);
         all.extend(self.words.agent.map(|_| Spot::Model));
         all.extend([Spot::Cancel, Spot::Create]);
         all
@@ -176,7 +186,12 @@ impl NewProject {
         match spot {
             Spot::Name | Spot::Goal => true,
             Spot::Model => self.words.agent == Some(Harness::Pi),
-            Spot::Folder(_) | Spot::Add | Spot::Agent | Spot::Cancel | Spot::Create => false,
+            Spot::Folder(_)
+            | Spot::Add
+            | Spot::Local
+            | Spot::Agent
+            | Spot::Cancel
+            | Spot::Create => false,
         }
     }
 
@@ -348,6 +363,28 @@ impl NewProject {
                 boxed(field, self.at == Spot::Model)
             }
         });
+        let tick = el()
+            .size(SIGN, SIGN)
+            .center()
+            .border(LINE, rgb(theme.quiet))
+            .children(self.words.local.then(|| icon(&CHECK, SIGN - 4.0)));
+        let local = row()
+            .key("local")
+            .role("checkbox")
+            .label("Local")
+            .checked(self.words.local)
+            .w_full()
+            .py(6.0)
+            .px(EDGE - LINE)
+            .gap(STEP)
+            .items_center()
+            .border(LINE, rgb(edge(Spot::Local)))
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(rgb(theme.selected))
+            .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Local, tx))
+            .child(tick)
+            .child(text("Local").font(theme.font).color(rgb(theme.ink)))
+            .child(quiet("Only on this computer").truncate());
         // The server gives the folder its name, and another number when that is taken.
         let folder = match self.machine == HERE {
             true => format!(" in {}", clean(&s.settings.now.project_folder)),
@@ -397,6 +434,7 @@ impl NewProject {
                     .children(wrong(Wrong::Folders)),
             )
             .child(quiet(&place).wrap().w(width - 2.0 * EDGE))
+            .child(local)
             .child(
                 part()
                     .key("agent")
@@ -542,6 +580,7 @@ impl Window {
             Spot::Goal => tx.scroll_into_view("new-goal"),
             Spot::Folder(at) => tx.scroll_into_view(format!("folder-{at}")),
             Spot::Add => tx.scroll_into_view("add"),
+            Spot::Local => tx.scroll_into_view("local"),
             Spot::Agent => tx.scroll_into_view("agent"),
             Spot::Model => tx.scroll_into_view("model"),
             Spot::Cancel | Spot::Create => {}
@@ -571,7 +610,10 @@ impl Window {
             }
             Key::Escape => self.leave_new(),
             // A value is chosen already, so Enter goes on with it.
-            Key::Enter if matches!(at, Spot::Name | Spot::Agent | Spot::Model) && !is_repeat => {
+            Key::Enter
+                if matches!(at, Spot::Name | Spot::Local | Spot::Agent | Spot::Model)
+                    && !is_repeat =>
+            {
                 self.act_in_new(Spot::Create, tx)
             }
             Key::Left if !is_field => self.turn_in_new(at, -1, tx),
@@ -641,6 +683,9 @@ impl Window {
         let machine = dialog.machine;
         match spot {
             Spot::Name | Spot::Goal | Spot::Agent | Spot::Model => {}
+            Spot::Local => {
+                self.choose_in_new(spot, |words| words.local = !words.local, tx);
+            }
             Spot::Folder(at) => {
                 if at < dialog.words.folders.len() {
                     dialog.words.folders.remove(at);
@@ -697,6 +742,7 @@ impl Window {
             ("name", Some(json!(name))),
             ("goal", (!goal.is_empty()).then(|| json!(goal))),
             ("folder", (!folders.is_empty()).then(|| json!(folders))),
+            ("local", words.local.then_some(json!(true))),
             ("agent", words.agent.map(|agent| json!(agent.word()))),
             ("model", model.map(|model| json!(model))),
         ];

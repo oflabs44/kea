@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{Giver, PaneId, Task, TaskState, Text, WaitsFor, Watch};
+use kea_client::{Giver, PaneId, Task, TaskState, Text, There, WaitsFor, Watch};
 
 use crate::cli::Side::{Left, Right};
 use crate::cli::{ago, caller, clean, columns, span};
@@ -49,6 +49,14 @@ pub fn state(task: &Task) -> String {
     }
 }
 
+/// A pane of another machine, such as `pc:14`.
+fn far(there: &There) -> String {
+    match there.pane {
+        Some(pane) => format!("{}:{}", clean(&there.host), pane.0),
+        None => clean(&there.host),
+    }
+}
+
 /// One line for each.
 pub fn list(tasks: Vec<Task>) -> String {
     if tasks.is_empty() {
@@ -63,13 +71,13 @@ pub fn list(tasks: Vec<Task>) -> String {
             task.project.0.to_string(),
             match &task.giver {
                 Giver::Pane { from } => from.0.to_string(),
-                Giver::There { from_there } => match from_there.pane {
-                    Some(pane) => format!("{}:{}", clean(&from_there.host), pane.0),
-                    None => clean(&from_there.host),
-                },
+                Giver::There { from_there } => far(from_there),
                 Giver::Nobody {} => "-".to_owned(),
             },
-            or_none(task.pane().map(|pane| pane.0)),
+            match &task.does_there {
+                Some(there) => far(there),
+                None => or_none(task.pane().map(|pane| pane.0)),
+            },
             since(task),
             clean(&task.title),
             state(task),
@@ -116,6 +124,9 @@ pub fn whole(task: Task, is_far: bool) -> String {
         state(&task),
         since(&task)
     );
+    if let Some(there) = &task.does_there {
+        said += &format!("pane: {}\n", far(there));
+    }
     if let Some(PaneId(pane)) = task.pane() {
         said += &format!("pane: {pane}\n");
         if own == Some(pane) {

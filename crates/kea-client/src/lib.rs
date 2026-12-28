@@ -30,7 +30,7 @@ pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
     Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
     PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
-    ToMachine, same_host,
+    ToMachine, Tried, Tries, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 use kea_protocol::frame::{self, Malformed};
@@ -42,8 +42,8 @@ pub use kea_protocol::state::{
     Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Content,
     Diagnosis, Direction, Doubt, Editor, EditorView, FarProject, FooterWord, Giver, Guest, Helps,
     HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification, NotificationState, Owner,
-    Pane, PaneId, PaneStatus, Part, Places, PluginView, Position, Project, ProjectId, Question,
-    QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
+    Pane, PaneId, PaneStatus, Part, Place, Places, PluginView, Position, Project, ProjectId,
+    Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Watch, Worker, WorkerState, with_worker,
 };
@@ -56,6 +56,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
+use machine::AtHome;
 pub use machine::{Contact, Lent, Link, Machine, Start, Status, lasted};
 pub use pick::Pick;
 pub use profile::{Profile, home};
@@ -206,7 +207,13 @@ impl Connection {
         match tokio::time::timeout(HELLO, greeted).await {
             Ok(Ok(hello)) => {
                 let machine = hello.machine;
-                Ok(Connection::begin(stream, buffer, Carrier::Socket, machine))
+                Ok(Connection::begin(
+                    stream,
+                    buffer,
+                    Carrier::Socket,
+                    machine,
+                    None,
+                ))
             }
             Ok(Err(Error::Ended(_))) => Err(Error::NoServer),
             Ok(Err(error)) => Err(error),
@@ -220,6 +227,7 @@ impl Connection {
         buffer: Vec<u8>,
         carrier: Carrier,
         machine: MachineId,
+        home: Option<AtHome>,
     ) -> Connection {
         let (jobs, todo) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared::default());
@@ -230,6 +238,7 @@ impl Connection {
             todo,
             jobs.downgrade(),
             shared.clone(),
+            home,
         );
         tokio::spawn(task.run());
         Connection {
@@ -257,7 +266,12 @@ impl Connection {
 
     /// Which machines are connected with the server.
     pub async fn connections(&self) -> Result<Connections, Error> {
-        self.ask(Ask::Connections {}).await
+        self.ask(Ask::Connections { reached: None }).await
+    }
+
+    /// The server tries at once to connect with this machine, or with all, and says what became of it.
+    pub async fn connect_machines(&self, name: Option<String>) -> Result<Tries, Error> {
+        self.ask(Ask::Connect { name }).await
     }
 
     /// Every command of the server.

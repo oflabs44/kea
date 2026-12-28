@@ -109,7 +109,7 @@ fn program(id: u64, command: &str) -> Listed {
 fn home_with_a_project() -> Home {
     let home = Home::with_workers(Way::Session);
     let server = home.serve();
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     server.kill();
     home
 }
