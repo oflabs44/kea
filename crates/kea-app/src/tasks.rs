@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use kea_client::theme::Rgb;
 use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
-use rune::{Anim, Cursor, El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text, tok};
+use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, json};
 
 use crate::agent::DOT;
@@ -13,13 +13,15 @@ use crate::button::{self, Is, Rank};
 use crate::draw::rgb;
 use crate::editor::page::part;
 use crate::footer::{ago, passed};
-use crate::layout::{self, EDGE, LINE, OVER, Rect, SIGN as LOOKS, STEP, TITLE};
+use crate::ground;
+use crate::layout::{self, EDGE, INNER, LINE, OVER, Rect, SIGN as LOOKS, STEP, TITLE};
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE, Machine, On};
 use crate::order::Did;
+use crate::page;
 use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
-use crate::sidebar::{self, ABOVE, Waiting, chevron};
+use crate::sidebar::{self, Waiting, chevron};
 use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::{Which, Window, bar, cross};
@@ -37,13 +39,13 @@ const ROW: f32 = 48.0;
 /// The name of a group, with the line below it.
 const HEAD: f32 = layout::ROW + LINE;
 /// Where the words of a row begin, below the name of its group.
-const WORDS: f32 = EDGE + LOOKS + STEP;
+const WORDS: f32 = INNER + LOOKS + STEP;
 /// Of one that nobody does yet: only its title.
 const LOW_ROW: f32 = layout::ROW;
 /// The names of what one knows about a task.
 const FACT: f32 = 84.0;
 /// Of a project, in the switch.
-const MOST_NAME: f32 = 160.0;
+const MOST_NAME: usize = 24;
 /// From here on, the list and the chosen task are beside each other.
 const WIDE: f32 = 760.0;
 const LIST: (f32, f32) = (320.0, 440.0);
@@ -575,10 +577,10 @@ impl Window {
 
     /// `at`: its place. `buttons`: as for [`bar`].
     pub fn tasks_view(&self, page: &Tasks, at: Rect, buttons: (f32, f32)) -> El {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
-        let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
+        let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
         let is_narrow = at.w < WIDE;
         let back = (is_narrow && page.does != Does::Chooses).then(|| {
             let back = button("All tasks", theme).mr(8.0);
@@ -589,8 +591,10 @@ impl Window {
             })
         });
         let bar = bar(buttons, theme)
+            .window_drag()
             .child(sidebar::sign_of_page(Which::Tasks, theme.ink))
             .child(title.ml(STEP - OVER))
+            .children(self.wrong(at.w / 2.0))
             .child(spacer())
             .children(back)
             .children(self.whose(page))
@@ -614,7 +618,7 @@ impl Window {
         } else {
             let list = (at.w * 0.4).clamp(LIST.0, LIST.1).floor();
             body.child(self.list(page, &groups, (list, room)))
-                .child(el().w(LINE).h_full().fill(rgb(theme.line)))
+                .child(el().w(LINE).h_full().fill(ground::hair(theme)))
                 .children(self.chosen_view(page, at.w - list - LINE))
         };
         col().w_full().h_full().label(NAME).child(bar).child(body)
@@ -622,38 +626,26 @@ impl Window {
 
     /// The switch between all tasks and those of this project. The one that counts has the ground of a chosen row.
     fn whose(&self, page: &Tasks) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let (project, _) = self.project()?;
-        let part = |of: Of, name: &str| {
-            let is_chosen = page.of == of;
-            let color = if is_chosen { theme.ink } else { theme.quiet };
-            let name = text(name.to_owned()).font(theme.font).color(rgb(color));
-            let part = row().h_full().px(10.0).center().max_w(MOST_NAME);
-            let part = part.child(name.min_w(0.0).truncate());
-            let part = part.hover_group().focusable(false).cursor(Cursor::Pointer);
-            let part = part.on_press(move |s: &mut Window| {
-                if s.tasks.as_ref().is_some_and(|page| page.of != of) {
-                    s.turn_tasks();
-                }
-            });
-            match is_chosen {
-                true => part.fill(rgb(theme.selected)),
-                false => part
-                    .hover_fill(rgb(theme.selected).alpha(0.5))
-                    .press_fill(rgb(theme.selected))
-                    .press_motion(Anim::INSTANT, tok::motion::SNAPPY),
-            }
+        // One chooses it as a value in the settings, and a long name gives way.
+        let name: String = match project.id.name.chars().count() > MOST_NAME {
+            true => project
+                .id
+                .name
+                .chars()
+                .take(MOST_NAME)
+                .chain(['…'])
+                .collect(),
+            false => project.id.name.clone(),
         };
-        let all = part(Of::All, "All projects").key("tasks-of-all");
-        let own = part(Of::Project, &project.id.name).key("tasks-of-project");
-        let both = row().h(button::HEIGHT).padding(LINE).mr(STEP);
-        let both = both.border(LINE, rgb(theme.line));
-        Some(
-            both.role("group")
-                .label("Whose tasks")
-                .child(all)
-                .child(own),
-        )
+        let values = [(Of::All, "All projects".to_owned()), (Of::Project, name)];
+        let both = page::one_of(values, page.of, theme.line, theme, |s, of, _| {
+            if s.tasks.as_ref().is_some_and(|page| page.of != of) {
+                s.turn_tasks();
+            }
+        });
+        Some(both.role("group").label("Whose tasks").mr(STEP))
     }
 
     fn list(
@@ -663,11 +655,11 @@ impl Window {
         (width, room): (f32, f32),
     ) -> El {
         let is_mixed = self.only(page).is_none();
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams = Teams::new(&self.machines);
         let mut parts = Vec::new();
-        let line = || el().w_full().h(LINE).fill(rgb(theme.line));
+        let line = || el().w_full().h(LINE).fill(ground::hair(theme));
         for (group, name, own) in groups {
             let head = self.head(page, *group, name, own.len());
             let head = col().w_full().child(head).child(line());
@@ -700,7 +692,7 @@ impl Window {
                     .justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
                 rows.push(
-                    ground(line, page.at == Some(at), theme)
+                    chooses(line, page.at == Some(at), theme)
                         .key(key_of(at))
                         .label(
                             [Some(&task.title[..]), Some(*name), who.as_deref()]
@@ -736,7 +728,7 @@ impl Window {
 
     /// The name of a group, with its sign before it and its number after it. Rows go under it, so it has a ground.
     fn head(&self, page: &Tasks, group: Group, name: &str, count: usize) -> El {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let is_done = group == Group::Done;
         let (font, color) = match is_done {
             true => (theme.font, theme.quiet),
@@ -754,7 +746,7 @@ impl Window {
             Group::Done => chevron(page.shows_done, theme),
         };
         let number = text(count.to_string()).font(theme.font);
-        let head = row().w_full().h(layout::ROW).px(EDGE).gap(STEP);
+        let head = row().w_full().h(layout::ROW).pl(INNER).pr(EDGE).gap(STEP);
         let head = head
             .items_center()
             .child(el().size(LOOKS, LOOKS).center().child(sign))
@@ -764,14 +756,14 @@ impl Window {
         if !is_done {
             return head;
         }
-        ground(head, page.at == Some(Spot::Done), theme)
+        chooses(head, page.at == Some(Spot::Done), theme)
             .key(key_of(Spot::Done))
             .label(format!("{name}, {count}"))
             .expanded(page.shows_done)
             .on_press(|s: &mut Window| s.fold_done())
     }
 
-    /// With the machine, when there are several.
+    /// With the machine, when who does it is on another one than this window.
     fn project_of(&self, id: On<u64>, task: &Task) -> String {
         let machine = &self.machines[id.machine.0];
         let mut projects = machine.server.last().into_iter().flat_map(|w| &w.projects);
@@ -786,12 +778,12 @@ impl Window {
             }),
         };
         let project = project.map_or("", |name| &name[..]);
-        if is_everywhere {
-            return project.to_owned();
-        }
-        match self.machines.len() {
-            1 => project.to_owned(),
-            _ => format!("{project}, {}", machine.name),
+        let doer = team::doer(&self.machines, id.machine, task).map(|pane| pane.machine);
+        // What nobody does yet in a project of all machines is on none of them.
+        let at = doer.or((!is_everywhere).then_some(id.machine));
+        match at.filter(|at| *at != HERE) {
+            Some(at) => format!("{project}, {}", self.machines[at.0].name),
+            None => project.to_owned(),
         }
     }
 
@@ -811,7 +803,7 @@ impl Window {
 
     /// All of the chosen task. Only its long texts come later, below all else, so that nothing moves.
     fn chosen_view(&self, page: &Tasks, width: f32) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
         let room = (width - 2.0 * EDGE).min(LONGEST).floor();
         let says = |says: String, color| text(says).font(theme.font).color(rgb(color));
@@ -858,23 +850,23 @@ impl Window {
             .child(number);
         let head = col()
             .w(width - 2.0 * EDGE)
-            // Level with the first row of the sidebar. Larger letters stand a point lower in their line, and
+            // The words are level with the first row of the list. Larger letters stand a point lower in their line, and
             // here the bottoms of the letters count.
-            .pt(ABOVE + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
+            .pt(6.0 + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
             .pb(16.0)
             .child(title.pb(10.0))
             .children(facts)
             .children(self.buttons(page, (id, task), group));
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
         let body = body.px(EDGE).py(EDGE).children(self.texts(page, id, room));
-        let line = el().w_full().h(LINE).fill(rgb(theme.line));
+        let line = el().w_full().h(LINE).fill(ground::hair(theme));
         let all = col().w(width).h_full().child(el().px(EDGE).child(head));
         Some(all.child(line).child(body.scroll(ScrollSpec::default())))
     }
 
     fn buttons(&self, page: &Tasks, item: Item, group: Group) -> Option<El> {
-        let theme = &self.theme;
-        let line = row().h(button::HEIGHT).mt(EDGE).gap(STEP).items_center();
+        let theme = &self.theme.on(&self.theme.grounds.page);
+        let line = row().h(layout::BUTTON).mt(EDGE).gap(STEP).items_center();
         let machine = &self.machines[item.0.machine.0];
         if machine.server.now().is_none() {
             let pane = team::doer(&self.machines, item.0.machine, item.1);
@@ -928,7 +920,7 @@ impl Window {
 
     /// The newest first: why it waits, or what came out, and then what to do.
     fn texts(&self, page: &Tasks, id: On<u64>, width: f32) -> Option<El> {
-        let theme = &self.theme;
+        let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let task = match page.whole()? {
             Ok(task) if page.is_of(id, task) => task,
@@ -1035,12 +1027,8 @@ fn dot(color: Rgb) -> El {
 }
 
 /// A row that one can choose.
-pub fn ground(line: El, is_chosen: bool, theme: &Theme) -> El {
-    let line = line.hover_group().focusable(false).press_on_down();
-    match is_chosen {
-        true => line.fill(rgb(theme.selected)),
-        false => line.hover_fill(rgb(theme.selected).alpha(0.5)),
-    }
+pub fn chooses(line: El, is_chosen: bool, theme: &Theme) -> El {
+    ground::line(line.focusable(false).press_on_down(), is_chosen, theme)
 }
 
 fn button(says: &'static str, theme: &Theme) -> El {

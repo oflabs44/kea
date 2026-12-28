@@ -451,7 +451,7 @@ export const render = () => <row pad={16} gap="edge" align="start">
     <text size={32} weight="bold" color="done" tabular>{42}</text>
     <text color="#ff8800">open pulls</text>
   </col>
-  <box grow={1} fill="done/15"><row hover="selected" onPress={() => call("second")}><text>Go</text></row></box>
+  <box grow={1} fill="done/15"><row hover="hover" onPress={() => call("second")}><text>Go</text></row></box>
   <col><List><Item key="a" onPress={() => call("third")}><Text>Ada</Text></Item></List></col>
   <rich size={13}>See {{ text: "the page", href: "https://a.test/x", bold: true }}</rich>
   <rich items={["and ", { text: "more", color: "failed" }]} />
@@ -591,10 +591,13 @@ export const render = () => <>
             ("<box matched=\"x\" />", "a view has no 'matched'"),
             ("<box focusable />", "a view has no 'focusable'"),
             ("<box layout />", "a view has no 'layout'"),
-            ("<box radius={8} />", "the corners in Kea are square"),
+            (
+                "<box radius={8} />",
+                "'radius' is one of group, control, part, small, not 8",
+            ),
             (
                 "<box corners={[8, 8, 0, 0]} />",
-                "the corners in Kea are square",
+                "a view has no 'corners': all four are alike",
             ),
             (
                 "<rich>a<box onPress={() => {}}>b</box></rich>",

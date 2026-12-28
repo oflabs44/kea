@@ -4,13 +4,18 @@ use std::ops::Deref;
 
 use kea_client::look::{CurrentLine, CursorStyle};
 use kea_client::theme::Colours;
+use kea_client::theme::ground::{Ground, Grounds};
 use kea_client::{Look, Settings};
 use kea_term::Colors;
 use rune::{Family, TextStyle};
 
 #[derive(Clone)]
 pub struct Theme {
+    /// As the person has them: the window compares them to see whether its look is another one.
     pub colours: Colours,
+    pub grounds: Grounds,
+    /// The one of [`Theme::grounds`] that the words and layers of this theme are for.
+    pub ground: Ground,
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
@@ -76,6 +81,13 @@ pub fn row_of(size: f32) -> f32 {
     row(f64::from(size), ROWS)
 }
 
+/// A font of the UI in another size, from the one that the person set.
+pub fn sized(style: TextStyle, more: f32) -> TextStyle {
+    let size = style.size + more;
+    let new = TextStyle::new(size, style.weight).family(style.family);
+    new.lh(row_of(size))
+}
+
 /// Every row begins on a whole point, so that lines stay sharp.
 fn row(size: f64, line_height: f64) -> f32 {
     (size * line_height).floor() as f32
@@ -98,7 +110,10 @@ impl Theme {
             let style = TextStyle::new(size as f32, settings.font.weight as f32).family(code);
             style.lh(row(size, line_height))
         };
+        let grounds = colours.grounds();
         Theme {
+            ground: grounds.content,
+            grounds,
             colours,
             font,
             strong: ui(0.0, 600.0),
@@ -111,6 +126,14 @@ impl Theme {
             current_line: settings.current_line,
             block: settings.cursor.style,
         }
+    }
+
+    /// For what stands on this ground: its words, and its layers. What Kea draws there takes the theme from here.
+    pub fn on(&self, ground: &Ground) -> Theme {
+        let mut own = self.clone();
+        own.ground = *ground;
+        (own.colours.ink, own.colours.quiet) = (ground.ink, ground.quiet);
+        own
     }
 
     pub fn terminal(&self) -> Colors {

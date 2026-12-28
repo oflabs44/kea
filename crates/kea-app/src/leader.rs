@@ -1,6 +1,5 @@
 //! The leader key: after it, the next key does something in Kea, and the hints say what each one does.
-//! See "The leader, without modes" in `docs/architecture.md`. Sizes and spaces are those of
-//! `docs/design/app.css`.
+//! See "The leader, without modes" in `docs/architecture.md`.
 
 use kea_nvim::hints::Hint;
 use kea_term::Key;
@@ -10,7 +9,7 @@ use rune::{El, KeyEvent, Mods, ScrollSpec, col, el, row, text};
 use crate::call::Call;
 use crate::draw::{floating, rgb};
 use crate::keys::key;
-use crate::layout::{LINE, TITLE};
+use crate::layout::{EDGE, LINE, TITLE};
 use crate::panel::PAD;
 use crate::shortcuts::{Keys, Next};
 use crate::theme::Theme;
@@ -119,9 +118,9 @@ pub fn after(keys: &Keys, before: &[Key]) -> Vec<Hint> {
     hints.collect()
 }
 
-/// The hints of the leader, and those of a half-typed command in an editor. In the corner at the right of this room,
-/// which is all above the footer.
+/// The hints of the leader, and those of a half-typed command in an editor. In the corner at the right of the window.
 pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
+    let theme = &theme.on(&theme.grounds.floats);
     let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
     // All words start at the same place, also beside a long key.
     let of_keys = widest(&mut hints.iter().map(|hint| advance(&hint.keys, theme.key)));
@@ -150,10 +149,12 @@ pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
         lines.push(row().h(ROW).px(PAD).items_center().child(says));
     }
     // One point more, since a text that just fits can lose its end.
-    let width = (width + 2.0 * PAD + 1.0).min(w - LINE);
+    let width = (width + 2.0 * PAD + 1.0).min(w - 2.0 * (LINE + EDGE));
     // The titles of the panes stay free, and no row is cut. What is too long goes on in columns beside.
-    let room = ((h - TITLE - 2.0 * ROOM - LINE) / ROW).floor().max(1.0) as usize;
-    let columns = (lines.len().div_ceil(room)).min(((w - LINE) / width) as usize);
+    let room = ((h - TITLE - EDGE - 2.0 * (ROOM + LINE)) / ROW)
+        .floor()
+        .max(1.0) as usize;
+    let columns = (lines.len().div_ceil(room)).min(((w - 2.0 * (LINE + EDGE)) / width) as usize);
     let tall = lines.len().div_ceil(columns);
     let mut lines = lines.into_iter();
     let parts = (0..columns).map(|_| col().w(width).children(lines.by_ref().take(tall)));
@@ -169,21 +170,20 @@ pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
         true => rows.scroll(ScrollSpec::default()).scroll_edge_fade(ROW),
         false => rows,
     };
-    let width = width * columns as f32 + LINE;
-    let height = list + 2.0 * ROOM + LINE;
+    let width = width * columns as f32 + 2.0 * LINE;
+    let height = list + 2.0 * (ROOM + LINE);
     let card = col()
         .key("hints")
         .role("menu")
         .label("Keys")
-        .absolute(w - width, h - height)
+        .absolute(w - width - EDGE, h - height - EDGE)
         .size(width, height)
         .pt(ROOM + LINE)
         .pl(LINE)
         // A click here is not for the pane below.
         .on_press(|_: &mut Window| {})
         .child(rows);
-    // The edge of the window and the line of the footer are its other sides.
-    floating(card, [LINE, 0.0, 0.0, LINE], theme)
+    floating(card, theme)
 }
 
 #[cfg(test)]

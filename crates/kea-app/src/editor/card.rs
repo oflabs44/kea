@@ -18,7 +18,8 @@ use super::gutter;
 use super::look::{Look, Mark as Sign, readable};
 use super::markdown::{Block, Mark, Sign as Before, Text, read};
 use super::page::Laid;
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
+use crate::ground;
 use crate::layout::{LINE, Rect};
 use crate::machine::On;
 use crate::panel::{LINE_HEIGHT, PAD, one_of};
@@ -50,6 +51,7 @@ const DOT: f32 = 5.0;
 const BEFORE: f32 = 6.0;
 /// Of a task.
 const BOX: f32 = 13.0;
+const BOX_CORNER: f32 = 4.0;
 /// It stays so far from the edges of the window, and from its word.
 pub const EDGE: f32 = 8.0;
 pub const BESIDE: f32 = 3.0;
@@ -267,6 +269,7 @@ impl Shown {
         window: (f32, f32),
         theme: &Theme,
     ) -> El {
+        let theme = &theme.on(&theme.grounds.floats);
         let most = WIDE.min(window.0 - 2.0 * EDGE);
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
@@ -443,7 +446,7 @@ impl Shown {
                 false
             })
             .child(body);
-        floating(card, AROUND, theme)
+        floating(card, theme)
     }
 
     fn body(&self, id: On<PaneId>, width: f32, theme: &Theme) -> (El, f32) {
@@ -490,7 +493,7 @@ impl Shown {
 
 /// From edge to edge.
 fn line(theme: &Theme) -> El {
-    el().w_full().h(LINE).fill(rgb(theme.line))
+    el().w_full().h(LINE).fill(ground::hair(theme))
 }
 
 impl Drawn {
@@ -748,10 +751,14 @@ pub fn item(sign: &Before, font: TextStyle, width: f32, theme: &Theme) -> El {
     let place = row().size(width, font.line_height).pr(BEFORE);
     place.items_center().justify_end().child(match sign {
         Before::Dot => el().size(DOT, DOT).radius(DOT / 2.0).fill(quiet),
-        Before::Task(false) => el().size(BOX, BOX).border(LINE, quiet),
+        Before::Task(false) => el().size(BOX, BOX).radius(BOX_CORNER).border(LINE, quiet),
         Before::Task(true) => {
             let tick = text("\u{2713}").font(font.lh(BOX));
-            let place = el().size(BOX, BOX).fill(rgb(theme.active)).center();
+            let place = el()
+                .size(BOX, BOX)
+                .radius(BOX_CORNER)
+                .fill(rgb(theme.active))
+                .center();
             place.child(tick.color(rgb(theme.surface)))
         }
         Before::Number(number) => text(format!("{number}.")).font(font).color(quiet).nowrap(),

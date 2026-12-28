@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -11,6 +11,10 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::settings::check_name;
+
+pub mod ground;
+
+use ground::Grounds;
 
 pub type Rgb = [u8; 3];
 
@@ -22,10 +26,14 @@ pub struct Colours {
     pub selected: Rgb,
     pub line: Rgb,
     pub floats: Rgb,
+    pub sidebar: Rgb,
+    pub selection: Rgb,
     pub quiet: Rgb,
     pub needs_you: Rgb,
     pub done: Rgb,
     pub failed: Rgb,
+    pub warning: Rgb,
+    pub info: Rgb,
     pub cursor: Rgb,
     pub mode: Mode,
     pub code: Code,
@@ -60,22 +68,23 @@ pub const YELLOW: usize = 3;
 pub const BLUE: usize = 4;
 
 /// Each colour as a file has it, and what it is for. The first three must be there.
-pub const ROLES: [(&str, &str); 40] = [
+pub const ROLES: [(&str, &str); 44] = [
     ("surface", "behind everything"),
     ("ink", "text"),
-    ("active", "the line around the active pane, and keys"),
-    (
-        "selected",
-        "behind a chosen row, and the line of the cursor",
-    ),
+    ("active", "what is chosen or active, and keys"),
+    ("selected", "behind the line of the cursor"),
     ("line", "between the parts"),
-    ("floats", "behind what floats: the panel, cards, notes"),
+    ("floats", "behind what floats, brighter than the surface"),
+    ("sidebar", "behind the sidebar"),
+    ("selection", "behind selected text"),
     ("quiet", "text that is not important now"),
     ("needs_you", "an agent that waits for you"),
     ("done", "good, and what is added"),
     ("failed", "errors, and what is removed"),
+    ("warning", "warnings of the code"),
+    ("info", "information about the code"),
     ("cursor", "the cursor"),
-    ("mode.normal", "the mode of an editor, in the footer"),
+    ("mode.normal", "the mode of an editor, in its header"),
     ("mode.insert", ""),
     ("mode.visual", "also select"),
     ("mode.replace", ""),
@@ -91,8 +100,8 @@ pub const ROLES: [(&str, &str); 40] = [
     ("terminal.black", ""),
     ("terminal.red", ""),
     ("terminal.green", ""),
-    ("terminal.yellow", "also warnings, changes, and found text"),
-    ("terminal.blue", "also information"),
+    ("terminal.yellow", "also changes, and found text"),
+    ("terminal.blue", ""),
     ("terminal.magenta", ""),
     ("terminal.cyan", ""),
     ("terminal.white", "text, so it is dark in a light theme"),
@@ -121,18 +130,33 @@ pub const SHIPPED: [(&str, &str); 3] = [
 struct Written {
     from: Option<String>,
     colours: BTreeMap<&'static str, Rgb>,
+    /// Each colour that Kea does not know, with its line.
+    unknown: Vec<String>,
 }
 
-/// The theme with this name, and each file that it is made of, also one that is not there. A file of the person wins
-/// over one of Kea. An error is for a person, and names the file.
-pub fn read(folder: &Path, name: &str) -> (Result<Colours, String>, Vec<PathBuf>) {
-    let mut files = Vec::new();
-    let colours = follow(folder, name, &mut files).and_then(|all| {
+/// What came of reading a theme.
+pub struct Read {
+    /// An error is for a person, and names the file.
+    pub colours: Result<Colours, String>,
+    /// Each file that it is made of, also one that is not there.
+    pub files: Vec<PathBuf>,
+    /// The colours in them that Kea does not know: from a newer Kea, or a typing error. They change nothing.
+    pub unknown: Vec<String>,
+}
+
+/// The theme with this name. A file of the person wins over one of Kea.
+pub fn read(folder: &Path, name: &str) -> Read {
+    let (mut files, mut unknown) = (Vec::new(), Vec::new());
+    let colours = follow(folder, name, &mut files, &mut unknown).and_then(|all| {
         made(&all).map_err(|role| {
             format!("themes/{name}.toml: it needs '{role}', such as {role} = \"#1b1f18\"")
         })
     });
-    (colours, files)
+    Read {
+        colours,
+        files,
+        unknown,
+    }
 }
 
 /// What the theme and all that it starts from say. The nearest one wins.
@@ -140,6 +164,7 @@ fn follow(
     folder: &Path,
     name: &str,
     files: &mut Vec<PathBuf>,
+    unknown: &mut Vec<String>,
 ) -> Result<BTreeMap<&'static str, Rgb>, String> {
     let mut all = BTreeMap::new();
     let mut names: Vec<String> = Vec::new();
@@ -172,6 +197,8 @@ fn follow(
             Err(e) => return Err(format!("Cannot read themes/{name}.toml: {e}")),
         };
         let written = written(&text).map_err(|why| format!("themes/{name}.toml, {why}"))?;
+        let says = |why| format!("themes/{name}.toml, {why}");
+        unknown.extend(written.unknown.into_iter().map(says));
         for (role, color) in written.colours {
             all.entry(role).or_insert(color);
         }
@@ -215,12 +242,12 @@ fn written(text: &str) -> Result<Written, String> {
         format!("{}: {}", line(at), e.message())
     })?;
     let mut written = Written::default();
-    let mut take = |name: String, value: &Spanned<DeValue>| {
+    let mut take = |name: String, value: &Spanned<DeValue>| -> Result<(), String> {
         let line = line(value.span().start);
         let Some((role, _)) = ROLES.iter().find(|(role, _)| *role == name) else {
-            return Err(format!(
-                "{line}: there is no colour '{name}'. 'kea theme print' has all of them"
-            ));
+            let why = format!("{line}: there is no colour '{name}'");
+            written.unknown.push(why);
+            return Ok(());
         };
         let color = value.get_ref().as_str().and_then(hex);
         let color =
@@ -267,11 +294,17 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
     let or = |role, made: Rgb| written.get(role).copied().unwrap_or(made);
 
     let selected = or("selected", mix(ink, surface, 0.12));
-    let floats = match is_light {
-        true => mix([255; 3], surface, 0.6),
-        false => mix([0; 3], surface, 0.22),
+    // A shadow says little on a dark ground, so what floats is brighter there, also where a file has it darker or
+    // hardly brighter.
+    let raised = mix(active, surface, 0.09);
+    let floats = match (written.get("floats"), is_light) {
+        (Some(own), true) => *own,
+        (Some(own), false) if light(*own) >= light(raised) => *own,
+        (None, true) => mix([255; 3], surface, 0.6),
+        (_, false) => raised,
     };
-    let floats = or("floats", floats);
+    // Clearly another ground than that of the content, more by its brightness than by its colour.
+    let sidebar = or("sidebar", mix(active, mix(ink, surface, 0.08), 0.04));
     // One can read it on each ground of the window.
     let clear = |color| readable(color, ink, &[surface, floats, selected], CONTRAST).unwrap_or(ink);
     let in_footer = |color| readable(color, ink, &[surface], CONTRAST).unwrap_or(ink);
@@ -298,10 +331,14 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
         selected,
         line: or("line", mix(ink, surface, 0.15)),
         floats,
+        sidebar,
+        selection: or("selection", mix(active, surface, 0.25)),
         quiet,
         needs_you: or("needs_you", clear(mix(red, yellow, 0.5))),
         done: or("done", green),
         failed: or("failed", red),
+        warning: or("warning", yellow),
+        info: or("info", blue),
         cursor: or("cursor", ink),
         mode: Mode {
             // It is there most of the time, so it is the quiet one.
@@ -395,6 +432,11 @@ impl Colours {
         is_light(self.surface, self.ink)
     }
 
+    /// Make them once for a theme, and keep them.
+    pub fn grounds(&self) -> Grounds {
+        Grounds::of(self)
+    }
+
     /// Each colour, in the order of [`ROLES`].
     pub fn all(&self) -> impl Iterator<Item = Rgb> {
         let (mode, code) = (&self.mode, &self.code);
@@ -405,10 +447,14 @@ impl Colours {
             self.selected,
             self.line,
             self.floats,
+            self.sidebar,
+            self.selection,
             self.quiet,
             self.needs_you,
             self.done,
             self.failed,
+            self.warning,
+            self.info,
             self.cursor,
             mode.normal,
             mode.insert,
@@ -430,7 +476,7 @@ impl Colours {
     pub fn behind(&self, what: Behind) -> Rgb {
         let yellow = self.terminal[YELLOW];
         let (color, share) = match what {
-            Behind::Selection => (self.active, 0.25),
+            Behind::Selection => return self.selection,
             Behind::Found => (yellow, 0.22),
             Behind::Pair => (self.active, 0.35),
             Behind::Same => (self.ink, 0.12),
@@ -455,9 +501,7 @@ impl Colours {
             let words = ["ink", "quiet", "active", "needs_you", "done", "failed"];
             words.contains(&role)
         };
-        let is_code = |role: &str| {
-            role.starts_with("code.") || ["terminal.yellow", "terminal.blue"].contains(&role)
-        };
+        let is_code = |role: &str| role.starts_with("code.") || ["warning", "info"].contains(&role);
         let grounds = [
             (self.surface, "surface"),
             (self.floats, "floats"),
@@ -486,6 +530,16 @@ impl Colours {
             }
         }
         look("line numbers", self.faint(), "surface", self.surface);
+        for (text, color, on, behind) in self.grounds().words() {
+            let on = match on {
+                "surface" => "a chosen row",
+                "the active header" => "the active header",
+                "sidebar" => "a row of the sidebar",
+                "floats" => "a row of what floats",
+                on => on,
+            };
+            look(text, color, on, behind);
+        }
         // An editor makes each colour of code readable there, up to that of the text.
         for (behind, on) in BEHIND {
             look("ink", self.ink, on, self.behind(behind));
@@ -580,11 +634,11 @@ mod tests {
     #[test]
     fn a_person_can_read_the_themes_of_kea() {
         for ((name, _), is_light) in SHIPPED.iter().zip([false, true, false]) {
-            let colours = read(Path::new("/none"), name).0.unwrap();
+            let colours = read(Path::new("/none"), name).colours.unwrap();
             assert_eq!(unreadable(&colours), [""; 0], "{name}");
             assert_eq!(colours.is_light(), is_light, "{name}");
         }
-        assert!(Colours::of_kea() == read(Path::new("/none"), "kea-dark").0.unwrap());
+        assert!(Colours::of_kea() == read(Path::new("/none"), "kea-dark").colours.unwrap());
     }
 
     #[test]
@@ -617,12 +671,29 @@ mod tests {
                 ),
             ],
         );
-        let (colours, files) = read(&folder, "mine");
+        let Read { colours, files, .. } = read(&folder, "mine");
         let colours = colours.unwrap();
         assert_eq!((colours.ink, colours.quiet), ([255; 3], [0xaa; 3]));
         assert_eq!(colours.surface, Colours::of_kea().surface);
         let names = ["mine", "base", "kea-dark"].map(|name| folder.join(format!("{name}.toml")));
         assert_eq!(files, names);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_colour_that_kea_does_not_know_is_named_and_changes_nothing() {
+        let good = "surface = '#000000'\nink = '#ffffff'\nactive = '#ff8800'\n";
+        let with = format!("{good}inc = '#ffffff'\n[code]\nword = 7\n[later]\na = 'b'");
+        let folder = folder("later", &[("a", "from = 'b'\nquit = 1"), ("b", &with)]);
+        let read = read(&folder, "a");
+        assert!(read.colours.unwrap() == made(&written(good).unwrap().colours).unwrap());
+        let says = [
+            "a.toml, line 2: there is no colour 'quit'",
+            "b.toml, line 6: there is no colour 'code.word'",
+            "b.toml, line 4: there is no colour 'inc'",
+            "b.toml, line 7: there is no colour 'later'",
+        ];
+        assert_eq!(read.unknown, says.map(|says| format!("themes/{says}")));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -636,11 +707,6 @@ mod tests {
                 "surface = '#000000'\nin".to_owned(),
                 "themes/a.toml, line 2: ",
             ),
-            (with("inc = '#ffffff'"), "line 4: there is no colour 'inc'"),
-            (
-                with("[code]\nword = '#ffffff'"),
-                "line 5: there is no colour 'code.word'",
-            ),
             (with("quiet = '#fff'"), "line 4: quiet must be a colour"),
             (with("quiet = '#+fffff'"), "line 4: quiet must be a colour"),
             (with("quiet = 7"), "line 4: quiet must be a colour"),
@@ -651,7 +717,7 @@ mod tests {
             (with("from = '../a'"), "'../a' is no theme"),
         ] {
             let folder = folder("wrong", &[("a", &text), ("b", "from = 'a'")]);
-            let why = read(&folder, "a").0.unwrap_err();
+            let why = read(&folder, "a").colours.unwrap_err();
             assert!(why.contains(says), "{text}: {why}");
             fs::remove_dir_all(folder).unwrap();
         }
@@ -659,12 +725,12 @@ mod tests {
         // A device, as a pipe is: it has no end.
         std::os::unix::fs::symlink("/dev/zero", folder.join("zero.toml")).unwrap();
         for name in ["large", "zero"] {
-            let why = read(&folder, name).0.unwrap_err();
+            let why = read(&folder, name).colours.unwrap_err();
             assert!(why.contains("it is no file of colours"), "{why}");
         }
         fs::remove_dir_all(folder).unwrap();
         for name in ["../a", "/etc/a", "", ".", "a/b", "-a"] {
-            let (colours, files) = read(Path::new("/none"), name);
+            let Read { colours, files, .. } = read(Path::new("/none"), name);
             assert!(colours.is_err() && files.is_empty(), "{name}");
         }
     }

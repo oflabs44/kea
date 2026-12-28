@@ -589,6 +589,7 @@ impl View {
                 pictures: &self.pictures,
                 typing,
                 count: 0,
+                sides: layout::INNER,
             };
             // What is there when the pane shows does not come: only what changes later moves.
             let rows = col().w_full().mount_whole();

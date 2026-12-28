@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use kea_protocol::text::{Environment, Text};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::Profile;
@@ -40,11 +41,13 @@ pub struct Settings {
     pub terminal: Terminal,
     pub cursor: Cursor,
     pub sidebar: Bar,
-    pub status_bar: Bar,
     pub scroll: Scroll,
     pub claude: Claude,
     pub pi: Pi,
     pub new_project: NewProject,
+    /// Kea has none any more. A file that still names it stays right.
+    #[serde(skip_serializing)]
+    status_bar: IgnoredAny,
     #[serde(skip_serializing)]
     machines: BTreeMap<String, Entry>,
     #[serde(skip_serializing)]
@@ -67,7 +70,7 @@ impl Default for Settings {
             terminal: Terminal::default(),
             cursor: Cursor::default(),
             sidebar: Bar::default(),
-            status_bar: Bar::default(),
+            status_bar: IgnoredAny,
             scroll: Scroll::default(),
             claude: Claude::default(),
             pi: Pi::default(),

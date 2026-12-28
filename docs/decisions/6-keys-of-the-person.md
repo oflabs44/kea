@@ -16,7 +16,7 @@ The keys of the window were a table in the code. Where do they live, so that the
 
 1. `keys.toml`, in the folder of the profile's settings. The app writes it at a start when it is not there, and never changes it. The text of that first file (`crates/kea-app/src/keys.toml`) is the only place in the code with keys for the actions of the window.
 2. Every action of the window has a command name. What is not in the file has no key, and the command panel still lists it.
-3. A wrong file is refused as a whole. The last good keys stay, and the bottom of the window says the line and the reason. At the start there are none, so the starting keys work until the file is right.
+3. A wrong file is refused as a whole. The last good keys stay, and the sidebar says the line and the reason. At the start there are none, so the starting keys work until the file is right.
 4. The same file lists what a new pane can open. Oladayo: "there should not be a default!"
 
 ## What it costs

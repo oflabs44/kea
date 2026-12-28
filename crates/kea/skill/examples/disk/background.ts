@@ -1,4 +1,4 @@
-// Looks each minute, keeps the last hour, says it at the bottom of the window, and warns once.
+// Looks each minute, keeps the last hour, says it in the header of the pane with the keys, and warns once.
 type Look = { used: number; free: number };
 type Kea = {
 	run: (line: string) => Promise<{ output: string; errors: string; code: number }>;

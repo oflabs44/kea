@@ -1,5 +1,5 @@
 //! Where everything of a tab is in the window: plain numbers, from the layout that the server gives.
-//! All of them are in points. A split shares its space as `docs/design` does: the parts touch, and the
+//! All of them are in points. In a split, the parts touch, and the
 //! line between two of them is drawn over the edge of one.
 
 use std::num::NonZeroU16;
@@ -8,9 +8,11 @@ use kea_client::{Axis, Cells, Direction, Layout, Pane, PaneId, Size};
 
 /// The whole of a split, in the shares of the server.
 const WHOLE: f32 = 10_000.0;
-/// The title bar of a pane, with the line under it.
-pub const TITLE: f32 = 38.0;
-/// The distances of the window. Every part takes its edges from them, so that what is near lines up. From the edge of a
+/// The header of a pane, a page, or the sidebar, with the line under it.
+pub const TITLE: f32 = 44.0;
+
+/// The sizes that several parts share. A size of only one part stays with that part, and the sizes of texts are in
+/// `theme.rs`. Every part takes its edges from them, so that what is near lines up. From the edge of a
 /// part to its words and signs, on both sides.
 pub const EDGE: f32 = 14.0;
 /// Between two things beside each other.
@@ -21,8 +23,37 @@ pub const SIGN: f32 = 16.0;
 pub const OVER: f32 = 2.0;
 /// The height of a row of one line.
 pub const ROW: f32 = 32.0;
-/// The room around the rows of a terminal: top, right, bottom, left. Above that is [`rest`].
-pub const ROOM: [f32; 4] = [10.0, EDGE, STEP, EDGE];
+/// The height of a button, and of a small one in a header or a row.
+pub const BUTTON: f32 = 28.0;
+pub const SMALL_BUTTON: f32 = 24.0;
+/// The size of an icon.
+pub mod icon {
+    /// Before a name, and alone in a button.
+    pub const FULL: f32 = 16.0;
+    /// In a small button.
+    pub const SMALL: f32 = 14.0;
+    /// Beside small words, and a logo, which fills its box.
+    pub const TINY: f32 = 12.0;
+}
+/// The room around the rows of an editor: top, right, bottom, left. Above that is [`rest`].
+pub const ROOM: [f32; 4] = [10.0, EDGE, 8.0, EDGE];
+/// Around those of a terminal. Programs write from edge to edge, so it has more at the sides.
+pub const TERMINAL: [f32; 4] = [10.0, INNER, 8.0, INNER];
+/// From the edge of the content to its words: those of a terminal, of a page, and of the headers above them.
+pub const INNER: f32 = 32.0;
+/// The corners, by what has them. What lies in something else has smaller ones.
+pub mod round {
+    /// What floats, and a card of a page.
+    pub const FLOATS: f32 = 16.0;
+    /// Several rows, or a large one, on a ground of their own.
+    pub const GROUP: f32 = 12.0;
+    /// A button with words, a field, and a chosen line of a list.
+    pub const CONTROL: f32 = 10.0;
+    /// A row of the sidebar, a button with only a sign, and a part of a control.
+    pub const PART: f32 = 8.0;
+    /// A small button in a header or a row.
+    pub const SMALL: f32 = 6.0;
+}
 /// The width of a line, and of what one can grab to move it.
 pub const LINE: f32 = 1.0;
 const GRAB: f32 = 7.0;
@@ -35,14 +66,6 @@ pub struct Rect {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-}
-
-impl Rect {
-    /// The rows of the terminal of a pane that is here.
-    fn rows(&self) -> (f32, f32) {
-        let [top, right, bottom, left] = ROOM;
-        (self.w - left - right, self.h - TITLE - top - bottom)
-    }
 }
 
 /// The line between two parts of a split.
@@ -201,25 +224,15 @@ fn add<'a>(layout: &'a Layout, area: Rect, to: &mut Places<'a>) {
     }
 }
 
-/// The thin line around the active pane. It is on the lines that separate the panes from each other and
-/// from the sidebar and the footer, and inside the window where there is no sidebar.
-pub fn frame(pane: Rect) -> Rect {
-    let x = (pane.x - LINE).max(0.0);
-    Rect {
-        x,
-        y: pane.y,
-        w: pane.x + pane.w - x,
-        h: pane.h + LINE,
-    }
-}
-
-/// The size of the terminal or the editor in a pane. `cell` is in points, and `scale` has the pixels of one.
-pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
+/// The size of the terminal or the editor in a pane, with this room around its rows. `cell` is in points, and `scale` has
+/// the pixels of one.
+pub fn size(pane: Rect, room: [f32; 4], cell: (f32, f32), scale: f32) -> Size {
     let count = |room: f32, one: f32| {
         // As a cast stops at the limits of the type, only 0 is left to avoid.
         NonZeroU16::new((room / one) as u16).unwrap_or(NonZeroU16::MIN)
     };
-    let (w, h) = pane.rows();
+    let [top, right, bottom, left] = room;
+    let (w, h) = (pane.w - left - right, pane.h - TITLE - top - bottom);
     Size {
         cols: count(w, cell.0),
         rows: count(h, cell.1),
@@ -233,7 +246,7 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
 /// counts, and the others have more below. Each pane has the height of its rows, and is one of `all`.
 pub fn rest(pane: (Rect, f32), all: &[(Rect, f32)]) -> f32 {
     let own = |(at, height): (Rect, f32)| {
-        let (_, room) = at.rows();
+        let room = at.h - TITLE - ROOM[0] - ROOM[2];
         // The one row that is always there can be higher than the room.
         if room > height {
             (room % height).floor()
@@ -248,13 +261,13 @@ pub fn rest(pane: (Rect, f32), all: &[(Rect, f32)]) -> f32 {
     (least + ((highest - pane.1) / 2.0).floor()).min(own(pane))
 }
 
-/// What fits over the whole tab, with the room around it that a pane has.
+/// What fits over the whole tab, with the room around it that an editor has.
 pub fn cells(area: Rect, cell: (f32, f32)) -> Cells {
     let below_title = Rect {
         h: area.h + TITLE,
         ..area
     };
-    let Size { cols, rows, .. } = size(below_title, cell, 1.0);
+    let Size { cols, rows, .. } = size(below_title, ROOM, cell, 1.0);
     Cells { cols, rows }
 }
 
@@ -424,10 +437,10 @@ pub mod tests {
     #[test]
     fn a_terminal_gets_the_whole_cells_that_fit() {
         let size = |w, h| {
-            let size = size(Rect { w, h, ..AREA }, (8.0, 20.0), 1.5);
+            let size = size(Rect { w, h, ..AREA }, ROOM, (8.0, 20.0), 1.5);
             (size.cols.get(), size.rows.get(), size.cell_width)
         };
-        let (w, h) = (80.0 * 8.0 + 28.0, 24.0 * 20.0 + 56.0);
+        let (w, h) = (80.0 * 8.0 + 28.0, 24.0 * 20.0 + TITLE + 18.0);
         assert_eq!(size(w, h), (80, 24, 12));
         assert_eq!(size(w - 0.5, h - 0.5), (79, 23, 12));
         assert_eq!(size(3.0, 3.0), (1, 1, 12));
@@ -438,7 +451,7 @@ pub mod tests {
         let at = |y, h| Rect { y, h, ..AREA };
         let rests = |all: &[_]| all.iter().map(|one| rest(*one, all)).collect::<Vec<_>>();
         // 24 rows of 20, and the room around them.
-        let whole = 24.0 * 20.0 + 56.0;
+        let whole = 24.0 * 20.0 + TITLE + 18.0;
         for more in [0.0, 1.0, 7.5, 19.0] {
             assert_eq!(rests(&[(at(0.0, whole + more), 20.0)]), [more.floor()]);
         }

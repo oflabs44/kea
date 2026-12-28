@@ -834,7 +834,7 @@ mod tests {
             w: 800.0,
             h: 600.0,
         };
-        pane.resize(layout::size(at, (10.0, 20.0), 1.0));
+        pane.resize(layout::size(at, layout::TERMINAL, (10.0, 20.0), 1.0));
         assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
         let mut server = fake.starts('1');
         follows(&mut server);
@@ -899,7 +899,7 @@ mod tests {
             w: 800.0,
             h: 600.0,
         };
-        pane.resize(layout::size(at, (10.0, 20.0), 1.0));
+        pane.resize(layout::size(at, layout::TERMINAL, (10.0, 20.0), 1.0));
         assert!(fake.link.want(Want::Show(PaneId(1), Box::new(reader))));
         // The pane shows a program that asked for the mouse.
         let shows = || {
