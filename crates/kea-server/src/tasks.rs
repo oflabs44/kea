@@ -1373,6 +1373,45 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
     Ok(Nothing {}.into())
 }
 
+/// Cancels all open tasks of a project that goes. Only an agent in another project hears it: the others end with it.
+pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
+    let machine = core.machine.clone();
+    let wishes = change_by(core, move |saved, model, caller| {
+        let open = saved.tasks.iter();
+        let open = open.filter(|task| task.project == project && !is_done(task));
+        let open: Vec<_> = open.cloned().collect();
+        for task in &open {
+            own(saved, task.id, caller)?;
+        }
+        let is_ours = |id| open.iter().any(|task| task.id == id);
+        let mut others = (saved.tasks.iter()).filter(|task| task.project != project);
+        if let Some(other) = others.find(|task| waits_for(task).is_some_and(is_ours)) {
+            let why = format!(
+                "task {} of another project waits for a task of this one. First end or cancel it",
+                other.id
+            );
+            return refuse(Reason::TaskState, why);
+        }
+        Arc::make_mut(&mut saved.tasks).retain(|task| !is_ours(task.id));
+        let mut wishes = Vec::new();
+        for task in &open {
+            saved.forget(task.id, &[task.giver.pane(), task.pane()]);
+            let does = task.pane().and_then(|pane| model.project_with(pane).ok());
+            if does.is_some_and(|at| model.projects[at].id != project) {
+                stop(saved, model, task, "is cancelled", caller);
+            }
+            wishes.extend(work::wish(saved, task.id, &machine));
+        }
+        Ok(wishes)
+    })
+    .await?;
+    for wish in wishes {
+        // When another computer was first, the task goes there with the project.
+        let _ = work::counts(core, wish).await;
+    }
+    Ok(())
+}
+
 async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
     change_task(&core, args.task, move |saved, model, caller| {
         let id = args.task;

@@ -9,6 +9,10 @@ pub enum Action {
     Split(Direction),
     Focus(Direction),
     Close,
+    /// Closes the tab for good. When something runs in it, the window asks.
+    CloseTab,
+    /// The same for the project, with all in it.
+    RemoveProject,
     NewTab,
     /// Opens the box for a new project.
     NewProject,
@@ -201,6 +205,12 @@ pub const COMMANDS: &[Command] = &[
         "project.open",
         "Open a folder as a project",
         Action::OpenFolder,
+    ),
+    command("tab.close", "Close this tab", Action::CloseTab),
+    command(
+        "project.remove",
+        "Remove this project",
+        Action::RemoveProject,
     ),
     command("tab.next", "Next tab", Action::NextTab),
     command("tab.previous", "Previous tab", Action::PreviousTab),

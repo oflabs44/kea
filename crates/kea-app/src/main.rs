@@ -4,6 +4,7 @@ mod agent;
 mod button;
 mod call;
 mod choice;
+mod closing;
 mod command;
 mod comment;
 mod draw;

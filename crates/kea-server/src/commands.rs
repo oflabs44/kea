@@ -18,8 +18,8 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
-    PaneId, Place, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
-    WorkerState,
+    PaneId, Place, Project, ProjectId, ScreenState, Selection, Status, TabId, Terminal, Worker,
+    WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, ProgramId, Size, Start};
@@ -83,10 +83,10 @@ pub fn all() -> Registry {
         project_show,
     );
     all.add("project.rename", "Rename a project", project_rename);
-    all.add(
+    all.add_work(
         "project.remove",
         "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
-         folders stay on the disk",
+         folders stay on the disk. With `open end`, all in it ends first",
         project_remove,
     );
     all.add("folder.add", "Add a folder to a project", folder_add);
@@ -99,7 +99,7 @@ pub fn all() -> Registry {
     all.add("tab.rename", "Rename a tab", tab_rename);
     all.add_work(
         "tab.close",
-        "Close a tab. Panes where nothing runs end, and the others are hidden and go on",
+        "Close a tab. Panes where nothing runs end, and the others are hidden and go on. With `busy end`, they end too",
         tab_close,
     );
     all.add_work(
@@ -398,6 +398,23 @@ enum PaneClosed {
     Kept,
 }
 
+/// What becomes of what still runs in a pane that closes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// It goes on in a hidden pane, also an agent that rests.
+    Hide,
+    /// Nothing closes then. An agent that rests ends.
+    Ask,
+    End,
+}
+
+/// What becomes of what is open in a project that somebody removes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StillOpen {
+    Ask,
+    End,
+}
+
 /// What becomes of text in an editor that is not saved.
 enum UnsavedText {
     Save,
@@ -443,6 +460,8 @@ choices! {
     ClaudeLink { On = "on", Off = "off", Failed = "failed" }
     App { Terminal = "terminal", Empty = "empty" }
     UnsavedText { Save = "save", Drop = "drop" }
+    Busy { Hide = "hide", Ask = "ask", End = "end" }
+    StillOpen { Ask = "ask", End = "end" }
     PreviewOf { Lines = "lines", Binary = "binary" }
     PaneClosed { Ended = "ended", Hidden = "hidden", Kept = "kept" }
     Begun { ByHand = "by_hand", Systemd = "systemd", Launchd = "launchd", Session = "session" }
@@ -533,6 +552,21 @@ fields! {
     struct ProjectRemove {
         /// The project
         project: ProjectRef,
+        /// What becomes of what is open in it. `end`: all its panes end, also the hidden ones, its open tasks are cancelled, and it goes. `ask`: nothing changes, and the result says what is in the way. Without it, such a project is refused
+        open: Option<StillOpen>,
+        /// With `end`: the buffers with text that is not saved and that goes too, from the result of `ask`. When there are more, nothing changes, and the result has them all
+        buffers: Option<Vec<u64>>,
+    }
+
+    struct RemovedProject {
+        /// Nothing changed, and these panes do something or have text that is not saved. Not there: the project is gone
+        busy: Option<Vec<PaneId>>,
+        /// What each of them does, such as `runs npm`
+        why: Option<Vec<String>>,
+        /// The files with text that is not saved. An empty one has no name
+        files: Option<Vec<String>>,
+        /// Their buffers
+        buffers: Option<Vec<u64>>,
     }
 
     struct FolderAdd {
@@ -589,6 +623,8 @@ fields! {
     struct TabClose {
         /// The tab
         tab: TabId,
+        /// What becomes of what still runs, as for `pane close`. Text that is not saved never goes: with it, `ask` and `end` close nothing
+        busy: Option<Busy>,
     }
 
     struct TabFocus {
@@ -607,6 +643,10 @@ fields! {
         ended: Vec<PaneId>,
         /// The panes that are hidden now, because something runs in them
         hidden: Vec<PaneId>,
+        /// With `ask` or `end`: nothing closed, because of these panes
+        busy: Option<Vec<PaneId>>,
+        /// What each of them does, such as `runs npm`
+        why: Option<Vec<String>>,
     }
 
     struct PaneSplit {
@@ -683,10 +723,12 @@ fields! {
         buffers: Option<Vec<u64>>,
         /// More panes that close with this one, from the same question
         with: Option<Vec<PaneId>>,
+        /// What becomes of what still runs. `hide`, also without this: it goes on, hidden. `end`: it ends. `ask`: nothing closes then, and the result says what runs. With `ask`, an agent that rests and has no open task ends. With `ask` and `end`, the pane can be hidden already
+        busy: Option<Busy>,
     }
 
     struct ClosedPane {
-        /// What became of the pane. `kept`: nothing closed, because more text is not saved than `buffers` has. Ask again, with the other fields
+        /// What became of the pane. `kept`: nothing closed, because something runs, or more text is not saved than `buffers` has. Ask again, with the other fields
         closed: PaneClosed,
         /// The panes to close
         panes: Option<Vec<PaneId>>,
@@ -694,6 +736,10 @@ fields! {
         files: Option<Vec<String>>,
         /// Their buffers
         buffers: Option<Vec<u64>>,
+        /// With `ask` or `end`: the panes that are in the way
+        busy: Option<Vec<PaneId>>,
+        /// What each of them does, such as `runs npm`
+        why: Option<Vec<String>>,
     }
 
     struct PaneHide {
@@ -2721,8 +2767,58 @@ fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Ref
     Ok(Nothing {})
 }
 
-fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Refusal> {
-    let at = draft.model.position(&args.project)?;
+async fn project_remove(
+    core: Arc<Core>,
+    args: ProjectRemove,
+) -> Result<Answer<RemovedProject>, Refusal> {
+    let gone = RemovedProject {
+        busy: None,
+        why: None,
+        files: None,
+        buffers: None,
+    };
+    let Some(open) = args.open else {
+        core.act(|draft| remove_project(draft, &args.project))?;
+        return Ok(gone.into());
+    };
+    let (id, panes) = core.look(|model| {
+        let project = &model.projects[model.position(&args.project)?];
+        let mut panes = Vec::new();
+        for tab in &project.tabs {
+            panes.extend(model.panes_of(tab.id)?);
+        }
+        panes.extend(project.hidden.iter().map(|hidden| hidden.pane.id));
+        Ok::<_, Refusal>((project.id, panes))
+    })?;
+    let way = in_the_way(&core, &panes).await?;
+    let named = args.buffers.unwrap_or_default();
+    if open == StillOpen::Ask || way.has_more_than(&named) {
+        let (files, buffers) = way.texts();
+        return Ok(RemovedProject {
+            busy: Some(way.busy),
+            why: Some(way.why),
+            files,
+            buffers,
+        }
+        .into());
+    }
+    // First, so that nobody hears that the agent of a task ended.
+    tasks::cancel_all(&core, id).await?;
+    let unsaved = Unsaved::Drop(About::Named(named));
+    let closed = close(&core, panes, unsaved, Busy::End).await?;
+    if let Some((pane, _)) = closed.iter().find(|(_, how)| *how == Closed::Hidden) {
+        let why = format!("pane {} did not end, so the project is still there", pane.0);
+        return refuse(Reason::NotEmpty, why);
+    }
+    // A place for guests goes with its last pane.
+    if core.look(|model| model.position(&ProjectRef::Id(id)).is_ok()) {
+        core.act(|draft| remove_project(draft, &ProjectRef::Id(id)))?;
+    }
+    Ok(gone.into())
+}
+
+fn remove_project(draft: &mut Draft, project: &ProjectRef) -> Result<(), Refusal> {
+    let at = draft.model.position(project)?;
     let project = &draft.model.projects[at];
     if !project.tabs.is_empty() || !project.hidden.is_empty() {
         return refuse(
@@ -2747,7 +2843,7 @@ fn project_remove(draft: &mut Draft, args: ProjectRemove) -> Result<Nothing, Ref
         return refuse(Reason::NotEmpty, why);
     }
     draft.model.projects.remove(at);
-    Ok(Nothing {})
+    Ok(())
 }
 
 fn folder_add(draft: &mut Draft, args: FolderAdd) -> Result<Nothing, Refusal> {
@@ -3011,13 +3107,28 @@ fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
 
 async fn tab_close(core: Arc<Core>, args: TabClose) -> Result<Answer<ClosedTab>, Refusal> {
     let panes = core.look(|model| model.panes_of(args.tab))?;
-    let closed = close(&core, panes, Unsaved::Keep).await?;
+    let busy = args.busy.unwrap_or(Busy::Hide);
+    if busy != Busy::Hide {
+        let way = in_the_way(&core, &panes).await?;
+        if way.stops(busy, &[]) {
+            return Ok(ClosedTab {
+                ended: Vec::new(),
+                hidden: Vec::new(),
+                busy: Some(way.busy),
+                why: Some(way.why),
+            }
+            .into());
+        }
+    }
+    let closed = close(&core, panes, Unsaved::Keep, busy).await?;
     let (ended, hidden): (Vec<_>, Vec<_>) =
         (closed.into_iter()).partition(|(_, closed)| *closed == Closed::Ended);
     let ids = |panes: Vec<(PaneId, Closed)>| panes.into_iter().map(|(id, _)| id).collect();
     Ok(ClosedTab {
         ended: ids(ended),
         hidden: ids(hidden),
+        busy: None,
+        why: None,
     }
     .into())
 }
@@ -3547,6 +3658,22 @@ async fn gives_rest(core: Arc<Core>, pane: PaneId, given: Environment) {
 async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPane>, Refusal> {
     let pane = core.look(|model| model.resolve(&args.pane))?;
     let panes = [vec![pane], args.with.unwrap_or_default()].concat();
+    let busy = args.busy.unwrap_or(Busy::Hide);
+    if busy != Busy::Hide {
+        let way = in_the_way(&core, &panes).await?;
+        if way.stops(busy, args.buffers.as_deref().unwrap_or_default()) {
+            let (files, buffers) = way.texts();
+            return Ok(ClosedPane {
+                closed: PaneClosed::Kept,
+                panes: Some(panes),
+                files,
+                buffers,
+                busy: Some(way.busy),
+                why: Some(way.why),
+            }
+            .into());
+        }
+    }
     // Before the first one closes. Neovim looks again at each.
     if let (Some(_), Some(named)) = (&args.unsaved, &args.buffers)
         && let Ok(Some((_, editor))) = editor_of(&core, &PaneRef::Id(pane)).await
@@ -3559,6 +3686,8 @@ async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPan
             panes: Some(panes),
             files: Some(files),
             buffers: Some(buffers),
+            busy: None,
+            why: None,
         }
         .into());
     }
@@ -3568,7 +3697,7 @@ async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPan
         Some(UnsavedText::Save) => Unsaved::Save(about),
         Some(UnsavedText::Drop) => Unsaved::Drop(about),
     };
-    let closed = close(&core, panes, unsaved).await?;
+    let closed = close(&core, panes, unsaved, busy).await?;
     let closed = match closed.first() {
         Some((_, Closed::Hidden)) => PaneClosed::Hidden,
         Some((_, Closed::Ended)) | None => PaneClosed::Ended,
@@ -3578,19 +3707,183 @@ async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPan
         panes: None,
         files: None,
         buffers: None,
+        busy: None,
+        why: None,
     }
     .into())
 }
 
-/// Closes panes that a tab shows, each by the rule for what is in it: all of them, or none.
+/// What a person must hear before panes end.
+struct InTheWay {
+    busy: Vec<PaneId>,
+    /// Of each of them.
+    why: Vec<String>,
+    /// The buffers that are not saved, with their files.
+    texts: Vec<(u64, String)>,
+}
+
+impl InTheWay {
+    /// Whether text would be lost that nobody named.
+    fn has_more_than(&self, named: &[u64]) -> bool {
+        self.texts.iter().any(|(buffer, _)| !named.contains(buffer))
+    }
+
+    /// Whether nothing closes. `named`: the buffers whose text may go.
+    fn stops(&self, busy: Busy, named: &[u64]) -> bool {
+        match busy {
+            Busy::Hide => false,
+            Busy::Ask => !self.busy.is_empty(),
+            Busy::End => self.has_more_than(named),
+        }
+    }
+
+    fn texts(&self) -> (Option<Vec<String>>, Option<Vec<u64>>) {
+        if self.texts.is_empty() {
+            return (None, None);
+        }
+        let (buffers, files) = self.texts.iter().cloned().unzip();
+        (Some(files), Some(buffers))
+    }
+}
+
+/// Looks at these panes, and changes nothing.
+async fn in_the_way(core: &Arc<Core>, panes: &[PaneId]) -> Result<InTheWay, Refusal> {
+    let mut way = InTheWay {
+        busy: Vec::new(),
+        why: Vec::new(),
+        texts: Vec::new(),
+    };
+    // One Neovim can have several of the panes, and says what is lost when all of them go.
+    let mut asked: Vec<ProgramId> = Vec::new();
+    for pane in panes {
+        let editor = core.look(|model| match &model.look(*pane)?.0.content {
+            Content::Editor(editor) => Ok::<_, Refusal>(Some((editor.program, editor.state))),
+            _ => Ok(None),
+        })?;
+        let why = match editor {
+            None => why_busy(core, *pane, panes).await?,
+            Some((_, Life::Ended(_) | Life::Lost | Life::Ending)) => None,
+            Some((_, Life::Starting | Life::Restarting { .. } | Life::StartingAgain)) => {
+                Some("still starts".to_owned())
+            }
+            Some((program, Life::Running { .. })) if asked.contains(&program) => None,
+            Some((program, Life::Running { .. })) => {
+                asked.push(program);
+                let own: Vec<_> = core.look(|model| {
+                    let is_its = |id: &&PaneId| {
+                        matches!(model.look(**id), Ok((pane, _))
+                        if matches!(&pane.content, Content::Editor(one) if one.program == program))
+                    };
+                    panes.iter().filter(is_its).copied().collect()
+                });
+                let texts = match editor_of(core, &PaneRef::Id(*pane)).await? {
+                    Some((_, editor)) => editor.unsaved(&own).await,
+                    None => Ok(Vec::new()),
+                };
+                match texts {
+                    Ok(texts) if texts.is_empty() => None,
+                    Ok(texts) => {
+                        let names: Vec<_> = (texts.iter())
+                            .map(|(_, file)| match &file[..] {
+                                "" => "a text without a name",
+                                file => file,
+                            })
+                            .collect();
+                        let why = format!("has text that is not saved: {}", names.join(", "));
+                        way.texts.extend(texts);
+                        Some(why)
+                    }
+                    Err(_) => Some("does not answer".to_owned()),
+                }
+            }
+        };
+        if let Some(why) = why {
+            way.busy.push(*pane);
+            way.why.push(why);
+        }
+    }
+    Ok(way)
+}
+
+/// What a pane without an editor does, in words that go on after its name. `None`: it can end at once. `with`: all that
+/// close.
+async fn why_busy(core: &Core, pane: PaneId, with: &[PaneId]) -> Result<Option<String>, Refusal> {
+    let helpers = core.look(|model| model.helpers_of(pane, with));
+    let helpers = match helpers {
+        0 => None,
+        1 => Some("has a helper, which goes on".to_owned()),
+        count => Some(format!("has {count} helpers, which go on")),
+    };
+    if !matches!(
+        closing(core, pane, Unsaved::Keep, Busy::Ask).await?,
+        Closing::Hide
+    ) {
+        return Ok(helpers);
+    }
+    let (status, has_task, program) = core.look(|model| {
+        let status = (model.shown_statuses().into_iter()).find(|status| status.pane == pane);
+        let program = match model.look(pane) {
+            Ok((found, Some(worker))) => match &found.content {
+                Content::Terminal(terminal) if terminal.interactive => match terminal.state {
+                    Life::Running { pid } => Some((worker.clone(), terminal.program, pid)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let status = status.map(|status| status.reported.status);
+        (status, model.has_open_task(pane), program)
+    });
+    let does = match status {
+        Some(Status::Blocked { .. }) => "waits for you".to_owned(),
+        Some(Status::Working) => "is working".to_owned(),
+        _ if has_task => "has a task that is not done".to_owned(),
+        _ => match running_in(core, program).await {
+            Some(name) => format!("runs {name}"),
+            None => "still runs".to_owned(),
+        },
+    };
+    Ok(Some(match helpers {
+        Some(helpers) => format!("{does}, and {helpers}"),
+        None => does,
+    }))
+}
+
+/// The name of what a person started last in this shell.
+async fn running_in(core: &Core, shell: Option<(WorkerId, ProgramId, u32)>) -> Option<String> {
+    let (worker, program, shell) = shell?;
+    let found = ending::inspect(&core.link(&worker)?, program).await.ok()?;
+    let mut others = (found.processes.iter()).filter(|process| process.pid != shell);
+    let first = others.clone().next();
+    // Without one in front, it is a job in the background.
+    let process = others
+        .find(|process| Some(process.pid) == found.foreground)
+        .or(first)?;
+    let name = OsString::from(process.name.clone());
+    Some(name.to_string_lossy().into_owned())
+}
+
+/// Closes panes, each by the rule for what is in it: all of them, or none. Only with [`Busy::Hide`], all must be shown.
 pub async fn close(
     core: &Arc<Core>,
     panes: Vec<PaneId>,
     unsaved: Unsaved,
+    busy: Busy,
 ) -> Result<Vec<(PaneId, Closed)>, Refusal> {
+    if busy == Busy::End {
+        // Nobody can end what is not there yet.
+        let is_there = |model: &Model| {
+            let mut all = panes.iter().filter_map(|pane| model.look(*pane).ok());
+            !all.any(|(pane, _)| is_starting(&pane.content))
+        };
+        if timeout(START, core.until(is_there)).await.is_err() {
+            return Err(Trouble::NoAnswer.into());
+        }
+    }
     let mut closings = Vec::new();
     for pane in panes {
-        closings.push((pane, closing(core, pane, unsaved.clone()).await?));
+        closings.push((pane, closing(core, pane, unsaved.clone(), busy).await?));
     }
     let closed = closings.iter().map(|(pane, closing)| match closing {
         Closing::Hide => (*pane, Closed::Hidden),
@@ -3628,9 +3921,16 @@ enum Closing {
 
 /// The one rule for what closing a pane does: what is in it decides. A worker that does not answer
 /// in time leaves the pane hidden, because something can run in it.
-async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing, Refusal> {
+async fn closing(
+    core: &Core,
+    pane: PaneId,
+    unsaved: Unsaved,
+    busy: Busy,
+) -> Result<Closing, Refusal> {
     let state = core.look(|model| {
-        model.is_shown(pane)?;
+        if busy == Busy::Hide {
+            model.is_shown(pane)?;
+        }
         match &model.look(pane)?.0.content {
             Content::Editor(editor) => Ok::<_, Refusal>(Some(editor.state)),
             Content::Empty | Content::Terminal(_) | Content::View(_) | Content::Unknown(_) => {
@@ -3664,6 +3964,10 @@ async fn closing(core: &Core, pane: PaneId, unsaved: Unsaved) -> Result<Closing,
     let Some(terminal) = terminal else {
         return Ok(Closing::End(Wish::Always));
     };
+    let rests = busy == Busy::Ask && core.look(|model| model.rests(pane));
+    if busy == Busy::End || rests {
+        return Ok(Closing::End(Wish::Always));
+    }
     let link = worker.and_then(|worker| core.link(&worker));
     let ends = |nothing_runs| match nothing_runs {
         true => Closing::End(Wish::Always),

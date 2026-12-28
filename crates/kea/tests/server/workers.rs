@@ -628,6 +628,25 @@ fn closing_ends_only_an_idle_shell(way: Way) {
     }
 }
 
+#[test]
+fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
+    let home = Home::with_workers(Way::Session);
+    let server = home.serve();
+    let mut client = server.client();
+    home.run(&["project", "new", "--local", "shop"]);
+    let (pane, pid) = typed(&home, &mut client, "busy", &once("sleep 1000"), &["bash"]);
+    eventually("it runs", || processes_of(pid) > 1);
+    let close = |busy| home.run(&["pane", "close", &pane.to_string(), "--busy", busy]);
+    let kept = json!({"closed": "kept", "panes": [pane], "busy": [pane], "why": ["runs sleep"]});
+    assert_eq!(close("ask"), kept);
+    assert_eq!(close("end"), json!({"closed": "ended"}));
+
+    let (pane, pid) = typed(&home, &mut client, "idle", &once(":"), &["bash"]);
+    eventually("it is at its prompt", || is_at_prompt(pid));
+    let closed = home.run(&["pane", "close", &pane.to_string(), "--busy", "ask"]);
+    assert_eq!(closed, json!({"closed": "ended"}));
+}
+
 /// The wish is written to disk between the look at the shell and its end, which can take long.
 #[test]
 fn a_shell_that_gets_work_while_its_pane_closes_goes_on() {

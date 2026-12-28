@@ -450,7 +450,7 @@ pub fn agent(home: &Home) -> u64 {
 }
 
 /// A task from this pane, which the other one does.
-fn between(home: &Home, lead: u64, worker: u64, title: &str) -> u64 {
+pub fn between(home: &Home, lead: u64, worker: u64, title: &str) -> u64 {
     let new = asks(
         home,
         lead,
@@ -469,7 +469,7 @@ pub fn does(home: &Home, pane: u64, command: &str) -> Value {
     asks(home, pane, &name.unwrap(), command)()
 }
 
-fn says(home: &Home, pane: u64, status: &str) {
+pub fn says(home: &Home, pane: u64, status: &str) {
     let line = format!(r"printf '\033]7501;state={status}\033\\'");
     home.run(&["pane", "send", &pane.to_string(), &line, "--enter"]);
 }
