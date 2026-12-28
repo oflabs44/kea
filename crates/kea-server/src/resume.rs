@@ -373,6 +373,12 @@ fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
         ["claude" | "codex" | "pi", ..] => return None,
         _ => return Some(command),
     };
+    // Such as the shell around it, whose own arguments forbid nothing. An empty word is what a program leaves that writes
+    // a title over its arguments.
+    let (program, args) = args.split_first()?;
+    if program.rsplit('/').next() != Some(words[0]) || args.iter().any(String::is_empty) {
+        return None;
+    }
     let said_again = options.among(args)?;
     Some([&command[..1], &said_again, &command[1..]].concat())
 }
@@ -410,8 +416,7 @@ impl Options {
     /// Those to say again. A first message is left out: it must not be said twice. `None`: one is not known.
     fn among(&self, args: &[String]) -> Option<Vec<String>> {
         let mut again = Vec::new();
-        // Nobody knows them, or there is not even the program.
-        let mut args = args.split_first()?.1.iter();
+        let mut args = args.iter();
         while let Some(arg) = args.next().filter(|arg| *arg != "--") {
             if !arg.starts_with('-') {
                 continue;
@@ -800,6 +805,10 @@ mod tests {
             (goes_on, "claude Do --disallowedTools=Bash", "nothing"),
             ("codex resume 8", "codex -s read-only", "nothing"),
             ("pi --session 9", "pi --no-tools", "nothing"),
+            // Not the agent, or nobody knows its arguments.
+            (goes_on, "-bash", "nothing"),
+            (goes_on, "bash /opt/claude", "nothing"),
+            ("pi --session 9", "pi  ", "nothing"),
             // More than a conversation.
             (
                 "claude --dangerously-skip-permissions --resume 7",
