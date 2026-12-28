@@ -1126,13 +1126,20 @@ fn an_old_worker_and_an_old_kea_lose_nothing_of_a_task() {
         let task = row["id"].clone();
         let newer = json!({
             "t": "entry", "id": "new", "task": task, "seq": 0,
-            "body": { "is": "picture", "number": 5, "since": 0, "text": "A picture", "from": null },
+            "body": { "is": "picture", "number": 5, "since": 0, "text": "A picture", "from": null, "answers": ["Yes"] },
         });
-        account.seq += 2;
+        // Its sender has no name that Kea may write into a line. It must not end each connection.
+        let wrong = json!({
+            "t": "entry", "id": "wrong", "task": task, "seq": 0,
+            "body": { "is": "note", "number": 6, "since": 0, "text": "Wrong",
+                "from": { "machine": "0".repeat(32), "host": "no host" } },
+        });
+        account.seq += 3;
         let seq = account.seq;
         account.tasks[0]["seq"] = json!(seq);
-        account.entries.push(newer);
+        account.entries.extend([newer, wrong]);
         account.entries[0]["seq"] = json!(seq - 1);
+        account.entries[1]["seq"] = json!(seq - 2);
     }
     let second = two.serve();
     eventually("what waited arrives", || texts(&one, id) == ["Which?"]);

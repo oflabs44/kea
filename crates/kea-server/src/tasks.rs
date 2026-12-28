@@ -1370,6 +1370,10 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
         tasks.iter_mut().for_each(|task| task.output = None);
+        // It is a text, and `task.read` gives those only to who may do everything.
+        if Caller::is_limited() {
+            tasks.iter_mut().for_each(|task| task.last = None);
+        }
         if let Some(project) = &args.project {
             let project = model.projects[model.position(project)?].id;
             tasks.retain(|task| task.project == project);
@@ -1792,6 +1796,14 @@ async fn cancel(core: Arc<Core>, args: Cancel) -> Result<Answer<Nothing>, Refusa
     Ok(Nothing {}.into())
 }
 
+/// Of a program that has ended, nobody can tell the pane any more. Its text must not look like one of the person.
+fn is_there_still() -> Result<(), Refusal> {
+    match Caller::chain().is_empty() && Caller::there().is_none() {
+        true => refuse(Reason::System, "the program that wrote this is gone"),
+        false => Ok(()),
+    }
+}
+
 /// Who writes in a thread: a pane of this machine, or of another one, or the person.
 fn author(caller: Option<PaneId>, there: Option<There>) -> Giver {
     match (there, caller) {
@@ -1851,6 +1863,7 @@ async fn wrote(core: &Arc<Core>, task: u64, wakes: bool, written: Written) -> An
 }
 
 async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
+    is_there_still()?;
     let text = entry_text(args.text)?;
     let (number, wakes) = (args.number, args.wake == Some(true));
     let there = Caller::there();
@@ -1922,6 +1935,7 @@ async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
 }
 
 async fn ask(core: Arc<Core>, args: Ask) -> Result<Answer<Wrote>, Refusal> {
+    is_there_still()?;
     let text = entry_text(args.text)?;
     let (id, there) = (args.task, Caller::there());
     let written = change_by(&core, move |saved, model, caller| {

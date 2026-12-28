@@ -616,6 +616,11 @@ pub struct FromEntry {
 pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String> {
     let body = serde_json::from_value::<EntryBody>(told.body).ok();
     let body = body.filter(|body| body.text.len() <= messages::LONGEST);
+    // One that is wrong is skipped as one of a newer Kea: an error here would end each new connection too.
+    let body = body.and_then(|mut body| {
+        body.from = body.from.map(messages::checked).transpose().ok()?;
+        Some(body)
+    });
     let own = core.machine.clone();
     let has_skipped = core.cloud.lock().has_skipped;
     let taken = change(core, move |saved, model| {
@@ -660,7 +665,7 @@ pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String>
                 }
             }
         };
-        let by = match body.from.map(messages::checked).transpose()? {
+        let by = match body.from {
             None => Giver::Nobody {},
             Some(There {
                 machine,

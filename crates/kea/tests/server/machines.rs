@@ -174,6 +174,14 @@ fn a_machine_that_the_person_limited_does_only_that() {
     allow(&far, &id, "read");
     let (code, _, errors) = near_asks(&near, pane, "two", &capture);
     assert_eq!(code, 0, "{errors}");
+    // It may see which tasks there are, but no text of them.
+    let secret = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
+    far.run(&["task", "reply", &secret, "a secret of this machine"]);
+    let last = far.run(&["task", "list"])["tasks"][0]["last"].clone();
+    assert_eq!(last, "a secret of this machine");
+    let (_, tasks, errors) = near_asks(&near, pane, "tasks", "task list --on pc");
+    assert_eq!(tasks["tasks"][0]["title"], "Prices", "{errors}");
+    assert_eq!(tasks["tasks"][0]["last"], Value::Null);
     let (_, _, errors) = near_asks(&near, pane, "three", &types);
     let (reason, why) = error(&errors);
     assert!(
