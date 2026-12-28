@@ -327,6 +327,46 @@ fn a_command_that_ends_with_0_wakes_the_agent_once_also_over_a_new_server() {
     assert_eq!((looks(), lines(&home, pane).len()), (ended, 1));
 }
 
+/// On a busy machine, the first read of the login environment can take too long. Then the command has a short one.
+#[test]
+fn a_command_whose_program_only_the_login_shell_knows_waits_for_that() {
+    let (home, server) = home();
+    let (task, pane) = given(&home, "Prices");
+    let _link = asks(&home, pane, "link", "message next");
+    is_linked(&home, pane);
+    drop(server);
+    let mine = home.path.join("mine");
+    fs::create_dir(&mine).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", mine.join("mine")).unwrap();
+    let slow = "mkdir ~/first 2>/dev/null && while :; do sleep 0.1; done
+until [ -e ~/go ]; do sleep 0.02; done; export PATH=\"$HOME/mine:$PATH\"\n";
+    fs::write(home.path.join(".bash_profile"), slow).unwrap();
+    let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
+    serve.arg("serve").env("SHELL", "/bin/bash");
+    serve
+        .env("KEA_WATCH_FASTER", "100")
+        .env("KEA_LOGIN_LIMIT", "500");
+    let _server = Server::start(serve, home.socket());
+    let run = "echo look >>looks; mine -c 'exit 0'";
+    wait(
+        &home,
+        task,
+        &["--for", "person", "--title", "Merge 88", "--until", run],
+    );
+    let looks = || fs::read_to_string(home.path.join("looks")).map_or(0, |all| all.lines().count());
+    eventually("it looks more than once", || looks() > 1);
+    assert_eq!(lines(&home, pane), Vec::<String>::new());
+    let output = state(&home, task)["output"].to_string();
+    assert!(output.contains("could not be read"), "{output}");
+    fs::write(home.path.join("go"), "").unwrap();
+    eventually("it goes on", || state(&home, task)["state"] == "working");
+    let heard = lines(&home, pane);
+    assert!(
+        heard.len() == 1 && heard[0].contains("goes on"),
+        "{heard:?}"
+    );
+}
+
 #[test]
 fn what_hangs_ends_and_what_does_not_come_is_said_once() {
     let (home, server) = home();
