@@ -18,6 +18,7 @@ use rune::{
     icon, memo, row, spacer, text, tok,
 };
 
+use crate::about::{self, About};
 use crate::agent::{self, DOT, Files, Sign, word};
 use crate::closing::Closes;
 use crate::command::Action;
@@ -73,7 +74,7 @@ static MAC: Icon = Icon::svg(
 const BOX: f32 = SIGN + 2.0 * OVER;
 const GAP: f32 = STEP - OVER;
 /// The room beside the ground of a row, and inside of it.
-const SIDE: f32 = 8.0;
+pub const SIDE: f32 = 8.0;
 /// Between two rows. After the rows of an open project, [`APART`] more comes before the next one.
 const BETWEEN: f32 = 2.0;
 const APART: f32 = 10.0;
@@ -204,7 +205,7 @@ impl Place<'_> {
     }
 
     /// For the pointer.
-    fn help(&self) -> Option<String> {
+    pub fn help(&self) -> Option<String> {
         let trouble = self.trouble.as_ref()?;
         let says = trouble.reason.clone().unwrap_or_else(|| self.said());
         Some(match self.connects() {
@@ -915,7 +916,12 @@ impl Sidebar<'_> {
         used += self.listed.away.len() as f32 * (ROW + BETWEEN);
         // As much room below the line of the header as beside a row.
         let rest = col().w_full().grow(1.0).min_h(0.0).pt(SIDE).key("projects");
-        let rest = rest.children(lines);
+        let rest = rest
+            .children(lines)
+            .on_wheel(|s: &mut Window, _, _: &mut Tx| {
+                s.peek.close();
+                false
+            });
         // The room below them is the end of the list.
         let rest = match last {
             Some(last) => takes(rest, last, |_| true),
@@ -1210,16 +1216,14 @@ impl Row<'_> {
             false => line,
         };
         let trouble = self.under.as_ref().and_then(Place::help);
-        let help = match self.is {
-            // Its row can cut both.
-            Is::Agent { .. } => [Some(self.name.to_string()), under.clone(), trouble],
-            Is::Tab { .. } => [None, under.clone(), trouble],
-            _ => [self.gone.clone(), None, trouble],
-        };
-        let help: Vec<_> = help.into_iter().flatten().collect();
+        let help: Vec<_> = [self.gone.clone(), trouble].into_iter().flatten().collect();
         let line = match help.is_empty() {
             true => line,
             false => line.help(help.join("\n")),
+        };
+        let line = match About::of(self.is) {
+            Some(row) => about::watches(line, row),
+            None => line,
         };
         // The chosen one has the full ink, and the others stand back a little.
         let ink = match is_chosen {
@@ -1378,7 +1382,7 @@ impl Row<'_> {
 }
 
 /// How an agent does, at the right end of its row. `is_old`: its machine went away, so nothing is known to go on.
-fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
+pub fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
     match status {
         ProgramStatus::Working => Some(agent::working(!is_old, theme)),
         _ => agent::dot(status, theme),

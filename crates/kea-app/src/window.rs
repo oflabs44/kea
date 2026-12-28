@@ -31,6 +31,7 @@ use rune::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
+use crate::about::{self, About};
 use crate::agent::{self, DOT, Files, Sign};
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
@@ -127,6 +128,7 @@ const ORDER: WakeKey = WakeKey::new(2);
 const SEARCH: WakeKey = WakeKey::new(3);
 const POINTS: WakeKey = WakeKey::new(4);
 const SAID: WakeKey = WakeKey::new(5);
+const PEEK: WakeKey = WakeKey::new(6);
 
 pub struct Window {
     /// This one first.
@@ -141,6 +143,8 @@ pub struct Window {
     cut: Option<((ProjectKey, Landing), f64)>,
     /// In the frame where the projects of the sidebar changed their order.
     pub glides: bool,
+    /// The card beside the sidebar.
+    pub peek: about::Peek,
     /// A person can take it away.
     has_sidebar: bool,
     /// Of each tab that has a zoomed pane.
@@ -635,6 +639,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         s.arrive(end, kept, tx);
     }
     is_new |= s.goes(tx);
+    is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
     is_new |= s.take_folders(now, tx);
@@ -816,16 +821,26 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // The buttons of the window, where the app has to leave room for them.
     let mut buttons = cx.chrome_insets();
     let has_sidebar = area.x > 0.0;
+    let mut card = None;
     let sidebar = has_sidebar.then(|| {
+        let listed = sidebar::listed(
+            &s.machines,
+            s.focus(),
+            &s.folded,
+            &s.seen,
+            s.is_slow,
+            s.time,
+        );
+        let about = about::Card {
+            machines: &s.machines,
+            rows: &listed.rows,
+            time: s.time,
+            width: w,
+        };
+        let floats = theme.on(&theme.grounds.floats);
+        card = about.view(&s.peek, |at| s.home_of(at), &floats);
         let sidebar = Sidebar {
-            listed: sidebar::listed(
-                &s.machines,
-                s.focus(),
-                &s.folded,
-                &s.seen,
-                s.is_slow,
-                s.time,
-            ),
+            listed,
             leading: buttons.leading,
             tools: s.tools(),
             rings: s.rings(),
@@ -971,6 +986,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         return window
             .child(at(area).clip_corners([0.0; 4]).child(page))
             .children(tools)
+            .children(card)
             .children(said)
             .children(over);
     }
@@ -982,6 +998,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
                 .child(at(area).child(start))
                 .child(empty())
                 .children(tools)
+                .children(card)
                 .children(said)
                 .children(over);
         }
@@ -992,6 +1009,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .child(at(area).px(EDGE).center().children(says))
             .child(empty())
             .children(tools)
+            .children(card)
             .children(said)
             .children(over);
     };
@@ -1036,6 +1054,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .child(at(area).clip_corners([0.0; 4]).children(floats))
         .children(cards)
         .children(tools)
+        .children(card)
         .children(said)
         .children(over)
 }
@@ -1051,6 +1070,7 @@ fn fit(s: &mut Window, [_, _, w, h]: [f32; 4], tx: &mut Tx) {
 fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
+    s.peek.close();
     if matches!(s.hears, Hears::NewProject(_)) {
         // A field gets what this gives back, and nothing else under the box does.
         return s.key_in_new(event, tx.key_repeat(), tx);
@@ -1199,6 +1219,7 @@ impl Window {
             landing: None,
             cut: None,
             glides: false,
+            peek: about::Peek::default(),
             has_sidebar: settings.now.sidebar.show,
             settings,
             zooms: HashMap::new(),
@@ -3422,6 +3443,20 @@ impl Window {
     pub fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if markdown::is_link(url) && tx.open_url(url).is_err() {
             self.complain("This link is not whole.", tx.clock());
+        }
+    }
+
+    /// The mouse or the keys came to a row of the sidebar, or left it.
+    pub fn peek(&mut self, row: About, is_there: bool, tx: &mut Tx) {
+        let now = tx.clock();
+        match is_there {
+            true => self
+                .peek
+                .enter(row, now, || about::read(&self.machines, row)),
+            false => self.peek.leave(row, now),
+        }
+        if let Some(next) = self.peek.next() {
+            tx.wake_at_key(PEEK, next);
         }
     }
 
@@ -6495,6 +6530,74 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.press("project-0-2");
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         assert_eq!(fake.called(), []);
+    }
+
+    #[test]
+    fn the_card_beside_the_sidebar_comes_after_a_rest_and_goes() {
+        let mut fake = Fake::empty();
+        let shop = project(1, "shop", vec![tab(10, &[1]), tab(11, &[2])]);
+        fake.has(vec![shop]);
+        fake.frame();
+        let on = |fake: &mut Fake, key: &str| {
+            let (top, end) = ends(&fake.window.elements(), key);
+            fake.window.pointer_move(40.0, (top + end) / 2.0);
+            fake.frame();
+        };
+        // Its left, top, and lower edge, when it shows.
+        let card = |fake: &Fake| {
+            let all = fake.window.elements();
+            let card = all.iter().find(|one| one.key.as_deref() == Some("about"));
+            card.map(|card| (card.rect[0], card.rect[1], card.rect[1] + card.rect[3]))
+        };
+        on(&mut fake, "tab-0-10");
+        fake.waits_for(0.3);
+        assert_eq!(card(&fake), None);
+        fake.waits_for(0.2);
+        let (left, top, _) = card(&fake).expect("a card after the rest");
+        // It covers no row, and stands level with its own.
+        assert!(left >= SIDE, "{left}");
+        assert_eq!(top, ends(&fake.window.elements(), "tab-0-10").0);
+        // The next row has it at once.
+        on(&mut fake, "tab-0-11");
+        fake.frame();
+        assert_eq!(
+            card(&fake).map(|card| card.1),
+            Some(ends(&fake.window.elements(), "tab-0-11").0)
+        );
+        // The mouse leaves the sidebar.
+        fake.window.pointer_move(SIDE + 500.0, 300.0);
+        fake.waits_for(0.2);
+        assert_eq!(card(&fake), None);
+        // A scroll, a key, and a press take it, and it stays away while the mouse stays.
+        for takes in 0..3 {
+            on(&mut fake, "tab-0-10");
+            fake.waits_for(0.5);
+            assert!(card(&fake).is_some(), "{takes}");
+            match takes {
+                0 => {
+                    let y = ends(&fake.window.elements(), "tab-0-10").0 + 4.0;
+                    let wheel = rune::WheelEvent::new(0.0, 5.0).at(40.0, y);
+                    fake.window.wheel_event(wheel)
+                }
+                1 => fake.presses("a"),
+                _ => fake
+                    .window
+                    .pointer_down(40.0, ends(&fake.window.elements(), "tab-0-10").0 + 4.0),
+            }
+            fake.waits_for(0.5);
+            assert_eq!(card(&fake), None, "{takes}");
+            fake.window.pointer_up(40.0, 0.0);
+            fake.window.pointer_move(SIDE + 500.0, 300.0);
+            fake.waits_for(0.2);
+        }
+        // In a low window, the card of the last row moves up so that all of it shows.
+        let low = ends(&fake.window.elements(), "tab-0-11").1 + 60.0;
+        fake.window.set_viewport((SIDE + 1000.0, low), 1.0);
+        fake.frame();
+        on(&mut fake, "tab-0-11");
+        fake.waits_for(0.5);
+        let (.., end) = card(&fake).expect("a card at the bottom");
+        assert!(end <= low, "{end} of {low}");
     }
 
     #[test]
