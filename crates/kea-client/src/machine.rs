@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
@@ -17,8 +18,9 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::There;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 
 use crate::ssh::{Failed, Ssh};
 use crate::task::Carrier;
@@ -109,6 +111,8 @@ pub struct Machine {
     pub(crate) through: Option<PathBuf>,
     /// The `SSH_AUTH_SOCK` for `ssh`, when that of this process is not the person's.
     pub(crate) agent: Option<OsString>,
+    /// Ends the pause before the next try of [`Machine::wait`] and [`Link::again`].
+    pub(crate) hurry: Arc<Notify>,
 }
 
 /// Where a machine is from.
@@ -158,6 +162,28 @@ impl Machine {
     /// The program that keeps the keys of the person.
     pub fn uses_agent(&mut self, socket: OsString) {
         self.agent = Some(socket);
+    }
+
+    /// A person does not want to wait: a pause ends at once. During a try, the pause after it.
+    pub fn hurry(&self) {
+        self.hurry.notify_one();
+    }
+
+    /// The server here tries at once to connect with it too, if it does not have a connection.
+    pub async fn wake_server(&self) {
+        if let Some(home) = self.at_home() {
+            home.got_through().await;
+        }
+    }
+
+    fn at_home(&self) -> Option<AtHome> {
+        let From::Settings { server } = &self.from else {
+            return None;
+        };
+        Some(AtHome {
+            server: server.clone(),
+            name: self.name.clone(),
+        })
     }
 
     /// Whether the server here stays connected to it.
@@ -218,12 +244,9 @@ impl Machine {
     /// The first request of a pane. An older server does not know it, and could not hold the pane to what it may
     /// do, so nothing else is asked there.
     async fn introduce(&self, met: Met) -> Result<Connection, Error> {
-        let home = match (&met.carrier, &self.from) {
-            (Carrier::Ssh(_), From::Settings { server }) => Some(AtHome {
-                server: server.clone(),
-                name: self.name.clone(),
-            }),
-            _ => None,
+        let home = match met.carrier {
+            Carrier::Ssh(_) => self.at_home(),
+            Carrier::Socket | Carrier::Back => None,
         };
         if let Some(home) = &home {
             home.got_through().await;
@@ -291,7 +314,7 @@ impl Machine {
                     }
                 }
                 Status::Waiting { tried, pause, .. } => {
-                    sleep(pause).await;
+                    let _ = timeout(pause, self.hurry.notified()).await;
                     Status::Trying(tried.saturating_add(1))
                 }
                 Status::Connected(link) => return Ok(*link),

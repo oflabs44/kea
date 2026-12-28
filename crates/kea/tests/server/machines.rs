@@ -902,6 +902,42 @@ fn a_client_from_there_lets_its_own_server_connect() {
     }
 }
 
+/// The computer has just started. A try of the server waits for the locked keys, and is refused only after the person
+/// unlocked them for the window.
+#[test]
+fn a_try_that_is_refused_after_another_one_got_through_is_made_again_at_once() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host(
+        "pc",
+        r#"if [ ! "$BY_HAND" ] && [ ! -e "$near/waited" ]; then
+            touch "$near/waits"
+            while [ ! -e "$near/unlocked" ]; do sleep 0.1; done
+            sleep 1; touch "$near/waited"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255
+        fi
+        far"#,
+    );
+    let _near_server = near.serve();
+    eventually("the server waits for the keys", || {
+        near.path.join("waits").exists()
+    });
+    let mut by_hand = near.command(env!("CARGO_BIN_EXE_kea"));
+    by_hand.args(["--on", "pc", "project", "list"]);
+    let out = by_hand.env("BY_HAND", "1").output().unwrap();
+    assert!(out.status.success(), "{}", said_by(&out));
+    fs::write(near.path.join("unlocked"), "").unwrap();
+    // Asked there: a look at the list here would make it try.
+    eventually("the server here is connected", || {
+        let list = far.run(&["machine", "list"]);
+        list["machines"][0]["connection"] == "connected from there"
+    });
+}
+
 /// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
 #[test]
 fn a_client_from_there_is_not_asked_again_and_again() {

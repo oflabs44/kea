@@ -269,7 +269,29 @@ impl Place<'_> {
     /// For the pointer.
     fn help(&self) -> Option<String> {
         let trouble = self.trouble.as_ref()?;
-        Some(trouble.reason.clone().unwrap_or_else(|| self.said()))
+        let says = trouble.reason.clone().unwrap_or_else(|| self.said());
+        Some(match self.connects() {
+            Some(_) => format!("{says}\nClick the name of the machine to try now."),
+            None => says,
+        })
+    }
+
+    /// The machine that a click connects with.
+    fn connects(&self) -> Option<At> {
+        self.at.filter(|at| *at != HERE && self.trouble.is_some())
+    }
+
+    /// One click ends the pause before the next try.
+    fn pressed(&self, line: El) -> El {
+        let Some(at) = self.connects() else {
+            return line;
+        };
+        line.role("button")
+            .cursor(Cursor::Pointer)
+            .press_on_down()
+            .on_press(move |s: &mut Window, tx: &mut Tx| {
+                s.does(Did::Chose(Choice::Connect(at)), tx);
+            })
     }
 
     fn sign(&self) -> &'static Icon {
@@ -993,7 +1015,7 @@ pub fn sign_of_machine(at: At) -> &'static Icon {
 impl Place<'_> {
     /// As a row of its own. `above`: as for a row.
     fn view(&self, above: f32, theme: &Theme) -> El {
-        row()
+        let line = row()
             .key(format!("machine-{}", self.at.unwrap_or(HERE).0))
             .label(self.said())
             .help(self.help().unwrap_or_default())
@@ -1005,7 +1027,8 @@ impl Place<'_> {
             .pl(EDGE)
             .pr(EDGE)
             .child(icon(self.sign(), 16.0).color(rgb(theme.quiet)))
-            .child(named(&self.name, theme.font, theme.quiet))
+            .child(named(&self.name, theme.font, theme.quiet));
+        self.pressed(line)
     }
 }
 
@@ -1182,10 +1205,11 @@ impl Row<'_> {
         // Where it is, when that is not the machine of the person. Its sign stands below the name.
         let under = self.under.as_ref().map(|under| {
             let room = WIDTH - LINE - self.before() - EDGE;
-            on_machine(under.sign(), &under.name, theme)
+            let line = on_machine(under.sign(), &under.name, theme)
                 .absolute(self.before(), above + UNDER)
                 .h(SECOND)
-                .max_w(room)
+                .max_w(room);
+            under.pressed(line)
         });
         let line = line.pr(EDGE).child(
             name.child(written)
@@ -1607,6 +1631,7 @@ mod tests {
             since: 1000,
             why: "no route".to_owned(),
             work: machine.server.now().cloned(),
+            is_hurried: false,
         }
     }
 
@@ -1667,6 +1692,7 @@ mod tests {
             since: 1000,
             why: "no route".to_owned(),
             work: None,
+            is_hurried: false,
         };
         let (rows, away, _) = said(&machines);
         assert_eq!(rows, all("pc", true)[..2]);
