@@ -1,7 +1,9 @@
 //! `kea pick show`: a program asks, and a person answers.
 
+use std::fs;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use kea_protocol::client::{Ask, Event, FromServer, PickSource, PickState, Picked, Query, Tell};
 use kea_protocol::rpc::Reason;
@@ -196,6 +198,23 @@ fn a_number_is_never_of_two_questions() {
     assert!(waiting(&mut window, 1)[0].id > before);
     asks.0.kill().unwrap();
     asks.0.wait().unwrap();
+}
+
+/// The next server would give a number that is not on the disk to another question, and `kea pick wait` would then have
+/// the answer to that one.
+#[test]
+fn a_command_names_the_number_of_its_question_only_when_it_is_on_the_disk() {
+    let (home, server, mut window, [first, _]) = asked();
+    let (new, full) = home.stop_disk();
+    let mut asks = Asks::new(&home, &first, "a\n", &["--timeout", "0.1"]);
+    waiting(&mut window, 1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(asks.0.try_wait().unwrap().is_none());
+    server.kill();
+    fs::remove_file(new).unwrap();
+    drop(full);
+    let (_, _, error) = asks.ends();
+    assert!(!error.contains("pick wait"), "{error}");
 }
 
 #[test]

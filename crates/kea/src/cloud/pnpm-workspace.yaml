@@ -1,0 +1,3 @@
+# The settings of the Worker need no build script. Without this, pnpm fails from the second install on.
+allowBuilds:
+  workerd: false

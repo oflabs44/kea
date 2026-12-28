@@ -806,15 +806,29 @@ fn a_login_shell_that_always_hangs_is_tried_seldom() {
     };
     let mut client = server.client();
     let args = json!({"project": "shop", "app": "terminal", "program": ["true"]});
-    eventually("the third read", || {
-        client.call("tab.new", args.clone()).unwrap();
-        thread::sleep(Duration::from_millis(100));
-        reads().len() == 3
-    });
-    let reads = reads();
-    // Its limit of 3 seconds and the pause of 3. A shell can take a moment to say that it runs.
-    let between = reads[2].0.duration_since(reads[1].0).unwrap();
-    assert!(between > Duration::from_secs(5), "{between:?}");
+    let fails_after = |limit: &str| {
+        let why = format!("took more than {limit} seconds");
+        eventually(&why, || {
+            let shown = shown(&home);
+            shown["why"].as_str().is_some_and(|is| is.contains(&why))
+        });
+    };
+    // Its end can come before the shell of a busy machine says that it runs. So that one does not count.
+    fails_after("0.5");
+    let first = reads().len();
+    let mut reads_again = |count: usize| {
+        for _ in 0..5 {
+            client.call("tab.new", args.clone()).unwrap();
+        }
+        eventually("a later read", || reads().len() == first + count);
+    };
+    reads_again(1);
+    fails_after("18");
+    reads_again(2);
+    let reads = reads().split_off(first);
+    // Its limit of 18 seconds and the pause of 3. A shell can take a moment to say that it runs.
+    let between = reads[1].0.duration_since(reads[0].0).unwrap();
+    assert!(between > Duration::from_secs(19), "{between:?}");
     let runs = |shell: &str| {
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", shell])
@@ -822,7 +836,7 @@ fn a_login_shell_that_always_hangs_is_tried_seldom() {
         let state = String::from_utf8(out.unwrap().stdout).unwrap();
         !state.trim().is_empty() && !state.starts_with('Z')
     };
-    assert!(!runs(&reads[0].1) && !runs(&reads[1].1) && runs(&reads[2].1));
+    assert!(!runs(&reads[0].1) && runs(&reads[1].1));
 }
 
 #[test]

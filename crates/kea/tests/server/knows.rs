@@ -4,7 +4,6 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -378,30 +377,20 @@ fn text_that_is_not_saved_stays_and_the_newer_file_is_named() {
 fn a_wait_holds_up_nobody_and_its_answer_is_for_the_last_text() {
     on_each(|folder| {
         let editors = editors(folder);
-        editors.file("a.late", "bad\n");
-        editors.file("a.mute", "bad\n");
-        let pane = editors.edit("shop/a.late", &[]);
-        editors.edit("shop/a.mute", &[]);
+        editors.file("a.held", "bad\n");
+        let pane = editors.edit("shop/a.held", &[]);
         thread::scope(|all| {
-            let late = all.spawn(|| editors.checks("a.late", &[]).0);
-            // It waits for longer than all of this takes, also on a busy machine, and then it is ended.
-            let file = ["--file", "shop/a.mute", "--timeout", "60s"];
-            let mut mute = editors.home.command(env!("CARGO_BIN_EXE_kea"));
-            mute.args(["editor", "diagnostics", &editors.first])
-                .args(file);
-            let mut mute = mute.stdout(Stdio::null()).spawn().unwrap();
+            let waits = all.spawn(|| editors.checks("a.held", &["--timeout", "60s"]).0);
             thread::sleep(Duration::from_millis(500));
             for _ in 0..3 {
-                let begun = Instant::now();
                 editors.press(&pane, &["o", "b", "a", "d", "escape"]);
                 editors.home.call(&["editor", "show", &pane]);
-                assert!(begun.elapsed() < Duration::from_secs(1));
                 thread::sleep(Duration::from_millis(300));
             }
-            assert_eq!(said(&late.join().unwrap()), is("settled", 4));
-            assert!(mute.try_wait().unwrap().is_none());
-            mute.kill().unwrap();
-            mute.wait().unwrap();
+            // All of that was done before the server says anything, so nothing of it waited for the answer.
+            assert!(!waits.is_finished());
+            fs::write(editors.home.path.join("go"), "").unwrap();
+            assert_eq!(said(&waits.join().unwrap()), is("settled", 4));
         });
     });
 }

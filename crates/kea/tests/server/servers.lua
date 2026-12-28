@@ -18,6 +18,8 @@ local kinds = {
   globs = { sends = 20, reads = true, globs = '**/lib.*' },
   -- It says that it works, and takes long.
   late = { sends = 1200, works = true },
+  -- The same, and it sends nothing before the file `go` is there.
+  held = { sends = 20, works = true, held = true },
   -- It never says anything.
   mute = {},
   -- It ends at the first change.
@@ -77,8 +79,12 @@ local function start(kind)
           works('begin')
         end)
       end
-      vim.defer_fn(function()
+      local function sends()
         if texts[uri] ~= text then
+          return
+        end
+        if kind.held and not vim.uv.fs_stat(vim.env.HOME .. '/go') then
+          vim.defer_fn(sends, 20)
           return
         end
         send(uri, vim.list_slice(found(text .. broken), 1, 1))
@@ -90,7 +96,8 @@ local function start(kind)
             end
           end
         end, kind.rest or 100)
-      end, kind.sends)
+      end
+      vim.defer_fn(sends, kind.sends)
       vim.defer_fn(function()
         for other, its in pairs(kind.others and texts or {}) do
           if other ~= uri and texts[uri] == text then

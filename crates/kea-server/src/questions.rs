@@ -317,6 +317,10 @@ async fn answer_to(
         }
     };
     if is_late {
+        // After a crash, a number that is not on the disk comes again, and this names it.
+        if !typed {
+            core.settled().await;
+        }
         let why = match typed {
             true => "nobody answered in this time".to_owned(),
             false => format!(

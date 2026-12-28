@@ -7,8 +7,9 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kea_protocol::client::FromServer;
 use kea_protocol::rpc::{Cause, Reason};
-use kea_protocol::state::{Content, Layout, Life, Pane, PaneId, State, Worker, WorkerState};
+use kea_protocol::state::{After, Content, Layout, Life, Pane, PaneId, State, Worker, WorkerState};
 use kea_protocol::worker::Exit;
 use serde_json::json;
 
@@ -1168,14 +1169,14 @@ fn a_shell_goes_on_below_the_agent_that_ended(way: Way) {
     });
     assert_eq!(in_pane(&mut client, pane).0, agent);
     let id = &pane.to_string();
-    let waits = thread::scope(|scope| {
-        let waits = scope.spawn(|| home.kea(&["pane", "wait", id]).status.code());
-        thread::sleep(Duration::from_millis(300));
-        home.run(&["pane", "send", id, "me", "--enter"]);
-        waits.join().unwrap()
-    });
+    // The server has this before it hears of the text.
+    let mut waits = send(&server, "pane.wait", json!({"pane": pane}));
+    home.run(&["pane", "send", id, "me", "--enter"]);
     // Who waited for the agent hears of the agent.
-    assert_eq!(waits, Some(3));
+    let Some(FromServer::Answer { result, .. }) = waits.next() else {
+        panic!("no answer")
+    };
+    assert_eq!(result["result"]["exit"]["code"], 3, "{result}");
     let goes_on = |client: &mut Client| {
         eventually("the shell runs", || {
             let (command, life, interactive) = in_pane(client, pane);
@@ -1234,8 +1235,10 @@ fn a_shell_goes_on_below_the_agent_that_ended(way: Way) {
             .unwrap()
             .success()
     );
-    eventually("it ended", || {
-        matches!(in_pane(&mut client, next).1, Some(Life::Ended(_)))
+    // Its end is said before Kea decides that no shell comes, and in a pane that is shown by then one would come.
+    eventually("no shell comes", || {
+        let hidden = client.state().projects[0].hidden[0].pane.content.clone();
+        matches!(hidden, Content::Terminal(hidden) if hidden.after == After::Nothing)
     });
     client.call("pane.show", json!({"pane": next})).unwrap();
     thread::sleep(Duration::from_millis(300));
