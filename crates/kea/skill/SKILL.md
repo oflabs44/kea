@@ -14,7 +14,7 @@ asked anything. Call Kea as "$KEA_BIN". Where that variable is not set, use kea.
 | The person wants | You write |
 | --- | --- |
 | to do something when they ask | a command |
-| a few words that are always there, such as "38% left" | `footer()` in background.ts |
+| a few words that are always there, such as "38% left", or a small ring that fills | `footer()` in background.ts |
 | something that is looked up again and again, or to be told | `start` with a timer, and `notify()` |
 | to see a list, numbers, a chart, a page | a view in a pane |
 

@@ -833,6 +833,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             listed,
             leading: buttons.leading,
             tools: s.tools(),
+            rings: s.rings(),
             trouble: s.trouble(),
             new_project: s.shortcuts.now.ways(Action::NewProject),
             height: h,
@@ -1458,8 +1459,22 @@ impl Window {
 
     /// Those of plugins, of the machine in front. Without a connection, nobody knows whether they are still true.
     fn words(&self) -> Vec<&FooterWord> {
-        let work = self.machines[self.shown.machine().0].server.now();
-        let project = self.project().map(|(project, _)| project.id.id);
+        let mut words = self.said_on(self.shown.machine());
+        words.retain(|word| word.ring.is_none());
+        words
+    }
+
+    /// Those that show as a ring, of the machine of the window. So they stay when a project of another one is in front.
+    fn rings(&self) -> Vec<FooterWord> {
+        let words = self.said_on(HERE).into_iter();
+        words.filter(|word| word.ring.is_some()).cloned().collect()
+    }
+
+    fn said_on(&self, machine: At) -> Vec<&FooterWord> {
+        let work = self.machines[machine.0].server.now();
+        let project = self.project().map(|(project, _)| project);
+        let project = project.filter(|project| project.machine == machine);
+        let project = project.map(|project| project.id.id);
         work.map_or(Vec::new(), |work| footer::said(&work.footer, project))
     }
 
@@ -6728,6 +6743,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 } else {
                     Level::Info
                 },
+                ring: None,
             };
             let work = fake.window.state.machines[0].server.now().unwrap();
             let work = Work {
@@ -6762,6 +6778,74 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(from - folder.2 < to - from + 4.0 * BESIDE, "{after:?}");
         says(&mut fake, 0);
         assert_eq!(parts(&fake), before);
+    }
+
+    #[test]
+    fn a_ring_stands_in_the_foot_and_its_card_shows_under_the_mouse() {
+        let mut fake = Fake::new(1, pane(1));
+        let place = |fake: &Fake, key: &str| {
+            let all = fake.window.elements().into_iter();
+            let mut all = all.filter(|one| one.key.as_deref() == Some(key));
+            all.next().map(|one| one.rect)
+        };
+        let count = |fake: &Fake, says: &str| {
+            let all = fake.window.elements().into_iter();
+            all.filter(|one| one.text.as_deref() == Some(says)).count()
+        };
+        let buttons = place(&fake, "page-Settings");
+        let word = |plugin: &str, level, about: Option<&str>| FooterWord {
+            plugin: plugin.to_owned(),
+            project: None,
+            text: format!("Of {plugin}"),
+            level,
+            ring: Some(kea_client::Ring {
+                share: 6200,
+                about: about.map(str::to_owned),
+            }),
+        };
+        let says = |fake: &mut Fake, words: Vec<FooterWord>| {
+            let work = fake.window.state.machines[0].server.now().unwrap();
+            let work = Work {
+                footer: words,
+                ..Work::clone(work)
+            };
+            fake.server.send_replace(Server::Known(Arc::new(work)));
+            fake.frame();
+            fake.frame();
+        };
+        let week = word(
+            "week",
+            Level::Info,
+            Some("Claude weekly: 62%\nResets Fri 10:00"),
+        );
+        says(&mut fake, vec![week.clone()]);
+        let [x, y, w, h] = place(&fake, "ring-week").unwrap();
+        assert_eq!((x + w, y, h), (SIDE - 10.0, 620.0, 32.0));
+        assert_eq!(place(&fake, "page-Settings"), buttons);
+        // Its lines are in the card, inside the sidebar, and nothing is in the header.
+        let all = fake.window.elements();
+        let line = all
+            .iter()
+            .find(|one| one.text.as_deref() == Some("Resets Fri 10:00"));
+        let [from, top, wide, high] = line.unwrap().rect;
+        assert!(from > 0.0 && from + wide <= SIDE - 8.0 && top + high < y);
+        assert_eq!(count(&fake, "Of week"), 0);
+
+        // Four have no room beside the buttons. The one that warns stays, and the order too.
+        let four = ["a", "b", "c"].map(|plugin| word(plugin, Level::Info, None));
+        let mut four = four.to_vec();
+        four.push(word("week", Level::Warning, None));
+        says(&mut fake, four);
+        let there = ["a", "b", "c", "week"].map(|one| place(&fake, &format!("ring-{one}")));
+        let there = there.map(|at| at.map(|[x, ..]| x));
+        assert_eq!(there, [Some(x - 72.0), Some(x - 36.0), None, Some(x)]);
+        assert_eq!(count(&fake, "Of week"), 1);
+
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Sidebar)), tx));
+        fake.frame();
+        assert_eq!(place(&fake, "ring-week"), None);
+        assert_eq!(count(&fake, "Of week"), 0);
     }
 
     #[test]

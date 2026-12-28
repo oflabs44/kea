@@ -1,7 +1,7 @@
 {
   "name": "claude-week",
   "about": "How much of the weekly Claude limit is left. Look before you start more agents",
-  "help": "Each Claude Code in a pane tells it the number, with the mod in the folder claude-mod. Nobody asks Claude for it. The header of the pane with the keys shows what is left, and one notification comes below 20% and one below 10%. It works with a Claude subscription, from the first answer in a new pane on.",
+  "help": "Each Claude Code in a pane tells it the number, with the mod in the folder claude-mod. Nobody asks Claude for it. A ring in the foot of the sidebar shows what is used, with more under the mouse, and one notification comes below 20% and one below 10%. It works with a Claude subscription, from the first answer in a new pane on.",
   "claude": "claude-mod",
   "commands": [
     { "name": "left", "about": "The percent that is left, when the new week begins, and how old the number is" },

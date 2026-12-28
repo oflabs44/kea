@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kea_protocol::client::{Command, Plugin as Shown, PluginState};
+use kea_protocol::client::{Command, Kind, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{FooterWord, Level, PaneId, Project, ProjectId};
+use kea_protocol::state::{FooterWord, Level, PaneId, Project, ProjectId, Ring};
 use kea_protocol::text::{Environment, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,7 +38,7 @@ use crate::file;
 use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
-use crate::registry::{Answer, Fields, Lines, Object, Registry, fields};
+use crate::registry::{Answer, Argument, Fields, Lines, Object, Registry, fields};
 use crate::{editor, environment, login, sys};
 
 /// Each one takes about 30 MB.
@@ -55,6 +55,9 @@ const KEPT: &str = "plugin-state";
 const MOST_KEPT: usize = 64 << 10;
 /// In the footer, in characters.
 const LONGEST_WORD: usize = 30;
+/// Over a ring: so many lines, each with so many characters. More would not fit above the foot of the sidebar.
+const MOST_LINES: usize = 4;
+const LONGEST_LINE: usize = 40;
 /// Windows hear of new words only so often, and then of the last ones.
 const WORDS_EACH: Duration = Duration::from_secs(1);
 
@@ -241,6 +244,10 @@ fields! {
         text: String,
         /// How much they matter
         level: Option<Level>,
+        /// How much of the ring is full, from 0 to 1. Then the words show as a ring
+        share: Option<Share>,
+        /// The lines over the ring
+        about: Option<String>,
     }
     struct Of {
         /// The project that the words are for, by its name or number
@@ -592,18 +599,32 @@ fn says(
     of: Option<Object>,
 ) -> Result<Value, String> {
     let why = |refusal: Refusal| refusal.why;
+    // JavaScript writes NaN and Infinity as null. That is no ring that is left out.
+    if (word.as_ref()).is_some_and(|word| word.get("share") == Some(&Value::Null)) {
+        return Err(format!("`share` {}", Share::WRONG));
+    }
     let word = word.map(Word::read).transpose().map_err(why)?;
     let of = of.map(Of::read).transpose().map_err(why)?;
     let project = of.map(|Of { project }| {
         core.look(|model| (model.position(&project)).map(|at| model.projects[at].id))
     });
     let project = project.transpose().map_err(why)?;
-    let word = word.map(|Word { text, level }| FooterWord {
-        plugin: name.to_owned(),
-        project,
-        text: harmless(text.trim()),
-        level: level.unwrap_or(Level::Info),
+    let word = word.map(|word| {
+        let Word {
+            text,
+            level,
+            share,
+            about,
+        } = word;
+        Ok::<_, String>(FooterWord {
+            plugin: name.to_owned(),
+            project,
+            text: harmless(text.trim()),
+            level: level.unwrap_or(Level::Info),
+            ring: ring(share, about)?,
+        })
     });
+    let word = word.transpose()?;
     // It is never cut: half of it could say something else.
     let fits = |word: &FooterWord| (1..=LONGEST_WORD).contains(&word.text.chars().count());
     if !word.as_ref().is_none_or(fits) {
@@ -626,6 +647,49 @@ fn says(
         true => Ok(Value::Null),
         false => Err(IS_OLD.to_owned()),
     }
+}
+
+/// A part of a whole, in 1/10,000.
+struct Share(u16);
+
+impl Argument for Share {
+    const WRONG: &str = "is not a number from 0 to 1";
+
+    fn kind() -> Kind {
+        Kind::Number
+    }
+
+    fn read(value: Value) -> Option<Share> {
+        let share = value.as_f64()?;
+        let is_one = (0.0..=1.0).contains(&share);
+        is_one.then_some(Share((share * 10_000.0).round() as u16))
+    }
+
+    fn write(self) -> Value {
+        Value::from(f64::from(self.0) / 10_000.0)
+    }
+}
+
+/// What the words show as a ring. The lines are never cut either.
+fn ring(share: Option<Share>, about: Option<String>) -> Result<Option<Ring>, String> {
+    let Some(Share(share)) = share else {
+        return match about {
+            Some(_) => Err("`about` is the text over a ring, so it needs `share`".to_owned()),
+            None => Ok(None),
+        };
+    };
+    let about = about.map(|about| about.trim().lines().map(harmless).collect::<Vec<_>>());
+    let fits = |lines: &Vec<String>| {
+        let is_line = |line: &String| (1..=LONGEST_LINE).contains(&line.chars().count());
+        (1..=MOST_LINES).contains(&lines.len()) && lines.iter().all(is_line)
+    };
+    if !about.as_ref().is_none_or(fits) {
+        return Err(format!(
+            "`about` has 1 to {MOST_LINES} lines, each with 1 to {LONGEST_LINE} characters"
+        ));
+    }
+    let about = about.map(|lines| lines.join("\n"));
+    Ok(Some(Ring { share, about }))
 }
 
 /// Gives the windows what the plugins say in the footer, as part of the state.
