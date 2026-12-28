@@ -556,9 +556,8 @@ async fn go(invocation: Invocation, until: Option<Instant>) -> Result<Done, Fail
         Wanted::Call(words) => check_server(words)?,
         Wanted::Attach(words) => crate::attach::check(words, on.is_some())?,
         Wanted::Machines(wanted) => {
-            return crate::machines::run(&profile, wanted, json)
-                .await
-                .map(Done::said);
+            let (text, code) = crate::machines::run(&profile, wanted, json).await?;
+            return Ok(Done { text, code });
         }
         Wanted::Settings(wanted) => {
             return crate::settings::run(&profile, wanted, json).map(Done::said);

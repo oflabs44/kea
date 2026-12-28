@@ -446,7 +446,10 @@ fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, Str
             addresses,
             kea,
             profile: theirs,
-            from: From::Settings,
+            from: From::Settings {
+                // Beside the folder of the known ones.
+                server: known.with_file_name("socket"),
+            },
             caller: None,
             connects: connect.unwrap_or(true),
             through: None,

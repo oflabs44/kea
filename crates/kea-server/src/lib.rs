@@ -160,8 +160,8 @@ pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, NoLend>> + Send>>;
 
 /// Why no connection was lent.
 pub enum NoLend {
-    /// The machine was not reached, or the connection was lost.
-    Away,
+    /// The machine was not reached, or the connection was lost, and why.
+    Away(String),
     /// `ssh` was not let in, with what it said.
     SignInRefused(String),
     /// The Kea there does not know how.
@@ -176,6 +176,8 @@ pub type Lends = Box<dyn Fn(String, There, Option<OsString>) -> Later<Lent> + Se
 pub struct Lent {
     /// Its Kea.
     pub machine: MachineId,
+    /// The address of the settings that it goes over.
+    pub over: Option<String>,
     /// Comes when somebody there uses it: the connection, and what must live as long.
     pub begun: Later<(tokio::net::UnixStream, Box<dyn Send>)>,
 }

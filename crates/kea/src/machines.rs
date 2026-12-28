@@ -2,7 +2,9 @@
 
 use std::ffi::OsString;
 
-use kea_client::{Connection, Connections, Machine, MachineLink, Profile, Role, lasted, same_host};
+use kea_client::{
+    Connection, Connections, Machine, MachineLink, Profile, Role, Tried, lasted, same_host,
+};
 use serde_json::{Value, json};
 
 use crate::cli::{Failure, Side, clean, columns};
@@ -11,6 +13,7 @@ pub const HELP: &str = "\
 The other machines that '--on' can name.
 
 Usage: kea machine list
+       kea machine connect [<name>]
        kea machine forget <name>
 
 They are in 'settings.toml', in '~/.config/kea-<profile>/', or the same in
@@ -67,7 +70,11 @@ is refused at every address before it is asked anything. A command that needs a
 server can still start one there, when none ran.
 
   list        Shows the machines, their addresses, which Kea each one is, and
-              whether it is connected
+              whether it is connected, and over which address
+  connect     Tries now to connect with this machine, or with all, and waits for the
+              result: the address, or what each one said. When this computer does
+              not reach it, a window of Kea there that is connected to here lets its
+              own server connect. The exit code is 1 when a machine is not connected
   forget      Forgets which Kea a machine was, such as when it has a new one. The
               next connection remembers the one that it meets then
 
@@ -77,8 +84,14 @@ Options:
   -h, --help        Show this help
 ";
 
+/// What helps after a refused sign-in.
+const UNLOCK: &str = "If the program that keeps your keys, such as 1Password, is \
+                      locked or asks, unlock it, and run 'kea machine connect'.";
+
 pub enum Wanted {
     List,
+    /// `None`: all.
+    Connect(Option<String>),
     Forget(String),
 }
 
@@ -87,25 +100,32 @@ impl Wanted {
     pub fn read(words: &[OsString]) -> Result<Wanted, String> {
         let usage = |why: String| {
             Err(format!(
-                "{why}\nUsage: kea machine list, or kea machine forget <name>"
+                "{why}\nUsage: kea machine list, kea machine connect [<name>], or kea machine forget <name>"
             ))
         };
         let texts: Vec<_> = words.iter().map(|word| word.to_string_lossy()).collect();
         let texts: Vec<_> = texts.iter().map(|text| &**text).collect();
         match texts[..] {
             ["list"] => Ok(Wanted::List),
+            ["connect"] => Ok(Wanted::Connect(None)),
+            ["connect", name] if !name.starts_with('-') => {
+                Ok(Wanted::Connect(Some(name.to_owned())))
+            }
             ["forget", name] => Ok(Wanted::Forget(name.to_owned())),
             [] => usage("a word is missing after 'machine'".to_owned()),
             ["forget"] => usage("<name> is missing".to_owned()),
-            ["list", extra, ..] | ["forget", _, extra, ..] | [extra, ..] => {
-                usage(format!("unknown argument '{extra}'"))
-            }
+            ["list", extra, ..]
+            | ["connect" | "forget", _, extra, ..]
+            | ["connect", extra]
+            | [extra, ..] => usage(format!("unknown argument '{extra}'")),
         }
     }
 }
 
-pub async fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<String, Failure> {
-    match wanted {
+/// What it says, and its exit code.
+pub async fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<(String, u8), Failure> {
+    let said = match wanted {
+        Wanted::Connect(name) => return connect(profile, name.clone(), json).await,
         Wanted::List => list(
             &Machine::all(profile).map_err(Failure::Other)?,
             &connections(profile).await,
@@ -123,7 +143,101 @@ pub async fn run(profile: &Profile, wanted: &Wanted, json: bool) -> Result<Strin
                 (false, None) => format!("Nothing was remembered of {name}. {next}\n"),
             })
         }
+    };
+    said.map(|said| (said, 0))
+}
+
+/// The server does it, because its connection is the one that the other machine uses too.
+async fn connect(
+    profile: &Profile,
+    name: Option<String>,
+    json: bool,
+) -> Result<(String, u8), Failure> {
+    // A mistake in the settings is not hidden behind "no such machine".
+    Machine::all(profile).map_err(Failure::Other)?;
+    crate::cli::start_server(profile).await?;
+    let socket = profile.socket().map_err(Failure::Other)?;
+    let server = Connection::open(&socket, Role::CommandLine).await?;
+    let tried = match server.connect_machines(name).await {
+        Err(error) if error.is_too_old() => {
+            let why = "the Kea server here is older than this command. Restart it: 'kea server stop', then \
+                       'kea server start'. What runs in the panes goes on";
+            return Err(Failure::Other(why.to_owned()));
+        }
+        tried => tried?.machines,
+    };
+    let is_there = |link: &Option<MachineLink>| {
+        matches!(
+            link,
+            Some(MachineLink::Connected { .. } | MachineLink::Itself)
+        )
+    };
+    let code = u8::from(
+        !tried
+            .iter()
+            .all(|one| is_there(&one.to) || is_there(&one.from)),
+    );
+    let all = tried.iter().map(|one| {
+        let connected = is_there(&one.to) || is_there(&one.from);
+        let says = match connected {
+            true => connection(one.to.as_ref(), one.from.as_ref()),
+            false => "not connected".to_owned(),
+        };
+        let why = (!connected).then(|| why_not(one));
+        (clean(&one.name), connected, says, why)
+    });
+    if json {
+        let machines = all.map(|(name, connected, connection, why)| {
+            json!({ "name": name, "connected": connected, "connection": connection, "why": why })
+        });
+        let machines: Vec<_> = machines.collect();
+        return Ok((format!("{}\n", json!({ "machines": machines })), code));
     }
+    if tried.is_empty() {
+        let path = profile.settings().map_err(Failure::Other)?;
+        let path = path.display();
+        return Ok((
+            format!("No machines are in {path}. See 'kea machine --help'.\n"),
+            0,
+        ));
+    }
+    let all = all.map(|(name, _, says, why)| match why {
+        Some(why) => format!("{name}: {says}\n{why}\n"),
+        None => format!("{name}: {says}\n"),
+    });
+    Ok((all.collect(), code))
+}
+
+/// Why it is not connected, and what the person can do.
+fn why_not(tried: &Tried) -> String {
+    let lines = |why: &str| why.lines().map(clean).collect::<Vec<_>>().join("\n");
+    let mut said = Vec::new();
+    match &tried.to {
+        Some(MachineLink::SignInRefused { why }) => said.extend([lines(why), UNLOCK.to_owned()]),
+        Some(MachineLink::Away { why: Some(why), .. }) => said.push(lines(why)),
+        Some(MachineLink::TooOld) => said.push("The Kea there is too old: update it.".to_owned()),
+        Some(_) => said.push("The try did not end in time.".to_owned()),
+        None => said.push("The server here does not connect to it by itself.".to_owned()),
+    }
+    // From there, only when that is a way: a machine of the settings that never came is reached from here.
+    if tried.to.is_none() || tried.from.is_some() {
+        let name = clean(&tried.name);
+        let first = match tried.asked {
+            0 => "Nothing from another computer is connected to here, so it cannot be asked.",
+            _ => {
+                "The computers that are connected to here were asked, and no connection came back."
+            }
+        };
+        said.push(format!(
+            "{first} On {name}, open the window of Kea, or run 'kea machine connect' there."
+        ));
+        if tried.to.is_none() && tried.from.is_none() {
+            said.push(format!(
+                "Nothing ever came from a machine named {name}. 'kea machine list' has the names."
+            ));
+        }
+    }
+    said.join("\n")
 }
 
 /// The machine with this name: one of the settings, else one that `ssh` knows by this name.
@@ -151,14 +265,18 @@ async fn connections(profile: &Profile) -> Connections {
 fn connection(to: Option<&MachineLink>, from: Option<&MachineLink>) -> String {
     use MachineLink::{Away, Connected, Connecting, Itself, SignInRefused, TooOld};
     match (to, from) {
-        (Some(Connected), Some(Connected)) => "connected from here and from there".to_owned(),
-        (Some(Connected), _) => "connected from here".to_owned(),
-        (_, Some(Connected)) => "connected from there".to_owned(),
+        (Some(Connected { over }), from) => {
+            let over = over.as_ref().map(|address| format!(" over {address}"));
+            let both = matches!(from, Some(Connected { .. })).then_some(" and from there");
+            let (over, both) = (over.unwrap_or_default(), both.unwrap_or_default());
+            format!("connected from here{over}{both}")
+        }
+        (_, Some(Connected { .. })) => "connected from there".to_owned(),
         (Some(SignInRefused { .. }), _) => "the sign-in was refused".to_owned(),
         (Some(TooOld), _) => "the Kea there is too old: update it".to_owned(),
         (Some(Itself), _) => "it is this Kea".to_owned(),
         (Some(Connecting), _) => "connecting".to_owned(),
-        (Some(Away { since }), _) | (_, Some(Away { since })) => {
+        (Some(Away { since, .. }), _) | (_, Some(Away { since, .. })) => {
             format!("away {}", lasted(*since))
         }
         _ => "-".to_owned(),
@@ -229,7 +347,7 @@ fn list(
     }));
     let mut said = columns(&lines, [Side::Left; 4]);
     for (name, why) in refused {
-        said += &format!("\nThe sign-in to {name} was refused:\n{why}\n");
+        said += &format!("\nThe sign-in to {name} was refused:\n{why}\n{UNLOCK}\n");
     }
     Ok(said)
 }
