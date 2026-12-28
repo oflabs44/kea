@@ -120,7 +120,7 @@ pub struct Row<'a> {
     pub beside: Option<String>,
     /// What stands there when that has no room.
     pub short: Option<String>,
-    /// A second line, with the sign of a machine: where it is, when that is not the machine of the person.
+    /// At the right end: where it is, when that is not the machine of the person.
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
@@ -401,7 +401,7 @@ fn rows<'a>(
             tabs_of(&teams, &block.members, *member, focus, &mut rows);
             for row in &mut rows[start..] {
                 let at = row.is.machine();
-                let says_it = machines.len() > 1 && !matches!(row.is, Is::Done(_) | Is::Hidden(_));
+                let says_it = at != HERE && !matches!(row.is, Is::Done(_) | Is::Hidden(_));
                 row.under = says_it.then(|| place(at));
                 row.is_old = is_old(at);
             }
@@ -1523,7 +1523,7 @@ mod tests {
         let all = |is_old| {
             [
                 (Is::Open(HERE.on(ProjectId(1))), false, None, false),
-                (tab, true, Some("mac".to_owned()), false),
+                (tab, true, None, false),
                 (there, false, None, is_old),
             ]
         };
@@ -1622,6 +1622,12 @@ mod tests {
         [owned('a', pc), owned('b', mac)]
     }
 
+    /// A row as the window of this machine has it: only those of another one say where they are.
+    fn from(here: &str, row: &str) -> String {
+        let row = row.replace(&format!(" @ {here}"), "");
+        row.replace(&format!(" @ (crossed) {here}"), "")
+    }
+
     #[test]
     fn a_helper_on_another_machine_stands_below_its_orchestrator() {
         let [pc, mac] = far_team();
@@ -1638,6 +1644,7 @@ mod tests {
             let head = "v shop";
             let lead = pc_at.on(PaneId(1));
             let build = mac_at.on(PaneId(2));
+            let here = if pc_at == HERE { "pc" } else { "mac" };
             let seen = [
                 head,
                 "- lead* [leads] @ pc",
@@ -1646,6 +1653,7 @@ mod tests {
                 "- server @ pc",
                 "- logs @ mac",
             ];
+            let seen = seen.map(|row| from(here, row));
             assert_eq!(said_of(&machines, lead, &open), seen);
 
             // The keys go the same way.
@@ -1686,6 +1694,7 @@ mod tests {
                 "- server @ (crossed) pc ~",
                 "- logs @ mac",
             ];
+            let away = away.map(|row| from(here, row));
             assert_eq!(said_of(&machines, build, &open), away);
             assert_eq!(after(&machines, build), Some(mac_at.on(TabId(10))));
             assert_eq!(after(&machines, on(mac_at, 1)), Some(tab));
@@ -1693,9 +1702,9 @@ mod tests {
             assert_eq!(next, Some(Waiting::Shown(tab, build)));
             let mut machines = window(&pc, &mac);
             machines[mac_at.0].server = lost(&machines[mac_at.0]);
-            let mut away = seen;
-            away[3] = "└ build Needs you (Merge it) @ (crossed) mac ~";
-            away[5] = "- logs @ (crossed) mac ~";
+            let mut away = seen.clone();
+            away[3] = from(here, "└ build Needs you (Merge it) @ (crossed) mac ~");
+            away[5] = from(here, "- logs @ (crossed) mac ~");
             assert_eq!(said_of(&machines, lead, &open), away);
             assert_eq!(after(&machines, on(pc_at, 2)), Some(pc_at.on(TabId(30))));
             assert_eq!(next_waiting(&machines, Some(lead), None), None);
@@ -1724,6 +1733,7 @@ mod tests {
             gone.projects.clear();
             let rows = said_of(&window(&gone, &mac), lead, &open);
             let alone = ["v shop (removed)", "- logs @ mac", "- build @ mac"];
+            let alone = alone.map(|row| from(here, row));
             assert_eq!(rows, alone);
 
             // It asks its orchestrator back, in a task with a lower number: that one stays the head.
@@ -1762,7 +1772,7 @@ mod tests {
         let mut machines = [machine("mac", mac.clone()), machine("pc", pc)];
         assert_eq!(
             places(&machines),
-            ["shop", "lead @ mac", "tests @ pc", "site", "server @ pc"]
+            ["shop", "lead", "tests @ pc", "site", "server @ pc"]
         );
         // The key folds the project of its owner, also in a tab of the guest.
         let block = |project| {
@@ -1783,19 +1793,19 @@ mod tests {
         assert_eq!(says(&both), Some(ProgramStatus::Working));
         both[1].server = lost(&both[1]);
         assert_eq!(says(&both), None);
-        // The person sits at the other machine: each guest still says where it is.
+        // The person sits at the other machine, and the names go to the other rows.
         machines.reverse();
         assert_eq!(
             places(&machines),
-            ["site", "server @ pc", "shop", "lead @ mac", "tests @ pc"]
+            ["site", "server", "shop", "lead @ mac", "tests"]
         );
         // The owner is not there, and then it is there without the project.
-        let first = ["site", "server @ pc"];
+        let first = ["site", "server"];
         machines[1].server = Server::Connecting;
-        let away = ["shop (not connected)", "tests @ pc"];
+        let away = ["shop (not connected)", "tests"];
         assert_eq!(places(&machines), [first, away].concat());
         machines[1] = machine("mac", owned('a', Work::default()));
-        let removed = ["shop (removed)", "tests @ pc"];
+        let removed = ["shop (removed)", "tests"];
         assert_eq!(places(&machines), [first, removed].concat());
         // What was folded without its owner stays so when that comes.
         let mut folded = Folded::default();
@@ -1814,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_that_is_not_local_stands_once_and_its_rows_say_where_they_run() {
+    fn a_project_that_is_not_local_stands_once_and_its_rows_from_elsewhere_say_where_they_run() {
         let shop = |id, pane| {
             let mut shop = project(id, "shop", vec![tab(pane, &[pane])]);
             shop.place = kea_client::Place::Cloud { id: "a".into() };
@@ -1834,7 +1844,7 @@ mod tests {
         assert_eq!(seen.len(), 5, "{seen:?}");
         assert_eq!([&*seen[0], &*seen[1], &*seen[4]], ["own", "shop", "own"]);
         assert!(
-            seen[2].ends_with(" @ mac") && seen[3].ends_with(" @ pc"),
+            !seen[2].contains('@') && seen[3].ends_with(" @ pc"),
             "{seen:?}"
         );
         // The same task is in both, and has one row on its page: that of the first one that is connected.
@@ -1886,17 +1896,17 @@ mod tests {
             let rows = match pc_at {
                 HERE => [
                     "v shop",
-                    "- lead* [leads] @ pc",
-                    "├ prices (task 7) @ pc",
+                    "- lead* [leads]",
+                    "├ prices (task 7)",
                     "└ build Needs you (Merge it) @ mac",
-                    "- server @ pc",
+                    "- server",
                     "- logs @ mac",
                 ],
                 _ => [
                     "v shop",
-                    "- logs @ mac",
+                    "- logs",
                     "- lead* [leads] @ pc",
-                    "├ build Needs you (Merge it) @ mac",
+                    "├ build Needs you (Merge it)",
                     "└ prices (task 7) @ pc",
                     "- server @ pc",
                 ],
