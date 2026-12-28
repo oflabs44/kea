@@ -479,7 +479,7 @@ impl Task {
 
     fn happened(&mut self, event: Event) {
         match event {
-            Event::Changed(changed) => self.shared.changes.add(changed),
+            Event::Changed(changed) => self.shared.changes.add(*changed),
             Event::Screen {
                 stream,
                 size,

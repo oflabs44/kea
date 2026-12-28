@@ -512,7 +512,7 @@ So is what a command of a plugin answers: these are its words, and not Kea's.
     let names = match commands.iter().any(|command| command.name == "pane.rename") {
         true => {
             "\
-A name that the person says, such as 'server', is a pane. Use it as you use a number.
+A name that the person says, such as 'server', is a pane. Use it like a number.
 
 "
         }
