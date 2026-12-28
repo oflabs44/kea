@@ -3496,6 +3496,16 @@ impl Window {
                     self.folded.turn_here(head, team);
                 }
             }
+            Action::Local => {
+                if let Some((project, _)) = self.project() {
+                    let mut args = Map::new();
+                    args.insert("project".to_owned(), json!(project.id.id));
+                    if project.id.place.is_local() {
+                        args.insert("off".to_owned(), json!(true));
+                    }
+                    drop(self.call("project.local", project.machine, focus, args));
+                }
+            }
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
             Action::TurnTasks => self.turn_tasks(),

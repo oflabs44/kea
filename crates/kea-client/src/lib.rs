@@ -42,8 +42,8 @@ pub use kea_protocol::state::{
     Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Content,
     Diagnosis, Direction, Doubt, Editor, EditorView, FarProject, FooterWord, Giver, Guest, Helps,
     HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification, NotificationState, Owner,
-    Pane, PaneId, PaneStatus, Part, Places, PluginView, Position, Project, ProjectId, Question,
-    QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
+    Pane, PaneId, PaneStatus, Part, Place, Places, PluginView, Position, Project, ProjectId,
+    Question, QuestionId, Reported, ScreenState, Seen, Selected, Selection, Sender, Severity, Spot,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Watch, Worker, WorkerState, with_worker,
 };

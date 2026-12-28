@@ -317,7 +317,8 @@ pub enum Team {
 
 pub type Member<'a> = (At, &'a Work, &'a Project);
 
-/// A project and what stands below it: itself first, then the places for its guests on other machines.
+/// A project and what stands below it: itself first, then the places for its guests on other machines. One that is not
+/// local is the same project on each of them, so all of these are in one block.
 pub struct Block<'a> {
     pub members: Vec<Member<'a>>,
     pub owner: Owned<'a>,
@@ -370,17 +371,24 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
             owner,
         }
     };
-    let mut blocks: Vec<_> = own.into_iter().map(block(Owned::Here)).collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    for one in own {
+        let id = one.2.place.id();
+        let mut same = blocks.iter_mut();
+        match same.find(|block| id.is_some() && block.members[0].2.place.id() == id) {
+            Some(block) => block.members.push(one),
+            None => blocks.push(block(Owned::Here)(one)),
+        }
+    }
     for guest in guests {
         let Owner::Guest { guest_of } = &guest.2.owner else {
             continue;
         };
         let is_of = |block: &&mut Block| match block.owner {
-            Owned::Here => {
-                let (_, work, project) = block.members[0];
+            Owned::Here => block.members.iter().any(|(_, work, project)| {
                 work.machine.as_ref() == Some(&guest_of.machine)
                     && project.id == guest_of.project.id
-            }
+            }),
             Owned::Away(other) | Owned::Removed(other, _) => {
                 (&other.machine, other.project.id) == (&guest_of.machine, guest_of.project.id)
             }
@@ -412,10 +420,15 @@ fn rows<'a>(
     for block in blocks(machines) {
         let (first, _, project) = block.members[0];
         let id = block.turns(folded);
+        // Of no machine.
+        let is_everywhere = !project.place.is_local();
         // The project itself, or what a guest says of the one that is not there.
         let (name, under) = match block.owner {
             // One of this machine needs no name.
-            Owned::Here => (&project.name, (first != HERE).then(|| place(first))),
+            Owned::Here => {
+                let has_name = first != HERE && !is_everywhere;
+                (&project.name, has_name.then(|| place(first)))
+            }
             Owned::Away(guest) => {
                 let is_it =
                     |machine: &Machine| machine.hosts.iter().any(|host| host == short(&guest.host));
@@ -441,7 +454,8 @@ fn rows<'a>(
         };
         let head = Row {
             under,
-            is_old: matches!(block.owner, Owned::Here) && is_old(first),
+            is_old: matches!(block.owner, Owned::Here)
+                && block.members.iter().all(|(at, ..)| is_old(*at)),
             ..Row::new(Is::Open(id), name.into())
         };
         if folded.projects.contains(&id) {
@@ -468,7 +482,12 @@ fn rows<'a>(
             continue;
         }
         rows.push(head);
-        let owner = matches!(block.owner, Owned::Here).then_some(first);
+        let owner = match block.owner {
+            // Each row says where it runs, unless there is only one machine.
+            Owned::Here if is_everywhere && machines.len() > 1 => None,
+            Owned::Here => Some(first),
+            Owned::Away(_) | Owned::Removed(..) => None,
+        };
         for member in &block.members {
             let start = rows.len();
             tabs_of(
@@ -1935,5 +1954,36 @@ mod tests {
         // With one machine alone, no name of a machine is anywhere.
         let alone = [machine("mac", mac)];
         assert_eq!(places(&alone), ["shop", "lead"]);
+    }
+
+    #[test]
+    fn a_project_that_is_not_local_stands_once_and_its_rows_say_where_they_run() {
+        let shop = |id, pane| {
+            let mut shop = project(id, "shop", vec![tab(pane, &[pane])]);
+            shop.place = kea_client::Place::Cloud { id: "a".into() };
+            shop
+        };
+        let work = |projects| Work {
+            projects,
+            ..Work::default()
+        };
+        let mac = work(vec![project(1, "own", vec![]), shop(2, 10)]);
+        let pc = work(vec![shop(1, 20), project(2, "own", vec![])]);
+        let machines = [
+            machine("mac", owned('a', mac)),
+            machine("pc", owned('b', pc)),
+        ];
+        let seen = places(&machines);
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        assert_eq!(
+            [&*seen[0], &*seen[1], &*seen[4]],
+            ["own", "shop", "own @ pc"]
+        );
+        assert!(
+            seen[2].ends_with(" @ mac") && seen[3].ends_with(" @ pc"),
+            "{seen:?}"
+        );
+        let [mac, _] = machines;
+        assert!(places(&[mac]).iter().all(|row| !row.contains('@')));
     }
 }
