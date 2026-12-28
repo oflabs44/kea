@@ -17,7 +17,9 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
 use crate::client::{Home, Server, eventually};
+use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
+use crate::screens;
 use crate::tasks::{agent, does, lines, serve_faster};
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -26,8 +28,10 @@ const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 struct Account {
     /// The secrets themselves for the first one, and hashes for those that were invited.
     computers: BTreeSet<String>,
-    /// The ID, the name, and the newest commit.
-    projects: Vec<(String, String, Option<String>)>,
+    /// The first one gets no new connection.
+    is_first_away: bool,
+    /// The ID, the name, the newest commit, and the origin.
+    projects: Vec<(String, String, Option<String>, String)>,
     sockets: Vec<mpsc::Sender<String>>,
     /// In the order in which they came first.
     machines: Vec<(String, String)>,
@@ -43,7 +47,9 @@ struct Account {
 impl Account {
     fn list(&self) -> String {
         let all = self.projects.iter();
-        let all = all.map(|(id, name, head)| json!({ "id": id, "name": name, "head": head }));
+        let all = all.map(|(id, name, head, origin)| {
+            json!({ "id": id, "name": name, "head": head, "origin": origin })
+        });
         let machines = self.machines.iter();
         let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
         json!({
@@ -88,7 +94,7 @@ impl Cloud {
     fn names(&self) -> Vec<String> {
         let account = self.account.lock().unwrap();
         (account.projects.iter())
-            .map(|(_, name, _)| name.clone())
+            .map(|(_, name, ..)| name.clone())
             .collect()
     }
 }
@@ -102,7 +108,8 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
             format!("{:x}", Sha256::digest(secret))
         };
         let account = account.lock().unwrap();
-        let knows = secret == FIRST || account.computers.contains(&hash);
+        let is_first = secret == FIRST && !account.is_first_away;
+        let knows = is_first || account.computers.contains(&hash);
         let mut no = ErrorResponse::new(None);
         *no.status_mut() = 404.try_into().unwrap();
         knows.then_some(response).ok_or(no)
@@ -215,7 +222,7 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                     .retain(|(_, letter)| letter["seq"] != said["seq"]);
                 continue;
             }
-            ("add", None) => all.push((id, field("name"), None)),
+            ("add", None) => all.push((id, field("name"), None, field("origin"))),
             ("rename", Some(at)) => all[at].1 = field("name"),
             ("pushed", Some(at)) => all[at].2 = Some(field("head")),
             ("take", Some(at)) => drop(all.remove(at)),
@@ -618,4 +625,145 @@ fn a_task_that_only_a_newer_kea_can_read_comes_after_the_update() {
     says("next");
     let _second = two.serve();
     eventually("both are there", || titles().len() == 2);
+}
+
+/// The lead is on the near computer and its helper on the far one, from when the project was local.
+fn moves(is_far_away: bool) {
+    let (far, server) = screens::home();
+    let mut back = Back::new(&far);
+    let lead = back.near_pane();
+    let near_says = |back: &Back, words: &[&str]| -> Value {
+        let out = back.near.kea(&[&["--json"], words].concat());
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let hears = |back: &Back, text: &str| {
+        let all = near_says(back, &["messages"])["messages"].take();
+        let all: Vec<Value> = serde_json::from_value(all).unwrap();
+        let has = |one: &&Value| one["to"] == lead && one["text"].as_str().unwrap().contains(text);
+        all.iter().filter(has).count()
+    };
+    let asks = |back: &Back, name: &str, command: &str| {
+        let (code, said, errors) = near_asks(&back.near, lead, name, command);
+        assert_eq!(code, 0, "{errors}");
+        said
+    };
+    // The shell itself asks, as an agent does.
+    let link = "\"$KEA_BIN\" message next --timeout 0";
+    near_says(&back, &["pane", "send", &lead.to_string(), link, "--enter"]);
+    let work = back.near.path.join("state/kea-near/work.json");
+    eventually("the lead has a link", || {
+        let saved = fs::read_to_string(&work).unwrap_or_default();
+        saved.contains(&format!(r#""pane":{lead},"process""#))
+    });
+    let old = asks(&back, "old", "task new Old --on pc")["task"].take();
+    let task_id = asks(&back, "new", "task new Prices --on pc")["task"].take();
+    let task_id = task_id.as_u64().unwrap();
+    let new = format!("tab new --task {task_id} --on pc");
+    let helper = asks(&back, "helper", &new)["pane"].as_u64().unwrap();
+    let kea = |name: &str, line: &str| in_far_pane(&far, helper, name, line);
+    let process = kea("before", "echo $$");
+    kea(
+        "old",
+        &format!("\"$KEA_BIN\" task take {old} && \"$KEA_BIN\" task done {old}"),
+    );
+    eventually("the lead hears of the old one", || {
+        hears(&back, "\"Old\" is done") == 1
+    });
+    assert_eq!(task(&far, task_id)["state"], "working");
+    let place = projects(&far)
+        .into_iter()
+        .find(|one| !one["guest_of"].is_null());
+    let place = place.unwrap();
+
+    let cloud = Cloud::start(&far);
+    near_says(&back, &["cloud", "join", &cloud.code()]);
+    let command = near_says(&back, &["cloud", "invite"])["command"].take();
+    let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
+    far.call(&words[1..]);
+    let goes = |back: &Back| near_says(back, &["project", "local", "here", "--off"]);
+    let server = if is_far_away {
+        let away = is_away(&cloud, &far, server);
+        goes(&back);
+        eventually("the account has it", || cloud.names() == ["here"]);
+        assert_eq!(named(&far, "here").unwrap()["guest_of"], place["guest_of"]);
+        is_back(&cloud, &far, away)
+    } else {
+        goes(&back);
+        server
+    };
+    let moved = || named(&far, "here").filter(|one| one["cloud"].is_string());
+    eventually("the project is there", || moved().is_some());
+    let now = moved().unwrap();
+    assert!(now["guest_of"].is_null(), "{now}");
+    assert_eq!((&now["id"], &now["tabs"]), (&place["id"], &place["tabs"]));
+    assert_eq!(kea("after", "echo $$"), process);
+    let same = task(&far, task_id);
+    assert_eq!(
+        (&same["state"], &same["pane"]),
+        (&json!("working"), &json!(helper))
+    );
+    let near_tasks = |back: &Back| near_says(back, &["task", "list"])["tasks"].to_string();
+    eventually("the lead has the task", || {
+        near_tasks(&back).contains("Prices")
+    });
+
+    // A new start gets the whole list again.
+    let count = projects(&far).len();
+    server.kill();
+    let _server = far.serve();
+    eventually("it is connected again", || {
+        far.call(&["cloud", "show"])["connection"] == "connected"
+    });
+    assert_eq!(
+        (projects(&far).len(), moved().unwrap()),
+        (count, now.clone())
+    );
+    kea("done", &format!("\"$KEA_BIN\" task done {task_id}"));
+    eventually("the lead hears it", || {
+        hears(&back, "\"Prices\" is done") == 1
+    });
+
+    // What the lead starts there now is in the project. Its computer is not in the account until that is done.
+    back.server.take().unwrap().kill();
+    cloud.account.lock().unwrap().is_first_away = true;
+    back.server = Some(back.near.serve_again());
+    let mut late = Value::Null;
+    eventually("the far one can be reached again", || {
+        let (code, said, _) = near_asks(&back.near, lead, "late", "task new Late --on pc");
+        late = said["task"].clone();
+        code == 0
+    });
+    assert_eq!(task(&far, late.as_u64().unwrap())["project"], now["id"]);
+    eventually("the account has the task", || {
+        let account = cloud.account.lock().unwrap();
+        account
+            .tasks
+            .iter()
+            .any(|row| row["body"]["title"] == "Late")
+    });
+    kea(
+        "late",
+        &format!("\"$KEA_BIN\" task take {late} && \"$KEA_BIN\" task done {late}"),
+    );
+    assert_eq!(hears(&back, "\"Late\" is done"), 0);
+    back.server.take().unwrap().kill();
+    cloud.account.lock().unwrap().is_first_away = false;
+    back.server = Some(back.near.serve_again());
+    eventually("the lead hears of the late one", || {
+        hears(&back, "\"Late\" is done") == 1
+    });
+    for title in ["Old", "Prices"] {
+        assert_eq!(hears(&back, &format!("\"{title}\" is done")), 1, "{title}");
+    }
+}
+
+#[test]
+fn a_helper_on_another_computer_goes_on_when_its_project_goes_to_the_account() {
+    moves(false);
+}
+
+#[test]
+fn a_helper_goes_on_when_its_computer_was_away_during_the_move() {
+    moves(true);
 }

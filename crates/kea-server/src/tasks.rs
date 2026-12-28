@@ -850,6 +850,10 @@ pub fn changed_there(
     let id = after.id;
     let mut unheard = Vec::new();
     let Some(before) = before else {
+        // This computer was away from when the task was made there until it was done.
+        if is_done(after) && after.giver.pane().is_some() {
+            unheard.extend(tell(saved, model, id, News::Done, None)?);
+        }
         return Ok(unheard);
     };
     saved.forget(id, &[before.giver.pane(), before.pane()]);

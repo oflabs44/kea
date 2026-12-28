@@ -315,9 +315,11 @@ fn unsent(saved: &Saved, model: &Model, own: &MachineId, again: bool) -> Unsent 
     let tasks: Vec<&Task> = tasks
         .filter(|task| projects.contains_key(&task.project))
         .collect();
+    // A giver on another computer heard of a result from before, or is owed it. In the account it would come again.
+    let is_over = |task: &Task| tasks::is_done(task) && matches!(task.giver, Giver::There { .. });
     let new = tasks
         .iter()
-        .filter(|task| !shared.tasks.contains_key(&task.id));
+        .filter(|task| !shared.tasks.contains_key(&task.id) && !is_over(task));
     let new = new.map(|task| (*task).clone()).collect();
     let (mut sends, mut gone) = (Vec::new(), Vec::new());
     for (id, row) in &shared.tasks {
