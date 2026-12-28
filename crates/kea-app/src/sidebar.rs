@@ -1016,7 +1016,7 @@ fn takes(area: El, key: ProjectKey, is_below: fn(&PointerEvent) -> bool) -> El {
         let project = hover.downcast_ref::<ProjectKey>();
         let landing = (project.zip(hover.point()))
             .and_then(|(project, at)| s.lands(project, &key, is_below(&at)));
-        s.landing = landing;
+        s.landing = project.cloned().zip(landing);
     })
     .on_payload_drop_as(move |s: &mut Window, project: &ProjectKey, at, _| {
         if let Some(landing) = s.lands(project, &drops_at, is_below(&at)) {

@@ -86,6 +86,8 @@ const KEY: f32 = 6.0;
 /// A cursor that blinks stays on so long after a key, and then so long off and on, in seconds.
 const STAYS: f64 = 0.6;
 const BLINK: f64 = 0.53;
+/// The keys that come back so soon were taken by the desktop and not by a person, in seconds.
+const AWAY: f64 = 0.1;
 
 /// A frame waits so long for the answer of the program to a key. Without this, a frame with nothing new
 /// comes first, and the answer waits for the one after it.
@@ -133,7 +135,9 @@ pub struct Window {
     shown: Shown,
     pub folded: Folded,
     /// Of the project that the person drags in the sidebar, while it would move.
-    pub landing: Option<Landing>,
+    pub landing: Option<(ProjectKey, Landing)>,
+    /// The same, of a drag that ended because the keys went, and when.
+    cut: Option<((ProjectKey, Landing), f64)>,
     /// In the frame where the projects of the sidebar changed their order.
     pub glides: bool,
     /// A person can take it away.
@@ -512,6 +516,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             #[cfg(all(feature = "timing", target_os = "linux"))]
             crate::timing::press::system::focus(has);
             s.fronts(has, tx);
+            s.keeps_drag(has, tx.clock());
             // The key can go up in another window.
             s.save_setting();
             // Somebody can type in another window meanwhile.
@@ -808,7 +813,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             trouble: s.trouble(),
             new_project: s.shortcuts.now.ways(Action::NewProject),
             height: h,
-            landing: s.landing.as_ref(),
+            landing: s.landing.as_ref().map(|(_, landing)| landing),
             glides: s.glides,
         };
         let place = Rect {
@@ -1166,6 +1171,7 @@ impl Window {
             shown,
             folded: Folded::default(),
             landing: None,
+            cut: None,
             glides: false,
             has_sidebar: settings.now.sidebar.show,
             settings,
@@ -3748,6 +3754,18 @@ impl Window {
         let failed = self.failed.0.clone();
         let failed = Box::new(move |why| drop(failed.send(why)));
         drop(self.want("project.move".into(), HERE, args, failed));
+    }
+
+    /// Drops the project also where the desktop takes the keys for a moment when somebody lets go, as Sway does: Rune
+    /// ends the drag when the keys go, and that is before it hears of the drop.
+    fn keeps_drag(&mut self, has_keys: bool, now: f64) {
+        if !has_keys {
+            self.cut = self.landing.clone().map(|dragged| (dragged, now));
+        } else if let Some(((project, landing), went)) = self.cut.take()
+            && now - went < AWAY
+        {
+            self.move_project(&project, landing);
+        }
     }
 
     /// Moves the project of the shown tab by one place.
@@ -7713,13 +7731,13 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-1-1", top);
         assert_eq!(
             fake.window.state.landing,
-            Some(Landing::Before(shop.clone()))
+            Some((bar.clone(), Landing::Before(shop.clone())))
         );
         assert!(has_line(&fake));
         release(&mut fake, top);
         let all = json!([shop, site, bar]);
         let args = json!({ "project": bar, "before": shop, "among": all });
-        assert_eq!(moves(&mut fake), [args]);
+        assert_eq!(moves(&mut fake), [args.clone()]);
         assert!(!has_line(&fake));
 
         // Into the empty room below them, that is the end.
@@ -7727,7 +7745,19 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-0-1", below);
         release(&mut fake, below);
         let args = json!({ "project": shop, "after": bar, "among": all });
-        assert_eq!(moves(&mut fake), [args]);
+        assert_eq!(moves(&mut fake), [args.clone()]);
+
+        // The desktop takes the keys for a moment when the button comes up, and Rune ends the drag.
+        drag(&mut fake, "project-0-1", below);
+        for (away, is_drop) in [(0.01, true), (1.0, false)] {
+            fake.window.state.landing = Some((shop.clone(), Landing::After(bar.clone())));
+            fake.window.state.keeps_drag(false, 5.0);
+            fake.window.state.keeps_drag(true, 5.0 + away);
+            assert_eq!(moves(&mut fake) == [args.clone()], is_drop);
+        }
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        release(&mut fake, below);
 
         // Where it is already, beside the sidebar, and after Escape nothing moves, and nothing folds.
         let own = middle(&fake, "tab-0-10");
@@ -7814,7 +7844,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.waits_for(8.0);
         assert_eq!(
             fake.window.state.landing,
-            Some(Landing::After(key_of('a', 20)))
+            Some((key_of('a', 1), Landing::After(key_of('a', 20))))
         );
         fake.window.pointer_up(end.0, end.1);
         fake.frame();
