@@ -204,7 +204,7 @@ fn a_task_outlives_its_pane_and_goes_with_its_project() {
 // ---- Waking ----
 
 /// A server whose pauses are so many times shorter.
-fn serve_faster(home: &Home, by: u32) -> Server {
+pub fn serve_faster(home: &Home, by: u32) -> Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
     serve.arg("serve").env("KEA_WATCH_FASTER", by.to_string());
     Server::start(serve, home.socket())

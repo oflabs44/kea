@@ -771,6 +771,24 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
     Ok(Answer { result, notices })
 }
 
+/// What another machine says of a pane there. Kea writes these names into its own lines.
+pub fn checked(mut there: There) -> Result<There, Refusal> {
+    let is_host = |host: &str| {
+        let is_fine = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        (1..=64).contains(&host.len()) && host.bytes().all(is_fine) && !host.starts_with('-')
+    };
+    let owner = there.guest_of.as_ref();
+    if !is_host(&there.host) || owner.is_some_and(|owner| !is_host(&owner.host)) {
+        return refuse(Reason::InvalidParams, "`host` is no name of a machine");
+    }
+    let owner = there.guest_of.as_mut().map(|owner| &mut owner.project);
+    for project in there.project.as_mut().into_iter().chain(owner) {
+        // It has the name of a folder, so it can be any text.
+        project.name = harmless(&project.name).chars().take(100).collect();
+    }
+    Ok(there)
+}
+
 /// For a computer that cannot be reached now.
 async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
     let Leaves {
@@ -786,6 +804,8 @@ async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
         let why = format!("no computer of your Cloudflare account is called {computer:?}");
         return refuse(Reason::InvalidParams, why);
     };
+    // One that calls from another machine stays the one that writes.
+    let far = Caller::there();
     let (chain, own) = (Caller::chain(), core.machine.clone());
     change(&core, move |saved, model| {
         let from = chain.iter().find_map(|id| model.pane_of_process(*id));
@@ -797,7 +817,13 @@ async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
             project: None,
             guest_of: None,
         };
-        work::post_text(saved, there, (to, PaneId(pane)), text, answer)
+        work::post_text(
+            saved,
+            far.unwrap_or(there),
+            (to, PaneId(pane)),
+            text,
+            answer,
+        )
     })
     .await?;
     let state = "waiting".to_owned();

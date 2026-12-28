@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
 use crate::client::{Home, eventually};
-use crate::tasks::{agent, does, lines};
+use crate::tasks::{agent, does, lines, serve_faster};
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -474,9 +474,21 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
         cloud.account.lock().unwrap().mail.is_empty()
     });
     second.kill();
-    let _second = two.serve();
+    let _second = serve_faster(&two, 60);
     eventually("it is connected again", || {
         two.call(&["cloud", "show"])["connection"] == "connected"
     });
     assert_eq!(hears(&two, "price list"), 1);
+
+    // Only the server of the pane that does a task sees that its agent ended. The giver hears it all the same.
+    let new = does(&one, lead, "task new 'Shoes'");
+    let shoes = new["task"].as_u64().unwrap();
+    // Messages count too, so it has another number there.
+    let there = || tasks(&two).into_iter().find(|one| one["title"] == "Shoes");
+    eventually("the task is there", || there().is_some());
+    let there = there().unwrap()["id"].take();
+    assert_eq!(does(&two, worker, &format!("task take {there}")), json!({}));
+    two.run(&["pane", "end", &worker.to_string()]);
+    let ended = format!("task {shoes} \"Shoes\" is not done, and its agent ended");
+    eventually("its giver hears that", || hears(&one, &ended) == 1);
 }

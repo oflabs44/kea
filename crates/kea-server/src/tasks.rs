@@ -142,7 +142,7 @@ pub struct Unheard {
 }
 
 /// One line of Kea about a task, for the agent in this pane.
-pub fn line(
+fn line(
     saved: &mut Saved,
     model: &Model,
     to: PaneId,
@@ -267,8 +267,9 @@ enum News {
 }
 
 /// Of the agent that does a task.
-#[derive(Clone, Copy, PartialEq)]
-enum Silence {
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Silence {
     /// It ended its turn, and the task still says that it works. It can have helpers or commands in the background:
     /// nothing tells the server of those.
     Rests,
@@ -417,14 +418,13 @@ fn tell(
         }
     };
     let title = task.title.clone();
-    let what_only = what;
-    let what = format!("task {id} {title:?} {what_only}");
+    let what = format!("task {id} {title:?} {what}");
     if let Giver::There { from_there: to } = &giver
         && saved.cloud.is_heard_by(id, to)
     {
         // The rest it hears from its own server, with the new state of the task.
-        if let News::Silent(_) = news {
-            work::post_line(saved, id, to, format!("{title:?} {what_only}"))?;
+        if let News::Silent(silence) = news {
+            work::post_silence(saved, id, to, silence)?;
         }
         return Ok(None);
     }
@@ -828,6 +828,19 @@ async fn change_task<R: Send + 'static>(
     Ok(result)
 }
 
+/// The server of the agent that does this task says that it is silent, and the pane that gave the task is here.
+pub fn silent_there(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    silence: Silence,
+) -> Result<Option<Unheard>, Refusal> {
+    match saved.tasks[at(saved, id)?].giver.pane() {
+        Some(_) => tell(saved, model, id, News::Silent(silence), None),
+        None => Ok(None),
+    }
+}
+
 /// What another computer did with a task, for the agents of this one. `before`: as it was here.
 pub fn changed_there(
     saved: &mut Saved,
@@ -871,7 +884,7 @@ pub fn changed_there(
     Ok(unheard)
 }
 
-fn title(title: String) -> Result<String, Refusal> {
+pub fn title(title: String) -> Result<String, Refusal> {
     let fits = (1..=LONGEST_TITLE).contains(&title.chars().count());
     if fits && title.trim() == title && harmless(&title) == title {
         return Ok(title);

@@ -22,6 +22,7 @@ use super::{Computer, Link};
 use crate::core::Core;
 use crate::messages::{self, Saved, change};
 use crate::model::{Model, Refusal, refuse};
+use crate::tasks::Silence;
 use crate::{file, sys, tasks};
 
 /// So long a command waits to hear whether its change of a task counts. After it, the change is sent later.
@@ -60,7 +61,7 @@ struct Row {
 /// A task as the account has it: with each pane as one of its computer, and no number of another task.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Body {
-    /// The number that it got first. The others take it when they can, so it mostly is the same.
+    /// The number that it got first. The others take it when it is free there.
     number: u64,
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,24 +94,26 @@ enum State {
     },
 }
 
-/// A message for an agent on another computer.
+/// For an agent on another computer.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Mail {
     id: String,
     to: MachineId,
-    pane: PaneId,
     what: What,
-    text: String,
     since: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 enum What {
-    /// From an agent.
-    Text { from: There, answers: Option<u64> },
-    /// From Kea, about the task with this ID in the account.
-    Line { task: String, host: String },
+    Text {
+        from: Box<There>,
+        pane: PaneId,
+        text: String,
+        answers: Option<u64>,
+    },
+    /// About the agent that does the task with this ID in the account. It is for the pane that gave it.
+    Silent { task: String, silence: Silence },
 }
 
 fn there(core_machine: &MachineId, pane: Option<PaneId>) -> There {
@@ -187,6 +190,30 @@ impl Shared {
 }
 
 impl Body {
+    /// Kea writes some of it into its own lines.
+    fn checked(mut self) -> Option<Body> {
+        let is_short = |text: &Option<String>| {
+            text.as_ref()
+                .is_none_or(|text| text.len() <= messages::LONGEST)
+        };
+        let what = match &self.state {
+            State::Next | State::Working | State::WaitsForTask { .. } => &None,
+            State::WaitsForPerson { title, about } | State::WaitsOutside { title, about } => {
+                tasks::title(title.clone()).ok()?;
+                about
+            }
+            State::Done { report } => report,
+        };
+        if !is_short(what) || !is_short(&self.about) {
+            return None;
+        }
+        self.title = tasks::title(self.title).ok()?;
+        for there in [&mut self.from, &mut self.by].into_iter().flatten() {
+            *there = messages::checked(there.clone()).ok()?;
+        }
+        Some(self)
+    }
+
     /// The task here. `before`: what this computer alone knows of it.
     fn task(
         &self,
@@ -404,8 +431,14 @@ pub struct FromRow {
 }
 
 pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
-    let body = told.body.map(serde_json::from_value::<Body>).transpose();
-    let body = body.map_err(|e| format!("a task makes no sense: {e}"))?;
+    let body = told
+        .body
+        .map(|body| serde_json::from_value::<Body>(body).ok()?.checked());
+    let body = match body {
+        // Such as of a newer Kea. It comes again with the next connection.
+        Some(None) => return Ok(()),
+        body => body.flatten(),
+    };
     let own = core.machine.clone();
     let taken = change(core, move |saved, model| {
         saved.cloud.seq = saved.cloud.seq.max(told.seq);
@@ -439,7 +472,7 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         let Some((project, _)) = all.iter().find(|(_, id)| **id == told.project) else {
             return Ok(Vec::new());
         };
-        // The same number as there when it is free. All later ones are higher, so the next ones mostly are the same.
+        // The same number as there when it is free. Messages have numbers too, so it often is not.
         let id = number.unwrap_or(body.number.max(saved.next));
         saved.next = saved.next.max(id + 1);
         let row = Row {
@@ -511,41 +544,42 @@ pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
     }
 }
 
-/// Puts a line of Kea about a task on its way to its giver on another computer.
-pub fn post_line(saved: &mut Saved, task: u64, to: &There, text: String) -> Result<(), Refusal> {
-    let (Some(row), Some(pane)) = (saved.cloud.tasks.get(&task), to.pane) else {
+/// Puts on its way to the giver of a task that the agent here says nothing.
+pub fn post_silence(
+    saved: &mut Saved,
+    task: u64,
+    to: &There,
+    silence: Silence,
+) -> Result<(), Refusal> {
+    let Some(row) = saved.cloud.tasks.get(&task) else {
         return Ok(());
     };
-    let what = What::Line {
-        task: row.id.clone(),
-        host: sys::host_name(),
-    };
-    post(saved, (to.machine.clone(), pane), what, text)
+    let task = row.id.clone();
+    post(saved, to.machine.clone(), What::Silent { task, silence })
 }
 
 /// The same for a message of an agent.
 pub fn post_text(
     saved: &mut Saved,
     from: There,
-    to: (MachineId, PaneId),
+    (to, pane): (MachineId, PaneId),
     text: String,
     answers: Option<u64>,
 ) -> Result<(), Refusal> {
-    post(saved, to, What::Text { from, answers }, text)
+    let what = What::Text {
+        from: from.into(),
+        pane,
+        text,
+        answers,
+    };
+    post(saved, to, what)
 }
 
-fn post(
-    saved: &mut Saved,
-    (to, pane): (MachineId, PaneId),
-    what: What,
-    text: String,
-) -> Result<(), Refusal> {
+fn post(saved: &mut Saved, to: MachineId, what: What) -> Result<(), Refusal> {
     saved.cloud.mail.push(Mail {
         id: file::random().or_else(|e| refuse(Reason::System, e.to_string()))?,
         to,
-        pane,
         what,
-        text,
         since: tasks::now(),
     });
     Ok(())
@@ -560,56 +594,62 @@ pub async fn is_mailed(core: &Arc<Core>, id: String) -> Result<(), String> {
     gone.await.map_err(|refusal| refusal.why)
 }
 
-/// A message from another computer. It comes again until this computer says that it has it, and counts once.
+/// A message from another computer. It comes again until this computer says that it has it, and counts once. One that
+/// makes no sense, such as of a newer Kea, is as good as read.
 pub async fn receive(core: &Arc<Core>, seq: u64, mail: Value) -> Result<(), String> {
-    let mail: Mail =
-        serde_json::from_value(mail).map_err(|e| format!("a message makes no sense: {e}"))?;
-    let lost = change(core, move |saved, model| {
+    let mail = serde_json::from_value::<Mail>(mail).ok();
+    let received = change(core, move |saved, model| {
         if seq <= saved.cloud.mail_seq {
-            return Ok(None);
+            return Ok((None, None));
         }
         saved.cloud.mail_seq = seq;
-        let Mail {
-            pane,
-            what,
-            text,
-            since,
-            ..
-        } = mail;
-        let host = match &what {
-            What::Text { from, .. } => from.host.clone(),
-            What::Line { host, .. } => host.clone(),
+        let Some(Mail { what, since, .. }) = mail else {
+            return Ok((None, None));
         };
-        let done = match &what {
-            What::Line { task, .. } => match saved.cloud.number_of(task) {
-                Some(task) => tasks::line(saved, model, pane, task, &format!("task {task} {text}")),
-                None => return Ok(None),
-            },
-            What::Text { from, answers } => {
-                let counted = saved.count_there(from, pane, tasks::now());
-                counted.and_then(|()| {
-                    messages::post(saved, model, |id| Message {
-                        id,
-                        from: None,
-                        name: None,
-                        to: pane,
-                        answers: *answers,
-                        task: None,
-                        about_role: false,
-                        there: Some(from.clone()),
-                        since,
-                        state: MessageState::Waiting,
-                        text: text.clone(),
-                    })
-                })
+        let (from, pane, text, answers) = match what {
+            What::Silent { task, silence } => {
+                let task = saved.cloud.number_of(&task);
+                let unheard = task.map(|task| tasks::silent_there(saved, model, task, silence));
+                return Ok((None, unheard.and_then(Result::ok).flatten()));
             }
+            What::Text {
+                from,
+                pane,
+                text,
+                answers,
+            } => (from, pane, text, answers),
         };
-        Ok(done.is_err().then_some((host, pane, text)))
+        let Ok(from) = messages::checked(*from) else {
+            return Ok((None, None));
+        };
+        if text.len() > messages::LONGEST {
+            return Ok((None, None));
+        }
+        let host = from.host.clone();
+        let counted = saved.count_there(&from, pane, tasks::now());
+        let done = counted.and_then(|()| {
+            messages::post(saved, model, |id| Message {
+                id,
+                from: None,
+                name: None,
+                to: pane,
+                answers,
+                task: None,
+                about_role: false,
+                there: Some(from),
+                since,
+                state: MessageState::Waiting,
+                text: text.clone(),
+            })
+        });
+        Ok((done.is_err().then_some((host, pane, text)), None))
     });
-    if let Some((host, PaneId(pane), text)) = lost.await.map_err(|refusal| refusal.why)? {
+    let (lost, unheard) = received.await.map_err(|refusal| refusal.why)?;
+    if let Some((host, PaneId(pane), text)) = lost {
         let title = format!("A message from {host} found no agent in pane {pane}");
         crate::notify::of_kea(core, &title, text).await;
     }
+    tasks::tell_person(core, unheard).await;
     core.cloud.tell(&json!({ "t": "got", "seq": seq }));
     Ok(())
 }
