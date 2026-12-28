@@ -591,10 +591,13 @@ export const render = () => <>
             ("<box matched=\"x\" />", "a view has no 'matched'"),
             ("<box focusable />", "a view has no 'focusable'"),
             ("<box layout />", "a view has no 'layout'"),
-            ("<box radius={8} />", "the corners in Kea are square"),
+            (
+                "<box radius={8} />",
+                "'radius' is one of group, control, part, small, not 8",
+            ),
             (
                 "<box corners={[8, 8, 0, 0]} />",
-                "the corners in Kea are square",
+                "a view has no 'corners': all four are alike",
             ),
             (
                 "<rich>a<box onPress={() => {}}>b</box></rich>",

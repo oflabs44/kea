@@ -3,7 +3,7 @@ import { call } from "@kea/view";
 
 type Look = { used: number; free: number };
 const Card = ({ children, ...props }) => (
-	<col gap={8} pad={16} fill="floats" border="line" {...props}>{children}</col>
+	<col gap={8} pad={16} fill="floats" border="line" radius="group" {...props}>{children}</col>
 );
 
 export function render(looks: Look[] | null) {

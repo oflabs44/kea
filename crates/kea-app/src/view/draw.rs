@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::button::{Is, Rank, button};
 use crate::draw::rgb;
 use crate::editor::look::Mark;
-use crate::layout::{EDGE, LINE, ROW, STEP};
+use crate::ground;
+use crate::layout::{EDGE, LINE, ROW, STEP, round};
 use crate::leader::Leader;
 use crate::machine::On;
 use crate::tasks::chooses;
@@ -37,6 +38,8 @@ pub struct Drawing<'a> {
     pub typing: Option<(&'a str, &'a TextEdit)>,
     /// How many spots it drew already.
     pub count: usize,
+    /// From the sides to the words of Kea's parts.
+    pub sides: f32,
 }
 
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
@@ -67,7 +70,7 @@ impl Drawing<'_> {
     }
 
     fn line(&self) -> El {
-        el().w_full().h(LINE).fill(rgb(self.theme.line))
+        el().w_full().h(LINE).fill(ground::hair(self.theme))
     }
 
     fn part(&mut self, part: &Part) -> El {
@@ -76,7 +79,7 @@ impl Drawing<'_> {
             Part::Section { title, children } => {
                 let name = text(title.clone()).font(theme.medium);
                 let name = name.color(rgb(theme.ink)).min_w(0.0).truncate();
-                let head = row().w_full().h(ROW).px(EDGE).items_center();
+                let head = row().w_full().h(ROW).px(self.sides).items_center();
                 let head = head.fill(rgb(theme.surface)).child(name);
                 let head = col().w_full().child(head).child(self.line());
                 // With nothing in it, the line of its name is that of its end too.
@@ -98,7 +101,12 @@ impl Drawing<'_> {
                 let (pane, nth) = (self.pane, self.count);
                 self.count += 1;
                 let cells: Vec<_> = children.iter().map(line).collect();
-                let line = row().w_full().h(ROW).px(EDGE).gap(STEP).items_center();
+                let line = row()
+                    .w_full()
+                    .h(ROW)
+                    .px(self.sides)
+                    .gap(STEP)
+                    .items_center();
                 let line = chooses(line, self.at == Some(nth), theme)
                     .key(key_of(pane, nth, id.as_deref()))
                     .role("option")
@@ -111,7 +119,7 @@ impl Drawing<'_> {
                 }
             }
             Part::Row { children } => {
-                let line = row().w_full().min_h(ROW).px(EDGE).py(ABOVE).gap(STEP);
+                let line = row().w_full().min_h(ROW).px(self.sides).py(ABOVE).gap(STEP);
                 // In a narrow pane, what has no room goes on below, and what is at the right end stays together.
                 let line = line.items_center().flex_wrap();
                 let mut cells = self.cells(children);
@@ -123,13 +131,13 @@ impl Drawing<'_> {
                 line.children(cells).children(end)
             }
             Part::Button { .. } | Part::Field { .. } => {
-                let line = row().w_full().px(EDGE).py(ABOVE);
+                let line = row().w_full().px(self.sides).py(ABOVE);
                 line.children(self.cells(std::slice::from_ref(part)))
             }
             Part::Own(own) => self.own(own),
             Part::Text { .. } | Part::Words(_) | Part::Space => {
                 let says = self.text(part).wrap().w_full();
-                col().w_full().px(EDGE).py(ABOVE).child(says)
+                col().w_full().px(self.sides).py(ABOVE).child(says)
             }
         }
     }
@@ -206,15 +214,18 @@ impl Drawing<'_> {
 
     fn frame(&self, field: El, is_plain: bool, is_chosen: bool, nth: usize) -> El {
         let pane = self.pane;
-        let line = if is_chosen {
-            self.theme.active
-        } else {
-            self.theme.line
+        let line = match is_chosen {
+            true => rgb(self.theme.active),
+            false => ground::hair(self.theme),
         };
         let frame = row().items_center().w_full().min_w(0.0).focusable(false);
         let frame = match is_plain {
             true => frame,
-            false => frame.h(ROW).px(EDGE - LINE).border(LINE, rgb(line)),
+            false => frame
+                .h(ROW)
+                .px(EDGE - LINE)
+                .radius(round::CONTROL)
+                .border(LINE, line),
         };
         frame
             .cursor(Cursor::Text)
@@ -335,6 +346,8 @@ impl Drawing<'_> {
             };
         }
         let is_moving = own.moves();
+        // In a design of the view, the words of a part begin nearer to its side.
+        let sides = std::mem::replace(&mut self.sides, EDGE);
         let children = own.children.iter().map(|part| {
             let child = self.inside(part);
             match part {
@@ -345,6 +358,7 @@ impl Drawing<'_> {
             }
         });
         let children: Vec<_> = children.collect();
+        self.sides = sides;
         e.children(children)
     }
 

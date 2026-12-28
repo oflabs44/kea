@@ -30,7 +30,7 @@ Read what you need before you write:
     "$KEA_BIN" guide examples     two whole plugins to copy from
 
 Did the person say nothing about the look? Use only Kea's parts. Did they? Build that look.
-Corners are always square in Kea.
+Corners in Kea are round. Its parts have them by themselves, and a box of your own gets them with radius="group".
 
 ## 3. Load it
 
