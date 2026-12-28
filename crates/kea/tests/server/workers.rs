@@ -95,7 +95,7 @@ fn all(state: &State) -> Vec<&Pane> {
 }
 
 /// What became of the program of a pane. `None`: there is no such pane.
-fn life(client: &mut Client, pane: u64) -> Option<Life> {
+pub fn life(client: &mut Client, pane: u64) -> Option<Life> {
     let state = client.state();
     let pane = all(&state).into_iter().find(|p| p.id == PaneId(pane))?;
     match &pane.content {
@@ -172,7 +172,7 @@ fn pid(client: &mut Client) -> u32 {
     }
 }
 
-fn kill(signal: &str, pid: &str) {
+pub fn kill(signal: &str, pid: &str) {
     let done = Command::new("kill").args([signal, "--", pid]).status();
     assert!(done.unwrap().success(), "kill {signal} {pid}");
 }

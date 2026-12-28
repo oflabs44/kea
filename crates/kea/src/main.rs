@@ -8,6 +8,7 @@ mod events;
 mod guide;
 mod machines;
 mod picture;
+mod resumes;
 mod settings;
 mod tasks;
 mod theme;
@@ -276,6 +277,12 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
                 && options.on.is_none()
             {
                 return Ok(Invocation::Command(cli::Invocation::hello(options)?));
+            }
+            if let [word] = &words[1..]
+                && word == "resumes"
+            {
+                resumes::report();
+                return Ok(Invocation::Say(String::new()));
             }
             if let [word] = &words[1..]
                 && let Some(text) = word.to_str().and_then(guide::topic)

@@ -361,7 +361,7 @@ impl Model {
         }
     }
 
-    /// Puts a program into a pane that a tab shows: an empty one, or one where `over` ended. Of two that want
+    /// Puts a program into a pane: an empty one, or one where `over` ended. Of two that want
     /// it, only the first one finds it so.
     pub fn fill(
         &mut self,
@@ -369,7 +369,7 @@ impl Model {
         runs: Option<Runs>,
         over: Option<ProgramId>,
     ) -> Result<(), Refusal> {
-        let (at, tab_at, pane) = self.find_shown(id)?;
+        let (place, pane) = self.find(id)?;
         let is_free = match &pane.content {
             Content::Empty => over.is_none(),
             Content::Terminal(terminal) => is_over(terminal) && over == Some(terminal.program),
@@ -380,8 +380,8 @@ impl Model {
             return refuse(Reason::NotEmpty, why);
         }
         let content = self.content(runs);
-        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
-        if let Some(pane) = pane_mut(layout, id) {
+        let project = Arc::make_mut(&mut self.projects[place.project()]);
+        if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
             pane.content = content;
         }
         Ok(())
@@ -1474,6 +1474,61 @@ impl Model {
             Content::Editor(editor) => !matches!(editor.state, Life::Ended(_) | Life::Lost),
             Content::Empty | Content::View(_) | Content::Unknown(_) => false,
         })
+    }
+
+    /// The process of a program that runs in a terminal.
+    pub fn process(&self, worker: &WorkerId, program: ProgramId) -> Option<u32> {
+        match self.terminal(worker, program)? {
+            (_, Life::Running { pid }) => Some(pid),
+            _ => None,
+        }
+    }
+
+    /// Every program that a pane has.
+    pub fn lives(&self) -> BTreeMap<ProgramId, Life> {
+        let all = (0..self.projects.len()).flat_map(|at| self.terminals(at));
+        all.map(|(_, program, state)| (program, state)).collect()
+    }
+
+    /// What was in the projects that have no worker now: the terminals with their panes, and each Neovim.
+    pub fn without_worker(&self) -> (Vec<(PaneId, Terminal)>, BTreeSet<ProgramId>) {
+        let (mut terminals, mut neovims) = (Vec::new(), BTreeSet::new());
+        let projects = 0..self.projects.len();
+        let all = projects.filter(|at| self.projects[*at].worker.is_none());
+        for pane in all.flat_map(|at| self.panes_in(at)) {
+            match &pane.content {
+                Content::Terminal(terminal) if is_over(terminal) => {
+                    terminals.push((pane.id, terminal.clone()));
+                }
+                Content::Editor(editor) if matches!(editor.state, Life::Ended(_) | Life::Lost) => {
+                    neovims.insert(editor.program);
+                }
+                _ => {}
+            }
+        }
+        (terminals, neovims)
+    }
+
+    /// A Neovim that is gone is to start again, and to open its files. False: it is not gone.
+    pub fn opens_again(&mut self, program: ProgramId) -> bool {
+        let Some(found) = self.neovim(program) else {
+            return false;
+        };
+        if !matches!(found.state, Life::Ended(_) | Life::Lost) {
+            return false;
+        }
+        for (id, _) in &found.panes {
+            self.change_editor(*id, |editor| {
+                if editor.window == Window::Open {
+                    editor.window = Window::Opening {
+                        line: None,
+                        column: None,
+                    };
+                }
+            });
+        }
+        self.set(found.panes[0].0, Life::StartingAgain);
+        true
     }
 
     /// The program that runs in the terminal of this pane.

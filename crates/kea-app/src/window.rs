@@ -75,8 +75,16 @@ use crate::view::View;
 enum Over {
     /// A shell comes in a moment, by itself.
     Goes,
-    /// Enter starts a shell. With how the program ended, for the person.
-    Waits(String),
+    /// Enter starts something. With how the program ended, for the person.
+    Waits(String, Enter),
+}
+
+/// What Enter starts where a program ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Enter {
+    Shell,
+    /// What ran there, when a restart took it away.
+    Again,
 }
 
 /// Before a key at the bottom of a pane, and between it and what it does.
@@ -2154,10 +2162,15 @@ impl Window {
     /// Whether the server of this machine can start a program where another one ended. An older one refuses the
     /// arguments for it.
     fn fills_ended(&self, machine: At) -> bool {
+        self.starts_with(machine, "shell_after")
+    }
+
+    /// Whether `pane.start` of this machine knows this argument.
+    fn starts_with(&self, machine: At, arg: &str) -> bool {
         let commands = self.machines[machine.0].link.commands.borrow();
         let start = commands.iter().flat_map(|all| all.iter());
         let mut start = start.filter(|command| command.name == "pane.start");
-        start.any(|command| command.args.iter().any(|field| field.name == "shell_after"))
+        start.any(|command| command.args.iter().any(|field| field.name == arg))
     }
 
     /// What is with this pane, when its program ended and another one can have its place.
@@ -2166,6 +2179,7 @@ impl Window {
         let Content::Terminal(terminal) = &pane.content else {
             return None;
         };
+        let mut enter = Enter::Shell;
         let how = match (terminal.state, terminal.after) {
             (Life::Ended(_), After::Shell) => return Some(Over::Goes),
             (Life::Ended(Exit::Code(code)), After::Nothing) => format!("Ended with code {code}."),
@@ -2173,22 +2187,30 @@ impl Window {
                 format!("Ended by signal {signal}.")
             }
             (Life::Ended(Exit::Unknown), After::Nothing) => "Ended, and nobody saw how.".to_owned(),
+            (Life::Lost, _) if self.starts_with(id.machine, "again") => {
+                let command = OsString::from(terminal.command.clone());
+                let name = Path::new(&command).file_name().unwrap_or(&command);
+                enter = Enter::Again;
+                format!("Lost in a restart: {}.", name.to_string_lossy())
+            }
             (Life::Lost, _) => "Lost: what held this program is gone.".to_owned(),
             _ => return None,
         };
         let is_there = self.machines[id.machine.0].server.now().is_some();
         let running = self.running.iter().find(|running| running.id == id)?;
         let is_over = matches!(running.contact(), Contact::Over(_));
-        (is_over && is_there && self.fills_ended(id.machine)).then_some(Over::Waits(how))
+        (is_over && is_there && self.fills_ended(id.machine)).then_some(Over::Waits(how, enter))
     }
 
-    /// Whether this key starts a shell in the pane that has the keys, because its program ended.
-    fn opens_shell(&mut self, did: &Did, now: f64) -> Option<On<PaneId>> {
+    /// What this key starts in the pane that has the keys, because its program ended.
+    fn starts_after(&mut self, did: &Did, now: f64) -> Option<(On<PaneId>, Enter)> {
         let pane = self.focus()?;
-        let Some(Over::Waits(_)) = self.over(self.shown_pane(pane)?) else {
+        let Some(Over::Waits(_, enter)) = self.over(self.shown_pane(pane)?) else {
             return None;
         };
-        self.focused()?.starts_shell(did, now).then_some(pane)
+        self.focused()?
+            .starts_shell(did, now)
+            .then_some((pane, enter))
     }
 
     /// The program did not start, or nobody knows. What was typed for it reaches nothing. `is_taken`: somebody
@@ -2436,10 +2458,13 @@ impl Window {
             return self.new_project(machine, tx);
         }
         match did {
-            Did::Text(_) | Did::Paste(_) | Did::Key(_) => match self.opens_shell(&did, now) {
-                Some(pane) => {
+            Did::Text(_) | Did::Paste(_) | Did::Key(_) => match self.starts_after(&did, now) {
+                Some((pane, enter)) => {
                     self.swallow();
-                    let args = about(pane.id);
+                    let mut args = about(pane.id);
+                    if enter == Enter::Again {
+                        args.insert("again".to_owned(), json!(true));
+                    }
                     let answer = self.call("pane.start", pane.machine, Some(pane), args);
                     self.wait(To::Start(pane.id), pane.machine, answer, tx);
                 }
@@ -4433,15 +4458,19 @@ impl Window {
         let waits = self.order.says().filter(|_| is_active);
         let notice = match &over {
             Some(Over::Goes) => None,
-            Some(Over::Waits(how)) => Some(Cow::from(waits.unwrap_or(how))),
+            Some(Over::Waits(how, _)) => Some(Cow::from(waits.unwrap_or(how))),
             None => self.notice(terminal, is_active),
         };
         let notice = notice.or_else(|| view?.notice().map(Cow::from));
         // Where Enter works, and as long as nothing else is to say.
         let keys = match over {
-            Some(Over::Waits(_)) if is_active && waits.is_none() => {
+            Some(Over::Waits(_, enter)) if is_active && waits.is_none() => {
                 let closes = self.shortcuts.now.ways(Action::Close);
-                let mut keys = vec![("Enter".to_owned(), "opens a shell here")];
+                let does = match enter {
+                    Enter::Shell => "opens a shell here",
+                    Enter::Again => "starts it again",
+                };
+                let mut keys = vec![("Enter".to_owned(), does)];
                 if !closes.is_empty() {
                     keys.push((closes, "closes it"));
                 }
@@ -8213,9 +8242,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
 
     /// The server can start a program where another one ended.
     fn fills_ended(fake: &mut Fake) {
-        let start = json!([{ "name": "pane.start", "about": "", "result": [], "args": [
-            { "name": "shell_after", "about": "", "type": "flag", "optional": true },
-        ]}]);
+        start_takes(fake, &["shell_after"]);
+    }
+
+    /// And also what a restart took away.
+    fn can_start_again(fake: &mut Fake) {
+        start_takes(fake, &["shell_after", "again"]);
+    }
+
+    fn start_takes(fake: &mut Fake, names: &[&str]) {
+        let arg = |name| json!({ "name": name, "about": "", "type": "flag", "optional": true });
+        let args: Vec<_> = names.iter().map(arg).collect();
+        let start = json!([{ "name": "pane.start", "about": "", "result": [], "args": args }]);
         let start = serde_json::from_value(start).unwrap();
         let commands = watch::channel(Some(Arc::new(start))).1;
         fake.window.state.machines[0].link.commands = commands;
@@ -8281,6 +8319,23 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.waits_for(1.0);
         fake.gets(rune::Key::Enter, true);
         assert_eq!(fake.called(), []);
+
+        // What a restart took away starts again, where the server can do it.
+        let lost = json!({ "program": 5, "command": "/usr/bin/just", "state": "lost" });
+        for (knows, starts) in [
+            (true, json!({ "pane": 1, "again": true })),
+            (false, json!({ "pane": 1 })),
+        ] {
+            let mut fake = Fake::empty();
+            fills_ended(&mut fake);
+            if knows {
+                can_start_again(&mut fake);
+            }
+            has_program(&mut fake, lost.clone(), true);
+            fake.waits_for(1.0);
+            fake.key(ENTER);
+            assert_eq!(fake.called(), [("pane.start", starts)]);
+        }
 
         // A server from before cannot do it, and hears nothing.
         let mut fake = Fake::empty();

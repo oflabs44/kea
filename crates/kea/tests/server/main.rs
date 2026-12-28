@@ -37,6 +37,7 @@ mod projects;
 mod questions;
 mod remote;
 mod restart;
+mod resume;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;

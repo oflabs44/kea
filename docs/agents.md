@@ -24,6 +24,16 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 - **A pane whose program ended says how, at the bottom.** Enter opens a shell there. Enter counts only when no key came for half a second, so one that was meant for the program starts nothing. From the command line: `kea pane start 7`, or `kea pane start 7 -- claude --resume …`.
 - **An editor** goes with its pane when you quit Neovim, and a view has no program. A pane of another machine does the same as one here, when the Kea there is from 27 December 2026 or later.
 
+## After a restart of the computer
+
+- **These come back by themselves, in their panes:** Claude Code, Codex, and Pi with their conversation, an editor with its files, and a shell in its folder. The name of the pane, the role, and the open tasks stay. An agent that you typed in a shell comes back too, and the shell goes on when it ends.
+- **They start a few at a time,** the one that you talked to last first. An agent that was at work comes back at its prompt and does nothing. Kea types nothing into it for the restart. When it holds a task and rests, it is asked about it as always, and then the pane that gave the task hears it.
+- **When an agent cannot start again,** its pane says why and shows the command, and Enter opens a shell. Kea does not try it again.
+- **Everything else waits.** The pane says what it was, such as "Lost in a restart: just", and Enter starts it again with the same arguments. From the command line: `kea pane start 7 --again`.
+- **What you ended before stays ended.** So does what went with its worker while the server lived, until you ask for it.
+- **An agent says itself how it goes on,** by the [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume). Codex and Pi do that alone, but Codex not when it was started with options such as `-c`, `-s`, or `-a`: then its pane waits. For Claude Code, the plugin of `kea guide claude` does it, with `--model`, `--effort`, `--permission-mode`, `--agent`, and the options that skip permissions, as you started it. So run `kea guide claude` again after an update to a Kea from 29 December 2026 or later. An agent that already runs is known after its next start.
+- **Not back:** what `--env` gave, text that was not saved (Neovim asks about its swap file), and the old lines of a terminal.
+
 ## How an agent learns of it
 
 `kea guide` prints a short guide, made from the commands of the server. In a pane, it says which one that is. Every agent can find it: `env` shows `KEA_GUIDE`. Kea sends no text to an agent by itself, but for the links of [Claude Code](#claude-code-hears-it-by-itself) and [Pi](#pi-hears-it-by-itself). These are the ways to tell one at its start:

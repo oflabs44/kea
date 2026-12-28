@@ -192,6 +192,27 @@ pub fn process(id: u32) -> Option<Process> {
     })
 }
 
+/// The folder that a process is in.
+#[cfg(target_os = "linux")]
+pub fn folder_of(process: u32) -> Option<OsString> {
+    let folder = std::fs::read_link(format!("/proc/{process}/cwd")).ok()?;
+    Some(folder.into_os_string())
+}
+
+#[cfg(target_os = "macos")]
+pub fn folder_of(process: u32) -> Option<OsString> {
+    // SAFETY: It is plain data for which zeros are valid.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+    let id = i32::try_from(process).ok()?;
+    let to = (&raw mut info).cast();
+    // SAFETY: Writes to a local, at most as much as `size` says.
+    let got = unsafe { libc::proc_pidinfo(id, libc::PROC_PIDVNODEPATHINFO, 0, to, size) };
+    let path = info.pvi_cdir.vip_path.as_flattened().iter();
+    let path: Vec<_> = path.map(|c| *c as u8).take_while(|c| *c != 0).collect();
+    (got == size && !path.is_empty()).then(|| OsString::from_vec(path))
+}
+
 /// What [`Process::started`] would be for one that starts now.
 pub fn starts_now() -> u64 {
     match cfg!(target_os = "linux") {

@@ -35,6 +35,7 @@ use crate::ending;
 use crate::engine::{self, Begins, News, Room, Terminal};
 use crate::launch;
 use crate::model::{Refusal, readable};
+use crate::resume;
 use crate::streams::Stream;
 use crate::sys;
 
@@ -110,6 +111,7 @@ enum Job {
     Keep(Kept),
     /// What a program says that it does.
     Reports(ProgramId, Option<Reported>),
+    Resumes(ProgramId, Vec<u8>, u64),
     /// Somebody ends the program, so its screen gets nothing more.
     LeaveScreen(ProgramId),
     /// The engine is done with everything of a program before this place.
@@ -180,6 +182,7 @@ impl Job {
             | Job::Keep(_)
             | Job::Took(..)
             | Job::Reports(..)
+            | Job::Resumes(..)
             | Job::LeaveScreen(_) => {}
         }
     }
@@ -280,6 +283,11 @@ impl Link {
         let _ = self.jobs.send(Job::Reports(program, reported));
     }
 
+    /// A program reported how it goes on, at this time in seconds since 1970.
+    pub fn resumes(&self, program: ProgramId, report: Vec<u8>, came: u64) {
+        let _ = self.jobs.send(Job::Resumes(program, report, came));
+    }
+
     pub fn say(&self, said: Said) {
         // Without a worker, nobody asks any more.
         let _ = self.jobs.send(Job::Say(said));
@@ -360,6 +368,8 @@ impl Task {
         }
         // Its first program is still to come.
         let mut is_new = starting.is_some();
+        // Of one that this server talked to, the programs went while it was there.
+        let mut is_found = !is_new;
         let mut patience = SILENT;
         let mut pause = Duration::ZERO;
         loop {
@@ -367,6 +377,7 @@ impl Task {
             let begin = Instant::now();
             match greeting {
                 Greeting::Talks(conversation, pid, programs) => {
+                    is_found = false;
                     let end = self.talk(conversation, pid, programs, is_new).await;
                     patience = match end {
                         End::Released => return self.released().await,
@@ -386,7 +397,13 @@ impl Task {
                     let why = core.starter.why_not(&self.id);
                     return self.gone(|| Trouble::NoWorker(why.clone()));
                 }
-                Greeting::Gone => return self.gone(|| Trouble::Gone),
+                Greeting::Gone => {
+                    self.gone(|| Trouble::Gone);
+                    if is_found {
+                        resume::come_back(&core);
+                    }
+                    return;
+                }
             }
             is_new = false;
             pause = match begin.elapsed() < PAUSE {
@@ -795,6 +812,10 @@ impl Talk<'_> {
             Job::Reports(program, reported) => {
                 let (core, id) = (&self.task.core, &self.task.id);
                 core.learn(|model| model.program_reports(id, program, reported));
+                return Ok(());
+            }
+            Job::Resumes(program, report, came) => {
+                resume::hear(&self.task.core, &self.task.id, program, &report, came);
                 return Ok(());
             }
             Job::Type(program, bytes, stream) => return self.types(program, &bytes, &stream).await,

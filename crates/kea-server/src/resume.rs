@@ -1,0 +1,726 @@
+//! Brings programs back whose worker is gone, such as after a restart of the computer.
+//!
+//! A program says itself how it goes on, by the Program Resume Protocol (OSC 7577):
+//! <https://www.superlogical.com/rex/docs/build/program-resume>. Of each other one, the server knows how it was started.
+//! Both are in a file that no client reads, because arguments can hold secrets.
+//!
+//! Only a server that starts brings programs back, and only when their worker is gone. So none runs twice.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::alphabet::STANDARD;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use kea_protocol::state::{After, Life, PaneId, Terminal, WorkerId};
+use kea_protocol::text::Text;
+use kea_protocol::worker::ProgramId;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
+use tokio::time::sleep;
+
+use crate::core::{Core, Phase};
+use crate::file::{self, Saver};
+use crate::{commands, restart, sys};
+
+const NAME: &str = "resume.json";
+/// What the token of each terminal is made from, so that the next server knows them too.
+const KEY: &str = "resume-key";
+/// The variable with the token, which proves that a report is from a program of the terminal.
+pub const TOKEN: &str = "OSC7577_TOKEN";
+
+/// Agents that come back by themselves when they said how. Anything else waits for the person.
+const TRUSTED: [&str; 3] = ["claude", "codex", "pi"];
+
+/// How far the time of a report may be from the one at which it came, in seconds.
+const WINDOW: u64 = 60;
+/// Between two looks at what ended. An end that both see was no shutdown: that ends the server too.
+const LOOK: Duration = Duration::from_secs(2);
+
+/// So many agents start at once after a restart, and each has its place for so long.
+const AT_ONCE: usize = 3;
+const STARTS: Duration = Duration::from_secs(3);
+
+/// Standard base64, with or without its padding.
+const BASE64: GeneralPurpose = GeneralPurpose::new(
+    &STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// How a program can run again. A Neovim has no command here: its panes know their files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    command: Vec<Text>,
+    /// `None`: the one of its pane.
+    folder: Option<Text>,
+    after: After,
+    from: From,
+    said: Vec<Said>,
+    back: Back,
+}
+
+/// Who made the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum From {
+    /// Whoever started the program.
+    Start,
+    /// The program before it said that it goes on with this, and this one said nothing yet.
+    Report,
+}
+
+/// ```text
+/// Itself -> Asked, when the worker went and the server stayed
+/// Itself -> Next, when a server starts and its worker is gone
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Back {
+    /// It ran when a server last looked. The next one brings it back when its worker is gone.
+    Itself,
+    /// It waits for its turn to come back. When the server ends before that, the next one does it.
+    Next,
+    /// Only when somebody asks for it.
+    Asked,
+}
+
+/// What a process in the terminal said last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Said {
+    process: u32,
+    /// It tells the process from a later one with the same number.
+    started: u64,
+    /// The process is the program of the pane, and nothing that a shell there started.
+    leads: bool,
+    /// Of the report, in seconds since 1970.
+    time: u64,
+    command: Vec<String>,
+    folder: Option<Text>,
+}
+
+/// What comes into a pane in the place of what is lost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Again {
+    pub command: Vec<Text>,
+    pub folder: Option<Text>,
+    pub after: After,
+    from: From,
+}
+
+impl Again {
+    /// A small program in its place, that says why it did not start.
+    fn says(&self, why: &str) -> Again {
+        let words = self.command.iter().map(|word| match word {
+            Text::Utf8(word) => word.clone(),
+            other => OsString::from(other.clone()).to_string_lossy().into_owned(),
+        });
+        let line = words.collect::<Vec<_>>().join(" ");
+        let says = format!("This did not start again after a restart: {line}\n{why}");
+        let script = r#"printf '%s\n' "$1"; exit 1"#;
+        let command = ["/bin/sh", "-c", script, "sh", &says];
+        Again {
+            command: command.map(|word| Text::Utf8(word.to_owned())).into(),
+            folder: None,
+            after: self.after,
+            from: From::Start,
+        }
+    }
+}
+
+impl Kept {
+    pub fn new(command: Vec<Text>, folder: Option<Text>, after: After) -> Kept {
+        Kept {
+            command,
+            folder,
+            after,
+            from: From::Start,
+            said: Vec::new(),
+            back: Back::Itself,
+        }
+    }
+
+    pub fn again(again: &Again) -> Kept {
+        Kept {
+            from: again.from,
+            ..Kept::new(again.command.clone(), again.folder.clone(), again.after)
+        }
+    }
+
+    /// And whether it may run with nobody asked. `is_shell`: a person types into the program of the pane.
+    fn comes(&self, is_shell: bool) -> (Again, bool) {
+        let is_trusted = |said: &Said| TRUSTED.contains(&said.command[0].as_str());
+        // One that another one started began later, and that other one brings it back.
+        let first = self.said.iter().min_by_key(|said| said.started);
+        if let Some(said) = first.filter(|said| said.leads || is_trusted(said)) {
+            let again = Again {
+                command: said.command.iter().cloned().map(Text::Utf8).collect(),
+                folder: said.folder.clone(),
+                after: match said.leads {
+                    true => self.after,
+                    false => After::Shell,
+                },
+                from: From::Report,
+            };
+            return (again, is_trusted(said));
+        }
+        let again = Again {
+            command: self.command.clone(),
+            folder: self.folder.clone(),
+            after: self.after,
+            from: self.from,
+        };
+        // Only a trusted report runs by itself, so what it began may do that again.
+        let is_agent = self.from == From::Report
+            && matches!(self.command.first(), Some(Text::Utf8(name)) if TRUSTED.contains(&&**name));
+        (again, is_shell || is_agent)
+    }
+}
+
+type All = BTreeMap<u64, Kept>;
+
+pub struct Resumes {
+    key: String,
+    /// Never held together with the state of the server by whoever locks this one first.
+    all: Mutex<(u64, All)>,
+    saver: Saver<Vec<u8>>,
+    /// Many agents that start at once can fill the memory.
+    turns: Semaphore,
+}
+
+impl Resumes {
+    /// A file that it cannot use is as none: then only the layout comes back.
+    pub fn load(folder: &Path) -> io::Result<Resumes> {
+        let key = match std::fs::read_to_string(folder.join(KEY)) {
+            Ok(key) if key.len() == 64 => key,
+            Ok(_) | Err(_) => {
+                let key = file::random()? + &file::random()?;
+                file::swap(folder, KEY, key.as_bytes())?;
+                key
+            }
+        };
+        let all = match std::fs::read(folder.join(NAME)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|why| {
+                // Whoever started the server can have closed this.
+                let _ = writeln!(
+                    io::stderr(),
+                    "kea serve: cannot use {NAME}: {why}. The programs from before do not come back"
+                );
+                All::new()
+            }),
+            Err(_) => All::new(),
+        };
+        Ok(Resumes {
+            key,
+            all: Mutex::new((0, all)),
+            saver: Saver::start(folder, NAME, 0, |bytes: &Vec<u8>| Cow::from(bytes))?,
+            turns: Semaphore::new(AT_ONCE),
+        })
+    }
+
+    /// The token of the terminal of a program. No program gets one from root: one with fewer rights would come back
+    /// with those of root.
+    pub fn token(&self, program: ProgramId) -> Option<String> {
+        (sys::user() != 0).then(|| sha256(&[self.key.as_bytes(), b":", &program.0.to_be_bytes()]))
+    }
+
+    fn change<R>(&self, change: impl FnOnce(&mut All) -> R) -> R {
+        let mut guard = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let (revision, all) = &mut *guard;
+        let before = all.clone();
+        let result = change(all);
+        if *all != before {
+            *revision += 1;
+            let bytes = serde_json::to_vec(all).expect("it has only string keys");
+            // Under the lock, so that an older one never comes later.
+            self.saver.save(*revision, bytes);
+        }
+        result
+    }
+
+    pub fn put(&self, ProgramId(program): ProgramId, kept: Kept) {
+        self.change(|all| all.insert(program, kept));
+    }
+
+    fn asked(&self, ProgramId(program): ProgramId) {
+        self.change(|all| {
+            if let Some(kept) = all.get_mut(&program) {
+                kept.back = Back::Asked;
+            }
+        });
+    }
+
+    fn get(&self, ProgramId(program): ProgramId) -> Option<Kept> {
+        let guard = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.1.get(&program).cloned()
+    }
+
+    /// What ran in this terminal, for somebody who asks for it.
+    pub fn of(&self, terminal: &Terminal) -> Option<Again> {
+        let kept = self.get(terminal.program)?;
+        (!kept.command.is_empty()).then(|| kept.comes(terminal.interactive).0)
+    }
+
+    /// A program wrote this report, which came at that time, in seconds since 1970. `leader`: the process of the pane.
+    pub fn hear(&self, program: ProgramId, leader: u32, body: &[u8], came: u64) {
+        let Some(report) = self
+            .token(program)
+            .and_then(|token| Report::of(body, &token))
+        else {
+            return;
+        };
+        if came.abs_diff(report.time) > WINDOW {
+            return;
+        }
+        // One that is gone, or in another terminal, has nothing to bring back.
+        let is_here = sys::session_of(report.process) == Some(leader);
+        let owner = sys::process(report.process).filter(|_| is_here);
+        self.change(|all| {
+            let Some(kept) = all.get_mut(&program.0) else {
+                return;
+            };
+            let is_it = |said: &Said| said.process == report.process;
+            let is_newer = |said: &Said| {
+                is_it(said)
+                    && owner.is_some_and(|owner| owner.started == said.started)
+                    && said.time > report.time
+            };
+            // The output is read again after a start of the server.
+            if kept.said.iter().any(is_newer) {
+                return;
+            }
+            kept.said.retain(|said| !is_it(said));
+            let Some(owner) = owner else {
+                return;
+            };
+            // It knows best, also when it says that there is nothing.
+            kept.from = From::Start;
+            if let Ok(Says::Command(command, folder)) = report.says {
+                kept.said.push(Said {
+                    process: report.process,
+                    started: owner.started,
+                    leads: report.process == leader,
+                    time: report.time,
+                    command: by_name(command),
+                    folder: (folder.map(Text::Utf8))
+                        .or_else(|| Some(sys::folder_of(report.process)?.into())),
+                });
+            }
+        });
+    }
+
+    /// Forgets what ended while this server lives. `before`: what the last look found so.
+    fn look(&self, lives: &BTreeMap<ProgramId, Life>, before: &Over) -> Over {
+        let mut over = Over::new();
+        let mut is_over = |one: (u64, Option<u32>)| {
+            over.insert(one);
+            before.contains(&one)
+        };
+        self.change(|all| {
+            all.retain(|program, kept| match lives.get(&ProgramId(*program)) {
+                // Its pane is gone.
+                None => !is_over((*program, None)),
+                Some(Life::Ended(_)) => !is_over((*program, None)),
+                Some(Life::Lost) => {
+                    if kept.back == Back::Itself && is_over((*program, None)) {
+                        kept.back = Back::Asked;
+                    }
+                    true
+                }
+                Some(Life::Running { .. }) => {
+                    kept.said.retain(|said| {
+                        let now = sys::process(said.process);
+                        now.is_some_and(|now| now.started == said.started)
+                            || !is_over((*program, Some(said.process)))
+                    });
+                    true
+                }
+                Some(
+                    Life::Starting | Life::Ending | Life::Restarting { .. } | Life::StartingAgain,
+                ) => true,
+            });
+        });
+        over
+    }
+}
+
+/// Codex names itself with its whole path. An agent that is trusted runs as the person starts it, and never from a file
+/// that a report names.
+fn by_name(mut command: Vec<String>) -> Vec<String> {
+    let name = command[0].rsplit('/').next();
+    if let Some(name) = name.filter(|name| TRUSTED.contains(name)) {
+        command[0] = name.to_owned();
+    }
+    command
+}
+
+/// Programs, and processes in them, that were over at a look.
+type Over = BTreeSet<(u64, Option<u32>)>;
+
+/// Until the server stops.
+pub async fn look(core: Arc<Core>) {
+    let mut over = Over::new();
+    loop {
+        tokio::select! {
+            () = sleep(LOOK) => {}
+            () = core.reaches(Phase::Stopping) => return,
+        }
+        over = core.resumes.look(&core.look(|model| model.lives()), &over);
+    }
+}
+
+pub fn hear(core: &Core, worker: &WorkerId, program: ProgramId, body: &[u8], came: u64) {
+    if let Some(leader) = core.look(|model| model.process(worker, program)) {
+        core.resumes.hear(program, leader, body, came);
+    }
+}
+
+/// For a server that starts: what ran in the projects whose worker is gone.
+pub fn come_back(core: &Arc<Core>) {
+    let returns = |program| {
+        let kept = core.resumes.get(program);
+        kept.filter(|kept| matches!(kept.back, Back::Itself | Back::Next))
+    };
+    let (terminals, neovims) = core.look(|model| model.without_worker());
+    let mut agents = Vec::new();
+    for (pane, terminal) in terminals {
+        let Some(kept) = returns(terminal.program) else {
+            continue;
+        };
+        let (again, is_trusted) = kept.comes(terminal.interactive);
+        if !is_trusted {
+            continue;
+        }
+        let back = Back::Next;
+        core.resumes.put(terminal.program, Kept { back, ..kept });
+        match again.from {
+            From::Report => agents.push((pane, terminal.program, again)),
+            From::Start => drop(tokio::spawn(bring(
+                core.clone(),
+                pane,
+                terminal.program,
+                again,
+            ))),
+        }
+    }
+    // The one that the person talked to last, then those that a tab shows, and then the hidden ones.
+    core.look(|model| {
+        agents.sort_by_key(|(pane, ..)| {
+            (
+                model.person.talked_to() != Some(*pane),
+                model.is_shown(*pane).is_err(),
+            )
+        });
+    });
+    tokio::spawn(bring_agents(core.clone(), agents));
+    for program in neovims {
+        if returns(program).is_some()
+            && core.learn(|model| model.opens_again(program)) == Some(true)
+        {
+            restart::goes_on(core, program);
+        }
+    }
+}
+
+/// A few at a time, in this order.
+async fn bring_agents(core: Arc<Core>, agents: Vec<(PaneId, ProgramId, Again)>) {
+    for (pane, program, again) in agents {
+        let Ok(turn) = core.resumes.turns.acquire().await else {
+            return;
+        };
+        turn.forget();
+        let core = core.clone();
+        tokio::spawn(async move {
+            bring(core.clone(), pane, program, again).await;
+            sleep(STARTS).await;
+            core.resumes.turns.add_permits(1);
+        });
+    }
+}
+
+async fn bring(core: Arc<Core>, pane: PaneId, program: ProgramId, again: Again) {
+    // Somebody can have closed the pane, or started something there.
+    let waits = || {
+        let over = core.look(|model| model.over_in(pane));
+        over.is_some_and(|(over, _)| over.program == program)
+    };
+    if !waits() {
+        return;
+    }
+    let Err(refusal) = commands::start_again_in(core.clone(), pane, again.clone()).await else {
+        return;
+    };
+    // The next server does it.
+    if core.is_stopping() || !waits() {
+        return;
+    }
+    // Not again and again: the pane says why, and has a shell for the person.
+    let says = again.says(&refusal.why);
+    if commands::start_again_in(core.clone(), pane, says)
+        .await
+        .is_err()
+    {
+        core.resumes.asked(program);
+    }
+}
+
+/// A report that proves itself. Adapted from Kea v1 (`crates/serve/src/resume.rs`, see `NOTICE.md`).
+struct Report {
+    process: u32,
+    time: u64,
+    /// An error: it breaks a rule. What the process said before does not count any more either.
+    says: Result<Says, Broken>,
+}
+
+enum Says {
+    Command(Vec<String>, Option<String>),
+    Nothing,
+}
+
+struct Broken;
+
+impl Report {
+    /// `None`: any text can look like a report, so one without the right proof is nothing.
+    fn of(body: &[u8], token: &str) -> Option<Report> {
+        let (rest, mac) = body.split_at_checked(body.len().checked_sub(64)?)?;
+        let rest = rest.strip_suffix(b":mac=")?;
+        let hash = sha256(&[rest, b":", token.as_bytes()]);
+        // Every byte is compared, so the time tells nothing about a wrong one.
+        let differs = hash.bytes().zip(mac).fold(0, |d, (a, b)| d | (a ^ b));
+        if differs != 0 {
+            return None;
+        }
+        // What is not UTF-8 becomes a character that no value may have.
+        let rest = String::from_utf8_lossy(rest);
+        let pairs: Vec<_> = rest.split(':').map(|pair| pair.split_once('=')).collect();
+        let first = |key| (pairs.iter().flatten()).find_map(|(k, v)| (*k == key).then_some(*v));
+        Some(Report {
+            process: number(first("pid")?)?,
+            time: number(first("time")?)?,
+            says: says(&pairs),
+        })
+    }
+}
+
+fn sha256(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    (hash.finalize().iter())
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `[1-9][0-9]*`, when `T` holds it.
+fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
+    let digits = value.bytes().all(|b| b.is_ascii_digit());
+    (digits && !value.starts_with('0')).then(|| value.parse().ok())?
+}
+
+fn says(pairs: &[Option<(&str, &str)>]) -> Result<Says, Broken> {
+    const KNOWN: [&str; 6] = ["pid", "time", "argv", "cwd", "clear", "need"];
+    let (mut argv, mut cwd, mut clear) = (None, None, false);
+    let mut seen = Vec::new();
+    for pair in pairs {
+        let (key, value) = pair.ok_or(Broken)?;
+        let is_valid = |b: u8| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(&b);
+        if key.is_empty()
+            || !key.bytes().all(|b| b.is_ascii_lowercase())
+            || !value.bytes().all(is_valid)
+            || seen.contains(&key)
+        {
+            return Err(Broken);
+        }
+        seen.push(key);
+        match key {
+            "argv" => argv = Some(value.split(',').map(text).collect::<Result<Vec<_>, _>>()?),
+            "cwd" => cwd = Some(text(value)?),
+            "clear" if value == "1" => clear = true,
+            // Only at the end.
+            "clear" | "mac" => return Err(Broken),
+            "need"
+                if !value
+                    .split(',')
+                    .all(|key| key == "mac" || KNOWN.contains(&key)) =>
+            {
+                return Err(Broken);
+            }
+            _ => {}
+        }
+    }
+    if cwd.as_ref().is_some_and(|cwd| !cwd.starts_with('/')) {
+        return Err(Broken);
+    }
+    match (argv, clear) {
+        (Some(argv), false) => {
+            let name = argv.first().ok_or(Broken)?;
+            let is_bare = !name.is_empty() && !name.contains('/') && !name.starts_with('-');
+            match is_bare || name.starts_with('/') {
+                true => Ok(Says::Command(argv, cwd)),
+                false => Err(Broken),
+            }
+        }
+        (None, true) => Ok(Says::Nothing),
+        _ => Err(Broken),
+    }
+}
+
+/// The text of a base64 value, without control characters.
+fn text(value: &str) -> Result<String, Broken> {
+    // Padding may be missing, but not in part.
+    if value.ends_with('=') && !value.len().is_multiple_of(4) {
+        return Err(Broken);
+    }
+    let bytes = BASE64.decode(value).map_err(|_| Broken)?;
+    let text = String::from_utf8(bytes).map_err(|_| Broken)?;
+    match text.chars().any(char::is_control) {
+        true => Err(Broken),
+        false => Ok(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "dummy-token-replace-me";
+    const NVIM: &str =
+        "argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt";
+
+    fn signed(body: &str) -> String {
+        let mac = sha256(&[body.as_bytes(), b":", TOKEN.as_bytes()]);
+        format!("{body}:mac={mac}")
+    }
+
+    #[test]
+    fn the_examples_of_the_protocol_are_understood() {
+        let command = |rest: &str| {
+            let report = Report::of(
+                format!("pid=74877:time=1795543200:{rest}").as_bytes(),
+                TOKEN,
+            );
+            let report = report.unwrap();
+            assert_eq!((report.process, report.time), (74877, 1_795_543_200));
+            match report.says {
+                Ok(Says::Command(command, folder)) => Some((command.join(" "), folder)),
+                Ok(Says::Nothing) => None,
+                Err(Broken) => panic!("{rest}"),
+            }
+        };
+        let mac = "9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b";
+        let nvim = "nvim -S /home/user/.local/state/nvim/sessions/8f2c1d.vim";
+        assert_eq!(
+            command(&format!("{NVIM}:mac={mac}")),
+            Some((nvim.into(), None))
+        );
+        let mac = "35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1";
+        let lazygit = "argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==";
+        let folder = Some("/home/user/src/project".to_owned());
+        assert_eq!(
+            command(&format!("{lazygit}:mac={mac}")),
+            Some(("lazygit".into(), folder))
+        );
+        let mac = "c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
+        assert_eq!(command(&format!("clear=1:mac={mac}")), None);
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_report_is_none() {
+        let good = signed("pid=5:time=9:clear=1");
+        let (body, mac) = good.split_once(":mac=").unwrap();
+        assert!(Report::of(good.as_bytes(), TOKEN).is_some());
+        for forged in [
+            body.to_owned(),
+            format!("{body}:mac={}", "0".repeat(64)),
+            format!("{body}:mac={}", mac.to_uppercase()),
+            format!("mac={mac}:{body}"),
+            format!("{good}:x=1"),
+            signed("time=9:clear=1"),
+            signed("pid=5:clear=1"),
+            "?".to_owned(),
+            String::new(),
+        ] {
+            assert!(Report::of(forged.as_bytes(), TOKEN).is_none(), "{forged}");
+        }
+        assert!(Report::of(good.as_bytes(), "another").is_none());
+    }
+
+    #[test]
+    fn a_report_that_breaks_a_rule_says_nothing() {
+        for body in [
+            "argv=Li9ydW4uc2g=",              // ./run.sh
+            "argv=LWM=",                      // -c
+            "argv=",                          // no program
+            "argv=bnZpbQ==:clear=1",          // both
+            "x=1",                            // neither
+            "argv=bnZpbQ==:cwd=cHJvamVjdA==", // project
+            "argv=bnZpbQ==:need=later",       // a key to come
+            "argv=bnZpbQ==:argv=bnZpbQ==",    // twice
+            "argv=bnZpbQ=",                   // half its padding
+            "argv=bnZpbQ==,YQpi",             // a new line
+            "argv=bnZpbQ==,/w==",             // not UTF-8
+            "argv=bnZpbQ==:oops",             // no pair
+            "argv=bnZpbQ==:x=a b",            // no value
+            "clear=2",
+        ] {
+            let report = Report::of(signed(&format!("pid=5:time=9:{body}")).as_bytes(), TOKEN);
+            assert!(report.unwrap().says.is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn only_a_shell_and_a_trusted_report_come_back_by_themselves() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let texts = |line: &str| words(line).into_iter().map(Text::Utf8).collect::<Vec<_>>();
+        let said = |line: &str, started, leads| Said {
+            process: 1,
+            started,
+            leads,
+            time: 0,
+            command: words(line),
+            folder: None,
+        };
+        let comes = |command: &str, is_shell, said: Vec<Said>| {
+            let kept = Kept {
+                said,
+                ..Kept::new(texts(command), None, After::Nothing)
+            };
+            let (again, is_trusted) = kept.comes(is_shell);
+            (again.command, again.after, is_trusted)
+        };
+        let none = After::Nothing;
+        assert_eq!(comes("zsh", true, vec![]), (texts("zsh"), none, true));
+        // Its first message would be said again.
+        assert_eq!(
+            comes("claude do", false, vec![]),
+            (texts("claude do"), none, false)
+        );
+        let claude = said("claude --resume 7", 5, true);
+        let goes_on = texts("claude --resume 7");
+        assert_eq!(
+            comes("claude do", false, vec![claude]),
+            (goes_on.clone(), none, true)
+        );
+        // The agent, and not what it started.
+        let both = vec![
+            said("codex resume 8", 6, false),
+            said("claude --resume 7", 5, false),
+        ];
+        assert_eq!(comes("zsh", true, both), (goes_on, After::Shell, true));
+        let other = |leads| vec![said("lazygit", 5, leads)];
+        assert_eq!(
+            comes("lazygit -x", false, other(true)),
+            (texts("lazygit"), none, false)
+        );
+        assert_eq!(comes("zsh", true, other(false)), (texts("zsh"), none, true));
+        let named = |line| by_name(words(line)).join(" ");
+        assert_eq!(named("/opt/bin/codex resume 8"), "codex resume 8");
+        assert_eq!(named("/opt/bin/lazygit"), "/opt/bin/lazygit");
+    }
+}
