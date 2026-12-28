@@ -25,6 +25,7 @@ mod link;
 mod logos;
 mod machine;
 mod naming;
+mod needs;
 mod new_project;
 mod notices;
 mod order;

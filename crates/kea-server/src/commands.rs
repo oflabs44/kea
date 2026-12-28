@@ -4362,7 +4362,12 @@ async fn agent_list(core: Arc<Core>, _: Nothing) -> Result<Answer<Agents>, Refus
                 .to_owned(),
         ],
     };
-    let agents = core.look(Model::agents);
+    let mut agents = core.look(Model::agents);
+    if Caller::is_limited() {
+        agents
+            .iter_mut()
+            .for_each(|agent| agent.status.reported.asks = None);
+    }
     let result = Agents { agents };
     Ok(Answer { result, notices })
 }

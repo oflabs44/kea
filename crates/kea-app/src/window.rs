@@ -56,6 +56,7 @@ use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean}
 use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
+use crate::needs::{self, Needs};
 use crate::new_project::{NewProject, Wrote};
 use crate::notices::{self, For, Notices, Placed, Sent};
 use crate::order::{Did, End, Order, Taken, To};
@@ -137,6 +138,7 @@ const SEARCH: WakeKey = WakeKey::new(3);
 const POINTS: WakeKey = WakeKey::new(4);
 const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
+const NEEDS: WakeKey = WakeKey::new(7);
 
 pub struct Window {
     /// This one first.
@@ -153,6 +155,8 @@ pub struct Window {
     pub glides: bool,
     /// The card beside the sidebar.
     pub peek: about::Peek,
+    /// The agents that wait for the person, for the panel at the top right.
+    pub needs: Needs,
     /// A person can take it away.
     has_sidebar: bool,
     /// Of each tab that has a zoomed pane.
@@ -706,6 +710,11 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     let was_slow = std::mem::replace(&mut s.is_slow, connects && now >= SLOW);
     is_new |= s.look_at_done();
+    let (came, next) = s.needs.look(&s.machines, now);
+    is_new |= came;
+    if let Some(next) = next {
+        tx.wake_at_key(NEEDS, next);
+    }
     is_new || was_lit != s.is_lit || was_slow != s.is_slow
 }
 
@@ -909,6 +918,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let taken = running.and_then(|running| running.says_now().place((w, h)));
     let said = (own.borrow_mut()).view(None, "Kea", (w, h), taken, theme);
     let said = said.filter(|_| !s.has_hints());
+    let needs = s.needs.rows(&s.machines, &s.in_view());
+    let keys = s.shortcuts.now.ways(Action::NextWaiting);
+    let panes = (layout.as_ref()).map(|layout| s.zoomed(place(layout, area), area).panes);
+    let below = (panes.iter().flatten())
+        .find(|(_, at)| at.y <= area.y && at.x + at.w >= area.x + area.w)
+        .map_or(area.h, |(_, at)| at.h);
+    let here = s.shown.machine();
+    let needs = needs::view(&s.machines, &needs, &keys, area, below, here, theme);
     let window = el()
         .w_full()
         .h_full()
@@ -1001,6 +1018,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .child(at(area).clip_corners([0.0; 4]).child(page))
             .children(tools)
             .children(card)
+            .children(needs)
             .children(said)
             .children(over);
     }
@@ -1013,6 +1031,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
                 .child(empty())
                 .children(tools)
                 .children(card)
+                .children(needs)
                 .children(said)
                 .children(over);
         }
@@ -1024,6 +1043,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .child(empty())
             .children(tools)
             .children(card)
+            .children(needs)
             .children(said)
             .children(over);
     };
@@ -1072,6 +1092,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(cards)
         .children(tools)
         .children(card)
+        .children(needs)
         .children(said)
         .children(over)
 }
@@ -1237,6 +1258,7 @@ impl Window {
             cut: None,
             glides: false,
             peek: about::Peek::default(),
+            needs: Needs::default(),
             has_sidebar: settings.now.sidebar.show,
             settings,
             zooms: HashMap::new(),
@@ -3565,6 +3587,23 @@ impl Window {
         self.step_command(steps as isize, tx);
     }
 
+    fn go_to_waiting(&mut self, to: Waiting, asks: Option<On<Question>>, tx: &mut Tx) {
+        match to {
+            Waiting::Shown(tab, pane) => self.go(tab, Some(pane), tx),
+            Waiting::Hidden(pane) => self.bring_back(pane, tx),
+        }
+        self.opens = asks;
+        self.open_question(tx);
+    }
+
+    /// A click on an agent that waits for the person.
+    pub fn go_to_waiting_agent(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+        self.hear(Hears::Leader(Leader::Off));
+        if let Some((to, _)) = sidebar::find(&self.machines, pane) {
+            self.go_to_waiting(to, sidebar::question(&self.machines, pane), tx);
+        }
+    }
+
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         let answer = self.call("pane.show", pane.machine, self.focus(), about(pane.id));
         self.wait(To::Back(pane.id), pane.machine, answer, tx);
@@ -3753,15 +3792,9 @@ impl Window {
             }
             Action::NextWaiting => {
                 let next = sidebar::next_waiting(&self.machines, focus, self.left);
-                let Some((to, asks)) = next else {
-                    return;
-                };
-                match to {
-                    Waiting::Shown(tab, pane) => self.go(tab, Some(pane), tx),
-                    Waiting::Hidden(pane) => self.bring_back(pane, tx),
+                if let Some((to, asks)) = next {
+                    self.go_to_waiting(to, asks, tx);
                 }
-                self.opens = asks;
-                self.open_question(tx);
             }
             // The server knows what is selected and which agent is meant.
             Action::Mention => {
@@ -4181,6 +4214,15 @@ impl Window {
         self.is_in_front = has;
     }
 
+    /// The panes that the person sees now: none, when the window is not in front.
+    fn in_view(&self) -> Vec<On<PaneId>> {
+        let Some(layout) = self.layout().filter(|_| self.is_in_front) else {
+            return Vec::new();
+        };
+        let places = self.zoomed(place(&layout, Rect::default()), Rect::default());
+        places.panes.iter().map(|(pane, _)| self.on(pane)).collect()
+    }
+
     /// Keeps which agents that ended their work the person saw: those in view while the window is in front. It is
     /// this window that knows it, also for the panes of other machines. Gives whether that changed.
     fn look_at_done(&mut self) -> bool {
@@ -4199,15 +4241,7 @@ impl Window {
         self.seen
             .retain(|pane| is_done(machines, *pane).unwrap_or(true));
         let mut changed = self.seen.len() != count;
-        let layout = self.layout().filter(|_| self.is_in_front);
-        let places = layout.map(|layout| {
-            self.zoomed(place(&layout, Rect::default()), Rect::default())
-                .panes
-                .iter()
-                .map(|(pane, _)| self.on(pane))
-                .collect::<Vec<_>>()
-        });
-        for pane in places.into_iter().flatten() {
+        for pane in self.in_view() {
             if is_done(&self.machines, pane) == Some(true) {
                 changed |= self.seen.insert(pane);
             }
@@ -8819,6 +8853,30 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             is_hurried: false,
         });
         assert!(is_still(&mut fake));
+    }
+
+    #[test]
+    fn the_panel_of_waiting_agents_takes_no_keys_and_a_click_goes_to_the_pane() {
+        let mut fake = two_tabs();
+        let mut work = Work::clone(fake.server.borrow().last().unwrap());
+        let asks =
+            json!({ "pane": 4, "state": "blocked", "kind": "question", "asks": "Which one?" });
+        work.statuses = vec![serde_json::from_value(asks).unwrap()];
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.waits_for(2.5);
+        assert!(!fake.has_text("Which one?"));
+        fake.waits_for(1.0);
+        assert!(fake.has_text("Which one?"));
+        fake.types("ls");
+        assert_eq!(typed_here(&mut fake), "ls");
+        fake.press("needs-0-4");
+        assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(4))));
+        fake.waits_for(0.5);
+        assert!(!fake.has_text("Which one?"));
+        // Another program is in front, so the person does not see this pane.
+        fake.window.update(|s, tx| s.fronts(false, tx));
+        fake.frame();
+        assert!(fake.has_text("Which one?"));
     }
 
     fn typed_here(fake: &mut Fake) -> String {

@@ -921,6 +921,7 @@ dependencies = [
 name = "kea-term"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "libghostty-vt-sys",
 ]
 

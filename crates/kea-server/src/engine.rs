@@ -35,6 +35,7 @@ use crate::commands::first_size;
 use crate::deaths::Takes;
 use crate::link::{Kept, Link, Said};
 use crate::mark::Guard;
+use crate::pick::turns_or_hides;
 use crate::streams::Stream;
 use crate::sys;
 
@@ -912,13 +913,18 @@ impl State {
 
     /// `time`: when the output came that the screen has now.
     fn look_at_status(&mut self, time: Option<Time>) {
-        let said = (self.screen.status()).map(|said| (status_of(said.status), &said.app));
-        let known = (self.reported.as_ref()).map(|known| (known.status, &known.app));
+        let said = (self.screen.status()).map(|said| {
+            let asks = said.asks.as_deref().and_then(one_line);
+            (status_of(said.status), &said.app, asks)
+        });
+        let known =
+            (self.reported.as_ref()).map(|known| (known.status, &known.app, known.asks.clone()));
         if said != known {
             let since = time.map(sys::seconds_since_1970);
-            self.reported = said.map(|(status, app)| Reported {
+            self.reported = said.map(|(status, app, asks)| Reported {
                 status,
                 app: app.clone(),
+                asks,
                 model: None,
                 since,
             });
@@ -1049,6 +1055,14 @@ impl State {
     }
 }
 
+/// A program chose this text, and the window shows it: without what hides, turns, or breaks a line.
+pub fn one_line(text: &str) -> Option<String> {
+    let odd = |c: char| c.is_control() || turns_or_hides(c);
+    let words = text.split(|c: char| c.is_whitespace() || odd(c));
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 fn status_of(status: kea_term::Status) -> Status {
     use kea_term::{Need as Needs, Status as Says};
     match status {
@@ -1075,6 +1089,14 @@ mod tests {
     use super::*;
 
     const PROGRAM: ProgramId = ProgramId(1);
+
+    #[test]
+    fn what_a_program_asks_is_one_line_with_nothing_that_hides_or_turns() {
+        let one = |text| one_line(text);
+        assert_eq!(one("  rm\ta\n b \u{1b}[2J"), Some("rm a b [2J".to_owned()));
+        assert_eq!(one("ls \u{202e}gnp.exe"), Some("ls gnp.exe".to_owned()));
+        assert_eq!(one(" \u{200b}\n"), None);
+    }
 
     fn engine() -> Engine {
         Engine::start(File::options().write(true).open("/dev/null").unwrap()).unwrap()
