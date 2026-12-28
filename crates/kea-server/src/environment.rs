@@ -116,6 +116,21 @@ pub fn with(base: &Environment, given: Environment) -> Environment {
     Environment(all)
 }
 
+/// Each variable that `whole` has and `given` has not, or not with this value: its name, what `given` has, and what
+/// `whole` has.
+pub fn news(given: &Environment, whole: &Environment) -> Vec<(Text, Option<Text>, Text)> {
+    let had = |name: &Text| {
+        let mut all = given.0.iter().rev();
+        all.find(|(old, _)| old == name).map(|(_, value)| value)
+    };
+    let all = whole
+        .0
+        .iter()
+        .filter(|(name, value)| had(name) != Some(value));
+    all.map(|(name, value)| (name.clone(), had(name).cloned(), value.clone()))
+        .collect()
+}
+
 fn is_foreign(name: &Text) -> bool {
     matches!(name, Text::Utf8(name) if foreign(name))
 }

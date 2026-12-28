@@ -214,6 +214,15 @@ impl Login {
         }
     }
 
+    /// Waits until the login shell said it, and begins no read for that.
+    pub async fn is_read(&self) {
+        let mut states = self.state.subscribe();
+        // The sender is in `self`.
+        let _ = states
+            .wait_for(|state| matches!(state, State::Good(_)))
+            .await;
+    }
+
     fn with_more(&self, login: &Environment, failed: Option<String>) -> (Environment, Vec<String>) {
         let (all, wrong) = (self.more)(login);
         let not_given = environment::not_given(login, &all);
