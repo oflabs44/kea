@@ -396,7 +396,10 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
         .child(Sign::opens(&opens.runs).view(None, true, theme))
         .child(name.color(rgb(theme.ink)))
         .child(spacer())
-        .child(ground::outlined(written.fill(ground::control(theme)), theme));
+        .child(ground::outlined(
+            written.fill(ground::control(theme)),
+            theme,
+        ));
     el().h(TALL)
         .key(format!("opens-{key}"))
         .role("menuitem")

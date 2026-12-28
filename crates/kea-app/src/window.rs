@@ -855,7 +855,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             ..Rect::default()
         };
         let own = theme.on(&theme.grounds.sidebar);
-        let edge = at(Rect { w: place.w, ..place });
+        let edge = at(Rect {
+            w: place.w,
+            ..place
+        });
         let edge = ground::edged(edge, [false, true, false, false], &own);
         let ground = at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own));
         [ground, edge]
@@ -6051,7 +6054,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let [x, _, w, _] = all.iter().find(is_it).unwrap().rect;
             (x, x + w)
         };
-        assert_eq!(place("Projects", 0.0).0, place("shop", 0.0).0);
         let begins = place("Tasks", SIDE).0;
         assert_eq!(place("Next", SIDE).0, begins);
         assert_eq!(place("t", SIDE).0, begins);

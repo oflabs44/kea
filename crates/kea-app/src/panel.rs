@@ -1245,7 +1245,12 @@ mod tests {
     use serde_json::json;
 
     fn lines(machines: &[Machine], lists: Lists) -> Vec<Line> {
-        super::lines(machines, &lists, &HashSet::new(), &Keys::read(START).unwrap())
+        super::lines(
+            machines,
+            &lists,
+            &HashSet::new(),
+            &Keys::read(START).unwrap(),
+        )
     }
 
     fn work() -> Work {

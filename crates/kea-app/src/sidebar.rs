@@ -850,7 +850,12 @@ impl Sidebar<'_> {
     fn build(&self, theme: &Theme) -> El {
         // Where the window has no buttons of its own at the left, the one of the sidebar stands there, as it does while
         // the sidebar is hidden.
-        let top = row().w_full().h(TITLE).pb(LINE).items_center().window_drag();
+        let top = row()
+            .w_full()
+            .h(TITLE)
+            .pb(LINE)
+            .items_center()
+            .window_drag();
         let top = match self.leading > 0.0 {
             true => top.pr(12.0).child(spacer()).child(
                 row()

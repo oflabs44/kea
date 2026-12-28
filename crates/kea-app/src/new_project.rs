@@ -328,9 +328,9 @@ impl NewProject {
             .child(add);
         let edge = |spot: Spot| {
             if self.at == spot {
-                rgb(theme.active)
+                theme.active
             } else {
-                ground::hair(theme)
+                theme.line
             }
         };
         let agents = AGENTS
@@ -383,7 +383,13 @@ impl NewProject {
             .gap(STEP)
             .items_center()
             .radius(round::CONTROL)
-            .border(crate::layout::HAIR, edge(Spot::Local))
+            .border(
+                crate::layout::HAIR,
+                match self.at == Spot::Local {
+                    true => rgb(theme.active),
+                    false => ground::hair(theme),
+                },
+            )
             .cursor(rune::Cursor::Pointer)
             .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Local, tx))
@@ -412,10 +418,7 @@ impl NewProject {
         let title = text("New project").font(theme.medium).color(rgb(theme.ink));
         // As Escape: what was written stays.
         let close = cross("Close".to_owned(), true, theme).on_press(|s: &mut Window| s.leave_new());
-        let head = bar((0.0, 0.0))
-            .pl(EDGE)
-            .child(title.grow(1.0))
-            .child(close);
+        let head = bar((0.0, 0.0)).pl(EDGE).child(title.grow(1.0)).child(close);
         let body = col()
             .w_full()
             .px(EDGE)

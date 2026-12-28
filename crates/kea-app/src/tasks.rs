@@ -618,7 +618,11 @@ impl Window {
         } else {
             let list = (at.w * 0.4).clamp(LIST.0, LIST.1).floor();
             body.child(self.list(page, &groups, (list, room)))
-                .child(ground::edged(el().w(LINE).h_full(), [false, false, false, true], theme))
+                .child(ground::edged(
+                    el().w(LINE).h_full(),
+                    [false, false, false, true],
+                    theme,
+                ))
                 .children(self.chosen_view(page, at.w - list - LINE))
         };
         col().w_full().h_full().label(NAME).child(bar).child(body)
