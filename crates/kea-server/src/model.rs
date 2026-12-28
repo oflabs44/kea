@@ -57,6 +57,8 @@ const HIGHEST_LISTED: u64 = HIGHEST / 2;
 const OTHERS_OF_ONE: usize = MAX_JSON / 16;
 const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 
+type Terminals = Vec<(PaneId, Terminal)>;
+
 /// Why a command is not done.
 #[derive(Debug, Clone)]
 pub struct Refusal {
@@ -1576,11 +1578,14 @@ impl Model {
         all.map(|(_, program, state)| (program, state)).collect()
     }
 
-    /// What was in the projects that have no worker now: the terminals with their panes, and each Neovim.
-    pub fn without_worker(&self) -> (Vec<(PaneId, Terminal)>, BTreeSet<ProgramId>) {
+    /// What was in the projects that have no worker now: the terminals with their panes, and each Neovim. The third list
+    /// has the lost terminals of the other projects.
+    pub fn without_worker(&self) -> (Terminals, BTreeSet<ProgramId>, Terminals) {
         let (mut terminals, mut neovims) = (Vec::new(), BTreeSet::new());
         let projects = 0..self.projects.len();
-        let all = projects.filter(|at| self.projects[*at].worker.is_none());
+        let all = projects
+            .clone()
+            .filter(|at| self.projects[*at].worker.is_none());
         for pane in all.flat_map(|at| self.panes_in(at)) {
             match &pane.content {
                 Content::Terminal(terminal) if is_over(terminal) => {
@@ -1592,7 +1597,15 @@ impl Model {
                 _ => {}
             }
         }
-        (terminals, neovims)
+        let others = projects.filter(|at| self.projects[*at].worker.is_some());
+        let others = others.flat_map(|at| self.panes_in(at));
+        let lost = others.filter_map(|pane| match &pane.content {
+            Content::Terminal(terminal) if terminal.state == Life::Lost => {
+                Some((pane.id, terminal.clone()))
+            }
+            _ => None,
+        });
+        (terminals, neovims, lost.collect())
     }
 
     /// A Neovim that is gone is to start again, and to open its files. False: it is not gone.

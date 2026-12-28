@@ -289,9 +289,9 @@ fn an_agent_that_cannot_start_again_says_why_and_leaves_a_shell() {
     fs::remove_file(home.path.join("bin/claude")).unwrap();
     fs::write(home.path.join(".profile"), "export PATH=/usr/bin:/bin\n").unwrap();
     let server = serve(&home);
-    shows(&home, pane, "claude --resume first");
     let is_ended = |life| matches!(life, Some(Life::Ended(_)));
     becomes(&mut home.client(), pane, "ended", is_ended);
+    shows(&home, pane, "claude --resume first");
     // Never again by itself.
     sleep(NO_SHUTDOWN);
     let _server = restart(&home, server);

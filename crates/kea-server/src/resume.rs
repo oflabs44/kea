@@ -434,7 +434,13 @@ pub fn come_back(core: &Arc<Core>) {
         let kept = core.resumes.get(program);
         kept.filter(|kept| matches!(kept.back, Back::Itself | Back::Next))
     };
-    let (terminals, neovims) = core.look(|model| model.without_worker());
+    let (mut terminals, neovims, lost) = core.look(|model| model.without_worker());
+    // Some came back, and the server before ended while these waited.
+    let waits = |terminal: &Terminal| {
+        let kept = core.resumes.get(terminal.program);
+        kept.is_some_and(|kept| kept.back == Back::Next)
+    };
+    terminals.extend(lost.into_iter().filter(|(_, terminal)| waits(terminal)));
     let mut agents = Vec::new();
     for (pane, terminal) in terminals {
         let Some(kept) = returns(terminal.program) else {
