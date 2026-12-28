@@ -123,7 +123,7 @@ impl Asks {
 
     /// `w`, `h`: of the window.
     pub fn view(&self, (w, h): (f32, f32), theme: &Theme) -> El {
-        let theme = &ground::on_cards(theme, theme.floats);
+        let theme = &theme.on(&theme.grounds.floats);
         let width = WIDEST.min(w - 2.0 * AIR);
         let title = text(self.closing.about.title.clone())
             .font(theme.medium)

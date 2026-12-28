@@ -1378,7 +1378,6 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
 
 /// Cancels all open tasks of a project that goes. Only an agent in another project hears it: the others end with it.
 pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
-    let machine = core.machine.clone();
     let wishes = change_by(core, move |saved, model, caller| {
         let open = saved.tasks.iter();
         let open = open.filter(|task| task.project == project && !is_done(task));
@@ -1403,7 +1402,7 @@ pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refu
             if does.is_some_and(|at| model.projects[at].id != project) {
                 stop(saved, model, task, "is cancelled", caller);
             }
-            wishes.extend(work::wish(saved, task.id, &machine));
+            wishes.extend(work::wish(saved, task.id));
         }
         Ok(wishes)
     })

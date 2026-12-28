@@ -71,7 +71,7 @@ pub const BLUE: usize = 4;
 pub const ROLES: [(&str, &str); 44] = [
     ("surface", "behind everything"),
     ("ink", "text"),
-    ("active", "the line around the active pane, and keys"),
+    ("active", "what is chosen or active, and keys"),
     ("selected", "behind the line of the cursor"),
     ("line", "between the parts"),
     ("floats", "behind what floats, brighter than the surface"),
@@ -84,7 +84,7 @@ pub const ROLES: [(&str, &str); 44] = [
     ("warning", "warnings of the code"),
     ("info", "information about the code"),
     ("cursor", "the cursor"),
-    ("mode.normal", "the mode of an editor, in the footer"),
+    ("mode.normal", "the mode of an editor, in its header"),
     ("mode.insert", ""),
     ("mode.visual", "also select"),
     ("mode.replace", ""),

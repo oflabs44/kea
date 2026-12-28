@@ -32,7 +32,7 @@ use crate::ground;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, EDGE, LINE, Rect, TITLE, place};
 use crate::link::{Server, Work};
-use crate::machine::{At, Machine, On, works};
+use crate::machine::{At, HERE, Machine, On, works};
 use crate::new_project::NewProject;
 use crate::notices;
 use crate::page;
@@ -118,6 +118,8 @@ pub enum Choice {
     /// Opens the panel with the folders of this machine.
     Folders(At),
     NewProject(At),
+    /// In this project, also when another one is in front.
+    NewTab(On<ProjectId>),
     /// Connects with this machine now.
     Connect(At),
     /// Looks into this folder: the panel stays, with this in its field.
@@ -181,11 +183,16 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
                 Waiting::Hidden(pane) => Choice::BringBack(pane),
             };
             let did = teams.says(agent.id()).unwrap_or_default();
+            let there = &machines[agent.machine.0].name;
+            let did = match agent.machine {
+                HERE => did.to_owned(),
+                _ => format!("{there}, {did}"),
+            };
             let name = teams.name(agent);
             let line = line(
                 work,
                 agent.pane,
-                did.to_owned(),
+                did.clone(),
                 &format!("{name} {did}"),
                 does,
             );
@@ -212,8 +219,8 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
     }
     let mut lines = Vec::new();
     for (at, machine, work) in works(machines) {
-        // With only one, there is nothing to tell apart.
-        let name = (machines.len() > 1).then_some(&machine.name[..]);
+        // What is on this machine needs no name of it.
+        let name = (at != HERE).then_some(&machine.name[..]);
         let projects = work.projects.iter();
         lines.extend(projects.flat_map(|project| places(at, name, work, project)));
     }
