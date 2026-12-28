@@ -256,10 +256,15 @@ impl Model {
 
     /// Where a pane of another machine starts something without a word of a project. For a guest of a project of this
     /// machine (`here`), that is the project itself. For any other, it is the place for its project, made when there
-    /// is none.
+    /// is none. A project that is not local can be here too, and then it is that one.
     pub fn guest_place(&mut self, of: Guest, here: &MachineId) -> ProjectId {
         if of.machine == *here {
             return of.project.id;
+        }
+        let cloud = of.project.cloud.as_deref();
+        let is_same = |project: &&Arc<Project>| cloud.is_some() && project.place.id() == cloud;
+        if let Some(found) = self.projects.iter().find(is_same) {
+            return found.id;
         }
         let is_theirs = |project: &&Arc<Project>| {
             matches!(&project.owner, Owner::Guest { guest_of }

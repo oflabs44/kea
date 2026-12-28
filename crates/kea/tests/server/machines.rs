@@ -20,7 +20,7 @@ use crate::screens::home;
 use crate::workers::tab;
 
 /// What a command of the near `kea` says in a near pane: its exit code, its result, and its errors.
-fn near_asks(near: &Near, pane: u64, name: &str, command: &str) -> (i32, Value, String) {
+pub fn near_asks(near: &Near, pane: u64, name: &str, command: &str) -> (i32, Value, String) {
     let folder = near.path.display();
     let file = |end: &str| near.path.join(format!("{name}.{end}"));
     let line = format!(
@@ -242,7 +242,7 @@ fn a_message_that_was_lost_on_the_way_is_not_called_delivered() {
 }
 
 /// Types a command into a far pane, and gives what it said.
-fn in_far_pane(far: &Home, pane: u64, name: &str, line: &str) -> String {
+pub fn in_far_pane(far: &Home, pane: u64, name: &str, line: &str) -> String {
     let file = far.path.join(name);
     let all = format!(
         "{{ {line}; }} >'{0}' 2>&1; echo end >>'{0}'",
@@ -390,16 +390,16 @@ fn a_person_reaches_another_machine_past_an_older_server_here() {
 }
 
 /// A near server that stays connected to the far one, which has no way of its own back: its `ssh` fails.
-struct Back<'a> {
+pub struct Back<'a> {
     far: &'a Home,
-    near: Near<'a>,
-    _server: Server,
+    pub near: Near<'a>,
+    pub server: Option<Server>,
     /// What `--on` takes there for the near machine.
     host: String,
 }
 
 impl<'a> Back<'a> {
-    fn new(far: &'a Home) -> Back<'a> {
+    pub fn new(far: &'a Home) -> Back<'a> {
         let no_ssh = far.path.join("no-ssh");
         fs::create_dir_all(&no_ssh).unwrap();
         fs::write(no_ssh.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
@@ -410,7 +410,7 @@ impl<'a> Back<'a> {
             "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
             far.profile()
         ));
-        let _server = near.serve();
+        let server = Some(near.serve());
         let mut host = String::new();
         eventually("the near machine is connected there", || {
             let list = far.run(&["machine", "list"]);
@@ -421,7 +421,7 @@ impl<'a> Back<'a> {
         let back = Back {
             far,
             near,
-            _server,
+            server,
             host,
         };
         let list = back.near.kea(&["machine", "list"]);
@@ -437,7 +437,7 @@ impl<'a> Back<'a> {
         kea.args(["--on", &self.host]).args(args).output().unwrap()
     }
 
-    fn near_pane(&self) -> u64 {
+    pub fn near_pane(&self) -> u64 {
         let mark = self.far.mark();
         let tab = self.near.kea(&[
             "--json", "tab", "new", "here", "--", "sh", "-c", DOES, &mark,

@@ -574,6 +574,8 @@ fields! {
         project: Option<ProjectId>,
         /// Its name
         project_name: Option<String>,
+        /// Its ID in the Cloudflare account, when it is not local
+        project_cloud: Option<String>,
         /// Which Kea has that project, when it is another one
         project_machine: Option<String>,
         /// The name of that machine
@@ -638,14 +640,17 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         let project = pane.and_then(|pane| model.project_with(pane).ok());
         let project = project.map(|at| &model.projects[at]);
         let project = project.map(|project| match &project.owner {
-            Owner::Here {} => (project.id, project.name.clone(), None),
+            Owner::Here {} => {
+                let cloud = project.place.id().map(str::to_owned);
+                (project.id, project.name.clone(), cloud, None)
+            }
             Owner::Guest { guest_of } => {
-                let FarProject { id, name } = guest_of.project.clone();
+                let FarProject { id, name, cloud } = guest_of.project.clone();
                 let on = (
                     String::from(guest_of.machine.clone()),
                     guest_of.host.clone(),
                 );
-                (id, name, Some(on))
+                (id, name, cloud, Some(on))
             }
         });
         (
@@ -658,8 +663,10 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     let (machine, asked_pane) = asked.transpose()?.unzip();
     let on = project.as_ref().and_then(|(.., on)| on.clone());
     let (project_machine, project_host) = on.unzip();
-    let (project, project_name) = project.map(|(id, name, _)| (id, name)).unzip();
+    let project_cloud = project.as_ref().and_then(|(_, _, cloud, _)| cloud.clone());
+    let (project, project_name) = project.map(|(id, name, ..)| (id, name)).unzip();
     Ok(Owned {
+        project_cloud,
         project_machine,
         project_host,
         project,
