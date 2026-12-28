@@ -204,6 +204,28 @@ impl Default for Saved {
 }
 
 impl Saved {
+    /// The next number of a task or a message.
+    pub fn number(&mut self) -> u64 {
+        let number = self.next;
+        self.go_past(number);
+        number
+    }
+
+    /// The next number is higher than this one, and ends in the digit of this computer, if it has one.
+    pub fn go_past(&mut self, number: u64) {
+        let next = self.next.max(number + 1);
+        self.next = match self.cloud.digit() {
+            Some(digit) => next + (digit + 10 - next % 10) % 10,
+            None => next,
+        };
+    }
+
+    /// Whether no task and no message here has this number.
+    pub fn is_free(&self, number: u64) -> bool {
+        !self.tasks.iter().any(|task| task.id == number)
+            && !self.messages.iter().any(|one| one.message.id == number)
+    }
+
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
         for Kept { program, message } in &mut self.messages {
@@ -670,7 +692,7 @@ pub fn post(
             "32 messages wait for this pane already. Its agent takes them when it is at its prompt";
         return refuse(Reason::NoRoom, why);
     }
-    saved.next += 1;
+    saved.go_past(id);
     saved.messages.push(Kept { program, message });
     Ok(id)
 }

@@ -1,7 +1,7 @@
 //! Projects that are not local. Two servers here are the two computers, and a stand-in is the Cloudflare
 //! account: it speaks as `crates/kea/src/cloud/worker.js` does, with real repositories of Git.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
@@ -29,7 +29,8 @@ struct Account {
     /// The ID, the name, and the newest commit.
     projects: Vec<(String, String, Option<String>)>,
     sockets: Vec<mpsc::Sender<String>>,
-    machines: BTreeMap<String, String>,
+    /// In the order in which they came first.
+    machines: Vec<(String, String)>,
     /// Those that said hello, with their machine.
     greeted: Vec<(String, mpsc::Sender<String>)>,
     /// The rows, each with its number. The last one is the newest.
@@ -158,7 +159,10 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                 continue;
             }
             ("hello", _) => {
-                account.machines.insert(field("machine"), field("host"));
+                let machine = (field("machine"), field("host"));
+                if !account.machines.contains(&machine) {
+                    account.machines.push(machine);
+                }
                 let is_new = |row: &&Value| row["seq"].as_u64() > said["after"].as_u64();
                 for row in account.tasks.iter().filter(is_new) {
                     to.send(row.to_string()).unwrap();
@@ -437,7 +441,20 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     for (home, pane) in [(&one, lead), (&two, worker)] {
         assert_eq!(does(home, pane, &format!("task take {socks}")), json!({}));
     }
+    // Without a network, no two of them give the same number.
+    let shop = |home: &Home, title: &str| {
+        let new = home.call(&["task", "new", title, "--project", "shop"]);
+        new["task"].as_u64().unwrap()
+    };
+    let new = [(shop(&one, "Red"), "Red"), (shop(&two, "Blue"), "Blue")];
     drop(apart);
+    eventually("each has the same number on both", || {
+        let is_it = |home: &Home| {
+            new.iter()
+                .all(|(id, title)| task(home, *id)["title"] == *title)
+        };
+        is_it(&one) && is_it(&two)
+    });
     let is_there = |home: &Home| {
         let task = task(home, socks);
         assert_eq!(task["state"], "working");
@@ -456,7 +473,7 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     // A message waits in the account for a computer that is off, and comes once.
     second.kill();
     let machine = cloud.account.lock().unwrap().machines.clone();
-    let host = machine.values().next().unwrap();
+    let host = &machine[0].1;
     // Nothing leads to it now.
     let ssh = one.path.join("bin/ssh");
     fs::create_dir(ssh.parent().unwrap()).unwrap();
@@ -484,11 +501,10 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     // Only the server of the pane that does a task sees that its agent ended. The giver hears it all the same.
     let new = does(&one, lead, "task new 'Shoes'");
     let shoes = new["task"].as_u64().unwrap();
-    // Messages count too, so it has another number there.
-    let there = || tasks(&two).into_iter().find(|one| one["title"] == "Shoes");
-    eventually("the task is there", || there().is_some());
-    let there = there().unwrap()["id"].take();
-    assert_eq!(does(&two, worker, &format!("task take {there}")), json!({}));
+    eventually("the task is there", || {
+        task(&two, shoes)["title"] == "Shoes"
+    });
+    assert_eq!(does(&two, worker, &format!("task take {shoes}")), json!({}));
     two.run(&["pane", "end", &worker.to_string()]);
     let ended = format!("task {shoes} \"Shoes\" is not done, and its agent ended");
     eventually("its giver hears that", || hears(&one, &ended) == 1);
