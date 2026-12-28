@@ -267,7 +267,8 @@ impl Resumes {
     }
 
     /// A program wrote this report, which came at that time, in seconds since 1970. `leader`: the process of the pane.
-    pub fn hear(&self, program: ProgramId, leader: u32, body: &[u8], came: u64) {
+    /// `is_shell`: a person types into it.
+    fn hear(&self, program: ProgramId, (leader, is_shell): (u32, bool), body: &[u8], came: u64) {
         let Some(report) = self
             .token(program)
             .and_then(|token| Report::of(body, &token))
@@ -277,9 +278,12 @@ impl Resumes {
         if came.abs_diff(report.time) > WINDOW {
             return;
         }
-        // One that is gone, or in another terminal, has nothing to bring back.
+        // One that is gone, or in another terminal, has nothing to bring back. And nothing that an agent started, such as
+        // a tool, speaks for it.
         let is_here = sys::session_of(report.process) == Some(leader);
-        let owner = sys::process(report.process).filter(|_| is_here);
+        let owner = sys::process(report.process).filter(|owner| {
+            is_here && (report.process == leader || is_shell && owner.parent == leader)
+        });
         self.change(|all| {
             let Some(kept) = all.get_mut(&program.0) else {
                 return;
@@ -351,9 +355,9 @@ impl Resumes {
     }
 }
 
-/// Whatever runs in a terminal can report, also a tool of an agent that may do little. So one that comes back by itself
-/// only goes on with a conversation, and every option was among the `args` of the process: nothing gets a message or
-/// more rights by a report. `None`: it says more than that.
+/// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
+/// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
+/// something, so with it nothing comes back. `None`: it does not come back so.
 fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
     let command = by_name(command);
     let is_id = |id: &str| {
@@ -361,40 +365,74 @@ fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
         !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
     };
     let words: Vec<_> = command.iter().map(String::as_str).collect();
-    let goes_on = match words[..] {
-        ["codex", "resume", id] | ["codex", "resume", id, "--no-daemon"] => is_id(id),
-        ["pi", "--session", id] => is_id(id),
-        ["codex" | "pi", ..] => false,
-        ["claude", ref options @ ..] => {
-            let options = match options {
-                [options @ .., "--resume", id] if is_id(id) => options,
-                _ => options,
-            };
-            is_among(options, args)
-        }
-        _ => true,
+    let options = match words[..] {
+        ["claude"] => CLAUDE,
+        ["claude", "--resume", id] if is_id(id) => CLAUDE,
+        ["codex", "resume", id] | ["codex", "resume", id, "--no-daemon"] if is_id(id) => CODEX,
+        ["pi", "--session", id] if is_id(id) => PI,
+        ["claude" | "codex" | "pi", ..] => return None,
+        _ => return Some(command),
     };
-    goes_on.then_some(command)
+    let said_again = options.among(args)?;
+    Some([&command[..1], &said_again, &command[1..]].concat())
 }
 
-/// Whether these are options of Claude Code that were all given to the process so.
-fn is_among(mut options: &[&str], args: &[String]) -> bool {
-    while let [option, rest @ ..] = options {
-        let takes = match *option {
-            "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => 1,
-            "--model" | "--effort" | "--permission-mode" | "--agent" if !rest.is_empty() => 2,
-            _ => match option.split_once('=') {
-                Some(("--model" | "--effort" | "--permission-mode" | "--agent", _)) => 1,
-                _ => return false,
-            },
-        };
-        let (one, others) = options.split_at(takes);
-        if !args.windows(takes).any(|args| args == one) {
-            return false;
+/// The options of an agent that are known here.
+struct Options {
+    /// With a value, and said again.
+    with_value: &'static [&'static str],
+    /// Alone, and said again.
+    alone: &'static [&'static str],
+    /// Not said again: the conversation has it, or the report. A value of it is as a first message.
+    left_out: &'static [&'static str],
+}
+
+const CLAUDE: Options = Options {
+    with_value: &["--model", "--effort", "--permission-mode", "--agent"],
+    alone: &[
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+    ],
+    left_out: &["--resume", "-r", "--continue", "-c", "--session-id"],
+};
+const CODEX: Options = Options {
+    with_value: &[],
+    alone: &[],
+    left_out: &["--model", "-m", "--no-daemon"],
+};
+const PI: Options = Options {
+    with_value: &[],
+    alone: &[],
+    left_out: &["--session", "--continue", "-c", "--resume", "-r", "--model"],
+};
+
+impl Options {
+    /// Those to say again. A first message is left out: it must not be said twice. `None`: one is not known.
+    fn among(&self, args: &[String]) -> Option<Vec<String>> {
+        let mut again = Vec::new();
+        // Nobody knows them, or there is not even the program.
+        let mut args = args.split_first()?.1.iter();
+        while let Some(arg) = args.next().filter(|arg| *arg != "--") {
+            if !arg.starts_with('-') {
+                continue;
+            }
+            let (name, has_value) = match arg.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (arg.as_str(), false),
+            };
+            if self.with_value.contains(&name) {
+                again.push(arg.clone());
+                if !has_value {
+                    again.push(args.next()?.clone());
+                }
+            } else if self.alone.contains(&name) {
+                again.push(arg.clone());
+            } else if !self.left_out.contains(&name) {
+                return None;
+            }
         }
-        options = others;
+        Some(again)
     }
-    true
 }
 
 /// Codex names itself with its whole path. An agent that is trusted runs as the person starts it, and never from a file
@@ -423,8 +461,8 @@ pub async fn look(core: Arc<Core>) {
 }
 
 pub fn hear(core: &Core, worker: &WorkerId, program: ProgramId, body: &[u8], came: u64) {
-    if let Some(leader) = core.look(|model| model.process(worker, program)) {
-        core.resumes.hear(program, leader, body, came);
+    if let Some(process) = core.look(|model| model.process(worker, program)) {
+        core.resumes.hear(program, process, body, came);
     }
 }
 
@@ -731,38 +769,53 @@ mod tests {
     #[test]
     fn a_report_gives_an_agent_no_message_and_no_rights() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let started = words("/opt/claude --model opus --permission-mode=plan Do it");
-        let agreed = |line: &str| agreed(words(line), &started).map(|command| command.join(" "));
-        for good in [
-            "claude --resume 7a-b",
-            "claude --model opus --permission-mode=plan --resume 7",
-            "claude --model opus",
-            "codex resume 8 --no-daemon",
-            "pi --session 9",
-            "lazygit -p x",
+        let agreed = |report: &str, args: &str| {
+            let command = agreed(words(report), &words(args));
+            command.map_or("nothing".to_owned(), |command| command.join(" "))
+        };
+        let goes_on = "claude --resume 7";
+        for (report, args, wanted) in [
+            (goes_on, "/opt/claude Do it", goes_on),
+            ("claude", "claude --model opus Do it", "claude --model opus"),
+            (
+                goes_on,
+                "claude Do --model opus it --permission-mode=plan --resume 5",
+                "claude --model opus --permission-mode=plan --resume 7",
+            ),
+            (
+                goes_on,
+                "claude --dangerously-skip-permissions -- --model x",
+                "claude --dangerously-skip-permissions --resume 7",
+            ),
+            ("/opt/codex resume 8", "codex -m x Do", "codex resume 8"),
+            (
+                "codex resume 8 --no-daemon",
+                "codex --no-daemon",
+                "codex resume 8 --no-daemon",
+            ),
+            ("pi --session 9", "pi Do", "pi --session 9"),
+            ("lazygit -p x", "lazygit", "lazygit -p x"),
+            // What it forbids would get lost.
+            (goes_on, "claude --disallowedTools Bash", "nothing"),
+            (goes_on, "claude Do --disallowedTools=Bash", "nothing"),
+            ("codex resume 8", "codex -s read-only", "nothing"),
+            ("pi --session 9", "pi --no-tools", "nothing"),
+            // More than a conversation.
+            (
+                "claude --dangerously-skip-permissions --resume 7",
+                "claude",
+                "nothing",
+            ),
+            ("claude --resume 7 Do", "claude", "nothing"),
+            ("claude Do", "claude", "nothing"),
+            ("/tmp/claude --resume --model", "claude", "nothing"),
+            ("codex resume --yolo", "codex", "nothing"),
+            ("pi Do", "pi", "nothing"),
         ] {
-            assert_eq!(agreed(good).as_deref(), Some(good));
+            assert_eq!(agreed(report, args), wanted, "{report}, of {args}");
         }
-        assert_eq!(
-            agreed("/opt/codex resume 8").as_deref(),
-            Some("codex resume 8")
-        );
-        for bad in [
-            "claude --dangerously-skip-permissions --resume 7",
-            "claude --permission-mode bypassPermissions --resume 7",
-            "claude --model haiku --resume 7",
-            "claude --resume 7 Do",
-            "claude Do it",
-            "claude --resume --model",
-            "claude --model",
-            "/tmp/claude --settings x --resume 7",
-            "codex resume 8 Do",
-            "codex -c x=1 resume 8",
-            "codex resume --yolo",
-            "pi Do",
-        ] {
-            assert_eq!(agreed(bad), None, "{bad}");
-        }
+        // One that is gone.
+        assert_eq!(super::agreed(words(goes_on), &[]), None);
     }
 
     #[test]

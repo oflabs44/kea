@@ -25,7 +25,9 @@ both_ways! {
 /// Longer than a server needs to see that an end was no shutdown.
 const NO_SHUTDOWN: Duration = Duration::from_secs(5);
 
-const CLAUDE: &str = r#"#!/bin/sh
+/// The system shows it as `claude`, and not as a shell with a script.
+const CLAUDE: &str = r#"#!/bin/bash
+[ "$0" = claude ] || exec -a claude /bin/bash -c "$(tail -n +3 "$0")" claude "$@"
 echo "$PWD: $*" >> "$HOME/started"
 event='{ "hook_event_name": "UserPromptSubmit", "session_id": "'"${2-$KEA_PANE}"'" }'
 printf %s "$event" | "$KEA_BIN" guide resumes

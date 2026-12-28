@@ -1564,10 +1564,13 @@ impl Model {
         })
     }
 
-    /// The process of a program that runs in a terminal.
-    pub fn process(&self, worker: &WorkerId, program: ProgramId) -> Option<u32> {
-        match self.terminal(worker, program)? {
-            (_, Life::Running { pid }) => Some(pid),
+    /// The process of a program that runs in a terminal, and whether it is a shell that somebody types into.
+    pub fn process(&self, worker: &WorkerId, program: ProgramId) -> Option<(u32, bool)> {
+        let (pane, Life::Running { pid }) = self.terminal(worker, program)? else {
+            return None;
+        };
+        match &self.look(pane).ok()?.0.content {
+            Content::Terminal(terminal) => Some((pid, terminal.interactive)),
             _ => None,
         }
     }
