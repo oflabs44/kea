@@ -13,6 +13,7 @@ use kea_client::{
     Before, Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream,
 };
 use kea_term::{Colors, MouseAction, MouseEvent, Screen, View};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -38,7 +39,7 @@ const BEGIN: &[u8] = b"\x1b[?2026h";
 
 /// The connection to the pane. `Connecting` becomes `Showing` with the first screen. `Showing` becomes `Lost`
 /// with the connection to its machine, and that becomes `Showing` with the first screen of the next one. All
-/// can become `Over`, which is the end.
+/// can become `Over` or `Gone`, which are the end.
 #[derive(Clone, PartialEq)]
 pub enum Contact {
     Connecting,
@@ -48,6 +49,9 @@ pub enum Contact {
     Lost(String),
     /// Nothing comes any more, for this reason. The last screen stays.
     Over(String),
+    /// The same, because the program was lost, such as in a restart. With the command that ran there, or that the
+    /// program named, for the person to see before they start it. `None`: nobody knows it.
+    Gone(Option<String>),
 }
 
 pub struct Shown {
@@ -751,10 +755,10 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
         return;
     }
     let mut was_there = false;
-    let why = loop {
+    let end = loop {
         let now = line.borrow_and_update().clone();
         match now {
-            Line::Over(why) => break why,
+            Line::Over(why) => break Contact::Over(why),
             Line::Down(why) => {
                 half.says(Contact::Lost(why));
                 wake();
@@ -765,7 +769,11 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
             Line::Up(connection) => {
                 match half.show(&connection, pane, &wake).await {
                     Ok(Stop::Lost) => was_there = true,
-                    Ok(Stop::Over(why)) => break why,
+                    Ok(Stop::Over(why)) => break Contact::Over(why),
+                    Ok(Stop::Gone(why)) => match again(&connection, pane, why).await {
+                        Some(end) => break end,
+                        None => was_there = true,
+                    },
                     Ok(Stop::Restarts) => {
                         was_there = false;
                         continue;
@@ -789,8 +797,13 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
                         }
                         continue;
                     }
+                    Err(Error::Refused(refused)) if refused.reason == Reason::NoWorker => {
+                        if let Some(end) = again(&connection, pane, refused.why).await {
+                            break end;
+                        }
+                    }
                     Err(why @ Error::Refused(_)) if !why.is_lost() => {
-                        break format!("Not connected: {why}");
+                        break Contact::Over(format!("Not connected: {why}"));
                     }
                     Err(_) => {}
                 }
@@ -802,8 +815,22 @@ pub async fn keep(mut half: impl Half, mut line: watch::Receiver<Line>, pane: Pa
             }
         }
     };
-    half.says(Contact::Over(why));
+    half.says(end);
     wake();
+}
+
+/// What Enter starts in a pane whose program is gone. `None`: the connection went too.
+async fn again(connection: &Connection, pane: PaneId, why: String) -> Option<Contact> {
+    let args = Map::from_iter([("pane".to_owned(), json!(pane))]);
+    match connection.call("pane.again".to_owned(), args).await {
+        Ok(called) => {
+            let command = called.result.get("command").and_then(Value::as_str);
+            Some(Contact::Gone(command.map(str::to_owned)))
+        }
+        // Such as an older server.
+        Err(Error::Refused(_)) => Some(Contact::Over(format!("Not connected: {why}"))),
+        Err(_) => None,
+    }
 }
 
 /// Until the line changes. False: the window is gone.
@@ -845,6 +872,8 @@ pub enum Stop {
     Again(String),
     /// The same, but it comes back by itself in a moment. What the pane shows stays, and what somebody types waits.
     Restarts,
+    /// With its program, whose worker is gone.
+    Gone(String),
     Over(String),
 }
 
@@ -916,6 +945,7 @@ async fn read(
                 return Ok(match reason {
                     // The connection ends right after it.
                     Reason::Stopped => Stop::Lost,
+                    Reason::NoWorker => Stop::Gone(why),
                     _ => Stop::Over(format!("Not connected: {why}")),
                 });
             }

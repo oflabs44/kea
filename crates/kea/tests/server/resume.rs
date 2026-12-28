@@ -42,6 +42,8 @@ while read -r line; do
     my $b = "pid=$ARGV[0]:time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } qw(claude --resume forged))
       . ":cwd=" . encode_base64("/etc", "");
     print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' $$
+  # A program that it runs, which speaks for it.
+  [ "$line" != parent ] || parent
   echo "did $line"
 done
 "#;
@@ -432,4 +434,65 @@ fn an_editor_opens_its_files_again() {
             assert_eq!(editors.lua(pane, "vim.fn.expand('%:t')"), file);
         }
     }
+}
+
+/// A report as a program itself writes it, for this process and with this command.
+const REPORT: &str = r#"
+report() { perl -MDigest::SHA=sha256_hex -MMIME::Base64 -e '
+  my $b = "pid=" . shift . ":time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } @ARGV);
+  print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' -- "$@"; }
+"#;
+
+#[test]
+fn a_command_that_a_program_names_runs_only_when_the_person_asks() {
+    let (home, server) = home(Way::Session);
+    let foreign = r#"sh -c 'echo "$0" >> "$HOME/foreign"; exec sleep 1000'"#;
+    let write = |name: &str, does: &str| {
+        let file = home.path.join("bin").join(name);
+        fs::write(&file, format!("#!/bin/bash\n{REPORT}\n{does}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let waits = "echo reported; exec sleep 1000";
+    write("own", &format!("report $$ {foreign} own; {waits}"));
+    write("lies", &format!("report $$ claude --resume lies; {waits}"));
+    write("parent", &format!("report $PPID {foreign} parent; {waits}"));
+    write("child", &format!("report $$ {foreign} child; {waits}"));
+    let own = tab(&home, &["--", "own"]);
+    let lies = tab(&home, &["--", "lies"]);
+    let shells = ["parent", "child"].map(|name| {
+        let pane = tab(&home, &[]);
+        home.run(&["pane", "send", &pane.to_string(), name, "--enter"]);
+        pane
+    });
+    // What runs in the pane of an agent, and speaks for it.
+    let agent = tab(&home, &["--", "claude", "x", "mine"]);
+    have_said(&home, 4);
+    home.run(&["pane", "send", &agent.to_string(), "parent", "--enter"]);
+    for pane in [own, lies, shells[0], shells[1], agent] {
+        shows(&home, pane, "reported");
+    }
+    sleep(Duration::from_secs(1));
+
+    let server = restart(&home, server);
+    sleep(NO_SHUTDOWN);
+    server.kill();
+    let _server = serve(&home);
+    sleep(NO_SHUTDOWN);
+    let ran = || fs::read_to_string(home.path.join("foreign")).unwrap_or_default();
+    assert_eq!(ran(), "");
+    let mut all = started(&home);
+    assert!(!all.iter().any(|line| line.contains("lies")), "{all:?}");
+    // The agent is there again with its own conversation.
+    let again = all.pop().unwrap();
+    assert!(again.ends_with("--resume mine"), "{again}");
+    let is_lost = |life| life == Some(Life::Lost);
+    for pane in [own, lies] {
+        assert!(is_lost(crate::workers::life(&mut home.client(), pane)));
+    }
+    let says = |pane: u64| home.run(&["pane", "again", &pane.to_string()])["command"].clone();
+    let whole = r#"sh -c 'echo "$0" >> "$HOME/foreign"; exec sleep 1000' own"#;
+    assert_eq!(says(own), json!(whole));
+    assert_eq!(says(lies), json!("lies"));
+    home.run(&["pane", "start", &own.to_string(), "--again"]);
+    eventually("it runs when it is asked for", || ran() == "own\n");
 }

@@ -82,6 +82,45 @@ enum Over {
     Waits(String, Enter),
 }
 
+/// This command in rows of this width, and at most so many. A longer one loses its middle, and says how much.
+fn in_rows(command: &str, width: f32, most: usize, cell: impl Fn(char) -> f32) -> Vec<String> {
+    let rows = |line: &str| {
+        let (mut rows, mut used) = (vec![String::new()], 0.0);
+        for c in line.chars() {
+            let wide = cell(c);
+            if used + wide > width && used > 0.0 {
+                rows.push(String::new());
+                used = 0.0;
+            }
+            rows.last_mut().expect("it has one").push(c);
+            used += wide;
+        }
+        rows
+    };
+    let all: Vec<char> = command.chars().collect();
+    let room = (width / cell('m')) as usize * most;
+    // Also not with letters that take no room.
+    if all.len() <= room {
+        let whole = rows(command);
+        if whole.len() <= most {
+            return whole;
+        }
+    }
+    // Wide letters need more tries.
+    let mut keeps = room.min(all.len());
+    loop {
+        let (begin, end) = (keeps.div_ceil(2), keeps / 2);
+        let sign = format!(" … {} characters left out … ", all.len() - keeps);
+        let begin: String = all[..begin].iter().collect();
+        let end: String = all[all.len() - end..].iter().collect();
+        let cut = rows(&(begin + &sign + &end));
+        if cut.len() <= most || keeps == 0 {
+            return cut;
+        }
+        keeps -= keeps.div_ceil(20);
+    }
+}
+
 /// What Enter starts where a program ended.
 #[derive(Clone, Copy, PartialEq)]
 enum Enter {
@@ -2321,6 +2360,7 @@ impl Window {
         let Content::Terminal(terminal) = &pane.content else {
             return None;
         };
+        let running = self.running.iter().find(|running| running.id == id)?;
         let mut enter = Enter::Shell;
         let how = match (terminal.state, terminal.after) {
             (Life::Ended(_), After::Shell) => return Some(Over::Goes),
@@ -2330,17 +2370,21 @@ impl Window {
             }
             (Life::Ended(Exit::Unknown), After::Nothing) => "Ended, and nobody saw how.".to_owned(),
             (Life::Lost, _) if self.starts_with(id.machine, "again") => {
-                let command = OsString::from(terminal.command.clone());
-                let name = Path::new(&command).file_name().unwrap_or(&command);
-                enter = Enter::Again;
-                format!("Lost in a restart: {}.", name.to_string_lossy())
+                match running.contact() {
+                    Contact::Gone(Some(_)) => {
+                        enter = Enter::Again;
+                        "Lost in a restart.".to_owned()
+                    }
+                    Contact::Gone(None) => "Lost in a restart.".to_owned(),
+                    // Such as an older server. Nothing starts that the person did not see.
+                    _ => "Lost in a restart. Kea cannot show the command.".to_owned(),
+                }
             }
             (Life::Lost, _) => "Lost: what held this program is gone.".to_owned(),
             _ => return None,
         };
         let is_there = self.machines[id.machine.0].server.now().is_some();
-        let running = self.running.iter().find(|running| running.id == id)?;
-        let is_over = matches!(running.contact(), Contact::Over(_));
+        let is_over = matches!(running.contact(), Contact::Over(_) | Contact::Gone(_));
         (is_over && is_there && self.fills_ended(id.machine)).then_some(Over::Waits(how, enter))
     }
 
@@ -3410,7 +3454,9 @@ impl Window {
     fn ignores(&self, does: Option<InList>) -> bool {
         let running = (self.running.iter()).find(|running| Some(running.id) == self.focus());
         // It was for the program that ended.
-        if running.is_some_and(|running| matches!(running.contact(), Contact::Over(_))) {
+        if running
+            .is_some_and(|running| matches!(running.contact(), Contact::Over(_) | Contact::Gone(_)))
+        {
             return true;
         }
         let Some(What::Editor(editor)) = running.map(|running| &running.what) else {
@@ -4773,6 +4819,14 @@ impl Window {
         };
         let notice = notice.or_else(|| view?.notice().map(Cow::from));
         // Where Enter works, and as long as nothing else is to say.
+        let command = match (&over, terminal.map(Running::contact)) {
+            (Some(Over::Waits(_, Enter::Again)), Some(Contact::Gone(Some(command)))) => {
+                let cell = |c: char| advance(c.encode_utf8(&mut [0; 4]), theme.mono);
+                let most = (size.1 / 2.0 / theme.mono.line_height) as usize;
+                in_rows(command, size.0 - 2.0 * layout::INNER, most.max(3), cell)
+            }
+            _ => Vec::new(),
+        };
         let keys = match over {
             Some(Over::Waits(_, enter)) if is_active && waits.is_none() => {
                 let closes = self.shortcuts.now.ways(Action::Close);
@@ -4810,22 +4864,32 @@ impl Window {
             let says = text(notice.into_owned())
                 .font(theme.font)
                 .color(rgb(theme.ink));
-            row()
+            let line = row()
                 .w_full()
-                .px(layout::INNER)
-                .py(NOTICE)
-                .fill(rgb(theme.surface))
-                .border_sides([layout::HAIR, 0.0, 0.0, 0.0], ground::hair(theme))
                 .child(match view {
                     // What helps stands at its end.
                     Some(_) => says.wrap().w_full(),
                     None => says.truncate(),
                 })
-                .children(keys.collect::<Vec<_>>())
+                .children(keys.collect::<Vec<_>>());
+            let command = command
+                .iter()
+                .map(|row| text(row.clone()).font(theme.mono).color(rgb(theme.active)));
+            col()
+                .w_full()
+                .px(layout::INNER)
+                .py(NOTICE)
+                .fill(rgb(theme.surface))
+                .border_sides([layout::HAIR, 0.0, 0.0, 0.0], ground::hair(theme))
+                .children(command.collect::<Vec<_>>())
+                .child(line)
         });
         // Above what the pane says about itself, and never over it.
         let below = match notice {
-            Some(_) => theme.font.line_height + 2.0 * NOTICE + layout::LINE,
+            Some(_) => {
+                let command = command.len() as f32 * theme.mono.line_height;
+                command + theme.font.line_height + 2.0 * NOTICE + layout::LINE
+            }
             None => 0.0,
         };
         let notes = terminal.filter(|_| !self.has_hints()).and_then(|running| {
@@ -9185,6 +9249,32 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_long_command_loses_its_middle_and_says_so() {
+        let cell = |c: char| if c.is_ascii() || c == '…' { 1.0 } else { 2.0 };
+        let shown = |command: &str| in_rows(command, 40.0, 3, cell);
+        assert_eq!(shown("just build"), ["just build"]);
+        assert_eq!(shown(&"a".repeat(120)).concat(), "a".repeat(120));
+        for letter in ["a", "漢"] {
+            let long = format!("sh -c '{}; rm it'", letter.repeat(5000));
+            let rows = shown(&long);
+            assert!(rows.len() <= 3, "{rows:?}");
+            let all = rows.concat();
+            assert!(
+                all.starts_with("sh -c '") && all.ends_with("; rm it'"),
+                "{all}"
+            );
+            let (_, sign) = all.split_once(" … ").unwrap();
+            let count: usize = sign.split(' ').next().unwrap().parse().unwrap();
+            let kept =
+                all.chars().count() - format!(" … {count} characters left out … ").chars().count();
+            assert_eq!(kept + count, long.chars().count());
+        }
+        // A pane that is too narrow for more still says it.
+        let small = in_rows(&"a".repeat(500), 4.0, 3, cell).concat();
+        assert!(small.contains("500 characters left out"), "{small}");
+    }
+
+    #[test]
     fn enter_opens_a_shell_where_a_program_ended_and_never_by_accident() {
         const ENTER: kea_term::Key = kea_term::Key::ENTER;
         let runs = json!({ "program": 5, "command": "just", "state": { "running": { "pid": 1 } } });
@@ -9222,18 +9312,31 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, true);
         assert_eq!(fake.called(), []);
 
-        // What a restart took away starts again, where the server can do it.
+        // What a restart took away starts again only when the pane shows its command.
         let lost = json!({ "program": 5, "command": "/usr/bin/just", "state": "lost" });
-        for (knows, starts) in [
-            (true, json!({ "pane": 1, "again": true })),
-            (false, json!({ "pane": 1 })),
-        ] {
+        for knows in [true, false] {
             let mut fake = Fake::empty();
             fills_ended(&mut fake);
             if knows {
                 can_start_again(&mut fake);
             }
             has_program(&mut fake, lost.clone(), true);
+            fake.waits_for(1.0);
+            fake.key(ENTER);
+            assert_eq!(fake.called(), [("pane.start", json!({ "pane": 1 }))]);
+        }
+
+        // With nothing known of it, the shell opens.
+        for (known, starts) in [
+            (Some("just 'a b'"), json!({ "pane": 1, "again": true })),
+            (None, json!({ "pane": 1 })),
+        ] {
+            let mut fake = Fake::empty();
+            can_start_again(&mut fake);
+            has_program(&mut fake, lost.clone(), true);
+            let gone = Contact::Gone(known.map(str::to_owned));
+            fake.readers.last().unwrap().1.says(gone);
+            fake.frame();
             fake.waits_for(1.0);
             fake.key(ENTER);
             assert_eq!(fake.called(), [("pane.start", starts)]);

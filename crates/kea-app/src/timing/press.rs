@@ -142,6 +142,7 @@ pub fn start(app: AppHandle<Window>) {
             thread::sleep(Duration::from_millis(100));
             ask(&app, |s| match s.contact() {
                 Some(Contact::Over(why)) => fail(&why),
+                Some(Contact::Gone(_)) => fail("the program is gone"),
                 Some(Contact::Connecting | Contact::Lost(_)) | None => false,
                 Some(Contact::Showing) => system::focused().is_some(),
             })
