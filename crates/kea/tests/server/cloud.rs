@@ -100,6 +100,11 @@ impl Cloud {
         format!("{}/{FIRST}", self.address)
     }
 
+    fn first_joins(&self, home: &Home) {
+        let joined = home.call(&["cloud", "join", &self.code()]);
+        assert_eq!(joined["connection"], "connected", "{joined}");
+    }
+
     fn names(&self) -> Vec<String> {
         let account = self.account.lock().unwrap();
         (account.projects.iter())
@@ -300,6 +305,8 @@ fn folder(home: &Home, name: &str) -> PathBuf {
 
 /// Lets the second computer in, as the person does it.
 fn joins(first: &Home, second: &Home) {
+    let shown = first.call(&["cloud", "show"]);
+    assert_eq!(shown["connection"], "connected", "{shown}");
     let command = first.call(&["cloud", "invite"])["command"].take();
     let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
     let joined = second.call(&words[1..]);
@@ -334,6 +341,13 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
         two.call(&["project", "show", "shop"])["goal"] == "Sell socks."
     });
     assert_eq!(named(&two, "own"), None);
+    // The files are there before the commit of them.
+    eventually("the commit arrives", || {
+        let mut has = Command::new("git");
+        let has = has.args(["rev-parse", "-q", "--verify", "HEAD"]);
+        let has = has.current_dir(&there).output();
+        has.unwrap().status.success()
+    });
 
     // The other way round, also what an agent commits itself, and a file that goes.
     fs::write(there.join("a *.md"), "one\ntwo\nthree\n").unwrap();
@@ -377,7 +391,7 @@ fn a_computer_that_joins_again_is_connected_with_the_new_secret() {
     let _server = home.serve();
     let cloud = Cloud::start(&home);
     cloud.account.lock().unwrap().is_old = true;
-    home.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&home);
     let is_old = || home.call(&["cloud", "show"])["update"].is_string();
     eventually("it says that the Worker is old", is_old);
     for cuts in [0, 1] {
@@ -438,7 +452,7 @@ fn a_project_gets_another_name_or_becomes_local() {
     let (one, two) = (Home::new(), Home::new());
     let (first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
 
     // Projects of today: one gets its small folder now, and the name of the other is taken there.
@@ -502,7 +516,7 @@ fn task(home: &Home, id: u64) -> Value {
 /// A computer with the project "shop" in the account.
 fn with_shop(home: &Home) -> Cloud {
     let cloud = Cloud::start(home);
-    home.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(home);
     home.call(&["project", "new", "shop"]);
     folder(home, "shop");
     cloud
@@ -621,7 +635,7 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     let (one, two) = (Home::new(), Home::new());
     let (first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "new", "shop"]);
     folder(&two, "shop");
@@ -761,7 +775,7 @@ fn a_result_that_does_not_count_still_comes_to_who_gave_the_task() {
     let (one, two) = (Home::new(), Home::new());
     let (_first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "new", "shop"]);
     folder(&two, "shop");
@@ -814,7 +828,7 @@ fn a_task_that_only_a_newer_kea_can_read_comes_after_the_update() {
     let (one, two) = (Home::new(), Home::new());
     let (_first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "new", "shop"]);
     folder(&two, "shop");
@@ -899,7 +913,8 @@ fn moves(is_far_away: bool) {
     let place = place.unwrap();
 
     let cloud = Cloud::start(&far);
-    near_says(&back, &["cloud", "join", &cloud.code()]);
+    let joined = near_says(&back, &["cloud", "join", &cloud.code()]);
+    assert_eq!(joined["connection"], "connected", "{joined}");
     let command = near_says(&back, &["cloud", "invite"])["command"].take();
     let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
     far.call(&words[1..]);
@@ -1096,7 +1111,7 @@ fn an_old_worker_and_an_old_kea_lose_nothing_of_a_task() {
     let (_first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
     cloud.account.lock().unwrap().is_old = true;
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "new", "shop"]);
     folder(&two, "shop");
@@ -1239,7 +1254,7 @@ fn giver_and_doer(is_old: bool) -> ([Home; 2], [Server; 2], Cloud, u64, u64, u64
     let (first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
     cloud.account.lock().unwrap().is_old = is_old;
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "new", "shop"]);
     folder(&two, "shop");
@@ -1382,7 +1397,7 @@ fn a_question_whose_number_is_taken_on_the_other_computer_still_blocks_its_task(
     does(&one, worker, &format!("task claim {id}"));
     does(&one, worker, &format!("task block {id} 'May I deploy?'"));
     let cloud = Cloud::start(&one);
-    one.call(&["cloud", "join", &cloud.code()]);
+    cloud.first_joins(&one);
     joins(&one, &two);
     one.call(&["project", "local", "shop", "--off"]);
     folder(&two, "shop");

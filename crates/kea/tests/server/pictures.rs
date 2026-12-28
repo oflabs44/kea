@@ -629,12 +629,20 @@ fn a_pane_without_a_picture_says_so() {
                 }
                 if keys == "q:" {
                     // It goes back to the command line, and drops the keys behind it.
-                    window.press(&["ctrl+c"]).await;
-                    window
-                        .until("the command line", |screen| {
+                    // For Neovim it is an interrupt, and now and then it takes the key and does nothing.
+                    let mut goes_back = false;
+                    for _ in 0..5 {
+                        window.press(&["ctrl+c"]).await;
+                        let command_line = window.until("the command line", |screen| {
                             screen.keys_go_to() == KeysGoTo::CommandLine
-                        })
-                        .await;
+                        });
+                        let goes = timeout(Duration::from_secs(5), command_line).await;
+                        goes_back = goes.is_ok();
+                        if goes_back {
+                            break;
+                        }
+                    }
+                    assert!(goes_back);
                 }
                 window.press(&["escape"]).await;
                 window

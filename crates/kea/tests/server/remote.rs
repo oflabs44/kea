@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kea_client::{Connection, Role};
@@ -40,6 +40,14 @@ echo $$ > "$near/ssh"
 echo $$ >> "$near/pids"
 far() { exec env -i HOME="$near/.." PATH=/usr/bin:/bin XDG_STATE_HOME="$near/../state" sh -c "$command"; }
 if [ -e "$near/hosts/$2" ]; then . "$near/hosts/$2"; else far; fi
+"#;
+
+/// The same, and what this machine asks there is in a file.
+const ASKED: &str = r#"
+mkfifo "$near/in.$$"
+exec 3<&0
+tee "$near/asked" <&3 > "$near/in.$$" 2> /dev/null &
+far < "$near/in.$$"
 "#;
 
 pub struct Near<'a> {
@@ -122,6 +130,21 @@ impl Near<'_> {
             .env("XDG_CONFIG_HOME", self.path.join("config"))
             .env("KEA_PROFILE", "near");
         command
+    }
+
+    /// `kea wait` for a pane of the far machine, which was asked there already. A connection that is lost before that is
+    /// an error, and the command does not go on.
+    fn wait(&self, args: &[&str]) -> Child {
+        let asked = self.path.join("asked");
+        let _ = fs::remove_file(&asked);
+        self.host("pc", ASKED);
+        let mut wait = self.command(env!("CARGO_BIN_EXE_kea"));
+        let wait = wait.args(["--on", "pc", "wait"]).args(args).spawn();
+        eventually("it is asked there", || {
+            fs::read(&asked)
+                .is_ok_and(|asked| String::from_utf8_lossy(&asked).contains("pane.wait"))
+        });
+        wait.unwrap()
     }
 
     pub fn kea(&self, args: &[&str]) -> Output {
@@ -832,24 +855,11 @@ fn a_wait_goes_on_and_its_time_too() {
     let (far, server) = home();
     let near = Near::new(&far, &["pc"]);
     let pane = tab(&far, r#"until [ -e "$0go" ]; do sleep 0.02; done; exit 7"#).to_string();
-    let wait = |more: &[&str]| {
-        let mut wait = near.command(env!("CARGO_BIN_EXE_kea"));
-        let _ = fs::remove_file(near.path.join("ssh"));
-        let wait = wait
-            .args(["--on", "pc", "wait", &pane])
-            .args(more)
-            .spawn()
-            .unwrap();
-        eventually("it is connected", || near.path.join("ssh").exists());
-        std::thread::sleep(Duration::from_millis(300));
-        wait
-    };
-    let mut limited = wait(&["--timeout", "2s"]);
+    let mut limited = near.wait(&[&pane, "--timeout", "2s"]);
     near.cut();
     assert_eq!(limited.wait().unwrap().code(), Some(124));
     // The end comes while nobody is connected, and with another server.
-    near.host("pc", "far");
-    let mut wait = wait(&[]);
+    let mut wait = near.wait(&[&pane]);
     near.cut();
     server.kill();
     let _server = far.serve();
@@ -886,11 +896,7 @@ fn a_name_that_moved_while_nobody_was_connected_leads_to_the_same_pane() {
     });
 
     // The same for one that waits: it has the name of the second pane now.
-    let _ = fs::remove_file(near.path.join("ssh"));
-    let mut wait = near.command(env!("CARGO_BIN_EXE_kea"));
-    let mut wait = wait.args(["--on", "pc", "wait", "server"]).spawn().unwrap();
-    eventually("it is connected", || near.path.join("ssh").exists());
-    std::thread::sleep(Duration::from_millis(300));
+    let mut wait = near.wait(&["server"]);
     near.cut();
     moves(&second, &first);
     near.host("pc", "far");

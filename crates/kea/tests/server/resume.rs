@@ -190,10 +190,11 @@ fn agents_come_back_in_their_panes_with_their_conversations(way: Way) {
             } else {
                 "echo in-$PWD"
             };
-            home.run(&["pane", "send", &pane.to_string(), line, "--enter"]);
+            // Between the end of the agent and the start of the shell, nothing takes it.
+            let sent = home.kea(&["pane", "send", &pane.to_string(), line, "--enter"]);
             sleep(Duration::from_millis(100));
             let screen = home.run(&["capture", &pane.to_string()])["screen"].to_string();
-            screen.contains(&format!("\"{says}\""))
+            sent.status.success() && screen.contains(&format!("\"{says}\""))
         });
     }
 

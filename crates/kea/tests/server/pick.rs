@@ -510,17 +510,21 @@ fn a_preview_has_the_colours_of_an_editor_that_runs_and_nobody_sees_it_there() {
         assert_eq!(editors.lua(&pane, state), before);
 
         // One that does something else holds nobody up, and gives colours again after it.
-        editors.type_text(&pane, ":lua vim.uv.sleep(3000)");
+        let busy = ":lua vim.fn.writefile({}, vim.env.HOME .. '/busy') \
+                    while not vim.uv.fs_stat(vim.env.HOME .. '/go') do vim.uv.sleep(20) end";
+        editors.type_text(&pane, busy);
         editors.press(&pane, &["enter"]);
-        let start = Instant::now();
-        for _ in 0..3 {
+        eventually("it is busy", || home.path.join("busy").exists());
+        // It is busy until this has all three, so none of them waited for it. The quickest says how long Kea takes, and
+        // not how busy the computer is.
+        let took = (0..3).map(|_| {
+            let start = Instant::now();
             assert_eq!(comments("a.lua", "1"), [""; 0]);
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{:?}",
             start.elapsed()
-        );
+        });
+        let quickest = took.min().unwrap();
+        assert!(quickest < Duration::from_secs(2), "{quickest:?}");
+        fs::write(home.path.join("go"), "").unwrap();
         eventually("colours again", || comments("a.lua", "1").len() == 80);
     });
 }
