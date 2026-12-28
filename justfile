@@ -12,9 +12,12 @@ lint: lint-macos lint-worker
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy -p kea-app --features timing --all-targets --locked -- -D warnings
 
+# 17 tests of the server wait until no other one runs, and each has a place meanwhile. So there are more places than
+# processors.
+#
 # All tests, or those that the words choose: `just test editor::`, `just test --skip editor::`
 test *words:
-    cargo test --workspace --locked -- {{ words }}
+    cargo test --workspace --locked -- --test-threads $(({{ num_cpus() }} + 17)) {{ words }}
 
 timing:
     cargo test -p kea-app --features timing --locked timing::
