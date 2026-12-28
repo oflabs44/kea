@@ -5953,7 +5953,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn the_first_row_touches_the_header_and_the_buttons_stand_in_one_line() {
+    fn the_first_row_has_room_below_the_header_and_the_buttons_stand_in_one_line() {
         let mut fake = Fake::new(1, pane(1));
         let two = [(1000, "shop", 1), (1001, "bar", 2)]
             .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
@@ -5964,7 +5964,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         let all = fake.window.elements();
         // The line of the header is its last point.
-        assert_eq!(ends(&all, "project-0-1000").0, TITLE);
+        // As much room as beside a row.
+        assert_eq!(ends(&all, "project-0-1000").0, TITLE + 8.0);
         assert_eq!(ends(&all, "tasks-done").0, TITLE);
         let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
         assert_eq!(foot, [(620.0, 652.0); 4]);
@@ -8399,14 +8400,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     fn one_click_connects_with_a_machine_that_is_away() {
         let mut fake = Fake::two();
         fake.other_called();
-        // The name of the machine, below that of its project. The mouse counts from the left edge of the panes.
-        let all = fake.window.elements();
-        let is_it = |one: &&rune::ElementInfo| one.text.as_deref() == Some("pc");
-        let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
-        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
-        fake.mouse(below_name, below_name);
-        assert!(!fake.other_called().1.contains(&"connect"));
+        // No row names a machine that is there.
+        let sign = |fake: &Fake| {
+            let all = fake.window.elements();
+            let is_it = |one: &&rune::ElementInfo| {
+                one.role == "button" && one.label.as_deref().is_some_and(|l| l.starts_with("pc,"))
+            };
+            all.iter().find(is_it).map(|one| one.rect)
+        };
+        assert_eq!(sign(&fake), None);
         fake.other_away();
+        fake.frame();
+        // Its sign, on the row of what is there. The mouse counts from the left edge of the panes.
+        let [x, y, w, h] = sign(&fake).unwrap();
+        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
         fake.mouse(below_name, below_name);
         assert_eq!(fake.other_called().1, ["connect"]);
         fake.window
@@ -9687,9 +9694,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         };
         let ([plus, _, wide, _], cross) = (rect("new-tab-0-2"), rect("close-project-0-2"));
         assert!(plus + wide <= cross[0]);
-        // Nor does one on the arrow, at the end of the row.
-        let row = rect("project-0-2");
-        assert!(cross[0] + cross[2] <= row[0] + row[2] - layout::SIGN - 4.0);
         fake.press("close-project-0-2");
         assert_eq!(fake.called(), [("project.remove", json!({ "project": 2 }))]);
         fake.did(json!({}));
