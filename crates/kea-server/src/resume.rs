@@ -10,14 +10,14 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use kea_protocol::state::{After, Life, PaneId, Terminal, WorkerId};
+use kea_protocol::state::{After, Life, PaneId, ProjectId, Terminal, WorkerId};
 use kea_protocol::text::Text;
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
@@ -126,7 +126,8 @@ impl Again {
         let command = ["/bin/sh", "-c", script, "sh", &says];
         Again {
             command: command.map(|word| Text::Utf8(word.to_owned())).into(),
-            folder: None,
+            // The one of the pane can be gone.
+            folder: Some(Text::Utf8("/".to_owned())),
             after: self.after,
             from: From::Start,
         }
@@ -154,9 +155,12 @@ impl Kept {
 
     /// And whether it may run with nobody asked. `is_shell`: a person types into the program of the pane.
     fn comes(&self, is_shell: bool) -> (Again, bool) {
-        let is_trusted = |said: &Said| TRUSTED.contains(&said.command[0].as_str());
+        let is_trusted = |said: &Said| {
+            (said.command.first()).is_some_and(|name| TRUSTED.contains(&name.as_str()))
+        };
         // One that another one started began later, and that other one brings it back.
-        let first = self.said.iter().min_by_key(|said| said.started);
+        let first = self.said.iter().filter(|said| !said.command.is_empty());
+        let first = first.min_by_key(|said| said.started);
         if let Some(said) = first.filter(|said| said.leads || is_trusted(said)) {
             let again = Again {
                 command: said.command.iter().cloned().map(Text::Utf8).collect(),
@@ -304,7 +308,7 @@ impl Resumes {
             };
             // It knows best, also when it says that there is nothing.
             kept.from = From::Start;
-            if let Ok(Says::Command(command, folder)) = report.says
+            if let Ok(Says::Command(command)) = report.says
                 && let Some(command) = agreed(command, &sys::args_of(report.process))
             {
                 kept.said.push(Said {
@@ -313,8 +317,8 @@ impl Resumes {
                     leads: report.process == leader,
                     time: report.time,
                     command,
-                    folder: (folder.map(Text::Utf8))
-                        .or_else(|| Some(sys::folder_of(report.process)?.into())),
+                    // Not the one of the report: with a folder come other settings, which can allow more.
+                    folder: sys::folder_of(report.process).map(Into::into),
                 });
             }
         });
@@ -331,6 +335,8 @@ impl Resumes {
             all.retain(|program, kept| match lives.get(&ProgramId(*program)) {
                 // Its pane is gone.
                 None => !is_over((*program, None)),
+                // The server before saw the end just before its own, so it was the shutdown.
+                Some(Life::Ended(_)) if kept.back == Back::Next => true,
                 Some(Life::Ended(_)) => !is_over((*program, None)),
                 Some(Life::Lost) => {
                     if kept.back == Back::Itself && is_over((*program, None)) {
@@ -471,19 +477,19 @@ pub fn hear(core: &Core, worker: &WorkerId, program: ProgramId, body: &[u8], cam
     }
 }
 
-/// For a server that starts: what ran in the projects whose worker is gone.
-pub fn come_back(core: &Arc<Core>) {
+/// For a server that starts: what ran in the projects whose worker is gone. `only`: in this one.
+pub fn come_back(core: &Arc<Core>, only: Option<ProjectId>) {
     let returns = |program| {
         let kept = core.resumes.get(program);
         kept.filter(|kept| matches!(kept.back, Back::Itself | Back::Next))
     };
-    let (mut terminals, neovims, lost) = core.look(|model| model.without_worker());
+    let (mut terminals, neovims, others) = core.look(|model| model.without_worker(only));
     // Some came back, and the server before ended while these waited.
     let waits = |terminal: &Terminal| {
         let kept = core.resumes.get(terminal.program);
         kept.is_some_and(|kept| kept.back == Back::Next)
     };
-    terminals.extend(lost.into_iter().filter(|(_, terminal)| waits(terminal)));
+    terminals.extend(others.into_iter().filter(|(_, terminal)| waits(terminal)));
     let mut agents = Vec::new();
     for (pane, terminal) in terminals {
         let Some(kept) = returns(terminal.program) else {
@@ -533,37 +539,49 @@ async fn bring_agents(core: Arc<Core>, agents: Vec<(PaneId, ProgramId, Again)>) 
         turn.forget();
         let core = core.clone();
         tokio::spawn(async move {
-            bring(core.clone(), pane, program, again).await;
-            sleep(STARTS).await;
+            if bring(core.clone(), pane, program, again).await {
+                sleep(STARTS).await;
+            }
             core.resumes.turns.add_permits(1);
         });
     }
 }
 
-async fn bring(core: Arc<Core>, pane: PaneId, program: ProgramId, again: Again) {
+/// Whether it started.
+async fn bring(core: Arc<Core>, pane: PaneId, program: ProgramId, again: Again) -> bool {
     // Somebody can have closed the pane, or started something there.
     let waits = || {
         let over = core.look(|model| model.over_in(pane));
         over.is_some_and(|(over, _)| over.program == program)
     };
     if !waits() {
-        return;
+        return false;
     }
     let Err(refusal) = commands::start_again_in(core.clone(), pane, again.clone()).await else {
-        return;
+        return true;
     };
     // The next server does it.
     if core.is_stopping() || !waits() {
-        return;
+        return false;
     }
     // Not again and again: the pane says why, and has a shell for the person.
-    let says = again.says(&refusal.why);
+    let folder = match &again.folder {
+        Some(folder) => Some(folder.clone()),
+        None => core.look(|model| Some(model.look(pane).ok()?.0.folder.clone())),
+    };
+    let folder = folder.map(|folder| PathBuf::from(OsString::from(folder)));
+    let why = match folder.filter(|folder| !folder.is_dir()) {
+        Some(folder) => format!("there is no folder {}", folder.display()),
+        None => refusal.why,
+    };
+    let says = again.says(&why);
     if commands::start_again_in(core.clone(), pane, says)
         .await
         .is_err()
     {
         core.resumes.asked(program);
     }
+    false
 }
 
 /// A report that proves itself. Adapted from Kea v1 (`crates/serve/src/resume.rs`, see `NOTICE.md`).
@@ -575,7 +593,7 @@ struct Report {
 }
 
 enum Says {
-    Command(Vec<String>, Option<String>),
+    Command(Vec<String>),
     Nothing,
 }
 
@@ -659,7 +677,7 @@ fn says(pairs: &[Option<(&str, &str)>]) -> Result<Says, Broken> {
             let name = argv.first().ok_or(Broken)?;
             let is_bare = !name.is_empty() && !name.contains('/') && !name.starts_with('-');
             match is_bare || name.starts_with('/') {
-                true => Ok(Says::Command(argv, cwd)),
+                true => Ok(Says::Command(argv)),
                 false => Err(Broken),
             }
         }
@@ -705,23 +723,19 @@ mod tests {
             let report = report.unwrap();
             assert_eq!((report.process, report.time), (74877, 1_795_543_200));
             match report.says {
-                Ok(Says::Command(command, folder)) => Some((command.join(" "), folder)),
+                Ok(Says::Command(command)) => Some(command.join(" ")),
                 Ok(Says::Nothing) => None,
                 Err(Broken) => panic!("{rest}"),
             }
         };
         let mac = "9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b";
         let nvim = "nvim -S /home/user/.local/state/nvim/sessions/8f2c1d.vim";
-        assert_eq!(
-            command(&format!("{NVIM}:mac={mac}")),
-            Some((nvim.into(), None))
-        );
+        assert_eq!(command(&format!("{NVIM}:mac={mac}")), Some(nvim.into()));
         let mac = "35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1";
         let lazygit = "argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==";
-        let folder = Some("/home/user/src/project".to_owned());
         assert_eq!(
             command(&format!("{lazygit}:mac={mac}")),
-            Some(("lazygit".into(), folder))
+            Some("lazygit".into())
         );
         let mac = "c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
         assert_eq!(command(&format!("clear=1:mac={mac}")), None);
@@ -856,6 +870,10 @@ mod tests {
         );
         let claude = said("claude --resume 7", 5, true);
         let goes_on = texts("claude --resume 7");
+        // Of a file that somebody changed.
+        let mut empty = said("x", 5, true);
+        empty.command.clear();
+        assert_eq!(comes("zsh", true, vec![empty]), (texts("zsh"), none, true));
         assert_eq!(
             comes("claude do", false, vec![claude]),
             (goes_on.clone(), none, true)

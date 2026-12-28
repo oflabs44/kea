@@ -1581,11 +1581,20 @@ impl Model {
         all.map(|(_, program, state)| (program, state)).collect()
     }
 
+    /// The project that this worker holds.
+    pub fn has_worker(&self, worker: &WorkerId) -> Option<ProjectId> {
+        Some(self.projects[self.project_of(worker)?].id)
+    }
+
     /// What was in the projects that have no worker now: the terminals with their panes, and each Neovim. The third list
-    /// has the lost terminals of the other projects.
-    pub fn without_worker(&self) -> (Terminals, BTreeSet<ProgramId>, Terminals) {
+    /// has the terminals of the other projects where nothing runs. `only`: of this project.
+    pub fn without_worker(
+        &self,
+        only: Option<ProjectId>,
+    ) -> (Terminals, BTreeSet<ProgramId>, Terminals) {
         let (mut terminals, mut neovims) = (Vec::new(), BTreeSet::new());
-        let projects = 0..self.projects.len();
+        let is_meant = |at: &usize| only.is_none_or(|only| self.projects[*at].id == only);
+        let projects = (0..self.projects.len()).filter(is_meant);
         let all = projects
             .clone()
             .filter(|at| self.projects[*at].worker.is_none());
@@ -1602,13 +1611,11 @@ impl Model {
         }
         let others = projects.filter(|at| self.projects[*at].worker.is_some());
         let others = others.flat_map(|at| self.panes_in(at));
-        let lost = others.filter_map(|pane| match &pane.content {
-            Content::Terminal(terminal) if terminal.state == Life::Lost => {
-                Some((pane.id, terminal.clone()))
-            }
+        let over = others.filter_map(|pane| match &pane.content {
+            Content::Terminal(terminal) if is_over(terminal) => Some((pane.id, terminal.clone())),
             _ => None,
         });
-        (terminals, neovims, lost.collect())
+        (terminals, neovims, over.collect())
     }
 
     /// A Neovim that is gone is to start again, and to open its files. False: it is not gone.

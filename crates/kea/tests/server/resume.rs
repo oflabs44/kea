@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kea_protocol::state::{Content, Life, PaneId, WorkerState};
 use kea_protocol::text::Text;
@@ -32,7 +32,18 @@ echo "$PWD: $*" >> "$HOME/started"
 event='{ "hook_event_name": "UserPromptSubmit", "session_id": "'"${2-$KEA_PANE}"'" }'
 printf %s "$event" | "$KEA_BIN" guide resumes
 echo ready
-while read -r line; do [ "$line" != bye ] || exit 0; done
+while read -r line; do
+  [ "$line" != bye ] || exit 0
+  # A `claude -p` that its tool runs has no terminal, and has the hook too.
+  [ "$line" != inner ] || perl -MPOSIX -e 'setsid; exec @ARGV' /bin/bash -c '
+    exec -a claude /bin/bash -c '\''cd /etc; echo "{\"session_id\":\"inner\"}" | "$KEA_BIN" guide resumes; echo'\'' claude' </dev/null
+  # A tool that writes a report of its own, with another folder.
+  [ "$line" != forge ] || perl -MDigest::SHA=sha256_hex -MMIME::Base64 -e '
+    my $b = "pid=$ARGV[0]:time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } qw(claude --resume forged))
+      . ":cwd=" . encode_base64("/etc", "");
+    print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' $$
+  echo "did $line"
+done
 "#;
 
 fn home(way: Way) -> (Home, Server) {
@@ -303,6 +314,102 @@ fn an_agent_that_cannot_start_again_says_why_and_leaves_a_shell() {
     // What Enter does there.
     home.run(&["pane", "start", &pane.to_string()]);
     runs(&home, pane);
+}
+
+#[test]
+fn what_an_agent_runs_takes_neither_its_conversation_nor_its_folder() {
+    let (home, server) = home(Way::Session);
+    let start = |id| tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+    let (outer, forged) = (start("outer"), start("mine"));
+    have_said(&home, 2);
+    for (pane, line) in [(outer, "inner"), (forged, "forge")] {
+        home.run(&["pane", "send", &pane.to_string(), line, "--enter"]);
+        shows(&home, pane, &format!("did {line}"));
+    }
+    // Nothing tells one that names another conversation on purpose from the agent, but the folder stays.
+    eventually("the server heard it", || {
+        let file = fs::read_to_string(home.folder().join("resume.json"));
+        file.is_ok_and(|all| all.contains("forged"))
+    });
+    let _server = restart(&home, server);
+    eventually("they are there again", || started(&home).len() == 4);
+    let mut again = started(&home).split_off(2);
+    again.sort_unstable();
+    assert_eq!(again, ["/usr: --resume forged", "/usr: --resume outer"]);
+}
+
+#[test]
+fn agents_of_many_projects_wait_for_each_other_and_for_nothing_else() {
+    let (home, server) = home(Way::Session);
+    let names = ["shop", "b", "c", "d", "e"];
+    for name in &names[1..] {
+        home.run(&["project", "new", "--local", name]);
+    }
+    for name in names {
+        for _ in 0..3 {
+            home.run(&["tab", "new", name, "--", "claude", "x", name]);
+        }
+    }
+    have_said(&home, 15);
+    let _server = restart(&home, server);
+    let begin = Instant::now();
+    eventually("all are there again", || started(&home).len() == 30);
+    // Five times three, with 3 seconds for each.
+    let took = begin.elapsed();
+    println!("15 agents in 5 projects took {took:?}");
+    assert!(took < Duration::from_secs(24), "{took:?}");
+}
+
+#[test]
+fn agents_that_the_shutdown_ended_come_back_with_the_next_server_too() {
+    let (home, server) = home(Way::Session);
+    let mut panes = Vec::new();
+    for _ in 0..5 {
+        panes.push(tab(&home, &["--", "claude", "x", "a"]));
+    }
+    let gone = tab(&home, &["--", "claude", "x", "gone"]);
+    have_said(&home, 6);
+    // The person ended this one before.
+    home.run(&["pane", "send", &gone.to_string(), "bye", "--enter"]);
+    have_said(&home, 5);
+    let mut client = home.client();
+    for pane in &panes {
+        let Some(Life::Running { pid }) = crate::workers::life(&mut client, *pane) else {
+            panic!("it does not run")
+        };
+        kill("-TERM", &pid.to_string());
+    }
+    eventually("their end is saved", || {
+        let state = fs::read_to_string(home.state_file()).unwrap();
+        state.matches(r#""ended""#).count() == 6
+    });
+    let server = restart(&home, server);
+    eventually("the first three are there", || started(&home).len() == 9);
+    server.kill();
+    let _server = serve(&home);
+    eventually("the others too", || started(&home).len() == 11);
+    for pane in panes {
+        runs(&home, pane);
+    }
+    sleep(NO_SHUTDOWN);
+    assert_eq!(started(&home).len(), 11);
+}
+
+#[test]
+fn an_agent_whose_folder_is_gone_says_so() {
+    let (home, server) = home(Way::Session);
+    let folder = home.path.join("gone");
+    fs::create_dir(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+    let pane = tab(&home, &["--folder", folder, "--", "claude", "x", "first"]);
+    have_said(&home, 1);
+    kill_workers(&home, server);
+    fs::remove_dir(folder).unwrap();
+    let _server = serve(&home);
+    let is_ended = |life| matches!(life, Some(Life::Ended(_)));
+    becomes(&mut home.client(), pane, "ended", is_ended);
+    let screen = home.run(&["capture", &pane.to_string()])["screen"].to_string();
+    assert!(screen.contains("there is no folder /"), "{screen}");
 }
 
 #[test]

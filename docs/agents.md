@@ -32,6 +32,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 - **Everything else waits.** The pane says what it was, such as "Lost in a restart: just", and Enter starts it again with the same arguments. From the command line: `kea pane start 7 --again`.
 - **What you ended before stays ended.** So does what went with its worker while the server lived, until you ask for it.
 - **An agent says itself how it goes on,** by the [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume). Codex and Pi do that alone, but Codex not when it was started with options such as `-c`, `-s`, or `-a`: then its pane waits. For Claude Code, the plugin of `kea guide claude` does it, with `--model`, `--effort`, `--permission-mode`, `--agent`, and the options that skip permissions, as you started it. With any other option, such as `--disallowedTools`, its pane waits, so that no restriction gets lost. So run `kea guide claude` again after an update to a Kea from 29 December 2026 or later. An agent that already runs is known after its next start.
+- **When an agent ends just before its worker,** and its pane goes on as your shell, only the shell comes back. In eight stops by systemd, the worker always went first.
 - **Not back:** what `--env` gave, text that was not saved (Neovim asks about its swap file), and the old lines of a terminal.
 
 ## How an agent learns of it

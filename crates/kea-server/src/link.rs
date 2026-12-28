@@ -398,9 +398,10 @@ impl Task {
                     return self.gone(|| Trouble::NoWorker(why.clone()));
                 }
                 Greeting::Gone => {
+                    let project = core.look(|model| model.has_worker(&self.id));
                     self.gone(|| Trouble::Gone);
-                    if is_found {
-                        resume::come_back(&core);
+                    if is_found && project.is_some() {
+                        resume::come_back(&core, project);
                     }
                     return;
                 }

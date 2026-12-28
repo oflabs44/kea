@@ -21,15 +21,8 @@ pub fn report() {
         && let Some((process, terminal)) = claude()
         && let Some(command) = command(&event)
     {
-        let folder = std::env::var("CLAUDE_PROJECT_DIR").ok();
-        let folder = folder.as_deref().or(event["cwd"].as_str());
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let body = body(
-            process,
-            now.map_or(0, |now| now.as_secs()),
-            &command,
-            folder,
-        );
+        let body = body(process, now.map_or(0, |now| now.as_secs()), &command);
         let mac = Sha256::digest(format!("{body}:{token}"));
         let mac: String = mac.iter().map(|byte| format!("{byte:02x}")).collect();
         // In one write, so that nothing of Claude Code comes between.
@@ -39,18 +32,21 @@ pub fn report() {
     }
 }
 
-/// A hook has no terminal. The nearest process above it that has one is Claude Code: its number and its terminal.
+/// The Claude Code whose hook this is: its number and its terminal. It is the nearest process above that is no shell. One
+/// that an agent runs with `claude -p` has no terminal, and must not speak for the agent above it.
 fn claude() -> Option<(u32, PathBuf)> {
     let mut process = std::os::unix::process::parent_id();
     while process > 1 {
         let mut ps = Command::new("ps");
-        ps.args(["-o", "ppid=", "-o", "tty=", "-p"]);
+        ps.args(["-o", "ppid=", "-o", "tty=", "-o", "args=", "-p"]);
         let said = ps.arg(process.to_string()).output().ok()?.stdout;
         let said = String::from_utf8_lossy(&said);
         let mut words = said.split_whitespace();
         let (parent, terminal) = (words.next()?.parse().ok()?, words.next()?);
-        if terminal.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            return Some((process, Path::new("/dev").join(terminal)));
+        let name = words.next()?.trim_start_matches('-').rsplit('/').next()?;
+        if !["sh", "bash", "dash", "zsh", "fish"].contains(&name) {
+            let has_one = terminal.starts_with(|c: char| c.is_ascii_alphabetic());
+            return has_one.then(|| (process, Path::new("/dev").join(terminal)));
         }
         process = parent;
     }
@@ -68,12 +64,9 @@ fn command(event: &Value) -> Option<Vec<&str>> {
     }
 }
 
-fn body(process: u32, now: u64, command: &[&str], folder: Option<&str>) -> String {
+fn body(process: u32, now: u64, command: &[&str]) -> String {
     let words: Vec<_> = command.iter().map(|word| STANDARD.encode(word)).collect();
-    let folder = folder.map_or(String::new(), |folder| {
-        format!(":cwd={}", STANDARD.encode(folder))
-    });
-    format!("pid={process}:time={now}:argv={}{folder}", words.join(","))
+    format!("pid={process}:time={now}:argv={}", words.join(","))
 }
 
 #[cfg(test)]
