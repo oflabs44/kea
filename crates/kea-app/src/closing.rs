@@ -331,8 +331,12 @@ impl Window {
                 calls.any(|(at, _, args)| *at == project.machine && args["project"] == id)
             }),
         };
+        let mut away = Vec::new();
         let parts = calls.into_iter().filter_map(|(machine, command, args)| {
-            let answer = self.call(command, machine, None, args.clone())?;
+            let Some(answer) = self.call(command, machine, None, args.clone()) else {
+                away.push(self.machines[machine.0].name.clone());
+                return None;
+            };
             let step = Step::Sent(answer);
             Some(Part {
                 machine,
@@ -344,6 +348,13 @@ impl Window {
         let parts: Vec<_> = parts.collect();
         if parts.is_empty() {
             return self.complain("Not connected.", tx.clock());
+        }
+        if !away.is_empty() {
+            let why = format!(
+                "Not connected with {}: nothing closes there.",
+                away.join(", ")
+            );
+            self.complain(&why, tx.clock());
         }
         // What one types now is for the pane that comes next.
         let holds = has_keys.then(|| {
@@ -431,7 +442,14 @@ impl Window {
         is_new
     }
 
-    fn asks_closing(&self, closing: Closing, now: f64) -> Asks {
+    fn asks_closing(&self, mut closing: Closing, now: f64) -> Asks {
+        // It can have more tabs and tasks than when the person last saw it.
+        if let (What::Project { .. }, [part, ..]) = (&closing.about.is, &closing.parts[..])
+            && let Some(id) = part.args["project"].as_u64()
+            && let Some((about, _)) = self.closes_project(part.machine.on(ProjectId(id)))
+        {
+            closing.about = about;
+        }
         let teams = Teams::new(&self.machines);
         let is_one = matches!(&closing.about.is, What::Panes { panes, .. } if panes.len() == 1);
         let mut lines = Vec::new();

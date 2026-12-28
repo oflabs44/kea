@@ -429,6 +429,12 @@ fn a_worker_of_another_kea_is_left_alone(way: Way) {
         client.call("pane.split", args).unwrap_err(),
         Reason::NoWorker
     );
+    // Nothing of it can end, so its project stays, with its tasks.
+    home.run(&["task", "new", "Prices", "--project", "shop"]);
+    let (_, reason, _) = home.fails(&["project", "remove", "shop", "--open", "end"]);
+    assert_eq!(reason, "no_worker");
+    let tasks = home.run(&["task", "list"])["tasks"].take();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
     goes_on(&home);
     server.kill();
     fs::write(&machine, own).unwrap();

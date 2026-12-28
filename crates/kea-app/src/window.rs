@@ -9298,6 +9298,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, false);
         let end = json!({ "project": 1000, "open": "end", "panes": [1, 3], "seen": [3] });
         assert_eq!(fake.called(), [("project.remove", end)]);
+        // Another tab opened since: the new question counts it.
+        let tabs = vec![tab(10, &[1]), tab(20, &[3]), tab(30, &[4])];
+        fake.has(vec![project(1000, "shop", tabs)]);
+        fake.did(json!({ "panes": [1, 3, 4], "busy": [3], "why": ["is working"] }));
+        assert!(fake.has_text("Close 3 tabs and remove shop?"));
     }
 
     #[test]

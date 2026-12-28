@@ -3954,16 +3954,22 @@ async fn answer(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
     for pane in panes {
         let program = core.look(|model| match model.look(*pane) {
             Ok((found, Some(worker))) => match &found.content {
-                Content::Terminal(terminal) => Some((worker.clone(), terminal.program)),
-                _ => None,
+                Content::Terminal(terminal)
+                    if !matches!(terminal.state, Life::Lost | Life::Ending) =>
+                {
+                    model.usable(worker)?;
+                    Ok::<_, Refusal>(Some((worker.clone(), terminal.program)))
+                }
+                _ => Ok(None),
             },
-            _ => None,
-        });
+            _ => Ok(None),
+        })?;
         if let Some((worker, program)) = program
             && let Some(link) = core.link(&worker)
-            && let Err(Trouble::NoAnswer) = ending::inspect(&link, program).await
+            && let Err(trouble @ (Trouble::NoAnswer | Trouble::NoWorker(_))) =
+                ending::inspect(&link, program).await
         {
-            return Err(Trouble::NoAnswer.into());
+            return Err(trouble.into());
         }
     }
     Ok(())
