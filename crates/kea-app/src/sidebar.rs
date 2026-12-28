@@ -1076,7 +1076,7 @@ impl Row<'_> {
             .cursor(Cursor::Pointer)
             .center()
             .radius(round::SMALL)
-            .hover_fill(ground::wash(theme, ground::HOVER))
+            .hover_fill(ground::hover(theme))
             .group_opacity(0.0, 1.0)
             .press_on_down()
             .on_press(move |s: &mut Window, tx: &mut Tx| s.new_tab(project, tx))
