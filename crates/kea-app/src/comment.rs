@@ -5,7 +5,7 @@ use rune::text::measure;
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, el, row, text, text_input};
 use serde_json::{Map, Value, json};
 
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
 use crate::editor::Noted;
 use crate::layout::{LINE, Rect, TITLE};
 use crate::leader::Leader;
@@ -145,7 +145,7 @@ impl Writing {
                 .child(auto_grow(field, 1, MOST))
                 .children(why),
         );
-        floating(card, AROUND, theme).child(inside)
+        floating(card, theme).child(inside)
     }
 }
 

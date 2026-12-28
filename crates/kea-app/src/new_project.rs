@@ -10,11 +10,12 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::PLUS;
 use crate::button::{Is, Rank, button};
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
 use crate::files::FOLDER;
 use crate::folders::PickedFor;
 use crate::footer::in_home;
-use crate::layout::{EDGE, LINE, OVER, ROW, SIGN, STEP};
+use crate::ground;
+use crate::layout::{self, EDGE, LINE, OVER, ROW, SIGN, STEP, round};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE};
@@ -180,7 +181,7 @@ impl NewProject {
     }
 
     pub fn view(&self, (w, h): (f32, f32), s: &Window) -> El {
-        let theme = &s.theme;
+        let theme = &ground::on_cards(&s.theme, s.theme.floats);
         let width = WIDEST.min(w - 2.0 * AIR).max(200.0).floor();
         let name = &s.machines[self.machine.0].name;
         // With one machine, its name tells nothing.
@@ -200,6 +201,7 @@ impl NewProject {
             el().w_full()
                 .px(EDGE - LINE)
                 .py(6.0)
+                .radius(round::CONTROL)
                 .fill(rgb(theme.surface))
                 .border(LINE, rgb(line))
                 .child(field)
@@ -247,12 +249,17 @@ impl NewProject {
                 .key("cross")
                 .role("button")
                 .label(format!("Take {} out", clean(folder)))
-                .size(24.0, 24.0)
+                .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
                 .center()
                 .cursor(rune::Cursor::Pointer)
-                .hover_fill(rgb(theme.selected))
+                .radius(round::SMALL)
+                .hover_fill(ground::wash(theme, ground::HOVER))
                 .on_press(move |s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Folder(at), tx))
-                .child(icon(&CROSS, 14.0).color(rgb(if is_at { theme.ink } else { theme.quiet })));
+                .child(icon(&CROSS, layout::icon::SMALL).color(rgb(if is_at {
+                    theme.ink
+                } else {
+                    theme.quiet
+                })));
             let takes_out = match is_at {
                 true => takes_out.border(LINE, rgb(theme.active)),
                 false => takes_out,
@@ -263,7 +270,7 @@ impl NewProject {
                 .color(rgb(theme.ink));
             line(format!("folder-{at}"))
                 .pr(EDGE - LINE - 5.0)
-                .border_sides([0.0, 0.0, LINE, 0.0], rgb(theme.line))
+                .border_sides([0.0, 0.0, LINE, 0.0], ground::hair(theme))
                 .child(sign(icon(&FOLDER, SIGN)))
                 .child(path.grow(1.0).min_w(0.0).truncate_head())
                 .children(
@@ -282,20 +289,22 @@ impl NewProject {
             .label(says)
             .pr(EDGE - LINE)
             .cursor(rune::Cursor::Pointer)
-            .hover_fill(rgb(theme.selected))
+            .radius(round::PART)
+            .hover_fill(ground::wash(theme, ground::HOVER))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx))
             .child(sign(icon(&PLUS, SIGN).color(rgb(theme.quiet))))
             .child(quiet(says).truncate());
         let add = if is_at {
-            add.fill(rgb(theme.selected))
+            add.fill(ground::wash(theme, ground::CHOSEN))
         } else {
             add
         };
         let folders = col()
             .w_full()
+            .radius(round::CONTROL)
             .fill(rgb(theme.surface))
             .padding(LINE)
-            .border(LINE, rgb(theme.line))
+            .border(LINE, ground::hair(theme))
             .children(rows)
             .child(add);
         let edge = |spot: Spot| {
@@ -434,13 +443,9 @@ impl NewProject {
         el().absolute(0.0, 0.0)
             .size(w, h)
             .center()
+            .fill(ground::behind(theme))
             .on_press(|s: &mut Window| s.leave_new())
-            .child(
-                floating(card, AROUND, theme)
-                    .child(head)
-                    .child(body)
-                    .child(foot),
-            )
+            .child(floating(card, theme).child(head).child(body).child(foot))
     }
 
     fn chosen(&self, spot: Spot) -> Is {

@@ -13,13 +13,12 @@ use rune::{
 use crate::draw::{self, Cursor, Look, Selected, rgb};
 use crate::editor::talk::Said;
 use crate::glide::{Glide, NOTCH, Step};
-use crate::layout::{ROOM, Rect, TITLE};
+use crate::layout::{Rect, TERMINAL as ROOM, TITLE};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Seen, Shown, Tell};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::select::{Place, Unit};
-use crate::sidebar::Shimmer;
 use crate::theme::Theme;
 
 /// The most arrow keys, or steps of the wheel, for one event, so that a flick does not flood a program.
@@ -160,7 +159,6 @@ pub struct Shows<'a> {
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
     /// For the name of an agent that works.
-    pub shimmer: Shimmer,
     /// The system wants little motion.
     pub is_calm: bool,
 }

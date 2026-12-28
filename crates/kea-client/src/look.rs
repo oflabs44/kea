@@ -158,7 +158,7 @@ impl Default for UiFont {
     fn default() -> UiFont {
         UiFont {
             family: "Instrument Sans".to_owned(),
-            size: 12.5,
+            size: 14.0,
         }
     }
 }
@@ -300,7 +300,7 @@ pub const ALL: &[Setting] = &[
         Group::Interface,
         "Font",
         Takes::Fonts,
-        "The font of the sidebar, the titles, and the status bar",
+        "The font of the sidebar, the headers, and the lists",
     ),
     setting(
         "ui_font.size",
@@ -344,13 +344,6 @@ pub const ALL: &[Setting] = &[
         "Sidebar",
         Takes::Switch,
         "The sidebar, when the window opens",
-    ),
-    setting(
-        "status_bar.show",
-        Group::Window,
-        "Status bar",
-        Takes::Switch,
-        "The bar at the bottom",
     ),
     Setting {
         from: Some("Counts from the next start of the server"),

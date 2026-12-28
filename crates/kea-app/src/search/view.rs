@@ -15,7 +15,7 @@ use crate::editor::gutter;
 use crate::editor::look::{Look, Mark};
 use crate::files::{File, sign};
 use crate::kinds;
-use crate::layout::LINE;
+use crate::layout::{self, LINE};
 use crate::panel::{ABOVE, Choice, FIELD, LINE_HEIGHT, MOST, PAD, Reply, WIDTH, one_of};
 use crate::theme::Theme;
 use crate::window::Window;
@@ -344,7 +344,7 @@ impl Search {
         // The words of all rows stand below each other.
         let has_icons = self.rows.iter().any(|row| row.file.is_some());
         let file = row.and_then(|row| row.file.as_ref());
-        let shown = file.map(|file| icon(sign(&written(file)), 16.0));
+        let shown = file.map(|file| icon(sign(&written(file)), layout::icon::FULL));
         let whole = self::row()
             .key(format!("found-{at}"))
             .role("option")
@@ -525,10 +525,12 @@ fn line(
     let symbol = (row.kind.as_deref()).filter(|kind| kind.starts_with(char::is_uppercase));
     let shown = match (mark, symbol) {
         (Some((mark, color)), _) => gutter::sign(mark, color),
-        (None, Some(kind)) => {
-            icon(kinds::sign(kind).unwrap_or(&kinds::FIELD), 14.0).color(rgb(theme.quiet))
-        }
-        (None, None) => icon(File::of(name).icon(), 16.0),
+        (None, Some(kind)) => icon(
+            kinds::sign(kind).unwrap_or(&kinds::FIELD),
+            layout::icon::SMALL,
+        )
+        .color(rgb(theme.quiet)),
+        (None, None) => icon(File::of(name).icon(), layout::icon::FULL),
     };
     let whole = one_of(whole, is_chosen, theme).child(el().size(SIGN, SIGN).center().child(shown));
     let room = width - 2.0 * PAD - SIGN - GAP;

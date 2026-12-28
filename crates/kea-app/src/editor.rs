@@ -36,7 +36,7 @@ use rune::{
 use tokio::sync::oneshot;
 
 use crate::comment;
-use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
+use crate::draw::{self, Cursor, Look, floating, rgb};
 use crate::files::File;
 use crate::footer::Says;
 use crate::glide::{Ends, Glide, NOTCH, Step};
@@ -1135,7 +1135,7 @@ impl Editor {
                 shows,
                 Slid::default(),
             ));
-            let view = floating(card.child(sheet), AROUND, theme);
+            let view = floating(card.child(sheet), theme);
             let from = (pad.0 + LINE, pad.1 + LINE);
             over.push((view, float.sheet.grid, float.sheet.spot(from, shows.cell)));
         }
@@ -2136,7 +2136,7 @@ mod tests {
         let window = Over::Window(2);
         // One on the pane is below its title. One on the whole screen does not know the pane.
         let place = at(window, 1.0, 2.0, (10, 5), Some(own));
-        assert_eq!(corner(place), Some((530.0, 68.0)));
+        assert_eq!(corner(place), Some((530.0, 30.0 + layout::TITLE)));
         let place = at(Over::Area, 1.0, 2.0, (10, 5), Some(own));
         assert_eq!(corner(place), Some((30.0, 30.0)));
         // At the edge it moves inside. One that is too large begins at the corner, and is cut at the end.

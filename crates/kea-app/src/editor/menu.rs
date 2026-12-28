@@ -12,10 +12,11 @@ use rune::text::advance;
 use rune::{El, Icon, Span, TextDecoration, Tx, WheelEvent, col, el, icon, rich, row, text};
 
 use super::card::{BESIDE, EDGE, Shown as About};
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
 use crate::files;
+use crate::ground;
 use crate::kinds;
-use crate::layout::{LINE, Rect};
+use crate::layout::{self, LINE, Rect};
 use crate::machine::On;
 use crate::terminal::Shows;
 use crate::theme::Theme;
@@ -225,7 +226,7 @@ impl Shown {
                     .child(list)
                     .children(bar),
             );
-        let mut views = vec![floating(card, AROUND, theme)];
+        let mut views = vec![floating(card, theme)];
         let about = self.about.as_ref();
         views.extend(about.and_then(|about| about.beside(id, place, is_below, window, theme)));
         (place, views)
@@ -254,7 +255,8 @@ impl Shown {
         let label = label.into_iter().filter(|part| !part.is_empty());
         let label = label.collect::<Vec<_>>().join(", ") + if offer.is_old { ", old" } else { "" };
         let sign = el().size(SIGN, SIGN).center();
-        let sign = sign.children(self::sign(offer).map(|sign| icon(sign, 14.0).color(quiet)));
+        let sign = sign
+            .children(self::sign(offer).map(|sign| icon(sign, layout::icon::SMALL).color(quiet)));
         // The name is what one looks for, so the rest gets what it leaves.
         let room = width - 2.0 * PAD - SIGN - GAP;
         let left = room - advance(says, theme.text) - APART;
@@ -274,10 +276,7 @@ impl Shown {
             .items_center()
             .focusable(false)
             .on_press(move |s: &mut Window, tx: &mut Tx| s.choose_row(id, at, text.clone(), tx));
-        let line = match is_chosen {
-            true => line.fill(rgb(theme.selected)),
-            false => line.hover_fill(rgb(theme.selected).alpha(0.5)),
-        };
+        let line = ground::line(line, is_chosen, theme);
         line.child(sign)
             .child(name.grow(1.0).min_w(0.0).truncate())
             .children(from)

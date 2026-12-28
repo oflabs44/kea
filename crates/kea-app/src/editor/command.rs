@@ -6,7 +6,7 @@ use kea_term::{Cell, CursorShape, Underline, Width};
 use rune::text::advance;
 use rune::{El, Shape, el, grid, row, text};
 
-use crate::draw::{self, AROUND, Cursor, Look, floating, rgb};
+use crate::draw::{self, Cursor, Look, floating, rgb};
 use crate::layout::{LINE, TITLE};
 use crate::panel::PAD;
 use crate::terminal::{Shows, unfinished};
@@ -152,5 +152,5 @@ pub fn small(line: &CommandLine, width: f32, right: f32, shows: &Shows) -> El {
         .child(typed)
         .child(el().grow(1.0))
         .children(says.filter(|_| has_count));
-    floating(field, AROUND, theme)
+    floating(field, theme)
 }

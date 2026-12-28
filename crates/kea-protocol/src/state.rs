@@ -206,7 +206,7 @@ pub enum Level {
     Error,
 }
 
-/// What a plugin says at the bottom of the window. The text is safe to show.
+/// What a plugin says in the header of the pane with the keys. The text is safe to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FooterWord {
     /// The name of the plugin.

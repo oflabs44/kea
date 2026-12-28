@@ -3,14 +3,19 @@
 use std::ops::Deref;
 
 use kea_client::look::{CurrentLine, CursorStyle};
-use kea_client::theme::Colours;
+use kea_client::theme::{Colours, Rgb};
 use kea_client::{Look, Settings};
 use kea_term::Colors;
 use rune::{Family, TextStyle};
 
+use crate::ground;
+
 #[derive(Clone)]
 pub struct Theme {
+    /// As the person has them: the window compares them to see whether its look is another one.
     pub colours: Colours,
+    /// The ground of what floats, see [`ground::raised`].
+    pub floats: Rgb,
     /// For Kea's own words, and for the name of what is active.
     pub font: TextStyle,
     pub strong: TextStyle,
@@ -76,6 +81,13 @@ pub fn row_of(size: f32) -> f32 {
     row(f64::from(size), ROWS)
 }
 
+/// A font of the UI in another size, from the one that the person set.
+pub fn sized(style: TextStyle, more: f32) -> TextStyle {
+    let size = style.size + more;
+    let new = TextStyle::new(size, style.weight).family(style.family);
+    new.lh(row_of(size))
+}
+
 /// Every row begins on a whole point, so that lines stay sharp.
 fn row(size: f64, line_height: f64) -> f32 {
     (size * line_height).floor() as f32
@@ -99,6 +111,7 @@ impl Theme {
             style.lh(row(size, line_height))
         };
         Theme {
+            floats: ground::raised(&colours),
             colours,
             font,
             strong: ui(0.0, 600.0),

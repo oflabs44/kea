@@ -24,7 +24,8 @@ use super::markdown::{Block, From, Mark, Sign, Text, read};
 use crate::comment;
 use crate::draw::rgb;
 use crate::glide::{Ends, Glide, Step};
-use crate::layout::{EDGE, LINE, Rect};
+use crate::ground;
+use crate::layout::{INNER, LINE, Rect, round};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::terminal::Shows;
 use crate::theme::Theme;
@@ -37,7 +38,7 @@ const ROW: f32 = 20.0;
 /// Above the first block and below the last one. More than a row, so that the text shows whole at both ends.
 const ENDS: f32 = 32.0;
 /// At the sides, where the pane is narrow.
-const SIDE: f32 = EDGE;
+const SIDE: f32 = INNER;
 /// The cursor stays so far from the edges.
 const MARGIN: f32 = 48.0;
 /// For each list and each quote.
@@ -489,7 +490,10 @@ impl Laid {
                 let back = el()
                     .absolute(*left, above)
                     .size(width - left, self.height - above);
-                all.child(back.fill(rgb(theme.floats)))
+                all.child(
+                    back.radius(round::GROUP)
+                        .fill(ground::wash(theme, ground::CARD)),
+                )
             }
             Around::Sign(sign, left) => {
                 let width = 2.0 * INDENT;

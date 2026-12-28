@@ -12,7 +12,7 @@ use crate::agent;
 use crate::layout::{Rect, place};
 use crate::link::Work;
 use crate::machine::{At, Machine, On};
-use crate::sidebar::{Member, Waiting, blocks};
+use crate::sidebar::{Block, Member, Waiting, blocks};
 
 /// What a pane does for another one.
 #[derive(Clone, Copy)]
@@ -177,11 +177,23 @@ impl<'a> Teams<'a> {
         }
     }
 
-    /// What it does, in a few words.
+    /// Its task, or what that wants from the person.
     pub fn says(&self, pane: On<PaneId>) -> Option<&'a str> {
-        let task = self.agents.get(&pane)?.task;
-        let title = if task.is_done() { "done" } else { &task.title };
+        let title = &self.agents.get(&pane)?.task.title;
         Some(self.wanted(pane).unwrap_or(title))
+    }
+
+    /// The agents of a group whose work is done, and that do and want nothing now.
+    pub fn done(&self, group: &Group<'a>) -> Vec<Agent<'a>> {
+        let is_done = |agent: &&Agent| {
+            let task = self.agents.get(&agent.id()).map(|does| does.task);
+            let rests = matches!(
+                self.status(agent.id()),
+                None | Some(ProgramStatus::Done | ProgramStatus::Idle)
+            );
+            rests && task.is_some_and(Task::is_done)
+        };
+        group.agents.iter().filter(is_done).copied().collect()
     }
 
     /// The name of the pane that it works for.
@@ -235,11 +247,6 @@ fn top(from: &HashMap<On<PaneId>, On<PaneId>>, pane: On<PaneId>) -> On<PaneId> {
 }
 
 impl Group<'_> {
-    pub fn has(&self, pane: On<PaneId>) -> bool {
-        (self.panes.iter()).any(|own| self.machine.on(own.id) == pane)
-            || self.agents.iter().any(|agent| agent.id() == pane)
-    }
-
     /// The pane that the row of the tab is about: the one that has the keys, unless that one has its own row.
     pub fn main(&self) -> &Pane {
         let focus = self.tab.focus;
@@ -305,15 +312,14 @@ pub fn step(
     rows.get(next as usize).copied()
 }
 
-/// The tab with the orchestrator of this pane, or with the pane itself when others work for it.
-pub fn of(machines: &[Machine], pane: On<PaneId>) -> Option<On<TabId>> {
-    let teams = Teams::new(machines);
-    blocks(machines).iter().find_map(|block| {
+/// The helpers of this tab that are done, with what they did, in the order of the sidebar.
+pub fn done<'a>(teams: &Teams<'a>, blocks: &[Block<'a>], tab: On<TabId>) -> Vec<Agent<'a>> {
+    let mut groups = blocks.iter().flat_map(|block| {
         let members = block.members.iter();
-        let mut groups = members.flat_map(|member| teams.groups(&block.members, *member));
-        let team = groups.find(|group| !group.agents.is_empty() && group.has(pane))?;
-        Some(team.machine.on(team.tab.id))
-    })
+        members.flat_map(|member| teams.groups(&block.members, *member))
+    });
+    let group = groups.find(|group| group.machine.on(group.tab.id) == tab);
+    group.map_or(Vec::new(), |group| teams.done(&group))
 }
 
 /// Whether this pane has a row of its own.

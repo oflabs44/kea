@@ -4,10 +4,9 @@ use kea_client::theme::{CONTRAST, Colours, Rgb, contrast, mix, readable};
 use rune::{Anim, Cursor, El, row, text, tok};
 
 use crate::draw::rgb;
-use crate::layout::{EDGE, LINE};
+use crate::layout::{self, EDGE, LINE, round};
 use crate::theme::Theme;
 
-pub const HEIGHT: f32 = 28.0;
 /// The least contrast between a strong colour at rest and under the mouse, in a dark theme and in a light one. The eye
 /// needs more of it where the colours are dark.
 const SEEN: (f32, f32) = (1.13, 1.25);
@@ -114,7 +113,7 @@ pub fn button(says: &str, rank: Rank, is: Is, theme: &Theme) -> El {
         .key(says.to_owned())
         .role("button")
         .label(says.to_owned())
-        .h(HEIGHT)
+        .h(layout::BUTTON)
         .px(EDGE - LINE)
         .center()
         .focusable(false);
@@ -125,6 +124,7 @@ pub fn button(says: &str, rank: Rank, is: Is, theme: &Theme) -> El {
     };
     button
         .cursor(Cursor::Pointer)
+        .radius(round::CONTROL)
         .fill(rgb(fills.rest))
         .hover_fill(rgb(fills.under))
         .press_fill(rgb(fills.pressed))

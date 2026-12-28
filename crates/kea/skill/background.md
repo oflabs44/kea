@@ -35,7 +35,7 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   tells the person. Only 'title' must be there. A level is info, warning, or error. An action
   is a command of this plugin, or a 'kea' line in "run", as words without 'kea'. Each word is
   a text, so String(number).
-- await footer({ text: "Week: 38% left", level }) shows it at the bottom of the window, in 30
+- await footer({ text: "Week: 38% left", level }) shows it in the header of the pane with the keys, in 30
   characters at most, until the next one. footer() takes it away. 'plugin list' has it too.
   footer({ text }, { project: id }) shows it only while that project is in front, in the place of
   the one without a project. JSON.parse(output).projects of "kea project list --json" has each

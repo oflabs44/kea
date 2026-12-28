@@ -10,9 +10,10 @@ use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, WheelEvent, col, el, row, text
 use super::card::EDGE;
 use super::gutter;
 use super::look::{Look, Mark};
-use crate::button::{self, Is, Rank, button};
+use crate::button::{Is, Rank, button};
 use crate::command::Action;
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
+use crate::ground;
 use crate::layout::{self, LINE, Rect, SIGN, STEP, TITLE};
 use crate::machine::On;
 use crate::notices::Sent;
@@ -574,7 +575,7 @@ impl Said {
                 .size(wide, tall)
                 .padding(LINE)
                 .child(card.w_full().h_full());
-            floating(card, AROUND, theme).focusable(false)
+            floating(card, theme).focusable(false)
         });
         let all = col()
             .key("notes")
@@ -747,7 +748,7 @@ fn full(
         .label(says.whole())
         .selection_group(true)
         .child(top.h(tall));
-    let divides = || el().w_full().h(LINE).fill(rgb(theme.line));
+    let divides = || el().w_full().h(LINE).fill(ground::hair(theme));
     // ---- The buttons ----
     let mut buttons = Vec::new();
     if let Some(offer) = note.offer {
@@ -781,7 +782,7 @@ fn full(
     let above = if open.is_some() { LINE + ABOVE } else { 0.0 };
     let foot = match buttons.is_empty() {
         true => 0.0,
-        false => above + button::HEIGHT + ABOVE,
+        false => above + layout::BUTTON + ABOVE,
     };
     // ---- The details ----
     if let Some(most) = open
@@ -818,7 +819,7 @@ fn full(
     }
     if !buttons.is_empty() {
         // The first button begins below the words of the title.
-        let row = row().h(button::HEIGHT).ml(SIDE + SIGN + GAP).gap(STEP);
+        let row = row().h(layout::BUTTON).ml(SIDE + SIGN + GAP).gap(STEP);
         let row = row.mt(if open.is_some() { ABOVE } else { 0.0 });
         card = card.children(open.map(|_| divides()));
         card = card.child(row.children(buttons));

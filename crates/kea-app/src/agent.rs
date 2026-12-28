@@ -11,11 +11,12 @@ use crate::draw::rgb;
 use crate::editor::talk;
 use crate::files::File;
 use crate::footer;
+use crate::layout;
 use crate::logos;
 use crate::shortcuts::Runs;
 use crate::theme::Theme;
 
-/// The signs of the design (`docs/design/app.js`). An agent has the first one, unless we may show its
+/// Kea's own signs. An agent has the first one, unless we may show its
 /// own logo (see `NOTICE.md`), or the person has a file with one.
 static AGENT: Icon = Icon::svg(
     "agent",
@@ -117,7 +118,6 @@ pub fn word(status: ProgramStatus) -> &'static str {
     }
 }
 
-/// Of the design (`docs/design/app.js`).
 pub static PLUS: Icon = Icon::svg(
     "plus",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M8 2.5v11M2.5 8h11"/></svg>"#,
@@ -193,20 +193,20 @@ impl Sign {
         let place = el().size(20.0, 20.0).center();
         let sign = match self {
             Self::Note(level) => return place.children(talk::sign(level, theme)),
-            Self::Empty => icon(&PLUS, 16.0).color(rgb(color)),
-            Self::Terminal => icon(&TERMINAL, 16.0).color(rgb(color)),
-            Self::View => icon(&VIEW, 16.0).color(rgb(color)),
-            Self::Agent => icon(&AGENT, 16.0).color(rgb(color)),
-            Self::Page => icon(&PAGE, 16.0).color(rgb(color)),
+            Self::Empty => icon(&PLUS, layout::icon::FULL).color(rgb(color)),
+            Self::Terminal => icon(&TERMINAL, layout::icon::FULL).color(rgb(color)),
+            Self::View => icon(&VIEW, layout::icon::FULL).color(rgb(color)),
+            Self::Agent => icon(&AGENT, layout::icon::FULL).color(rgb(color)),
+            Self::Page => icon(&PAGE, layout::icon::FULL).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
             // its edges are sharp.
-            Self::Pi => icon(&PI, 12.0),
+            Self::Pi => icon(&PI, layout::icon::TINY),
             // The same for any other logo. One without colours of its own has that of the text.
             Self::Own(logo) => match logos::get(logo) {
-                Some(logo) => icon(logo, 12.0).color(rgb(theme.ink)),
-                None => icon(&AGENT, 16.0).color(rgb(color)),
+                Some(logo) => icon(logo, layout::icon::TINY).color(rgb(theme.ink)),
+                None => icon(&AGENT, layout::icon::FULL).color(rgb(color)),
             },
-            Self::File(file) => icon(file.icon(), 16.0),
+            Self::File(file) => icon(file.icon(), layout::icon::FULL),
         };
         place.child(sign)
     }

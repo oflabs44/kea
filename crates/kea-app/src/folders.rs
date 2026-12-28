@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::draw::rgb;
 use crate::files::FOLDER;
+use crate::layout;
 use crate::link::{Answer, Ended, clean};
 use crate::machine::At;
 use crate::new_project::NewProject;
@@ -371,7 +372,11 @@ impl Folders {
         let name = text(name.to_owned()).font(theme.font).color(rgb(theme.ink));
         let beside = text(beside).font(theme.font).color(rgb(theme.quiet));
         let line = one_of(line, is_chosen, theme)
-            .child(el().size(20.0, 20.0).center().child(icon(&FOLDER, 16.0)))
+            .child(
+                el().size(20.0, 20.0)
+                    .center()
+                    .child(icon(&FOLDER, layout::icon::FULL)),
+            )
             .child(name.grow(1.0).min_w(0.0).truncate())
             .child(beside.truncate());
         Some(line)

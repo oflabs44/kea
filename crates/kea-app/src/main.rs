@@ -14,6 +14,7 @@ mod folders;
 mod follow;
 mod footer;
 mod glide;
+mod ground;
 mod keys;
 mod kinds;
 mod layout;
@@ -40,6 +41,7 @@ mod terminal;
 mod theme;
 #[cfg(feature = "timing")]
 mod timing;
+mod tools;
 mod view;
 mod window;
 

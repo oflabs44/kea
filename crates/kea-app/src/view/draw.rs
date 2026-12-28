@@ -14,7 +14,7 @@ use crate::editor::look::Mark;
 use crate::layout::{EDGE, LINE, ROW, STEP};
 use crate::leader::Leader;
 use crate::machine::On;
-use crate::tasks::ground;
+use crate::tasks::chooses;
 use crate::theme::Theme;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
@@ -99,7 +99,7 @@ impl Drawing<'_> {
                 self.count += 1;
                 let cells: Vec<_> = children.iter().map(line).collect();
                 let line = row().w_full().h(ROW).px(EDGE).gap(STEP).items_center();
-                let line = ground(line, self.at == Some(nth), theme)
+                let line = chooses(line, self.at == Some(nth), theme)
                     .key(key_of(pane, nth, id.as_deref()))
                     .role("option")
                     .label(cells.join(" "))

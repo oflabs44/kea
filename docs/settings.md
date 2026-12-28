@@ -3,7 +3,7 @@
 They are in `~/.config/kea-<profile>/settings.toml` (or in `$XDG_CONFIG_HOME`), on the machine where the window is. `<profile>` is `main`, unless you start Kea with another one. The file is yours: Kea writes it only when you change a setting, and when you make a project with another agent or model than the last time ([`new_project`](#all-of-them-with-their-defaults)). Without it, everything has its default.
 
 - **A change applies about a second after you save the file**, in the whole window.
-- **A file with something wrong in it changes nothing.** The status bar names the line, also when you have hidden that bar. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the status bar says so.
+- **A file with something wrong in it changes nothing.** The sidebar names the line, above its foot. While it is hidden, the header at the top does. When the file is wrong as the window opens, the window has the defaults. It can then have no other machines until you open it again, and the sidebar says so.
 - **The keys** are in `keys.toml`, beside it. The other machines (`[machines]`, see `kea machine --help`) and [the variables for every pane](agents.md#variables-for-every-pane) (`[env]`) are in this file too. A change of the machines counts when the window opens again. The server of the machine reads the variables from the same file.
 
 **The page** shows all settings of the window with a card that has each change at once: press Cmd+comma, or Ctrl+comma on Linux, or choose "Settings" at the bottom of the sidebar, or "Open the settings" in the command panel (`settings.show`). It is a tab of this window alone: no server and no other window has it.
@@ -56,10 +56,10 @@ size = 14
 weight = 400
 
 [ui_font]
-# For the sidebar, the titles, and the status bar. This one is in Kea.
+# For the sidebar, the headers, and the pages. This one is in Kea.
 family = "Instrument Sans"
 # In points (6 to 18). The rows of the sidebar and the bars keep their height, so more does not fit.
-size = 12.5
+size = 14.0
 
 [terminal]
 # A row of a terminal, as so many times the size of its font (1 to 3), cut to whole points. Full-screen programs show
@@ -97,9 +97,6 @@ claude_model = "default"
 # "default" (Pi's own), or a model as "provider/id".
 pi_model = "default"
 
-[status_bar]
-show = true
-
 [scroll]
 # How far the wheel and the trackpad scroll, as so many times the usual (0.1 to 10).
 # Not with Ctrl, Alt, or Shift held: there, one notch stays one.
@@ -130,7 +127,7 @@ active = "#2f6b78"
 - **Any colour that `kea theme print` shows can be in it.** Colours of code are under `[code]`, those of programs under `[terminal]`, and those of the word for the mode of an editor under `[mode]`: `normal`, `insert`, `visual`, `replace`, `command`, and `terminal`. Red, green, yellow, blue, magenta, and cyan of the terminal also make the colours of code, of modes, and of states, where the file does not give them.
 - **`from = "kea-dark"`** starts from all that another theme says, and the file changes some of it.
 - **A theme is light** when its `surface` is lighter than its `ink`. A light one needs a dark `white`, because programs write with it. Where a program has one of the 16 colours behind its text, such as the bar of `tmux`, and one could not read it there, Kea draws the text in `surface`.
-- **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the status bar says why.
+- **A change shows about a second after you save**, in each open window of this machine. A file that is wrong, empty, or gone changes nothing, and the sidebar says why.
 - **The check** fails for a text with a contrast below 3, which a person cannot read. 4.5 is easy to read.
 - A file with the name of one of Kea's themes takes its place.
 - The colours that your own setup of Neovim gives to a plugin stay. In a light theme, Kea makes those darker that one could not read.
@@ -143,11 +140,11 @@ active = "#2f6b78"
 
 - **It keeps its own colours,** and Kea never dims it for an agent that rests.
 - **Simple shapes only,** 32 KiB at most: no gradients, styles, scripts, pictures, texts, or movement. An export with "presentation attributes" is right.
-- **A change shows about a second after you save.** With a file that is wrong, the usual sign shows, and the status bar says why.
+- **A change shows about a second after you save.** With a file that is wrong, the usual sign shows, and the sidebar says why.
 
 ## The keys
 
-`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the bottom of the window names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
+`~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the sidebar names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
 
 **What a key can do,** after the leader (`[leader_map]`) or at once (`[shortcuts]`):
 
@@ -165,7 +162,7 @@ active = "#2f6b78"
 - **Not from a key:** `attach`, `connect`, `events`, `guide`, `machine`, `serve`, `server start`, `server stop`, and `worker` work only in a terminal, and so do the options `--on`, `--json`, and `--profile`.
 - **`settings` and `theme`** change the files of the machine where the window is.
 - **A program** starts in the folder of the pane with the keys, on its machine. `side` is `right`, `left`, `up`, or `down`, and `right` without it. No shell reads the words: for a pipe, name one, as in `program = ["sh", "-c", "npm test | less"]`.
-- **A command that Kea does not have** has its line named at the bottom of the window, and all other keys work. Any other mistake refuses the whole file, and the keys from before stay.
+- **A command that Kea does not have** has its line named in the sidebar, and all other keys work. Any other mistake refuses the whole file, and the keys from before stay.
 
 Only this file counts. No file of a project can give a key something to do.
 
