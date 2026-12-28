@@ -2538,7 +2538,8 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
     // From here on, the project stays. The pane too, empty, when the agent does not start.
     let started = open(core, opening, Model::empty, |draft, runs| {
         let project = ProjectRef::Id(project);
-        let (tab, pane) = (draft.model).new_tab(&project, None, begins_in, runs)?;
+        let name = Some("Orchestrator".to_owned());
+        let (tab, pane) = (draft.model).new_tab(&project, name, begins_in, runs)?;
         (new.tab, new.pane) = (Some(tab), Some(pane));
         // Before the agent runs, so that it hears it at its start.
         draft.model.orchestrates(pane, true)?;

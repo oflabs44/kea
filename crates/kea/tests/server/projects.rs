@@ -157,6 +157,7 @@ fn a_new_project_starts_its_agent_and_the_shell_goes_on_after_it() {
     let pane = new["pane"].to_string();
     let shown = home.call(&["project", "show", "shop"]);
     assert_eq!(shown["project"]["tabs"][0]["id"], new["tab"]);
+    assert_eq!(shown["project"]["tabs"][0]["name"], "Orchestrator");
     assert_eq!(shown["project"]["orchestrator"], new["pane"]);
 
     // How it ended stays above the shell.
