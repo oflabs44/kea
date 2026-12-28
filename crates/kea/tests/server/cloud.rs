@@ -30,6 +30,10 @@ struct Account {
     computers: BTreeSet<String>,
     /// The first one gets no new connection.
     is_first_away: bool,
+    /// The Worker is from before an update.
+    is_old: bool,
+    /// So often it closed every connection.
+    cuts: u32,
     /// Why the next one that asks for a repository gets none.
     fails: Option<String>,
     /// The ID, the name, the newest commit, and the origin.
@@ -55,7 +59,7 @@ impl Account {
         let machines = self.machines.iter();
         let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
         json!({
-            "t": "projects", "version": 3, "account": "a", "all": all.collect::<Vec<_>>(),
+            "t": "projects", "version": 3 - u64::from(self.is_old), "account": "a", "all": all.collect::<Vec<_>>(),
             "computers": computers.collect::<Vec<_>>(),
         })
         .to_string()
@@ -122,12 +126,13 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
     let patience = Some(Duration::from_millis(10));
     socket.get_ref().set_read_timeout(patience).unwrap();
     let (to, out) = mpsc::channel();
-    {
+    let cuts = {
         let mut account = account.lock().unwrap();
         to.send(account.list()).unwrap();
         account.sockets.push(to.clone());
-    }
-    loop {
+        account.cuts
+    };
+    while account.lock().unwrap().cuts == cuts {
         for text in out.try_iter() {
             if socket.send(Message::text(text)).is_err() {
                 return;
@@ -336,6 +341,35 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
         let text = fs::read_to_string(here.join("a *.md")).unwrap();
         text.contains("TWO here") && text.contains("TWO there") && has(&there, "a *.md", &text)
     });
+}
+
+/// As a second `kea cloud login` does it. The account can keep the connection of before, or cut it.
+#[test]
+fn a_computer_that_joins_again_is_connected_with_the_new_secret() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = Cloud::start(&home);
+    cloud.account.lock().unwrap().is_old = true;
+    home.call(&["cloud", "join", &cloud.code()]);
+    let is_old = || home.call(&["cloud", "show"])["update"].is_string();
+    eventually("it says that the Worker is old", is_old);
+    for cuts in [0, 1] {
+        {
+            let mut account = cloud.account.lock().unwrap();
+            (account.is_old, account.cuts) = (false, cuts);
+        }
+        let joined = home.call(&["cloud", "join", &cloud.code()]);
+        assert_eq!(joined["connection"], "connected", "{joined}");
+        eventually("it hears of the new Worker", || !is_old());
+    }
+    let invited = home.call(&["cloud", "invite"])["command"].take();
+    let words: Vec<_> = invited.as_str().unwrap().split(' ').collect();
+    // The first secret is worth nothing any more, so only a new connection can be good.
+    cloud.account.lock().unwrap().is_first_away = true;
+    let joined = home.call(&words[1..]);
+    assert_eq!(joined["connection"], "connected", "{joined}");
+    home.call(&["project", "new", "shop"]);
+    eventually("the account hears of it", || cloud.names() == ["shop"]);
 }
 
 #[test]

@@ -12,8 +12,8 @@ use kea_client::{PaneId, PaneName};
 use serde_json::{Value, json};
 use tokio::time::sleep as pause;
 
-use crate::client::{Home, LIMIT, Server, eventually};
-use crate::screens::{capture, home, home_alone, screen, shows, signal, texts};
+use crate::client::{Home, LIMIT, Server, Way, eventually};
+use crate::screens::{capture, screen, shows, signal, texts, with_project};
 use crate::streams::{open, size};
 use crate::workers::{goes_on, tab};
 
@@ -40,6 +40,15 @@ fn crashes(mut server: Server) {
         status.is_some()
     });
     assert_eq!(status.unwrap().signal(), Some(libc::SIGABRT));
+}
+
+fn home() -> (Home, Server) {
+    with_project(Home::with_workers(Way::Session).that_syncs())
+}
+
+/// No other test runs meanwhile.
+fn home_alone() -> (Home, Server) {
+    with_project(Home::alone(Way::Session).that_syncs())
 }
 
 /// Brings back a screen that is off. Nobody knows the modes that its program set.

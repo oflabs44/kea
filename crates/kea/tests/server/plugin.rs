@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, Way, eventually};
+use crate::client::{Home, Server, Way, copy_program, eventually};
 use crate::remote::Near;
 
 fn node() -> PathBuf {
@@ -134,7 +134,12 @@ fn a_new_version_takes_over_without_a_gap() {
     let home = home_with_node();
     let server = home.serve();
     let old = "export const run = () => 'old';
-        export const slow = () => new Promise((yes) => setTimeout(yes, 3000, 'old'));";
+        import { existsSync } from 'node:fs';
+        const wait = (ms) => new Promise((yes) => setTimeout(yes, ms));
+        export const slow = async () => {
+            while (!existsSync(`${import.meta.dirname}/go`)) await wait(20);
+            return 'old';
+        };";
     let folder = write(&home, "tool", &["run", "slow"], old);
     home.call(&["plugin", "add", &folder]);
     std::thread::scope(|scope| {
@@ -155,6 +160,7 @@ fn a_new_version_takes_over_without_a_gap() {
         assert_eq!(said[0], "old");
         assert_eq!(home.call(&["tool", "run"])["text"], "new");
         assert!(!slow.is_finished());
+        fs::write(Path::new(&folder).join("go"), "").unwrap();
         assert_eq!(slow.join().unwrap()["text"], "old");
     });
     assert_eq!(home.fails(&["tool", "slow"]).1, "usage");
@@ -1636,7 +1642,7 @@ fn a_view_that_does_not_draw_changes_nothing() {
     let programs = home.path.join("programs");
     fs::create_dir(&programs).unwrap();
     let kea = programs.join("kea");
-    fs::copy(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_kea"), &kea);
     let app = programs.join("kea-app");
     let script = r#"#!/bin/sh
 read -r asks || true

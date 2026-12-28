@@ -155,7 +155,7 @@ impl Claude {
     async fn sees(&mut self, file: &Path, lines: Option<(u64, u64)>, text: &str) -> usize {
         let mut last = Value::Null;
         for count in 1.. {
-            let said = timeout(Duration::from_secs(15), self.notice()).await;
+            let said = timeout(LIMIT, self.notice()).await;
             let Ok(Some(said)) = said else {
                 panic!("not {file:?} {lines:?}, and last: {last:#}");
             };
