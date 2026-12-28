@@ -76,8 +76,8 @@ const GAP: f32 = STEP - OVER;
 /// The room beside the ground of a row, and inside of it.
 pub const SIDE: f32 = 8.0;
 /// Between two rows. [`APART`] more comes after the rows of an open project, and after the helpers of an orchestrator.
-const BETWEEN: f32 = 2.0;
-const APART: f32 = 10.0;
+pub const BETWEEN: f32 = 2.0;
+pub const APART: f32 = 10.0;
 /// How strong the sign of a tab without an agent is.
 const QUIET: f32 = 0.55;
 /// The size of the sign of a state. Without one, its place stays free, so that the machines stand below each other.
@@ -85,9 +85,9 @@ const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// A row that says its computer has two lines: the first one in its top [`FIRST`], and the computer below the name.
-const TWO: f32 = 46.0;
-const FIRST: f32 = 30.0;
-const SECOND: f32 = 16.0;
+pub const TWO: f32 = 46.0;
+pub const FIRST: f32 = 30.0;
+pub const SECOND: f32 = 16.0;
 /// The band of light over the name of an agent that works: how wide it is with its soft sides, and how far it goes. That
 /// is the same for each name, also a short one, so that all of them are one movement.
 const BAND: f32 = 40.0;
@@ -1621,11 +1621,11 @@ fn agent_key(pane: On<PaneId>) -> String {
 }
 
 /// The name of a tab or an agent that is not the chosen one.
-fn resting(theme: &Theme) -> Rgb {
+pub fn resting(theme: &Theme) -> Rgb {
     mix(theme.ink, theme.quiet, 0.45)
 }
 
-fn named(name: &str, font: TextStyle, color: Rgb) -> El {
+pub fn named(name: &str, font: TextStyle, color: Rgb) -> El {
     let name = text(name.to_owned()).font(font).color(rgb(color));
     name.min_w(0.0).truncate_fade()
 }
@@ -2643,7 +2643,7 @@ pub mod tests {
         let mut both = [machine("mac", mac), machine("pc", pc)];
         let rows = |all: &[Machine]| {
             let groups = crate::tasks::groups(all, None);
-            let own = groups.iter().flat_map(|(.., own)| own);
+            let own = groups.iter().flat_map(|(_, own)| own);
             own.map(|(id, _)| id.id).collect::<Vec<_>>()
         };
         assert_eq!(rows(&both), [5]);

@@ -287,16 +287,25 @@ pub fn toggle(theme: &Theme) -> El {
 /// The button in the header of a pane for all that one can do with it. It shows under the mouse, or when the pane is the
 /// active one.
 pub fn more(title: &str, is_active: bool, theme: &Theme) -> El {
-    let sign = icon(&MORE, layout::icon::FULL).color(rgb(theme.quiet));
-    el().key("more")
+    let more = small("more", &MORE, format!("More for {title}"), theme);
+    more.group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
+}
+
+/// The button in the header of a page that finds something in it.
+pub fn lens(says: &'static str, theme: &Theme) -> El {
+    small("lens", &LENS, says.to_owned(), theme).help(says)
+}
+
+fn small(key: &'static str, sign: &'static Icon, label: String, theme: &Theme) -> El {
+    let sign = icon(sign, layout::icon::FULL).color(rgb(theme.quiet));
+    el().key(key)
         .role("button")
-        .label(format!("More for {title}"))
+        .label(label)
         .cursor(Cursor::Pointer)
         .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
         .center()
         .hover_group()
         .radius(round::PART)
         .hover_fill(ground::hover(theme))
-        .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
         .child(sign.group_color(rgb(theme.ink)))
 }
