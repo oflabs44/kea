@@ -10,7 +10,7 @@ use kea_protocol::text::{Environment, Text};
 
 use crate::registry::own_pane;
 use crate::start::Starter;
-use crate::{Begun, sys};
+use crate::{Begun, resume, sys};
 
 /// What a server needs to find its folder, the user's shell, and the system's tools. Everything
 /// else of whoever starts it is not its business: it lives longer.
@@ -39,7 +39,7 @@ fn foreign(name: &str) -> bool {
         "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_", "KONSOLE_", "VSCODE_",
     ];
     // Whole names where a person can have one that begins the same, such as `LISTEN_PORT`.
-    const NAMES: [&str; 49] = [
+    const NAMES: [&str; 50] = [
         "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
@@ -55,6 +55,7 @@ fn foreign(name: &str) -> bool {
         "WT_PROFILE_ID",
         // Another editor that Claude Code would connect to.
         kea_claude::VARIABLE,
+        resume::TOKEN,
         "TMUX",
         "TMUX_PANE",
         "STY",

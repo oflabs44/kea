@@ -57,6 +57,8 @@ const HIGHEST_LISTED: u64 = HIGHEST / 2;
 const OTHERS_OF_ONE: usize = MAX_JSON / 16;
 const OTHERS_OF_ALL: usize = MAX_JSON / 4;
 
+type Terminals = Vec<(PaneId, Terminal)>;
+
 /// Why a command is not done.
 #[derive(Debug, Clone)]
 pub struct Refusal {
@@ -418,7 +420,7 @@ impl Model {
         }
     }
 
-    /// Puts a program into a pane that a tab shows: an empty one, or one where `over` ended. Of two that want
+    /// Puts a program into a pane: an empty one, or one where `over` ended. Of two that want
     /// it, only the first one finds it so.
     pub fn fill(
         &mut self,
@@ -426,7 +428,7 @@ impl Model {
         runs: Option<Runs>,
         over: Option<ProgramId>,
     ) -> Result<(), Refusal> {
-        let (at, tab_at, pane) = self.find_shown(id)?;
+        let (place, pane) = self.find(id)?;
         let is_free = match &pane.content {
             Content::Empty => over.is_none(),
             Content::Terminal(terminal) => is_over(terminal) && over == Some(terminal.program),
@@ -437,8 +439,8 @@ impl Model {
             return refuse(Reason::NotEmpty, why);
         }
         let content = self.content(runs);
-        let layout = &mut Arc::make_mut(&mut self.projects[at]).tabs[tab_at].layout;
-        if let Some(pane) = pane_mut(layout, id) {
+        let project = Arc::make_mut(&mut self.projects[place.project()]);
+        if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
             pane.content = content;
         }
         Ok(())
@@ -1560,6 +1562,82 @@ impl Model {
             Content::Editor(editor) => !matches!(editor.state, Life::Ended(_) | Life::Lost),
             Content::Empty | Content::View(_) | Content::Unknown(_) => false,
         })
+    }
+
+    /// The process of a program that runs in a terminal, and whether it is a shell that somebody types into.
+    pub fn process(&self, worker: &WorkerId, program: ProgramId) -> Option<(u32, bool)> {
+        let (pane, Life::Running { pid }) = self.terminal(worker, program)? else {
+            return None;
+        };
+        match &self.look(pane).ok()?.0.content {
+            Content::Terminal(terminal) => Some((pid, terminal.interactive)),
+            _ => None,
+        }
+    }
+
+    /// Every program that a pane has.
+    pub fn lives(&self) -> BTreeMap<ProgramId, Life> {
+        let all = (0..self.projects.len()).flat_map(|at| self.terminals(at));
+        all.map(|(_, program, state)| (program, state)).collect()
+    }
+
+    /// The project that this worker holds.
+    pub fn has_worker(&self, worker: &WorkerId) -> Option<ProjectId> {
+        Some(self.projects[self.project_of(worker)?].id)
+    }
+
+    /// What was in the projects that have no worker now: the terminals with their panes, and each Neovim. The third list
+    /// has the terminals of the other projects where nothing runs. `only`: of this project.
+    pub fn without_worker(
+        &self,
+        only: Option<ProjectId>,
+    ) -> (Terminals, BTreeSet<ProgramId>, Terminals) {
+        let (mut terminals, mut neovims) = (Vec::new(), BTreeSet::new());
+        let is_meant = |at: &usize| only.is_none_or(|only| self.projects[*at].id == only);
+        let projects = (0..self.projects.len()).filter(is_meant);
+        let all = projects
+            .clone()
+            .filter(|at| self.projects[*at].worker.is_none());
+        for pane in all.flat_map(|at| self.panes_in(at)) {
+            match &pane.content {
+                Content::Terminal(terminal) if is_over(terminal) => {
+                    terminals.push((pane.id, terminal.clone()));
+                }
+                Content::Editor(editor) if matches!(editor.state, Life::Ended(_) | Life::Lost) => {
+                    neovims.insert(editor.program);
+                }
+                _ => {}
+            }
+        }
+        let others = projects.filter(|at| self.projects[*at].worker.is_some());
+        let others = others.flat_map(|at| self.panes_in(at));
+        let over = others.filter_map(|pane| match &pane.content {
+            Content::Terminal(terminal) if is_over(terminal) => Some((pane.id, terminal.clone())),
+            _ => None,
+        });
+        (terminals, neovims, over.collect())
+    }
+
+    /// A Neovim that is gone is to start again, and to open its files. False: it is not gone.
+    pub fn opens_again(&mut self, program: ProgramId) -> bool {
+        let Some(found) = self.neovim(program) else {
+            return false;
+        };
+        if !matches!(found.state, Life::Ended(_) | Life::Lost) {
+            return false;
+        }
+        for (id, _) in &found.panes {
+            self.change_editor(*id, |editor| {
+                if editor.window == Window::Open {
+                    editor.window = Window::Opening {
+                        line: None,
+                        column: None,
+                    };
+                }
+            });
+        }
+        self.set(found.panes[0].0, Life::StartingAgain);
+        true
     }
 
     /// The program that runs in the terminal of this pane.

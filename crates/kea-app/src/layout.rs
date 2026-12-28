@@ -55,8 +55,10 @@ pub mod round {
     /// A small button in a header or a row.
     pub const SMALL: f32 = 6.0;
 }
-/// The width of a line, and of what one can grab to move it.
+/// The room of a line, and of what one can grab to move it.
 pub const LINE: f32 = 1.0;
+/// How thick a line is drawn. Rune draws a border below one pixel as one whole pixel of the screen.
+pub const HAIR: f32 = 0.5;
 const GRAB: f32 = 7.0;
 /// A border that somebody drags leaves so much of the pane on each side: its width, or its height.
 const LEAST: (f32, f32) = (120.0, 84.0);

@@ -521,7 +521,7 @@ impl Window {
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let is_narrow = at.w < WIDE;
         let reads = is_narrow && page.does != Does::Chooses;
-        let bar = bar(buttons, theme).window_drag();
+        let bar = bar(buttons).window_drag();
         let bar = if reads {
             bar.child(back(theme)).child(spacer())
         } else {
@@ -550,11 +550,9 @@ impl Window {
             body.child(self.list(page, &groups, at.w))
         } else {
             let width = at.w - LIST - SIDE;
-            let card = col().w(width).h(room - 2.0 * SIDE).mt(SIDE).padding(LINE);
-            let card = card
-                .radius(round::GROUP)
-                .border(LINE, ground::hair(theme))
-                .children(self.chosen_view(page, width - 2.0 * LINE, is_narrow));
+            let card = col().w(width).h(room - SIDE).padding(LINE);
+            let card = ground::outlined(card.radius(round::GROUP), theme);
+            let card = card.children(self.chosen_view(page, width - 2.0 * LINE, is_narrow));
             body.child(self.list(page, &groups, LIST)).child(card)
         };
         let all = col().w_full().h_full().label(NAME);

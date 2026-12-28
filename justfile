@@ -70,7 +70,7 @@ bundle:
     codesign --verify --deep --strict "$app"
     echo "$app"
 
-# Linux: puts `kea` and `kea-app` below ~/.local/opt/kea, and Kea into the app launcher
+# Linux: puts `kea` and `kea-app` below ~/.local/opt/kea, and Kea into the app launcher. Plugins there are updated
 [linux]
 install:
     #!/bin/sh
@@ -104,10 +104,23 @@ install:
     StartupWMClass=$id
     END
     echo "Installed $all/$version"
+    # A plugin of the repository that was added from a copy below "$all/plugins" gets the files of this commit.
+    # A copy and not a link: Kea does not load a plugin whose folder is a link.
+    plugins=
+    for source in plugins/*/; do
+        name=$(basename "$source")
+        [ -d "$all/plugins/$name" ] || continue
+        git archive HEAD "plugins/$name" | tar -x -C "$all"
+        plugins="$plugins $name"
+    done
     # A server that runs is still the old one. What runs in its panes goes on (decision 4).
     if "$all/current/kea" server show >/dev/null 2>&1; then
         "$all/current/kea" server stop
         "$all/current/kea" server start
+        # A new server takes no new right of a plugin by itself: 'load' does.
+        for name in $plugins; do
+            "$all/current/kea" plugin load "$name" || echo "Not loaded: $name" >&2
+        done
     fi
     # The versions before go, but not one that a program still runs from, such as a worker or an open window.
     running=$(readlink /proc/[0-9]*/exe || true)

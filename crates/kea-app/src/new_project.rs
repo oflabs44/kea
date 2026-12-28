@@ -212,13 +212,17 @@ impl NewProject {
         };
         let part = || col().w_full().gap(6.0);
         let boxed = |field: El, is_at: bool| {
-            let line = if is_at { theme.active } else { theme.line };
+            let line = if is_at {
+                rgb(theme.active)
+            } else {
+                ground::hair(theme)
+            };
             el().w_full()
                 .px(EDGE - LINE)
                 .py(6.0)
                 .radius(round::CONTROL)
                 .fill(rgb(theme.surface))
-                .border(LINE, rgb(line))
+                .border(crate::layout::HAIR, line)
                 .child(field)
         };
         let input = |key: &str, edit: &TextEdit| {
@@ -285,7 +289,7 @@ impl NewProject {
                 .color(rgb(theme.ink));
             line(format!("folder-{at}"))
                 .pr(EDGE - LINE - 5.0)
-                .border_sides([0.0, 0.0, LINE, 0.0], ground::hair(theme))
+                .border_sides([0.0, 0.0, crate::layout::HAIR, 0.0], ground::hair(theme))
                 .child(sign(icon(&FOLDER, SIGN)))
                 .child(path.grow(1.0).min_w(0.0).truncate_head())
                 .children(
@@ -319,7 +323,7 @@ impl NewProject {
             .radius(round::CONTROL)
             .fill(rgb(theme.surface))
             .padding(LINE)
-            .border(LINE, ground::hair(theme))
+            .border(crate::layout::HAIR, ground::hair(theme))
             .children(rows)
             .child(add);
         let edge = |spot: Spot| {
@@ -378,7 +382,14 @@ impl NewProject {
             .px(EDGE - LINE)
             .gap(STEP)
             .items_center()
-            .border(LINE, rgb(edge(Spot::Local)))
+            .radius(round::CONTROL)
+            .border(
+                crate::layout::HAIR,
+                match self.at == Spot::Local {
+                    true => rgb(theme.active),
+                    false => ground::hair(theme),
+                },
+            )
             .cursor(rune::Cursor::Pointer)
             .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Local, tx))
@@ -407,10 +418,7 @@ impl NewProject {
         let title = text("New project").font(theme.medium).color(rgb(theme.ink));
         // As Escape: what was written stays.
         let close = cross("Close".to_owned(), true, theme).on_press(|s: &mut Window| s.leave_new());
-        let head = bar((0.0, 0.0), theme)
-            .pl(EDGE)
-            .child(title.grow(1.0))
-            .child(close);
+        let head = bar((0.0, 0.0)).pl(EDGE).child(title.grow(1.0)).child(close);
         let body = col()
             .w_full()
             .px(EDGE)

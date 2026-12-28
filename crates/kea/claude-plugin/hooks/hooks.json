@@ -1,7 +1,15 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "\"$KEA_BIN\" guide hello" }] }
+      {
+        "hooks": [
+          { "type": "command", "command": "\"$KEA_BIN\" guide hello" },
+          { "type": "command", "command": "\"$KEA_BIN\" guide resumes" }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "\"$KEA_BIN\" guide resumes" }] }
     ]
   },
   "modules": ["./register.tsx"]
