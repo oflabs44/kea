@@ -89,10 +89,15 @@ impl Grounds {
         let header = mix(colours.ink, colours.surface, 0.07);
         let card = |ground| card(colours).over(ground);
         let of = |on: &[Rgb]| Ground::of(colours, on);
+        let mut floats = of(&[colours.floats, card(colours.floats)]);
+        // What floats has a second share in a dark theme: a shadow says little there, so its line has to say more.
+        if !colours.is_light() {
+            floats.line.share = (floats.line.share * 1.5).min(1.0);
+        }
         Grounds {
             content: of(&[colours.surface, header]),
             sidebar: of(&[colours.sidebar]),
-            floats: of(&[colours.floats, card(colours.floats)]),
+            floats,
             page: of(&[colours.surface, card(colours.surface)]),
             view: of(&[colours.surface, colours.floats]),
             header,
