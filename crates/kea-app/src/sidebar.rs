@@ -14,8 +14,8 @@ use kea_client::{
 use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
-    Current, Cursor, El, Icon, PayloadHover, PointerEvent, ScrollSpec, TextStyle, Tx, col, el,
-    icon, memo, row, spacer, text, tok,
+    Current, Cursor, Easing, El, Icon, LoopSpec, PayloadHover, PointerEvent, ScrollSpec, TextStyle,
+    Tx, col, el, icon, memo, row, spacer, text, tok,
 };
 
 use crate::about::{self, About};
@@ -82,8 +82,19 @@ const APART: f32 = 10.0;
 const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
-/// So many characters of its name a row keeps, before the name of a long computer is cut.
-const KEPT: usize = 12;
+/// A row that says its computer has two lines: the first one in its top [`FIRST`], and the computer below the name.
+const TWO: f32 = 46.0;
+const FIRST: f32 = 30.0;
+const SECOND: f32 = 16.0;
+/// The band of light over the name of an agent that works: how wide it is with its soft sides, and how far it goes. That
+/// is the same for each name, also a short one, so that all of them are one movement.
+const BAND: f32 = 40.0;
+const SPAN: f32 = WIDTH - 2.0 * SIDE - SIDE - BOX - 2.0 * STEP - STATE - 12.0;
+/// How long the band needs for one pass, and then the rest, in milliseconds.
+const CROSS: u32 = 2000;
+const REST: u32 = 4000;
+/// Frames in a second while it passes. In the rest, nothing is drawn.
+const RATE: f32 = 24.0;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The line from an orchestrator to its agents is below the middle of its sign. Their grounds begin right of it, so it
@@ -97,6 +108,65 @@ static ELBOW: Icon = Icon::svg(
     "elbow",
     r#"<svg viewBox="0 0 10.5 10.5"><path fill="none" stroke="currentColor" stroke-width="1" d="M.5 0V5A5 5 0 0 0 5.5 10H10.5"/></svg>"#,
 );
+
+/// How the name of an agent that works looks: as any other at rest, and a soft band of light makes it brighter, then
+/// rests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shimmer {
+    /// The person wants less motion.
+    Still,
+    /// A band that starts now waits so many seconds, to be in step with the others.
+    Moves { wait: f64 },
+}
+
+impl Shimmer {
+    /// `now`: the time of the clock, in milliseconds.
+    pub fn new(is_still: bool, now: i64) -> Self {
+        let period = i64::from(CROSS + REST);
+        match is_still {
+            true => Self::Still,
+            false => Self::Moves {
+                wait: (-now).rem_euclid(period) as f64 / 1000.0,
+            },
+        }
+    }
+
+    /// `room`: how wide the name can be. A longer one goes out softly, as any name.
+    fn over(self, name: &str, font: TextStyle, color: Rgb, under_mouse: Rgb, room: f32) -> El {
+        let (width, height) = measure(name, &[], font, None);
+        let width = width.ceil().min(room.max(0.0));
+        let written = |color| named(name, font, color).w(width);
+        let Self::Moves { wait } = self else {
+            return named(name, font, color).group_color(rgb(under_mouse));
+        };
+        // A window slides over the name, and the bright name in it slides back by as much, so it stays
+        // in its place. Rune moves such a pair without drawing the rest of the window again, and draws
+        // nothing while the curve is flat.
+        const MOVE_THEN_REST: Easing = Easing::Piecewise(&[
+            [0.0, 0.0],
+            [CROSS as f32 / (CROSS + REST) as f32, 1.0],
+            [1.0, 1.0],
+        ]);
+        let slide = |from: f32, to: f32| {
+            let period = f64::from(CROSS + REST) / 1000.0;
+            let slide = LoopSpec::slide(period, [from / BAND, 0.0], [to / BAND, 0.0]);
+            LoopSpec {
+                delay: wait,
+                ..slide.easing(MOVE_THEN_REST).fps(RATE)
+            }
+        };
+        let part = || el().absolute(0.0, 0.0).size(BAND, height);
+        let bright = written(under_mouse).absolute(0.0, 0.0);
+        let bright = part().looping(slide(BAND, -SPAN)).child(bright);
+        let band = part()
+            .clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0)
+            .looping(slide(-BAND, SPAN))
+            .a11y_hidden()
+            .child(bright);
+        let base = written(color).group_color(rgb(under_mouse));
+        el().size(width, height).child(base).child(band)
+    }
+}
 
 /// The projects that a person folded. They last as long as the window.
 #[derive(Debug, Default, PartialEq)]
@@ -849,6 +919,7 @@ pub struct Sidebar<'a> {
     pub landing: Option<&'a Landing>,
     /// The order just changed, so each project moves to its new place.
     pub glides: bool,
+    pub shimmer: Shimmer,
 }
 
 impl Sidebar<'_> {
@@ -888,11 +959,13 @@ impl Sidebar<'_> {
             (&self.new_project, &self.tools, &self.rings, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
             (self.landing, self.glides),
+            // Not the wait: a band that runs goes on.
+            std::mem::discriminant(&self.shimmer),
         );
         memo("sidebar", version, || self.build(theme))
     }
 
-    /// Each row is one line. The tree alone holds an orchestrator and its agents together.
+    /// The tree alone holds an orchestrator and its agents together.
     fn build(&self, theme: &Theme) -> El {
         // Where the window has no buttons of its own at the left, the one of the sidebar stands there, as it does while
         // the sidebar is hidden.
@@ -938,7 +1011,7 @@ impl Sidebar<'_> {
                 after_open = matches!(first.is, Is::Open(_));
             }
             let line = mix(theme.quiet, theme.surface, 0.45);
-            let rows = team.iter().map(|row| row.view(theme, line));
+            let rows = team.iter().map(|row| row.view(theme, line, self.shimmer));
             let rows = col()
                 .mx(SIDE)
                 .mt(above)
@@ -948,7 +1021,7 @@ impl Sidebar<'_> {
             if let Some((_, all)) = projects.last_mut() {
                 all.push(rows);
             }
-            used += above + team.len() as f32 * (ROW + BETWEEN);
+            used += above + team.iter().map(|row| row.height() + BETWEEN).sum::<f32>();
         }
         let last = projects.last().and_then(|(key, _)| key.cloned());
         let projects = projects.into_iter();
@@ -1149,18 +1222,18 @@ impl Row<'_> {
         }
     }
 
-    /// At the right end of the line, the same in each row: its computer, and how the agent does.
-    fn ends(&self, theme: &Theme) -> [Option<El>; 2] {
-        let at = self.under.as_ref().map(|under| {
-            let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
-            let name = named(&under.name, theme.small, theme.quiet);
-            let at = row().h(layout::SMALL_BUTTON).ml(STEP);
-            let at = at.items_center().gap(GAP).label(under.said()).child(sign);
-            under.pressed(at.child(name.max_w(self.computer_room(theme))))
-        });
-        let state = self
-            .status
-            .and_then(|status| state(status, self.is_old, theme));
+    fn height(&self) -> f32 {
+        if self.under.is_some() { TWO } else { ROW }
+    }
+
+    /// The height of its first line, which its sign, name, and state stand in the middle of.
+    fn first(&self) -> f32 {
+        if self.under.is_some() { FIRST } else { ROW }
+    }
+
+    /// At the right end of the first line, the same in each row: how the agent does.
+    fn end(&self, theme: &Theme) -> El {
+        let state = self.status.and_then(|status| state(status, theme));
         let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         // The cross takes the place of the state, so nothing moves.
         let closes = self.closes.map(|closes| self.cross(closes, theme));
@@ -1169,21 +1242,21 @@ impl Row<'_> {
             None => state,
         });
         let place = el().size(STATE, STATE).ml(STEP).center();
-        [at, Some(place.children(state).children(closes))]
+        place.children(state).children(closes)
     }
 
-    /// How wide the name of its computer can be. The row's own name keeps [`KEPT`] characters, or all of a shorter one.
-    fn computer_room(&self, theme: &Theme) -> f32 {
-        let (left, font) = match self.is {
-            Is::Agent { .. } => (INDENT + SIDE, sized(theme.medium, 0.5)),
-            _ => (SIDE, sized(theme.medium, 1.0)),
-        };
-        let kept: String = self.name.chars().take(KEPT).collect();
-        let kept = measure(&kept, &[], font, None).0.ceil();
-        // Before the name, and after it: the computer's sign, the state, and the edge.
-        let before = left + BOX + STEP + self.files.width();
-        let after = STEP + layout::icon::TINY + GAP + STEP + STATE + 12.0;
-        (WIDTH - 2.0 * SIDE - before - kept - after).max(0.0)
+    /// The second line: its computer, from `left` on, where the name begins.
+    fn computer(&self, left: f32, theme: &Theme) -> Option<El> {
+        let under = self.under.as_ref()?;
+        let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
+        let name = named(&under.name, theme.small, theme.quiet);
+        let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
+        let at = under.pressed(at.label(under.said()).child(sign).child(name));
+        let line = row().absolute(left, TWO - SECOND - 6.0);
+        Some(
+            line.size(WIDTH - 2.0 * SIDE - left - 12.0, SECOND)
+                .child(at),
+        )
     }
 
     /// Under the mouse, or when it has the keys.
@@ -1218,8 +1291,19 @@ impl Row<'_> {
         part.opacity(if self.is_old { 0.5 } else { 1.0 })
     }
 
+    /// The name of a tab or an agent, which begins `left` from the edge of the row. One that is known to work moves.
+    fn written(&self, left: f32, font: TextStyle, ink: Rgb, shimmer: Shimmer, theme: &Theme) -> El {
+        if self.status != Some(ProgramStatus::Working) || self.is_old {
+            return named(&self.name, font, ink).group_color(rgb(theme.ink));
+        }
+        // After the name: the sign of its files, the state, and the edge.
+        let room = WIDTH - 2.0 * SIDE - left - self.files.width() - STEP - STATE - 12.0;
+        // Also a chosen one starts from the colour at rest, so that the light can be seen on it.
+        shimmer.over(&self.name, font, resting(theme), theme.ink, room)
+    }
+
     /// `line`: the colour of the line from an orchestrator to its agents.
-    fn view(&self, theme: &Theme, line_colour: Rgb) -> El {
+    fn view(&self, theme: &Theme, line_colour: Rgb, shimmer: Shimmer) -> El {
         let under = match self.is {
             Is::Agent { .. } => self.task(),
             _ => self.beside.clone(),
@@ -1238,8 +1322,9 @@ impl Row<'_> {
         }
         let line = row()
             .label(label + self.files.word())
-            .h(ROW)
+            .h(self.height())
             .pr(12.0)
+            .pb(self.height() - self.first())
             .items_center()
             .hover_group();
         // That of a project can be dragged, so it waits until the button is up.
@@ -1261,7 +1346,7 @@ impl Row<'_> {
             _ => 0.0,
         };
         let back = el().absolute(left, 0.0).radius(round::PART);
-        let back = back.size(WIDTH - 2.0 * SIDE - left, ROW);
+        let back = back.size(WIDTH - 2.0 * SIDE - left, self.height());
         let back = match is_chosen {
             true => back.fill(ground::chosen(theme)),
             false => back.fill(ground::hover(theme)).group_opacity(0.0, 1.0),
@@ -1284,7 +1369,7 @@ impl Row<'_> {
         // The chosen one has the full ink, and the others stand back a little.
         let ink = match is_chosen {
             true => theme.ink,
-            false => mix(theme.ink, theme.quiet, 0.45),
+            false => resting(theme),
         };
         match self.is {
             Is::Open(id) | Is::Folded(id) | Is::Bare(id) => {
@@ -1305,12 +1390,12 @@ impl Row<'_> {
                 };
                 line.child(self.aged(self.heading(theme)))
                     .child(self.new_tab(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
             }
             Is::Tab { id, goes, .. } => {
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
-                let name = named(&self.name, sized(theme.medium, 1.0), ink);
-                let name = name.group_color(rgb(theme.ink));
+                let font = sized(theme.medium, 1.0);
+                let name = self.written(SIDE + BOX + STEP, font, ink, shimmer, theme);
                 let name = row().grow(1.0).min_w(0.0).items_center().child(name);
                 let words = name.children(self.files.view(theme));
                 line.key(tab_key(id))
@@ -1318,7 +1403,8 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window, tx: &mut Tx| s.click(id, goes, tx))
                     .children(sign.map(|sign| self.aged(sign.mr(STEP))))
                     .child(self.aged(words))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
+                    .children(self.computer(SIDE + BOX + STEP, theme))
             }
             Is::Agent { at, is_last } => {
                 let line = match at {
@@ -1333,13 +1419,15 @@ impl Row<'_> {
                     }
                 };
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
-                let name = named(&self.name, sized(theme.medium, 0.5), ink);
-                let name = name.group_color(rgb(theme.ink));
+                let font = sized(theme.medium, 0.5);
+                let left = INDENT + SIDE + BOX + STEP;
+                let name = self.written(left, font, ink, shimmer, theme);
                 let name = row().grow(1.0).min_w(0.0).items_center().child(name);
                 line.pl(INDENT + SIDE)
                     .children(sign.map(|sign| self.aged(sign.mr(STEP))))
                     .child(self.aged(name.children(self.files.view(theme))))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
+                    .children(self.computer(INDENT + SIDE + BOX + STEP, theme))
                     .children(self.tree(is_last, line_colour))
             }
             Is::Done(id) => {
@@ -1349,7 +1437,7 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window| s.find(Lists::Done(id)))
                     .child(self.aged(name.grow(1.0)))
                     .children(self.files.view(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
                     .children(self.tree(true, line_colour))
             }
             Is::Hidden(id) => {
@@ -1359,16 +1447,16 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window| s.find(Lists::Hidden(id)))
                     .child(name.grow(1.0))
                     .children(self.files.view(theme))
-                    .children(self.ends(theme).into_iter().flatten())
+                    .child(self.end(theme))
             }
         }
     }
 
     /// The line of an orchestrator at one of its rows: down from the row above, round the corner to the ground of
-    /// this one, in its middle, and on to the next one.
+    /// this one, in the middle of its first line, and on to the next one.
     fn tree(&self, is_last: bool, colour: Rgb) -> [El; 2] {
-        let top = ROW / 2.0 + LINE / 2.0 - TURN;
-        let end = if is_last { top } else { ROW };
+        let top = self.first() / 2.0 + LINE / 2.0 - TURN;
+        let end = if is_last { top } else { self.height() };
         let down = el().absolute(STEM, -BETWEEN).size(LINE, end + BETWEEN);
         let turn = icon(&ELBOW, TURN).color(rgb(colour));
         [down.fill(rgb(colour)), turn.absolute(STEM, top)]
@@ -1448,10 +1536,10 @@ impl Row<'_> {
     }
 }
 
-/// How an agent does, at the right end of its row. `is_old`: its machine went away, so nothing is known to go on.
-pub fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
+/// How an agent does, at the right end of its row.
+pub fn state(status: ProgramStatus, theme: &Theme) -> Option<El> {
     match status {
-        ProgramStatus::Working => Some(agent::working(!is_old, theme)),
+        ProgramStatus::Working => Some(agent::working(theme)),
         _ => agent::dot(status, theme),
     }
 }
@@ -1468,6 +1556,11 @@ fn tab_key(tab: On<TabId>) -> String {
 
 fn agent_key(pane: On<PaneId>) -> String {
     format!("agent-{}-{}", pane.machine.0, pane.id.0)
+}
+
+/// The name of a tab or an agent that is not the chosen one.
+fn resting(theme: &Theme) -> Rgb {
+    mix(theme.ink, theme.quiet, 0.45)
 }
 
 fn named(name: &str, font: TextStyle, color: Rgb) -> El {

@@ -742,7 +742,7 @@ impl Window {
         };
         let sign = match group {
             Group::NeedsYou => dot(theme.needs_you),
-            Group::Working => agent::working(true, theme),
+            Group::Working => agent::working(theme),
             Group::Waits => dot(theme.quiet),
             // Nobody has it yet.
             Group::Next => el()

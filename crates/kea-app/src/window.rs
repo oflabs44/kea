@@ -65,7 +65,7 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Folded, Landing, Sidebar, Waiting};
+use crate::sidebar::{self, Folded, Landing, Shimmer, Sidebar, Waiting};
 use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -856,6 +856,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             height: h,
             landing: s.landing.as_ref().map(|(_, landing)| landing),
             glides: s.glides,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
         };
         let place = Rect {
             w: sidebar::WIDTH,
@@ -6214,6 +6215,29 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_row_that_says_its_computer_has_two_lines_and_the_list_counts_both() {
+        let mut fake = Fake::two();
+        let tabs = (10..16).map(|id| tab(id, &[id])).collect();
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![project(1, "bar", tabs)],
+            ..Work::default()
+        })));
+        // Rows of one line would all fit here.
+        fake.window.set_viewport((SIDE + 1000.0, 462.0), 1.0);
+        fake.frame();
+        let all = fake.window.elements();
+        let of = |key: &str| ends(&all, key);
+        let high = |key: &str| of(key).1 - of(key).0;
+        assert_eq!((high("tab-0-10"), high("tab-1-10")), (32.0, 46.0));
+        assert_eq!(of("tab-1-11").0, of("tab-1-10").1 + 2.0);
+        let top = of("tab-0-10").0;
+        fake.window
+            .wheel_event(rune::WheelEvent::new(0.0, -40.0).at(40.0, top + 4.0));
+        fake.frame();
+        assert_ne!(ends(&fake.window.elements(), "tab-0-10").0, top);
+    }
+
+    #[test]
     fn the_keys_never_leave_a_line_of_the_tasks_a_few_points_below_another() {
         let mut fake = Fake::new(1, pane(1));
         let person =
@@ -8737,7 +8761,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_ring_turns_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
+    fn a_name_moves_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();
