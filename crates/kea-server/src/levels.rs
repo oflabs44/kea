@@ -34,7 +34,8 @@ pub fn of_ask(ask: &Ask) -> Level {
         Ask::OpenPick { .. }
         | Ask::Lend(_)
         | Ask::Join { .. }
-        | Ask::Connections {}
+        | Ask::Connections { .. }
+        | Ask::Connect { .. }
         | Ask::BeginDrop { .. }
         | Ask::SendDrop { .. } => Level::Control,
     }

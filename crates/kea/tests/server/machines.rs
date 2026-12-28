@@ -4,8 +4,8 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::net::UnixListener;
-use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use kea_protocol::client::{Ask, FromClient};
 use kea_protocol::frame;
@@ -638,7 +638,7 @@ fn a_machine_that_hangs_is_tried_with_growing_pauses() {
     eventually("it was tried four times", || {
         count += near.tried().len();
         if count > tries.len() {
-            tries.push(std::time::Instant::now());
+            tries.push(Instant::now());
         }
         tries.len() == 4
     });
@@ -714,12 +714,233 @@ fn a_refused_sign_in_is_not_tried_again_until_somebody_looks() {
     let (table, why) = table.split_once("\n\n").unwrap();
     assert!(!table.contains("publickey"), "{table}");
     assert!(why.contains("Permission denied (publickey)"), "{why}");
+    assert!(
+        why.contains("unlock it, and run 'kea machine connect'"),
+        "{why}"
+    );
     std::thread::sleep(Duration::from_secs(1));
     near.tried();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(near.tried(), [] as [String; 0]);
     list();
     eventually("it is tried again", || !near.tried().is_empty());
+}
+
+/// The main address can be silent in two ways: nothing answers, or something takes the connection and says nothing.
+#[test]
+fn a_silent_address_holds_up_neither_a_command_nor_the_server() {
+    let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mute.local_addr().unwrap().port();
+    let says_nothing = format!(
+        "exec /usr/bin/ssh -F /dev/null -oBatchMode=yes -oConnectTimeout=10 -p {port} 127.0.0.1 true"
+    );
+    for silent in ["exec sleep 1000", &says_nothing] {
+        let (far, _server) = home();
+        let near = Near::new(&far, &["main", "pc"]);
+        near.settings(&format!(
+            "[machines.pc]\naddresses = [\"main\", \"pc\"]\nprofile = {:?}\n",
+            far.profile()
+        ));
+        near.host("main", silent);
+        let begin = Instant::now();
+        near.run(&["project", "list"]);
+        let took = begin.elapsed();
+        assert!(took > Duration::from_millis(900), "{silent}: {took:?}");
+        assert!(took < Duration::from_secs(5), "{silent}: {took:?}");
+        let begin = Instant::now();
+        let _near_server = near.serve();
+        eventually("the server here is connected over the second one", || {
+            let list = near.kea(&["machine", "list"]).stdout;
+            String::from_utf8_lossy(&list).contains("connected from here over pc")
+        });
+        let took = begin.elapsed();
+        assert!(took < Duration::from_secs(5), "{silent}: {took:?}");
+    }
+}
+
+/// The program that keeps the keys was locked, and the person unlocks it for a connection of their own.
+#[test]
+fn a_connection_that_gets_through_ends_the_rest_after_a_refused_sign_in() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    // The server here has no `BY_HAND`. It is refused until the command got through.
+    near.host(
+        "pc",
+        r#"if [ "$BY_HAND" ]; then sleep 2; touch "$near/unlocked"
+        elif [ ! -e "$near/unlocked" ]; then
+            echo refused >> "$near/refused"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255
+        fi
+        far"#,
+    );
+    let _near_server = near.serve();
+    eventually("the server is refused", || {
+        near.path.join("refused").exists()
+    });
+    let mut by_hand = near.command(env!("CARGO_BIN_EXE_kea"));
+    by_hand.args(["--on", "pc", "project", "list"]);
+    let out = by_hand.env("BY_HAND", "1").output().unwrap();
+    assert!(out.status.success(), "{}", said_by(&out));
+    // Asked there: a look at the list here would make it try.
+    eventually("the server here is connected", || {
+        let list = far.run(&["machine", "list"]);
+        list["machines"][0]["connection"] == "connected from there"
+    });
+    // One try for one connection, and not again and again.
+    let refused = fs::read_to_string(near.path.join("refused")).unwrap();
+    assert!(refused.lines().count() <= 2, "{refused}");
+}
+
+/// What `kea machine connect` says of its one machine, and how it ended.
+fn connects(out: &Output) -> (Option<i32>, Value) {
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    (out.status.code(), said["machines"][0].clone())
+}
+
+#[test]
+fn a_person_need_not_wait_for_the_next_try() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["main", "pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"main\", \"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host("main", "echo 'no route' >&2; exit 255");
+    near.host(
+        "pc",
+        "echo 'me@pc: Permission denied (publickey).' >&2; exit 255",
+    );
+    let _near_server = near.serve();
+    let connect = || connects(&near.kea(&["--json", "machine", "connect", "pc"]));
+    let (code, said) = connect();
+    let why = said["why"].as_str().unwrap();
+    assert_eq!((code, &said["connected"]), (Some(1), &json!(false)));
+    for part in [
+        "main: no route",
+        "pc: me@pc: Permission denied",
+        "unlock it",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+    // Nobody but the command ends this pause of an hour.
+    fs::remove_file(near.path.join("hosts/pc")).unwrap();
+    let begin = Instant::now();
+    let (code, said) = connect();
+    let expected = json!({
+        "name": "pc", "connected": true, "connection": "connected from here over pc", "why": null
+    });
+    assert_eq!((code, said), (Some(0), expected));
+    assert!(begin.elapsed() < Duration::from_secs(5));
+}
+
+/// This computer cannot open anything to the other one, but a window there is connected to here.
+#[test]
+fn a_client_from_there_lets_its_own_server_connect() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host(
+        "pc",
+        r#"[ "$BY_HAND" ] || [ -e "$near/unlocked" ] || {
+            echo refused >> "$near/refused"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255; }
+        far"#,
+    );
+    let _near_server = near.serve();
+    let connect = || connects(&far.kea(&["--json", "machine", "connect", "laptop"]));
+    let (code, said) = connect();
+    assert_eq!(code, Some(1));
+    let why = said["why"].as_str().unwrap();
+    assert!(
+        why.contains("Nothing from another computer is connected"),
+        "{why}"
+    );
+    assert!(why.contains("On laptop, open the window of Kea"), "{why}");
+
+    // `kea events` stays connected as the window does.
+    let mut events = near.command(env!("CARGO_BIN_EXE_kea"));
+    events.args(["--on", "pc", "events"]).env("BY_HAND", "1");
+    let out = fs::File::create(near.path.join("events")).unwrap();
+    let mut events = events.stdout(out).spawn().unwrap();
+    eventually(
+        "it is connected, and the server there was refused again",
+        || {
+            let events = fs::metadata(near.path.join("events")).unwrap().len();
+            let refused = fs::read_to_string(near.path.join("refused")).unwrap_or_default();
+            events > 0 && refused.lines().count() >= 2
+        },
+    );
+    // It is never connected yet, so the name of this host is what it will come with.
+    let host = Command::new("uname").arg("-n").output().unwrap().stdout;
+    let host = String::from_utf8(host).unwrap();
+    let host = host.trim().split('.').next().unwrap();
+    fs::write(near.path.join("unlocked"), "").unwrap();
+    let by_host = far.kea(&["--json", "machine", "connect", host]);
+    // The name of the settings there, which that server never reached itself.
+    let folder = far.path.join(format!(".config/kea-{}", far.profile()));
+    fs::create_dir_all(&folder).unwrap();
+    let settings = "[machines.laptop]\naddresses = [\"laptop\"]\nconnect = false\n";
+    fs::write(folder.join("settings.toml"), settings).unwrap();
+    let known = far
+        .path
+        .join(format!("state/kea-{}/machines", far.profile()));
+    fs::create_dir_all(&known).unwrap();
+    fs::write(known.join("laptop"), id_of(&near)).unwrap();
+    let by_name = connect();
+    events.kill().unwrap();
+    events.wait().unwrap();
+    for (code, said) in [connects(&by_host), by_name] {
+        let there = json!("connected from there");
+        assert_eq!((code, &said["connection"]), (Some(0), &there), "{said}");
+    }
+}
+
+/// Each try there can ask the person for their key, so an agent here cannot make it happen again and again.
+#[test]
+fn a_client_from_there_is_not_asked_again_and_again() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host(
+        "pc",
+        r#"[ "$BY_HAND" ] || { echo refused >> "$near/refused"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255; }
+        far"#,
+    );
+    let _near_server = near.serve();
+    let mut events = near.command(env!("CARGO_BIN_EXE_kea"));
+    events.args(["--on", "pc", "events"]).env("BY_HAND", "1");
+    let mut events = events.stdout(Stdio::null()).spawn().unwrap();
+    let refused = || {
+        let refused = fs::read_to_string(near.path.join("refused")).unwrap_or_default();
+        refused.lines().count()
+    };
+    // At its start, and when the client got through.
+    eventually("the server there was refused twice", || refused() == 2);
+    let asks = || {
+        let mut kea = far.command(env!("CARGO_BIN_EXE_kea"));
+        kea.args(["machine", "connect", "laptop"]);
+        kea.stdout(Stdio::null()).spawn().unwrap()
+    };
+    let mut asks = [asks(), asks(), asks()];
+    eventually("it is tried for the first one", || refused() == 3);
+    std::thread::sleep(Duration::from_secs(2));
+    let tried = refused();
+    for one in asks.iter_mut().chain([&mut events]) {
+        one.kill().unwrap();
+        one.wait().unwrap();
+    }
+    assert_eq!(tried, 3);
 }
 
 /// The far server, started again where `ssh` only leaves a note.
