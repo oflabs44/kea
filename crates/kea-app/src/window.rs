@@ -1373,11 +1373,7 @@ impl Window {
                     let has_missed = all.any(|(at, one)| self.is_missed(at, one));
                     has_missed.then(|| "some that you did not see".to_owned())
                 }
-                tools::Which::Tasks => {
-                    let count = self.tasks_for_person();
-                    (count > 0).then(|| format!("{count} for you"))
-                }
-                tools::Which::Find | tools::Which::Settings => None,
+                tools::Which::Find | tools::Which::Tasks | tools::Which::Settings => None,
             };
             Tool {
                 which,
@@ -2625,6 +2621,7 @@ impl Window {
                 Choice::CloseForGood(what) => self.close_for_good(what, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Edit(edit) => self.edit(edit, tx),
+                Choice::Task(id) => self.read_task(id, tx),
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 Choice::NewProject(machine) => self.new_project(machine, tx),
                 Choice::NewTab(project) => self.new_tab(project, tx),
@@ -3906,6 +3903,7 @@ impl Window {
             Action::Settings => self.open_page(tx),
             Action::Tasks => self.open_tasks(tx),
             Action::TurnTasks => self.turn_tasks(),
+            Action::FindTask => self.find_task(tx),
             Action::EndTask => self.end_task(tx),
             Action::FreeTask => self.free_task(tx),
             Action::CancelTask => self.cancel_task(tx),
@@ -6117,10 +6115,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let [x, _, w, _] = all.iter().find(is_it).unwrap().rect;
             (x, x + w)
         };
-        let begins = place("Tasks", SIDE).0;
-        assert_eq!(place("Next", SIDE).0, begins);
+        let begins = place("Now", SIDE).0;
+        assert_eq!(begins, SIDE + layout::INNER);
         assert_eq!(place("t", SIDE).0, begins);
-        assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - layout::INNER);
+        assert_eq!(place("nobody has it yet", SIDE).0, begins);
     }
 
     /// Its top and its bottom.
@@ -6144,7 +6142,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         // The line of the header is its last point.
         // As much room as beside a row.
         assert_eq!(ends(&all, "project-0-1000").0, TITLE + 8.0);
-        assert_eq!(ends(&all, "tasks-done").0, TITLE);
+        assert_eq!(ends(&all, "task-0-1").0, TITLE + 8.0 + 32.0 + 2.0);
         let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
         assert_eq!(foot, [(620.0, 652.0); 4]);
     }
@@ -6271,39 +6269,23 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn the_keys_never_leave_a_line_of_the_tasks_a_few_points_below_another() {
+    fn the_keys_always_show_the_whole_chosen_task_and_the_first_one_with_the_name_of_its_group() {
         let mut fake = Fake::new(1, pane(1));
-        let person =
-            json!({ "state": "waits", "pane": 1, "on": { "for": "person", "title": "Merge" } });
-        let works = json!({ "state": "working", "pane": 1 });
-        let next = json!({ "state": "next" });
-        let states = [
-            &person, &person, &person, &works, &works, &works, &next, &next, &next,
-        ];
-        let tasks = (1..).zip(states).map(|(id, state)| (id, state.clone(), id));
+        let tasks = (1..10).map(|id| (id, json!({ "state": "next" }), id));
         fake.has_tasks(&tasks.collect::<Vec<_>>());
         fake.window.update(|s, tx| s.open_tasks(tx));
-        for height in [240.0, 263.0, 301.0] {
-            let size = (SIDE + 1000.0, height);
-            fake.window.set_viewport(size, 1.0);
-            fake.frame();
-            for key in [rune::Key::Down, rune::Key::Up] {
-                for _ in 0..20 {
-                    fake.system_key(key.clone());
-                    fake.frame();
-                    fake.frame();
-                    let all = fake.window.elements();
-                    let id = fake.window.state.chosen_id().unwrap();
-                    let row = |id: u64| ends(&all, &format!("task-0-{id}"));
-                    let head = TITLE + layout::ROW + layout::LINE;
-                    let (top, end) = row(id);
-                    assert!(
-                        top >= head && end <= height,
-                        "{id}: {top} to {end} of {height}"
-                    );
-                    // A whole row is below the name at the top.
-                    assert!((1..=9).any(|id| row(id).0 == head), "{id} at {height}");
-                }
+        let height = 263.0;
+        fake.window.set_viewport((SIDE + 1000.0, height), 1.0);
+        fake.frame();
+        for key in [rune::Key::Down, rune::Key::Up] {
+            for _ in 0..20 {
+                fake.system_key(key.clone());
+                fake.frame();
+                fake.frame();
+                let id = fake.window.state.chosen_id().unwrap();
+                let (top, end) = ends(&fake.window.elements(), &format!("task-0-{id}"));
+                let least = if id == 1 { TITLE + 40.0 } else { TITLE };
+                assert!(top >= least && end <= height, "{id}: {top} to {end}");
             }
         }
     }
@@ -6326,7 +6308,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         // Nobody has it any more.
         goes(&mut fake, 8);
         assert_eq!(fake.window.state.shown_page(), None);
-        // Also one that is done, in a group that is folded.
+        // Also one that is finished.
         goes(&mut fake, 7);
         assert_eq!(fake.window.state.shown_page(), Some(Which::Tasks));
         assert_eq!(fake.window.state.chosen_id(), Some(1));
@@ -6345,49 +6327,89 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             (3, works.clone(), 9),
             (4, works.clone(), 3),
             (5, person.clone(), 7),
+            (6, done.clone(), 8),
         ]);
         fake.window.update(|s, tx| s.open_tasks(tx));
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             seen.push(fake.window.state.chosen_id());
             fake.system_key(rune::Key::Down);
         }
-        // What needs the person is first, the oldest before the others, and what is done is folded.
-        assert_eq!(seen, [Some(5), Some(4), Some(3), Some(2), None]);
+        // What works, the oldest first, then what waits, and what is next. Then what was finished last.
+        assert_eq!(seen, [4, 3, 5, 2, 6, 1].map(Some));
         // After the last one comes the first.
-        fake.system_key(rune::Key::Down);
         assert_eq!(fake.window.state.chosen_id(), Some(4));
-        // It ends, and what is done is still folded.
         let rest = [(2, next, 2), (3, works, 9), (5, person, 7)];
         fake.has_tasks(&[&rest[..], &[(4, done, 10)]].concat());
         assert_eq!(fake.window.state.chosen_id(), Some(4));
         fake.system_key(rune::Key::Up);
-        fake.system_key(rune::Key::Up);
         assert_eq!(fake.window.state.chosen_id(), Some(2));
         fake.has_tasks(&[rest[1].clone(), rest[2].clone()]);
-        assert_eq!(fake.window.state.chosen_id(), Some(3));
+        assert_eq!(fake.window.state.chosen_id(), Some(5));
     }
 
     #[test]
-    fn the_page_shows_this_project_alone_until_it_opens_again() {
+    fn the_board_opens_with_this_project_alone() {
         let next = json!({ "state": "next" });
         let mut fake = Fake::new(1, pane(1));
         // A later 'project' takes the place of the first.
         let other = json!({ "state": "next", "project": 2000 });
         fake.has_tasks(&[(1, other, 1), (2, next, 2)]);
         fake.window.update(|s, tx| s.open_tasks(tx));
-        assert_eq!(fake.window.state.chosen_id(), Some(1));
-        fake.system_key(rune::Key::Tab);
         assert_eq!(fake.window.state.chosen_id(), Some(2));
         // Nothing else is there to go to.
-        fake.system_key(rune::Key::Down);
+        fake.system_key(rune::Key::Up);
         assert_eq!(fake.window.state.chosen_id(), Some(2));
+        fake.system_key(rune::Key::Tab);
+        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(1));
         fake.window
             .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::NextTab)), tx));
         fake.frame();
         fake.window.update(|s, tx| s.open_tasks(tx));
-        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+    }
+
+    #[test]
+    fn a_task_is_found_by_its_words_and_read_on_the_board() {
+        let mut fake = Fake::new(1, pane(1));
+        let titled = |title: &str| json!({ "state": "done", "title": title });
+        fake.has_tasks(&[(1, titled("the cart"), 1), (2, titled("the search"), 2)]);
+        fake.window.update(|s, tx| s.act(Action::FindTask, tx));
+        assert_eq!(fake.window.state.chosen_id(), Some(2));
+        fake.frame();
+        fake.writes("cart");
+        fake.frame();
+        fake.system_key(rune::Key::Enter);
+        assert_eq!(fake.window.state.shown_page(), Some(Which::Tasks));
         assert_eq!(fake.window.state.chosen_id(), Some(1));
+    }
+
+    #[test]
+    fn long_words_of_a_task_go_on_in_a_new_line_before_the_buttons() {
+        let mut fake = Fake::new(1, pane(1));
+        let title = "a title of many words ".repeat(12);
+        let on = json!({ "for": "outside", "title": "an answer of many words ".repeat(12) });
+        let waits = json!({ "state": "waits", "pane": 1, "on": on, "title": title.trim() });
+        fake.has_tasks(&[(1, waits, 1)]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.frame();
+        let all = fake.window.elements();
+        let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
+        let more = more.unwrap().rect[0];
+        let [title, wanted] = ["a title of", "For “an answer"].map(|begins| {
+            // Right of the list.
+            let is_it = |one: &&rune::ElementInfo| {
+                let says = one.text.as_deref().unwrap_or_default();
+                says.starts_with(begins) && one.rect[0] > SIDE + 320.0
+            };
+            all.iter().find(is_it).unwrap().rect
+        });
+        // Words that stay in one line go on over the end of their place.
+        assert!(title[3] > 30.0 && wanted[3] > 30.0, "{title:?} {wanted:?}");
+        assert!(title[0] + title[2] < more, "{title:?} of {more}");
+        // What it waits for has the whole width, below the buttons.
+        assert!(wanted[2] > title[2] && wanted[1] > title[1] + title[3]);
     }
 
     #[test]
@@ -6400,7 +6422,9 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.window.update(|s, tx| s.open_tasks(tx));
         fake.system_key(rune::Key::Down);
         let shows = |id| ("task.show", json!({ "task": id }));
-        assert_eq!(fake.called(), [shows(1), shows(2)]);
+        let lists = ("task.list", json!({}));
+        assert_eq!(fake.called(), [shows(1), lists, shows(2)]);
+        fake.waits.remove(1);
         let says = |fake: &mut Fake, nth: usize, id: u64, about: &str| {
             let task = json!({ "id": id, "project": 1000, "title": "t", "since": id, "state": "next", "about": about });
             let Value::Object(result) = json!({ "task": task }) else {
@@ -6413,6 +6437,46 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(!fake.sees("the first"));
         says(&mut fake, 0, 2, "the second");
         assert!(fake.sees("the second"));
+    }
+
+    #[test]
+    fn a_row_says_the_last_line_of_its_task_and_asks_again_only_after_a_new_one() {
+        let works = |entries: u64| json!({ "state": "working", "pane": 1, "entries": entries });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, works(1), 1)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let lists = |fake: &mut Fake| {
+            let called = fake.called().into_iter();
+            called.filter(|(name, _)| *name == "task.list").count()
+        };
+        assert_eq!(lists(&mut fake), 1);
+        let shows = |fake: &Fake, says: &str| {
+            let all = fake.window.elements();
+            all.iter().any(|one| one.text.as_deref() == Some(says))
+        };
+        let says = |fake: &mut Fake, last: &str| {
+            let task = json!({ "id": 1, "project": 1000, "title": "t", "since": 1, "state": "next", "last": last });
+            let Value::Object(result) = json!({ "tasks": [task] }) else {
+                unreachable!()
+            };
+            // The newest question is that for the list.
+            let _ = fake.waits.pop().unwrap().send(Ok(result));
+            fake.frame();
+        };
+        says(&mut fake, "the first note");
+        assert!(shows(&fake, "the first note"));
+        fake.has_tasks(&[(1, works(1), 1)]);
+        fake.frame();
+        assert_eq!(lists(&mut fake), 0);
+        // Until the answer comes, the row keeps what it had.
+        fake.has_tasks(&[(1, works(2), 1)]);
+        fake.frame();
+        assert_eq!(lists(&mut fake), 1);
+        assert!(shows(&fake, "the first note"));
+        says(&mut fake, "the second note");
+        assert!(shows(&fake, "the second note"));
     }
 
     #[test]

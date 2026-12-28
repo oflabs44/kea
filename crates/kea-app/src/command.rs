@@ -74,6 +74,7 @@ pub enum Action {
     /// Shows there all tasks, or only those of this project.
     TurnTasks,
     /// Ends the chosen task of that page.
+    FindTask,
     EndTask,
     /// Takes the chosen task there back from its agent.
     FreeTask,
@@ -114,14 +115,15 @@ pub const COMMANDS: &[Command] = &[
     ),
     command(
         "tasks.show",
-        "Tasks: who does what, and what waits for you",
+        "Board: what the tasks do and did",
         Action::Tasks,
     ),
     command(
         "tasks.turn",
-        "Tasks of all projects, or of this one",
+        "Board: all projects, or this one",
         Action::TurnTasks,
     ),
+    command("tasks.find", "Find a task", Action::FindTask),
     command("task.done", "End the chosen task", Action::EndTask),
     command(
         "task.free",
