@@ -32,7 +32,7 @@ const MOST: usize = 4;
 /// What a person closes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Closes {
-    /// The panes of the row of a tab. Who works for one of them has a row of its own, and goes on.
+    /// The panes of the row of a tab. Another agent there has a row of its own, and goes on.
     Row(On<TabId>),
     /// All panes of a tab.
     Tab(On<TabId>),
@@ -217,10 +217,7 @@ impl Window {
                 let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
                 let tab = tabs.find(|tab| tab.id == id.id)?;
                 let blocks = blocks(&self.machines);
-                let mut groups = blocks.iter().flat_map(|block| {
-                    let members = block.members.iter();
-                    members.flat_map(|member| teams.groups(&block.members, *member))
-                });
+                let mut groups = blocks.iter().flat_map(|block| teams.rows(&block.members));
                 let group = groups.find(|group| id.machine.on(group.tab.id) == id);
                 let panes: Vec<_> = match (what, &group) {
                     (Closes::Row(_), Some(group)) => group.panes.clone(),
