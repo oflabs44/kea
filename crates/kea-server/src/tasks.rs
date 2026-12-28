@@ -815,10 +815,9 @@ async fn change_task<R: Send + 'static>(
     task: u64,
     by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
-    let own = core.machine.clone();
     let (result, wish) = change_by(core, move |saved, model, caller| {
         let result = by(saved, model, caller)?;
-        Ok((result, work::wish(saved, task, &own)))
+        Ok((result, work::wish(saved, task)))
     })
     .await?;
     if let Some(wish) = wish {
@@ -850,6 +849,10 @@ pub fn changed_there(
     let id = after.id;
     let mut unheard = Vec::new();
     let Some(before) = before else {
+        // This computer was away from when the task was made there until it was done.
+        if is_done(after) && after.giver.pane().is_some() {
+            unheard.extend(tell(saved, model, id, News::Done, None)?);
+        }
         return Ok(unheard);
     };
     saved.forget(id, &[before.giver.pane(), before.pane()]);

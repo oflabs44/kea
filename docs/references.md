@@ -40,6 +40,7 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How do dropped files reach a terminal on another machine? | Adapt, from Rex: `rex api describe com.superlogical.terminal.upload_begin`. The same way, but the bytes come over the one connection of Kea, and all files of a drop are said at once |
 | How does Rex reach another machine, and forward ports? | Rex docs: the Server section |
 | How does a desktop app on Rune look and feel right? | OpenCode: what we found, and what to do, is in [`research/opencode-desktop.md`](research/opencode-desktop.md) |
+| How does Kea put its Worker into an account? | Adapt, from Cloudflare: `cf` (`https://developers.cloudflare.com/cf/`) does the login and the deploy, and its `cloudflare.config.ts` has the settings. Differ: our Worker is one file, so nothing builds it. `just worker` writes the Build Output with Cloudflare's own packages |
 | How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
 
 ## What we already chose to do differently

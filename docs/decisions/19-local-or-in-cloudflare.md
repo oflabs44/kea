@@ -22,6 +22,7 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - **A computer is off, or has no network:** it goes on alone, and does the rest when it is back. That counts for names and for removed projects too.
 - **Two computers take the same task:** the first one has it. The other one is refused, or hears it when it is connected again.
 - **Made local, or removed:** the project goes from the other computers. Where it has panes or open tasks, it stays, as a local one of that computer. The folders and the repository stay, because Kea deletes no work.
+- **A project of today with helpers on another computer goes to the account:** nothing starts again. What it had there is in the project now, with the same panes, programs, and tasks, and the lead hears each result once. A task that was done before stays only where it was done.
 - **In the window, it is one project,** also when it is on two computers. Its tabs and agents say where they run. Those of another computer are there when the window is connected to that one, as before (`[machines]` in the settings).
 - **A newer Kea can bring a newer Worker.** `kea cloud show` then says to run `kea cloud login` again. While the login is valid, that asks nothing.
 
@@ -30,7 +31,8 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - A computer that joined can see all projects of the account, and can let in others. Its secret is in the folder of the profile, which only your user can read. The command of `kea cloud invite` has such a secret in it, also in the history of the shell where you run it.
 - The access of a folder to its repository is in `.git/kea` there. It ends after 30 days, and Kea renews it.
 - An older Kea does not know where the project is, and drops that when it saves. The project then counts as removed on that computer. So update all computers, and do not go back.
-- Git 2.38 or newer, and pnpm, bun, or npm for the login.
+- Git 2.38 or newer. For the login also Node.js 22.19 or newer, with pnpm or npm: they run `cf`, Cloudflare's own tool.
+- The login asks Cloudflare for four rights: to read the user and the accounts, to write Workers, and to write Artifacts. It is only for Kea, in the folder of the profile, and a login of your own with `cf` stays as it is.
 
 ## Later
 
