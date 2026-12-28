@@ -950,9 +950,10 @@ impl Connection {
         Err(Refusal::new(Reason::NotAllowed, why))
     }
 
-    /// Comments quote lines of files, and what an agent asks can quote a command.
+    /// Comments quote lines of files, and what an agent asks can quote a command. By the settings of now: the person
+    /// can lower the level while the other machine only listens.
     fn hide(&self, projects: &mut [Project], statuses: &mut [PaneStatus]) {
-        if matches!(self.caller, Caller::Machine(_, level) if level < Level::Control) {
+        if self.allowed(Level::Control).is_err() {
             projects
                 .iter_mut()
                 .for_each(|project| project.comments.clear());

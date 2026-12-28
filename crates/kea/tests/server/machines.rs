@@ -361,6 +361,21 @@ fn a_far_caller_gets_no_paths_and_no_comments_and_not_what_an_agent_asks() {
     assert!(agents().contains("ls -l"));
     let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
     assert!(shown.contains("secret"), "{shown}");
+
+    // The level goes down while the other machine only listens.
+    let told = client.subscribe(None);
+    assert!(told.statuses.iter().any(|one| one.reported.asks.is_some()));
+    assert_ne!(told.changed[1].comments, []);
+    allow(&far, id, "read");
+    far.call(&["tab", "new", "api", "--", "sh", "-c", asks]);
+    loop {
+        let told = client.changed();
+        assert!(told.statuses.iter().all(|one| one.reported.asks.is_none()));
+        assert!(told.changed.iter().all(|one| one.comments.is_empty()));
+        if told.statuses.len() > 1 {
+            break;
+        }
+    }
 }
 
 /// The server here runs on after an update, and does not know `pane.own`. A person goes on.
