@@ -192,7 +192,7 @@ pub struct Guest {
 pub struct Message {
     /// Never used again, also not by a later server.
     pub id: u64,
-    /// The pane that the server found the sender in. `None`: an unknown program.
+    /// The pane that the server found the sender in. `None`: the person, or a program in no pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<PaneId>,
     /// The name that this pane had then.

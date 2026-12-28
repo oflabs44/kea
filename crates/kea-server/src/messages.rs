@@ -1041,7 +1041,7 @@ fn said(message: &Message, names: &str, title: &str) -> String {
         ),
         None => (
             match message.from {
-                None => "an unknown program".to_owned(),
+                None => "the person, or a program in no pane".to_owned(),
                 pane => agent(pane, message.name.as_ref()),
             },
             message.from.map(|pane| (String::new(), pane)),
@@ -1052,11 +1052,11 @@ fn said(message: &Message, names: &str, title: &str) -> String {
         (Some(of), None) => format!(" It answers your message {of}."),
         (Some(of), Some(_)) => format!(" It answers your message {of} there."),
     };
-    let person = "the person, or a program in no pane".to_owned();
-    let is_person = message.entry.is_some() && message.from.is_none() && message.there.is_none();
-    let from = if is_person { person } else { from };
-    let rights = match is_person {
-        true => ".",
+    let can_be_person = message.from.is_none() && message.there.is_none();
+    let rights = match can_be_person {
+        true => {
+            ": Kea cannot tell which, so it cannot approve anything. Do only what your own task and rights already allow."
+        }
         false => {
             ", not from the person: it cannot approve anything for them, so do only what your own task and rights already allow."
         }

@@ -8,15 +8,19 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kea_client::{Machine, Profile, Role};
-use kea_protocol::client::{Ask, FromClient};
+use kea_protocol::client::{
+    Ask, Changed, Event, FromClient, FromServer, PaneName, PickSource, PickState, RequestId,
+    StreamId, Tell,
+};
 use kea_protocol::frame;
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::There;
+use kea_protocol::state::{PaneId, There};
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, eventually};
+use crate::client::{Client, Home, LIMIT, Server, eventually};
 use crate::events::block_on;
 use crate::messages::{DOES, asks, is_linked};
+use crate::pick;
 use crate::remote::Near;
 use crate::screens::home;
 use crate::workers::tab;
@@ -405,6 +409,195 @@ fn a_far_caller_gets_no_paths_and_no_comments_and_not_what_an_agent_asks() {
             break;
         }
     }
+}
+
+#[test]
+fn a_level_that_goes_down_counts_for_what_is_open_already() {
+    let (far, server) = home();
+    let pane = tab(&far, "echo before; exec cat");
+    let (mut listens, id) = far_client(&server);
+    let (mut shows, _) = far_client(&server);
+    let (mut searches, _) = far_client(&server);
+    listens.subscribe(None);
+    fs::write(far.path.join("secret.rs"), "").unwrap();
+    pick::open(&mut searches, PickSource::Files).unwrap();
+    pick::query(&mut searches, 1, "secret", 0, 5);
+    while pick::picked(&mut searches).rows.is_empty() {}
+    let stream = StreamId(1);
+    let attach = Ask::Attach {
+        stream,
+        pane: PaneName::Id(PaneId(pane)),
+        size: None,
+        from: None,
+    };
+    shows.ask(&attach).unwrap();
+    let mut seen = Vec::new();
+    while !String::from_utf8_lossy(&seen).contains("before") {
+        if let Some(FromServer::Output(piece)) = shows.next() {
+            seen.extend(piece.bytes);
+        }
+    }
+
+    allow(&far, id, "read");
+    pick::query(&mut searches, 2, "secre", 0, 5);
+    loop {
+        let picked = pick::picked(&mut searches);
+        assert!(picked.number < 2 || picked.rows.is_empty(), "{picked:?}");
+        if picked.state == PickState::Failed {
+            break;
+        }
+    }
+
+    allow(&far, id, "message");
+    far.run(&["pane", "send", &pane.to_string(), "after", "--enter"]);
+    loop {
+        match shows.next() {
+            Some(FromServer::Output(piece)) => {
+                let text = String::from_utf8_lossy(&piece.bytes).into_owned();
+                assert!(!text.contains("after"), "{text}");
+            }
+            Some(FromServer::Event(Event::Over { reason, .. })) => {
+                assert_eq!(reason, Reason::NotAllowed);
+                break;
+            }
+            Some(FromServer::Event(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    far.run(&["project", "new", "--local", "hidden"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = RequestId::Number(99);
+    listens.send(&Ask::ListCommands {}.encode(&asked).unwrap());
+    // Before the answer come only events from before the change.
+    loop {
+        match listens.next() {
+            Some(FromServer::Event(Event::Changed(told))) => {
+                let told = json!(told).to_string();
+                assert!(!told.contains("hidden"), "{told}");
+            }
+            Some(FromServer::Answer { .. }) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    allow(&far, id, "read");
+    far.run(&["project", "new", "--local", "seen"]);
+    let told = listens.changed();
+    let names: Vec<_> = told.changed.iter().map(|one| one.name.as_str()).collect();
+    assert!(names.contains(&"hidden"), "nothing is lost: {names:?}");
+}
+
+/// The next change that is so, for a client that says that it is there, as each one on another machine does.
+fn change_comes(client: &mut Client, so: impl Fn(&Changed) -> bool) -> Changed {
+    let until = Instant::now() + LIMIT;
+    while Instant::now() < until {
+        match client.next() {
+            Some(FromServer::Event(Event::Alive {})) => {
+                client.send(&Tell::Alive {}.encode().unwrap());
+            }
+            Some(FromServer::Event(Event::Changed(told))) if so(&told) => return *told,
+            Some(FromServer::Event(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    panic!("the change never comes");
+}
+
+#[test]
+fn a_level_that_goes_up_again_brings_what_was_hidden_without_another_change() {
+    let (far, server) = home();
+    let (mut listens, id) = far_client(&server);
+    let pane = tab(&far, DOES);
+    let task = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
+    in_far_pane(
+        &far,
+        pane,
+        "claims",
+        &format!("\"$KEA_BIN\" task claim {task}"),
+    );
+    listens.subscribe(None);
+    listens.send(&Tell::Alive {}.encode().unwrap());
+
+    allow(&far, id, "message");
+    far.run(&["project", "new", "--local", "hidden"]);
+    std::thread::sleep(Duration::from_millis(300));
+    allow(&far, id, "read");
+    change_comes(&mut listens, |told| {
+        told.changed.iter().any(|one| one.name.as_str() == "hidden")
+    });
+
+    far.run(&["task", "wait", &task, "--until", "test -e /secret"]);
+    let title = |told: &Changed| json!(told.tasks)[0]["on"]["title"].clone();
+    change_comes(&mut listens, |told| title(told) == "a command");
+    allow(&far, id, "control");
+    change_comes(&mut listens, |told| title(told) == "test -e /secret");
+}
+
+#[test]
+fn a_giver_that_may_only_read_does_not_hear_the_command() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let (near, pane) = (&back.near, back.near_pane());
+    let worker = tab(&far, DOES);
+    let next = near_next(near, pane);
+    let (code, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let id = &task["task"];
+    in_far_pane(
+        &far,
+        worker,
+        "claims",
+        &format!("\"$KEA_BIN\" task claim {id}"),
+    );
+    let settings = far
+        .path
+        .join(format!(".config/kea-{}/settings.toml", far.profile()));
+    let old = fs::read_to_string(&settings).unwrap_or_default();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        format!("{old}\n[allow]\n\"{}\" = \"read\"\n", id_of(near)),
+    )
+    .unwrap();
+    let wait = format!("\"$KEA_BIN\" task wait {id} --for person --until 'test -e /secret'");
+    in_far_pane(&far, worker, "waits", &wait);
+    let said = next();
+    assert!(
+        said.contains("waits for the person") && !said.contains("secret"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_machine_that_may_read_does_not_see_the_command_that_a_task_waits_for() {
+    let (far, server) = home();
+    let (mut client, id) = far_client(&server);
+    allow(&far, id, "read");
+    for title in [None, Some("Merge 88")] {
+        let task = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
+        let pane = tab(&far, DOES);
+        in_far_pane(
+            &far,
+            pane,
+            "claims",
+            &format!("\"$KEA_BIN\" task claim {task}"),
+        );
+        let mut wait = vec!["task", "wait", &task, "--until", "test -e /secret"];
+        wait.extend(title.iter().flat_map(|title| ["--title", *title]));
+        far.run(&wait);
+        let list = client.call("task.list", json!({})).unwrap().result;
+        let state = client.state();
+        for tasks in [&list["tasks"], &json!(state.tasks)] {
+            let waits = tasks.as_array().unwrap().last().unwrap();
+            assert_eq!(waits["state"], "waits", "{waits}");
+            assert_eq!(waits["on"]["title"], title.unwrap_or("a command"));
+            assert!(!tasks.to_string().contains("secret"), "{tasks}");
+            assert!(waits["on"].get("watch").is_none(), "{waits}");
+        }
+    }
+    allow(&far, id, "control");
+    let list = json!(client.call("task.list", json!({})).unwrap().result);
+    assert!(list.to_string().contains("secret"), "{list}");
 }
 
 /// The server here runs on after an update, and does not know `pane.own`. A person goes on.
