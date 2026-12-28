@@ -95,6 +95,7 @@ static ELBOW: Icon = Icon::svg(
     "elbow",
     r#"<svg viewBox="0 0 10.5 10.5"><path fill="none" stroke="currentColor" stroke-width="1" d="M.5 0V5A5 5 0 0 0 5.5 10H10.5"/></svg>"#,
 );
+
 /// The projects that a person folded. They last as long as the window.
 #[derive(Debug, Default, PartialEq)]
 pub struct Folded {
@@ -149,8 +150,6 @@ pub struct Row<'a> {
     pub files: Files,
     /// Quiet, beside the name: what an agent does, or what one sees of the agents of an orchestrator.
     pub beside: Option<String>,
-    /// What stands there when that has no room.
-
     /// At the right end: where it is, when that is not the machine of the person.
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
@@ -384,6 +383,7 @@ fn rows<'a>(
     machines: &'a [Machine],
     focus: Option<On<PaneId>>,
     folded: &Folded,
+    seen: &HashSet<On<PaneId>>,
     place: impl Fn(At) -> Place<'a>,
 ) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
@@ -444,7 +444,7 @@ fn rows<'a>(
         let mut below = Vec::new();
         for member in &block.members {
             let start = below.len();
-            tabs_of(&teams, &block.members, *member, focus, &mut below);
+            tabs_of(&teams, &block.members, *member, focus, seen, &mut below);
             for row in &mut below[start..] {
                 let at = row.is.machine();
                 let says_it = at != HERE && !matches!(row.is, Is::Done(_) | Is::Hidden(_));
@@ -470,7 +470,7 @@ fn rows<'a>(
                 let panes: Vec<_> = project.tabs.iter().flat_map(shown).chain(hidden).collect();
                 let ids = || panes.iter().map(|pane| at.on(pane.id));
                 is_current |= ids().any(|pane| Some(pane) == focus);
-                let known = ids().filter_map(|pane| teams.status(pane));
+                let known = ids().filter_map(|pane| teams.shows(pane, seen));
                 let (work, rest): (Vec<_>, Vec<_>) =
                     known.partition(|status| *status == ProgramStatus::Working);
                 // Nobody knows whether one still works whose machine is away.
@@ -502,6 +502,7 @@ fn tabs_of<'a>(
     block: &[Member<'a>],
     member: Member<'a>,
     focus: Option<On<PaneId>>,
+    seen: &HashSet<On<PaneId>>,
     rows: &mut Vec<Row<'a>>,
 ) {
     let (machine, work, project) = member;
@@ -531,7 +532,7 @@ fn tabs_of<'a>(
             sign: Some(sign),
             is_current: ids.iter().any(|pane| Some(*pane) == focus),
             leads: ids.iter().any(|pane| leads(*pane)),
-            status: urgent(teams, ids),
+            status: urgent(teams, seen, ids),
             files: files(panes),
             beside: lead.map(|lead| format!("for {lead}")),
             ..Row::new(is, name)
@@ -552,7 +553,7 @@ fn tabs_of<'a>(
             Row {
                 sign: Some(Sign::of(&pane.content, reported)),
                 is_current: Some(id) == focus,
-                status: teams.status(id),
+                status: teams.shows(id, seen),
                 leads: leads(id),
                 files: files(&[pane]),
                 beside: teams.says(id).map(str::to_owned),
@@ -562,7 +563,7 @@ fn tabs_of<'a>(
         if !done.is_empty() {
             let panes: Vec<_> = done.iter().map(|agent| agent.pane).collect();
             rows.push(Row {
-                status: urgent(teams, done.iter().map(|agent| agent.id())),
+                status: urgent(teams, seen, done.iter().map(|agent| agent.id())),
                 files: files(&panes),
                 ..Row::new(Is::Done(tab), format!("{} done", done.len()).into())
             });
@@ -575,7 +576,7 @@ fn tabs_of<'a>(
         let rest: Vec<_> = hidden.filter(is_here).collect();
         let name = format!("{} hidden", project.hidden.len());
         rows.push(Row {
-            status: urgent(teams, rest.iter().map(|pane| machine.on(pane.id))),
+            status: urgent(teams, seen, rest.iter().map(|pane| machine.on(pane.id))),
             files: files(&rest),
             ..Row::new(Is::Hidden(id), name.into())
         });
@@ -644,8 +645,12 @@ fn rank(status: ProgramStatus) -> u8 {
     }
 }
 
-fn urgent(teams: &Teams, panes: impl IntoIterator<Item = On<PaneId>>) -> Option<ProgramStatus> {
-    let all = panes.into_iter().filter_map(|pane| teams.status(pane));
+fn urgent(
+    teams: &Teams,
+    seen: &HashSet<On<PaneId>>,
+    panes: impl IntoIterator<Item = On<PaneId>>,
+) -> Option<ProgramStatus> {
+    let all = panes.into_iter().filter_map(|pane| teams.shows(pane, seen));
     all.min_by_key(|status| rank(*status))
 }
 
@@ -756,6 +761,7 @@ pub fn listed<'a>(
     machines: &'a [Machine],
     focus: Option<On<PaneId>>,
     folded: &Folded,
+    seen: &HashSet<On<PaneId>>,
     is_slow: bool,
     time: u64,
 ) -> Listed<'a> {
@@ -767,7 +773,7 @@ pub fn listed<'a>(
             trouble: Trouble::of(&machine.server, is_slow, time),
         }
     };
-    let rows = rows(machines, focus, folded, place);
+    let rows = rows(machines, focus, folded, seen, place);
     let is_named = |away: &Place| {
         let mut names = rows.iter().filter_map(|row| row.under.as_ref());
         names.any(|name| name.at == away.at)
@@ -1111,7 +1117,9 @@ impl Row<'_> {
             let at = at.center().label(under.said()).child(sign);
             under.pressed(at.ml(STEP))
         });
-        let state = self.status.and_then(|status| state(status, theme));
+        let state = self
+            .status
+            .and_then(|status| state(status, self.is_old, theme));
         let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         // The cross takes the place of the state, so nothing moves.
         let closes = self.closes.map(|closes| self.cross(closes, theme));
@@ -1373,13 +1381,10 @@ impl Row<'_> {
     }
 }
 
-/// How an agent does, at the right end of its row. One that works has a ring, which one also sees in a still picture.
-pub fn state(status: ProgramStatus, theme: &Theme) -> Option<El> {
+/// How an agent does, at the right end of its row. `is_old`: its machine went away, so nothing is known to go on.
+pub fn state(status: ProgramStatus, is_old: bool, theme: &Theme) -> Option<El> {
     match status {
-        ProgramStatus::Working => {
-            let ring = el().size(STATE, STATE).radius(STATE / 2.0);
-            Some(ring.mr(-1.0).border(2.0, rgb(theme.active)))
-        }
+        ProgramStatus::Working => Some(agent::working(!is_old, theme)),
         _ => agent::dot(status, theme),
     }
 }
@@ -1429,7 +1434,7 @@ pub mod tests {
 
     /// The same for several machines: `@` and where it is, and `~` when it is dimmed.
     fn said_of(machines: &[Machine], focus: On<PaneId>, folded: &Folded) -> Vec<String> {
-        let listed = listed(machines, Some(focus), folded, true, 0);
+        let listed = listed(machines, Some(focus), folded, &HashSet::new(), true, 0);
         let rows = listed.rows.into_iter();
         let said = rows.map(|row| {
             let is = match row.is {
@@ -1514,6 +1519,46 @@ pub mod tests {
         folded.turn(HERE.on(ProjectId(1)));
         assert_eq!(said(&work, 6, &folded)[1], "- Checkout Failed");
         assert_eq!(said(&work, 6, &folded)[4], "+ 2 hidden Needs you");
+    }
+
+    #[test]
+    fn done_has_a_sign_only_while_it_is_news_for_the_person() {
+        // Pane 1 leads, 2 is its helper, and nobody leads 3.
+        let tabs = vec![tab(10, &[1]), tab(11, &[2]), tab(12, &[3])];
+        let mut shop = project(1, "shop", tabs);
+        shop.orchestrator = Some(PaneId(1));
+        let done = |pane| status(pane, json!({ "state": "done" }));
+        let mut work = Work {
+            projects: vec![shop],
+            tasks: vec![task(1, 1, works(2))],
+            statuses: vec![done(1), done(2), done(3)],
+            ..Work::default()
+        };
+        let states = |work: &Work, folded: &Folded, seen: &[u64]| {
+            let machines = [machine("mac", work.clone())];
+            let seen = seen.iter().map(|pane| HERE.on(PaneId(*pane))).collect();
+            let listed = listed(&machines, None, folded, &seen, true, 0);
+            let rows = listed.rows.into_iter();
+            rows.map(|row| row.status).collect::<Vec<_>>()
+        };
+        let (news, rests) = (Some(ProgramStatus::Done), Some(ProgramStatus::Idle));
+        let mut folded = Folded::default();
+        // The project, the orchestrator, its helper, and the one that nobody leads.
+        assert_eq!(states(&work, &folded, &[]), [None, news, rests, news]);
+        assert_eq!(states(&work, &folded, &[1]), [None, rests, rests, news]);
+        folded.turn(HERE.on(ProjectId(1)));
+        assert_eq!(states(&work, &folded, &[1]), [news]);
+        assert_eq!(states(&work, &folded, &[1, 3]), [rests]);
+        // A helper that needs the person or has failed says so, also when they saw its pane.
+        folded.turn(HERE.on(ProjectId(1)));
+        for (state, sign) in [
+            ("blocked", ProgramStatus::Blocked { kind: None }),
+            ("error", ProgramStatus::Error),
+            ("working", ProgramStatus::Working),
+        ] {
+            work.statuses[1] = status(2, json!({ "state": state }));
+            assert_eq!(states(&work, &folded, &[1, 2, 3])[2], Some(sign));
+        }
     }
 
     /// `from`: the pane that gave it, or 0 for the person.
@@ -1798,7 +1843,7 @@ pub mod tests {
             machine("pc", owned('b', work)),
         ];
         let unsure = |machines: &[Machine]| {
-            let rows = listed(machines, None, &Folded::default(), true, 0).rows;
+            let rows = listed(machines, None, &Folded::default(), &HashSet::new(), true, 0).rows;
             let agent = rows.iter().find(|row| row.status.is_some()).unwrap();
             agent.is_unsure()
         };
@@ -1819,7 +1864,7 @@ pub mod tests {
         folded.turn(At(1).on(ProjectId(1)));
         let focus = Some(HERE.on(PaneId(1)));
         let said = |machines: &[Machine]| {
-            let listed = listed(machines, focus, &folded, false, 1130);
+            let listed = listed(machines, focus, &folded, &HashSet::new(), false, 1130);
             let rows = listed.rows.iter();
             let rows: Vec<_> = rows
                 .map(|row| {
@@ -1861,7 +1906,7 @@ pub mod tests {
         assert_eq!(away, std::slice::from_ref(&own));
         // An open one has a tab that says it: the sign, and the words for the pointer.
         let open = Folded::default();
-        let open = listed(&machines, focus, &open, false, 1130);
+        let open = listed(&machines, focus, &open, &HashSet::new(), false, 1130);
         assert!(open.away.is_empty());
         let help = open.rows[3].under.as_ref().and_then(Place::help);
         let help = help.unwrap();
@@ -1891,7 +1936,7 @@ pub mod tests {
 
     /// Each row as `name @ machine`, with what stands below the tabs of the project.
     fn places(machines: &[Machine]) -> Vec<String> {
-        let listed = listed(machines, None, &Folded::default(), true, 0);
+        let listed = listed(machines, None, &Folded::default(), &HashSet::new(), true, 0);
         let rows = listed.rows.into_iter();
         rows.map(|row| match (row.under, row.beside) {
             (Some(under), _) => format!("{} @ {}", row.name, seen(&under)),
@@ -2033,7 +2078,7 @@ pub mod tests {
             assert_eq!(next_waiting(&machines, Some(lead), None), None);
             // The connection to each one goes and comes back: the order is the same all the time.
             let names = |machines: &[Machine]| {
-                let rows = listed(machines, None, &open, true, 0).rows;
+                let rows = listed(machines, None, &open, &HashSet::new(), true, 0).rows;
                 rows.iter()
                     .map(|row| row.name.to_string())
                     .collect::<Vec<_>>()
@@ -2110,7 +2155,7 @@ pub mod tests {
         let mut folded = Folded::default();
         folded.turn(shop);
         let says = |machines: &[Machine]| {
-            let listed = listed(machines, None, &folded, true, 0);
+            let listed = listed(machines, None, &folded, &HashSet::new(), true, 0);
             listed.rows[0].beside.clone()
         };
         let mut work = Work::clone(machines[1].server.last().unwrap());
@@ -2137,7 +2182,11 @@ pub mod tests {
         let mut folded = Folded::default();
         folded.turn(At(0).on(ProjectId(1)));
         machines[1] = machine("mac", mac.clone());
-        let count = |folded: &Folded| listed(&machines, None, folded, true, 0).rows.len();
+        let count = |folded: &Folded| {
+            listed(&machines, None, folded, &HashSet::new(), true, 0)
+                .rows
+                .len()
+        };
         assert_eq!(count(&folded), 3);
         let blocks = blocks(&machines);
         let shop = blocks.iter().find(|block| block.members.len() == 2);

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -200,6 +200,8 @@ pub struct Window {
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
     is_in_front: bool,
+    /// The panes whose agent ended its work, and that the person saw. They have no green dot.
+    seen: HashSet<On<PaneId>>,
     /// This question opens as soon as the keys are in its pane.
     opens: Option<On<Question>>,
     /// The person typed in this pane last, and did not end the line with Enter.
@@ -695,6 +697,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(SLOW);
     }
     let was_slow = std::mem::replace(&mut s.is_slow, connects && now >= SLOW);
+    is_new |= s.look_at_done();
     is_new || was_lit != s.is_lit || was_slow != s.is_slow
 }
 
@@ -820,7 +823,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let has_sidebar = area.x > 0.0;
     let mut card = None;
     let sidebar = has_sidebar.then(|| {
-        let listed = sidebar::listed(&s.machines, s.focus(), &s.folded, s.is_slow, s.time);
+        let listed = sidebar::listed(
+            &s.machines,
+            s.focus(),
+            &s.folded,
+            &s.seen,
+            s.is_slow,
+            s.time,
+        );
         let about = about::Card {
             machines: &s.machines,
             rows: &listed.rows,
@@ -1229,6 +1239,7 @@ impl Window {
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
+            seen: HashSet::new(),
             opens: None,
             half_line: None,
             dragged_over: None,
@@ -4125,6 +4136,40 @@ impl Window {
         // A window that nobody sees can have no frames, so these waited.
         self.take_copies(tx);
         self.is_in_front = has;
+    }
+
+    /// Keeps which agents that ended their work the person saw: those in view while the window is in front. It is
+    /// this window that knows it, also for the panes of other machines. Gives whether that changed.
+    fn look_at_done(&mut self) -> bool {
+        // `None`: its machine says nothing, so nothing is known to have changed.
+        let is_done = |machines: &[Machine], pane: On<PaneId>| {
+            let work = machines[pane.machine.0].server.last()?;
+            let mut statuses = work.statuses.iter();
+            Some(
+                statuses
+                    .any(|one| one.pane == pane.id && one.reported.status == ProgramStatus::Done),
+            )
+        };
+        let count = self.seen.len();
+        // A new end counts again.
+        let machines = &self.machines;
+        self.seen
+            .retain(|pane| is_done(machines, *pane).unwrap_or(true));
+        let mut changed = self.seen.len() != count;
+        let layout = self.layout().filter(|_| self.is_in_front);
+        let places = layout.map(|layout| {
+            self.zoomed(place(&layout, Rect::default()), Rect::default())
+                .panes
+                .iter()
+                .map(|(pane, _)| self.on(pane))
+                .collect::<Vec<_>>()
+        });
+        for pane in places.into_iter().flatten() {
+            if is_done(&self.machines, pane) == Some(true) {
+                changed |= self.seen.insert(pane);
+            }
+        }
+        changed
     }
 
     /// Takes what programs copied. Only that of the pane with the keys counts, and the rest never comes later.
@@ -8353,6 +8398,55 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     };
 
     #[test]
+    fn an_end_of_an_agent_counts_as_seen_once_its_pane_is_in_view_of_the_front_window() {
+        let mut fake = Fake::two();
+        let tabs = vec![tab(10, &[1, 2]), tab(11, &[3])];
+        fake.has(vec![project(1, "shop", tabs)]);
+        let says = |fake: &mut Fake, states: &[(u64, &str)]| {
+            let mut work = Work::clone(fake.window.state.machines[0].server.now().unwrap());
+            let state = |(pane, state): &(u64, &str)| {
+                crate::sidebar::tests::status(*pane, json!({ "state": state }))
+            };
+            work.statuses = states.iter().map(state).collect();
+            fake.server.send_replace(Server::Known(Arc::new(work)));
+            fake.frame();
+        };
+        let front = |fake: &mut Fake, is_in_front| {
+            fake.window.update(|s, tx| s.fronts(is_in_front, tx));
+            fake.frame();
+        };
+        let saw = |fake: &Fake, machine, pane| {
+            let pane = On {
+                machine,
+                id: PaneId(pane),
+            };
+            fake.window.state.seen.contains(&pane)
+        };
+        // It was in view when it ended. The one in another tab was not.
+        says(&mut fake, &[(1, "done"), (3, "done")]);
+        assert!(saw(&fake, HERE, 1) && !saw(&fake, HERE, 3));
+        front(&mut fake, false);
+        says(&mut fake, &[(1, "done"), (2, "done"), (3, "done")]);
+        assert!(!saw(&fake, HERE, 2));
+        front(&mut fake, true);
+        assert!(saw(&fake, HERE, 2));
+        // It works again, out of view: what it ends with is new.
+        front(&mut fake, false);
+        says(&mut fake, &[(1, "working")]);
+        says(&mut fake, &[(1, "done")]);
+        assert!(!saw(&fake, HERE, 1));
+        // A pane of another machine with the same number is another one.
+        front(&mut fake, true);
+        let mut work = Work::clone(fake.other.borrow().last().unwrap());
+        work.statuses = vec![crate::sidebar::tests::status(2, json!({ "state": "done" }))];
+        fake.other_is(Server::Known(Arc::new(work)));
+        assert!(!saw(&fake, At(1), 2));
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        fake.frame();
+        assert!(saw(&fake, At(1), 2) && !saw(&fake, HERE, 2));
+    }
+
+    #[test]
     fn dropped_files_go_to_the_terminal_under_them_and_to_another_machine_as_a_copy() {
         let files = || vec!["/a b/it's.png".into(), "/c.txt".into()];
         // Rune finds the element in one frame, and calls it in the next.
@@ -8579,7 +8673,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn nothing_moves_for_an_agent_that_works_also_when_its_machine_went_away() {
+    fn a_ring_turns_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();
@@ -8591,7 +8685,13 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         work.statuses = vec![serde_json::from_value(works).unwrap()];
         let work = Arc::new(work);
         fake.other_is(Server::Known(work.clone()));
+        assert!(!is_still(&mut fake));
+        fake.window.state.settings.now.reduce_motion = ReduceMotion::On;
+        fake.other_is(Server::Known(work.clone()));
         assert!(is_still(&mut fake));
+        fake.window.state.settings.now.reduce_motion = ReduceMotion::Off;
+        fake.other_is(Server::Known(work.clone()));
+        assert!(!is_still(&mut fake));
         fake.other_is(Server::Away {
             // The next whole minute, which the window waits for, is far away.
             since: footer::time(),

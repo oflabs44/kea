@@ -424,7 +424,12 @@ impl Card<'_> {
         let task = teams.task(id);
         let title = task.map_or_else(|| row.name.to_string(), str::to_owned);
         let mut lines = Vec::new();
-        let state_says = row.status.map(|status| {
+        // A row that only rests can be of one that is done, with nothing new for the person. The words still say so.
+        let said = match row.status {
+            Some(ProgramStatus::Idle) => teams.status(id),
+            status => status,
+        };
+        let state_says = said.map(|status| {
             let since = reported.and_then(|reported| reported.since);
             state(status, since, self.time, teams.wanted(id))
         });
@@ -442,7 +447,7 @@ impl Card<'_> {
         if !says.is_empty() {
             let sign = match row.status {
                 // One that only rests has no dot, and its ring is quiet.
-                Some(status) => sidebar::state(status, theme).unwrap_or_else(|| {
+                Some(status) => sidebar::state(status, row.is_old, theme).unwrap_or_else(|| {
                     let ring = el().size(8.0, 8.0).radius(4.0);
                     ring.border(1.5, rgb(theme.quiet))
                 }),

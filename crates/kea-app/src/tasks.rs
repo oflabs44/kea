@@ -8,7 +8,7 @@ use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, json};
 
-use crate::agent::DOT;
+use crate::agent::{self, DOT};
 use crate::button::{self, Is, Rank};
 use crate::draw::rgb;
 use crate::editor::page::part;
@@ -738,7 +738,7 @@ impl Window {
         };
         let sign = match group {
             Group::NeedsYou => dot(theme.needs_you),
-            Group::Working => dot(theme.ink),
+            Group::Working => agent::working(true, theme),
             Group::Waits => dot(theme.quiet),
             // Nobody has it yet.
             Group::Next => el()

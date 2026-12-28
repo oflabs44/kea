@@ -166,6 +166,19 @@ impl<'a> Teams<'a> {
         }
     }
 
+    /// What its row shows. Done says that there is something new for the person: so not of an agent with an
+    /// orchestrator, which gets the report, and not once they saw the pane.
+    pub fn shows(&self, pane: On<PaneId>, seen: &HashSet<On<PaneId>>) -> Option<ProgramStatus> {
+        match self.status(pane) {
+            Some(ProgramStatus::Done)
+                if self.agents.contains_key(&pane) || seen.contains(&pane) =>
+            {
+                Some(ProgramStatus::Idle)
+            }
+            status => status,
+        }
+    }
+
     /// Of its task.
     pub fn task(&self, pane: On<PaneId>) -> Option<&'a str> {
         Some(&self.agents.get(&pane)?.task.title)
