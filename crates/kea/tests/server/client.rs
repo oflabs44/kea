@@ -234,6 +234,8 @@ impl Home {
             .arg0(self.path.join(name))
             .env("HOME", &self.path)
             .env("XDG_STATE_HOME", self.path.join(self.state))
+            // The state is saved thousands of times here, and a disk is slow when many wait for it.
+            .env("KEA_TEST_NO_SYNC", "1")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
