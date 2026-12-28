@@ -6,7 +6,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use kea_client::{FooterWord, Level};
 use rune::text::advance;
-use rune::{Cursor, El, Icon, LineCap, Path, Shape, Tx, canvas, col, el, icon, row, spacer, text};
+use rune::{
+    Cursor, El, Icon, LineCap, Path, Shape, TextStyle, Tx, canvas, col, el, icon, row, spacer, text,
+};
 
 use crate::agent::DOT;
 use crate::command::Action;
@@ -131,7 +133,7 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
             "" => which.name().to_owned(),
             keys => format!("{}  {keys}", which.name()),
         };
-        let name = card(&says, which.key(), x, wide, names, theme);
+        let name = card(&says, theme.font, which.key(), x, wide, names, theme);
         let mark = one.waits.as_ref().map(|_| {
             let dot = el().size(DOT, DOT).radius(DOT / 2.0);
             dot.fill(rgb(theme.needs_you)).absolute(20.0, 4.0)
@@ -163,22 +165,37 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
     row().gap(BETWEEN).no_window_drag().children(each)
 }
 
-/// What shows while the mouse or the keyboard is on the part with this key, which begins at `x`.
-fn card(says: &str, key: &str, x: f32, wide: f32, names: Names, theme: &Theme) -> El {
-    let lines = says.lines().map(|line| advance(line, theme.font));
-    let width = lines.fold(0.0, f32::max).ceil() + 20.0;
+/// What shows while the mouse or the keyboard is on the part with this key, which begins at `x`. The first line has the
+/// font `first`. The others are small and quiet.
+fn card(
+    says: &str,
+    first: TextStyle,
+    key: &str,
+    x: f32,
+    wide: f32,
+    names: Names,
+    theme: &Theme,
+) -> El {
+    let quiet = theme.on(&theme.grounds.floats).quiet;
+    let lines = says.lines().enumerate().map(|(nth, line)| match nth {
+        0 => (line, first, theme.ink),
+        _ => (line, theme.small, quiet),
+    });
+    let lines: Vec<_> = lines.collect();
+    let widths = lines.iter().map(|(line, font, _)| advance(line, *font));
+    let width = widths.fold(0.0, f32::max).ceil() + 20.0;
     let width = width.min(wide - 2.0 * FREE);
-    let more = says.lines().count().saturating_sub(1);
-    let height = NAME + more as f32 * theme.font.line_height;
+    let below = lines.iter().skip(1).map(|(_, font, _)| font.line_height);
+    let height = NAME + below.sum::<f32>();
     let last = (wide - width - FREE).max(FREE);
     let at = (x + (SIZE - width) / 2.0).clamp(FREE, last) - x;
     let y = match names {
         Names::Above => -height - 6.0,
         Names::Below => SIZE + 10.0,
     };
-    let lines = says.lines().map(|line| {
-        let line = text(line.to_owned()).font(theme.font);
-        line.color(rgb(theme.ink)).max_w(width - 20.0).truncate()
+    let lines = lines.into_iter().map(|(line, font, color)| {
+        let line = text(line.to_owned()).font(font).color(rgb(color));
+        line.max_w(width - 20.0).truncate()
     });
     row()
         .absolute(at, y)
@@ -218,7 +235,7 @@ pub fn rings(all: &[FooterWord], buttons: usize, wide: f32, room: f32, theme: &T
         let key = format!("ring-{}", word.plugin);
         let x = left + nth as f32 * (SIZE + BETWEEN);
         let says = ring.about.as_ref().unwrap_or(&word.text);
-        let name = card(says, &key, x, wide, Names::Above, theme);
+        let name = card(says, theme.medium, &key, x, wide, Names::Above, theme);
         let part = el()
             .key(key)
             .role("meter")

@@ -6709,7 +6709,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.frame();
             fake.frame();
         };
-        let week = word("week", Level::Info, Some("62% used\nNew week: Friday"));
+        let week = word(
+            "week",
+            Level::Info,
+            Some("Claude weekly: 62%\nResets Fri 10:00"),
+        );
         says(&mut fake, vec![week.clone()]);
         let [x, y, w, h] = place(&fake, "ring-week").unwrap();
         assert_eq!((x + w, y, h), (SIDE - 10.0, 620.0, 32.0));
@@ -6718,7 +6722,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let all = fake.window.elements();
         let line = all
             .iter()
-            .find(|one| one.text.as_deref() == Some("New week: Friday"));
+            .find(|one| one.text.as_deref() == Some("Resets Fri 10:00"));
         let [from, top, wide, high] = line.unwrap().rect;
         assert!(from > 0.0 && from + wide <= SIDE - 8.0 && top + high < y);
         assert_eq!(count(&fake, "Of week"), 0);

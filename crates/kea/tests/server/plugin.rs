@@ -745,12 +745,11 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
         let used = 100 - left.unwrap().parse::<u64>().unwrap();
         assert_eq!(ring["share"], json!(used * 100), "{word}");
         let about = ring["about"].as_str().unwrap();
-        let first = format!("Claude week: {used}% used, {}% left\n", 100 - used);
-        assert!(about.starts_with(&first), "{about}");
-        assert!(
-            about.ends_with("\nThis number: less than 10 min old"),
-            "{about}"
-        );
+        let (first, resets) = about.split_once('\n').unwrap();
+        assert_eq!(first, format!("Claude weekly: {used}%"));
+        // A day and a time, and no age, because the number is new.
+        let is_short = resets.len() == "Resets Thu 14:00".len();
+        assert!(resets.starts_with("Resets ") && is_short, "{about}");
         let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
         (footer, told)
     };
@@ -772,6 +771,8 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     assert_eq!(heard(85, next), says(15, Some(15)));
     let told = home.call(&["notify", "list"])["notifications"][0]["text"].to_string();
     assert!(told.contains("begins Thursday 14:00."), "{told}");
+    let about = state(&home, "claude-week")["footer"][0]["ring"]["about"].clone();
+    assert_eq!(about, "Claude weekly: 85%\nResets Thu 14:00");
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

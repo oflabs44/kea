@@ -22,10 +22,10 @@ const now = () => Math.floor(Date.now() / 1000);
 const percent = (week: Week) => Math.max(0, 100 - week.used);
 const day = (time: number) => new Date(time * 1000).toISOString();
 
-/** For a person, such as `Monday 14:00`. A plugin has their time zone. */
-const begins = (week: Week) => {
+/** For a person, such as `Monday 14:00` or `Mon 14:00`. A plugin has their time zone. */
+const begins = (week: Week, weekday: "long" | "short") => {
 	const time = new Date(week.resets * 1000);
-	return time.toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" });
+	return time.toLocaleString("en-GB", { weekday, hour: "2-digit", minute: "2-digit" });
 };
 
 /** Of the week that goes on. After its end nobody knows the number until Claude answers again. */
@@ -35,12 +35,11 @@ const level = (week: Week): Level => (percent(week) < 10 ? "error" : percent(wee
 const due = (week: Week): Told => (percent(week) < 10 ? "below 10" : percent(week) < 20 ? "below 20" : "nothing");
 const ORDER: Told[] = ["nothing", "below 20", "below 10"];
 
-/** In steps, so that the windows do not hear of each minute. */
+/** Only when the number is really old. In hours, so that the windows do not hear of each minute. */
 const age = (week: Week) => {
-	const minutes = Math.floor((now() - week.heard) / 60);
-	if (minutes < 10) return "less than 10 min old";
-	if (minutes < 60) return `${Math.floor(minutes / 10) * 10} min old`;
-	return minutes < 48 * 60 ? `${Math.floor(minutes / 60)} h old` : `${Math.floor(minutes / 1440)} days old`;
+	const hours = Math.floor((now() - week.heard) / 3600);
+	if (hours < 1) return "";
+	return hours < 48 ? ` · ${hours} h ago` : ` · ${Math.floor(hours / 24)} days ago`;
 };
 
 async function show({ state, footer }: Kea) {
@@ -51,7 +50,7 @@ async function show({ state, footer }: Kea) {
 		text: `Week: ${left}% left`,
 		level: level(week),
 		share: (100 - left) / 100,
-		about: `Claude week: ${100 - left}% used, ${left}% left\nNew week: ${begins(week)}\nThis number: ${age(week)}`,
+		about: `Claude weekly: ${100 - left}%\nResets ${begins(week, "short")}${age(week)}`,
 	});
 }
 
@@ -71,7 +70,7 @@ export async function heard({ used, resets }: { used: number; resets: number }, 
 		await kea.notify({
 			key: "week",
 			title: `${percent(week)}% of the Claude week is left`,
-			text: `The new week begins ${begins(week)}. Start fewer agents until then.`,
+			text: `The new week begins ${begins(week, "long")}. Start fewer agents until then.`,
 			level: level(week),
 		});
 	}
