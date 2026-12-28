@@ -325,10 +325,11 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
 }
 
 #[test]
-fn a_far_caller_gets_no_paths_and_no_comments() {
+fn a_far_caller_gets_no_paths_and_no_comments_and_not_what_an_agent_asks() {
     let (far, server) = home();
     far.call(&["project", "new", "--local", "api", "--folder", &far.mark()]);
-    far.call(&["tab", "new", "api"]);
+    let asks = r"printf '\033]7501;state=blocked:msg=bHMgLWw=\033\\'; exec sleep 1000";
+    far.call(&["tab", "new", "api", "--", "sh", "-c", asks]);
     server.kill();
     far.change_state(|state| {
         state["projects"][1]["comments"] = json!([{
@@ -351,8 +352,13 @@ fn a_far_caller_gets_no_paths_and_no_comments() {
         "{shown}"
     );
     assert_eq!(client.state().projects[1].comments, []);
-    assert_eq!(client.subscribe(None).changed[1].comments, []);
+    let told = client.subscribe(None);
+    assert_eq!(told.changed[1].comments, []);
+    let mut agents = || json!(client.call("agent.list", json!({})).unwrap().result).to_string();
+    assert!(agents().contains("blocked") && !agents().contains("ls -l"));
+    assert!(told.statuses.iter().all(|one| one.reported.asks.is_none()));
     allow(&far, id, "control");
+    assert!(agents().contains("ls -l"));
     let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
     assert!(shown.contains("secret"), "{shown}");
 }

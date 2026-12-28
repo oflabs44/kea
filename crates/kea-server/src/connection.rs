@@ -19,7 +19,7 @@ use kea_protocol::client::{
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
-use kea_protocol::state::{PaneId, Position, Project, ProjectId, TabId, There};
+use kea_protocol::state::{PaneId, PaneStatus, Position, Project, ProjectId, TabId, There};
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -950,12 +950,15 @@ impl Connection {
         Err(Refusal::new(Reason::NotAllowed, why))
     }
 
-    /// Comments quote lines of files.
-    fn hide_comments(&self, projects: &mut [Project]) {
+    /// Comments quote lines of files, and what an agent asks can quote a command.
+    fn hide(&self, projects: &mut [Project], statuses: &mut [PaneStatus]) {
         if matches!(self.caller, Caller::Machine(_, level) if level < Level::Control) {
             projects
                 .iter_mut()
                 .for_each(|project| project.comments.clear());
+            statuses
+                .iter_mut()
+                .for_each(|status| status.reported.asks = None);
         }
     }
 
@@ -1060,7 +1063,7 @@ impl Connection {
             }
             Ask::GetState {} => {
                 let mut state = core.state();
-                self.hide_comments(&mut state.projects);
+                self.hide(&mut state.projects, &mut state.statuses);
                 self.done(id, Ok(state))
             }
             Ask::Subscribe { after } => {
@@ -1223,7 +1226,7 @@ impl Connection {
 
     fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
         let mut changed = self.core.since(after.as_ref());
-        self.hide_comments(&mut changed.changed);
+        self.hide(&mut changed.changed, &mut changed.statuses);
         self.subscription = Subscription::From(changed.position.clone());
         self.write(Event::Changed(Box::new(changed)).encode())
     }
