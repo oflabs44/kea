@@ -524,7 +524,10 @@ A server stays connected to each machine of its settings (`connect = false` in a
 - **Which way `--on` takes:** a lent connection when there is one, else SSH. The error names both.
 - A caller of another machine can neither lend nor join, also one that may do all, and a program in a pane cannot lend.
 - **After a loss, or a machine that is not reached,** the lender tries again, with pauses of 0.5, 1, 2 and so on, up to 60 seconds. They begin anew after a connection that was used, or one that was there for 10 seconds.
-- **After a refused sign-in** (`ssh` ends with 255 and says `Permission denied (` or `Too many authentication failures`) it does not try by itself: each try can ask the person for their key. It tries again when somebody uses the machine with `--on`, asks for `connection.list`, or an hour later. The same for a Kea there that is too old. **Not told apart:** a program that keeps keys and waits for the person, without an answer, is a try that timed out.
+- **After a refused sign-in** (`ssh` ends with 255 and says `Permission denied (` or `Too many authentication failures`) it does not try by itself: each try can ask the person for their key. It tries again when another connection from this computer got through to that machine, such as that of the window after the person unlocked their keys, when somebody asks for `connection.list`, or an hour later. The first two also end a pause after a loss, and count when they come during a try. The same for a Kea there that is too old. **Not told apart:** a program that keeps keys and waits for the person, without an answer, is a try that timed out.
+- **Each client that reached a machine of the settings over SSH says so** to the server of its own computer: `connection.list` with `reached`, the name of the machine. Then only that one is tried, so no other machine makes a program that keeps keys ask.
+- **A person need not wait:** `connection.connect` ends the pause at once and answers after a try that began after it, 30 seconds at most. When this computer does not reach the machine and nothing from there is connected, the server sends `connection.connect_back` to each client from another computer (one that says `connection.alive`), and waits 15 seconds. Such a client, for example the window there, tells the server of its own computer that the way is free, as after a sign-in. `asked` says how many got it: the server does not know which computer each one is on.
+- **Which address:** each new connection begins with the first one of the settings, and the next one is tried when it failed or said nothing for a second. So after the first one works again, what is new goes over it. A connection that is open stays where it is.
 - A server from before refuses `connection.lend` with `unknown_message`, and a command then uses SSH.
 - A machine that lent nothing for a day is forgotten.
 
@@ -558,7 +561,8 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `connection.caller` | `machine`, `host`, `pane` and `name`, the last two optional | `{}`. See [who calls](#who-calls) |
 | `connection.lend` | `machine`, `host` | `{}`, and then [the way back](#the-way-back) |
 | `connection.join` | `name`, `machine`, optional | `{}`, and then the bytes of the other server |
-| `connection.list` | | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected`, `away` with `since` (seconds since 1970), `sign_in_refused` with `why`, `too_old`, or `itself` |
+| `connection.list` | `reached`, optional: see [the way back](#the-way-back) | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected` with `over` (the address, only in `to`), `away` with `since` (seconds since 1970) and sometimes `why`, `sign_in_refused` with `why`, `too_old`, or `itself` |
+| `connection.connect` | `name`, optional: without it, all | `machines`: `name`, `to` and `from`, each a `link` as in `connection.list` and both optional, and `asked`. See [the way back](#the-way-back) |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |

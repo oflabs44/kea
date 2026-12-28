@@ -21,6 +21,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval};
 
+use crate::machine::AtHome;
 use crate::ssh::Ssh;
 use crate::stream::{News, Open, Wish};
 use crate::{Error, copy};
@@ -186,6 +187,8 @@ pub struct Task {
     streams: HashMap<StreamId, Listener>,
     /// The picker that is open, and where its rows go.
     pick: Option<(u64, watch::Sender<Option<Picked>>)>,
+    /// The server of this computer, when this goes to a machine that it stays connected to.
+    home: Option<AtHome>,
 }
 
 impl Task {
@@ -196,6 +199,7 @@ impl Task {
         jobs: mpsc::UnboundedReceiver<Job>,
         handle: mpsc::WeakUnboundedSender<Job>,
         shared: Arc<Shared>,
+        home: Option<AtHome>,
     ) -> Task {
         Task {
             stream,
@@ -211,6 +215,7 @@ impl Task {
             asked: HashMap::new(),
             streams: HashMap::new(),
             pick: None,
+            home,
         }
     }
 
@@ -510,6 +515,11 @@ impl Task {
             Event::Picked(picked) => {
                 if let Some((_, rows)) = &self.pick {
                     rows.send_replace(Some(picked));
+                }
+            }
+            Event::ConnectBack {} => {
+                if let Some(home) = self.home.clone() {
+                    tokio::spawn(async move { home.got_through().await });
                 }
             }
             // That it came is all, or it is from a newer server.
