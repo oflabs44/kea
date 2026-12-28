@@ -1,4 +1,5 @@
-//! Copies files of this machine to a server of another one, for a terminal there. They go in small pieces, each after
+//! Copies files of this machine to a server, for a terminal there: those of a person to another machine, and an image of
+//! the clipboard, which has no file yet, also to this one. They go in small pieces, each after
 //! the answer to the one before, so that what somebody types never waits behind a large file.
 
 use std::fs::{self, File};
@@ -14,17 +15,35 @@ use tokio::task::spawn_blocking;
 
 use crate::{Connection, Error};
 
+/// What goes there.
+pub enum What {
+    Files(Vec<PathBuf>),
+    /// It has no file here.
+    Image {
+        name: String,
+        bytes: Vec<u8>,
+    },
+}
+
 /// `program`: the one that the person meant. `there`: the name of the other machine. `percent` hears how much is
 /// there. An error is for the person.
 pub async fn copy(
     connection: &Connection,
     (pane, program): (PaneName, Option<ProgramId>),
-    files: Vec<PathBuf>,
+    what: What,
     there: &str,
     percent: impl Fn(u64),
 ) -> Result<(), String> {
-    let read = spawn_blocking(move || read(&files)).await;
-    let (files, bytes) = read.map_err(|e| e.to_string())??;
+    let (files, bytes) = match what {
+        What::Files(files) => {
+            let read = spawn_blocking(move || read(&files)).await;
+            read.map_err(|e| e.to_string())??
+        }
+        What::Image { name, bytes } => {
+            let size = bytes.len() as u64;
+            (vec![DropFile { name, size }], bytes)
+        }
+    };
     let failed = |error, is_last| match error {
         Error::Refused(refused) if refused.reason == Reason::UnknownMessage => {
             format!("Kea on {there} is too old to take files. Update it there. Nothing was pasted.")

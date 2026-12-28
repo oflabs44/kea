@@ -866,7 +866,13 @@ fn twenty_searches_at_once_all_get_their_answer() {
             });
         }
     });
-    // Each has a limit of one, and the server one for all.
+}
+
+#[test]
+fn a_server_has_a_limit_for_the_searches_of_all_clients() {
+    let (home, _) = shop(&[("a", "word\n")]);
+    let server = home.serve();
+    home.call(&["project", "new", "shop", "--folder", "shop"]);
     let mut clients: Vec<_> = (0..33).map(|_| server.client()).collect();
     let opened = clients.iter_mut().map(|c| open(c, PickSource::Files));
     let refused: Vec<_> = opened.filter_map(Result::err).collect();

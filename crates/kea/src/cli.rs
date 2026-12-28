@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kea_client::dropped;
 use kea_client::words::{
     Caller, Found, Parsed, arguments, check_later, find, is_help, option_name, usage,
 };
@@ -862,9 +863,9 @@ async fn once(
         let pane = serde_json::from_value(args["pane"].take()).map_err(failed)?;
         let files: Vec<Text> = serde_json::from_value(args["files"].take()).map_err(failed)?;
         let files = files.into_iter().map(|file| OsString::from(file).into());
-        let (files, there) = (files.collect(), machine.name());
-        let copied =
-            kea_client::dropped::copy(line.connection(), (pane, None), files, there, |_| ());
+        let files = dropped::What::Files(files.collect());
+        let there = machine.name();
+        let copied = dropped::copy(line.connection(), (pane, None), files, there, |_| ());
         copied.await.map_err(Failure::Other)?;
         return Ok(Done::said(if json { "{}\n" } else { "" }));
     }
