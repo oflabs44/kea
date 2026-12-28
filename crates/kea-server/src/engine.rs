@@ -881,6 +881,9 @@ impl State {
         self.screen.write(old);
         let answers = self.screen.write(new);
         self.look_at_status(Some(time));
+        for report in self.screen.resumes() {
+            (self.link).resumes(terminal.1, report, sys::seconds_since_1970(time));
+        }
         self.at = Place(at.0 + bytes.len() as u64);
         self.say(terminal, answers, time);
     }
