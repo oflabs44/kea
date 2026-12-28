@@ -260,21 +260,46 @@ pub struct FromMachine {
     pub link: MachineLink,
 }
 
+/// What became of the tries that [`Ask::Connect`] made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tries {
+    pub machines: Vec<Tried>,
+}
+
+/// Of one machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tried {
+    pub name: String,
+    /// From here. None when the server does not stay connected to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<MachineLink>,
+    /// From there. None when nothing ever came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<MachineLink>,
+    /// So many clients from other computers were asked to let their server connect. Not known: from which ones.
+    pub asked: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MachineLink {
     /// The first try.
     Connecting,
-    Connected,
+    Connected {
+        /// The address of the settings that the last connection went over. Only of one that this server made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
+    },
     /// Lost, or not reached, since then: seconds since 1970.
     Away {
         since: u64,
+        /// What the last try said, for each address. Only of a machine of the settings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
-    /// `ssh` was not let in, and says why. Each try can ask the person for their key, so the next one is on use, when
-    /// the list is asked for, or an hour later.
-    SignInRefused {
-        why: String,
-    },
+    /// `ssh` was not let in, and says why. Each try can ask the person for their key, so the next one is when
+    /// another connection got through, when the list is asked for, or an hour later.
+    SignInRefused { why: String },
     /// The Kea there does not know this yet. Tried again as after a refused sign-in.
     TooOld,
     /// The entry of the settings leads to this Kea, and nothing is tried any more.
@@ -302,10 +327,21 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<MachineId>,
     },
-    /// Which machines are connected with this server. It also reads the machines of its settings again. Answer:
-    /// [`Connections`].
+    /// Which machines are connected with this server. It also reads the machines of its settings again,
+    /// and tries at once to reach those that are away. Answer: [`Connections`].
     #[serde(rename = "connection.list")]
-    Connections {},
+    Connections {
+        /// A client reached the machine with this name by itself, so only that one is tried.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reached: Option<String>,
+    },
+    /// Ends the pause before the next try to reach this machine, or all, and waits for what becomes of it. When it
+    /// is not reached, the clients from other computers get [`Event::ConnectBack`]. Answer: [`Tries`].
+    #[serde(rename = "connection.connect")]
+    Connect {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     #[serde(rename = "commands.list")]
     ListCommands {},
     /// Answer: [`Command`].
@@ -619,6 +655,9 @@ pub enum Event {
     /// The server is still there.
     #[serde(rename = "connection.alive")]
     Alive {},
+    /// Only for a client from another machine: somebody here wants a connection that the server of that machine lends.
+    #[serde(rename = "connection.connect_back")]
+    ConnectBack {},
     /// On a lent connection: somebody here uses it now. Answer: [`Tell::Begun`].
     #[serde(rename = "connection.begin")]
     Begin {},

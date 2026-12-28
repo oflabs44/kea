@@ -2011,4 +2011,47 @@ mod tests {
         let [mac, _] = machines;
         assert!(places(&[mac]).iter().all(|row| !row.contains('@')));
     }
+
+    #[test]
+    fn a_helper_on_another_machine_stands_below_its_lead_in_one_project() {
+        let [mut pc, mut mac] = far_team();
+        for work in [&mut pc, &mut mac] {
+            work.projects[0].place = kea_client::Place::Cloud { id: "a".into() };
+            work.projects[0].owner = Owner::Here {};
+        }
+        // Each computer has both tasks, as its server writes them.
+        let on_mac = json!({ "machine": "b".repeat(32), "host": "mac-host", "pane": 2 });
+        let merge = json!({ "for": "person", "title": "Merge it" });
+        let waits = json!({ "state": "waits", "pane": 2, "on": merge, "does_there": on_mac });
+        pc.tasks.push(task(3, 1, waits));
+        let on_pc = json!({ "machine": "a".repeat(32), "host": "pc-host", "pane": 2 });
+        let works =
+            json!({ "state": "working", "pane": 2, "does_there": on_pc, "from_there": from_pc() });
+        mac.tasks.push(task(7, 0, works));
+        for pc_at in [At(0), At(1)] {
+            let mut machines = vec![machine("pc", pc.clone()), machine("mac", mac.clone())];
+            machines.rotate_left(pc_at.0);
+            // What this computer has comes first, also below the lead.
+            let rows = match pc_at {
+                HERE => [
+                    "v shop",
+                    "- lead* [leads] (1 waits) @ pc",
+                    "├ prices (task 7) @ pc",
+                    "└ build Needs you (Merge it) @ mac",
+                    "- server @ pc",
+                    "- logs @ mac",
+                ],
+                _ => [
+                    "v shop",
+                    "- logs @ mac",
+                    "- lead* [leads] (1 waits) @ pc",
+                    "├ build Needs you (Merge it) @ mac",
+                    "└ prices (task 7) @ pc",
+                    "- server @ pc",
+                ],
+            };
+            let seen = said_of(&machines, pc_at.on(PaneId(1)), &Folded::default());
+            assert_eq!(seen, rows);
+        }
+    }
 }
