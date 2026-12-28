@@ -15,8 +15,8 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
     Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
-    Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
-    WorkerState,
+    ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task, Terminal, View, Was, Window,
+    Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -95,6 +95,13 @@ pub enum Runs {
 pub enum ProjectRef {
     Id(ProjectId),
     Name(String),
+}
+
+/// On which side of another project.
+#[derive(Clone, Copy)]
+pub enum Side {
+    Before,
+    After,
 }
 
 /// Which pane a command means.
@@ -183,6 +190,8 @@ pub struct Model {
     /// Above every ID that was ever used.
     pub next_id: u64,
     pub projects: Vec<Arc<Project>>,
+    /// As the person sees the projects of all machines: see [`kea_protocol::state::State::order`].
+    pub order: Vec<ProjectKey>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
     /// What programs say that they do. It is never saved: the next server reads it again from what
@@ -243,6 +252,54 @@ impl Model {
             place: Default::default(),
         }));
         id
+    }
+
+    /// The key of one here, or a key as it is. Only the order knows whether there is such a project.
+    fn key(&self, wanted: &ProjectRef, machine: &MachineId) -> Result<ProjectKey, Refusal> {
+        match (self.position(wanted), wanted) {
+            (Ok(at), _) => Ok(self.projects[at].key(machine)),
+            (Err(_), ProjectRef::Name(key)) => Ok(ProjectKey::from(key.clone())),
+            (Err(refusal), ProjectRef::Id(_)) => Err(refusal),
+        }
+    }
+
+    /// Puts a project before or after another one in the sidebar. `among`: the keys as the person sees them, with those
+    /// of other machines, which this one does not know.
+    pub fn move_project(
+        &mut self,
+        (project, side, other): (&ProjectRef, Side, &ProjectRef),
+        among: Vec<ProjectKey>,
+        machine: &MachineId,
+    ) -> Result<(), Refusal> {
+        let [project, other] = [self.key(project, machine)?, self.key(other, machine)?];
+        // Those without a place get the one that the person sees now, so that only one project moves.
+        let own = self
+            .projects
+            .iter()
+            .filter(|one| one.owner == Owner::Here {});
+        let own: Vec<_> = own.map(|one| one.key(machine)).collect();
+        for key in among.into_iter().chain(own) {
+            if !self.order.contains(&key) {
+                self.order.push(key);
+            }
+        }
+        if ![&project, &other]
+            .iter()
+            .all(|key| self.order.contains(key))
+        {
+            return refuse(Reason::NoSuchProject, "there is no such project");
+        }
+        if project == other {
+            return Ok(());
+        }
+        self.order.retain(|key| *key != project);
+        let at = other.rank(&self.order);
+        let at = match side {
+            Side::Before => at,
+            Side::After => at + 1,
+        };
+        self.order.insert(at, project);
+        Ok(())
     }
 
     /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
@@ -655,13 +712,42 @@ impl Model {
         self.take_out(&[(pane, Closed::Hidden)])
     }
 
-    /// Lets panes go that a tab shows: all of them, or none. Gives those whose programs must be
+    /// Whether its agent does nothing, asks nothing, and has done its task.
+    pub fn rests(&self, pane: PaneId) -> bool {
+        let statuses = self.shown_statuses();
+        let mut own = statuses.iter().filter(|status| status.pane == pane);
+        let rests = own.any(|own| match own.reported.status {
+            Status::Done | Status::Idle | Status::Error => true,
+            Status::Working | Status::Blocked { .. } => false,
+        });
+        rests && !self.has_open_task(pane)
+    }
+
+    pub fn has_open_task(&self, pane: PaneId) -> bool {
+        let mut tasks = self.tasks.iter();
+        tasks.any(|task| task.pane() == Some(pane) && !tasks::is_done(task))
+    }
+
+    /// How many panes do a task that this one gave, apart from those of `with`.
+    pub fn helpers_of(&self, pane: PaneId, with: &[PaneId]) -> usize {
+        let goes_on = |helper: Option<PaneId>| helper.is_none_or(|one| !with.contains(&one));
+        let own = self.tasks.iter().filter(|task| {
+            task.giver.pane() == Some(pane) && goes_on(task.pane()) && !tasks::is_done(task)
+        });
+        // A helper can have several tasks.
+        let here: HashSet<_> = own.clone().filter_map(|task| task.pane()).collect();
+        let there = own.filter_map(|task| task.does_there.as_ref());
+        let there: HashSet<_> = there.map(|does| (&does.machine, does.pane)).collect();
+        here.len() + there.len()
+    }
+
+    /// Lets panes go: all of them, or none. Gives those whose programs must be
     /// ended first. They stay until then, as [`Life::Ending`].
     pub fn close(&mut self, leaving: &[(PaneId, Closed)]) -> Result<Vec<PaneId>, Refusal> {
         let mut ending = Vec::new();
         for (id, closed) in leaving {
-            self.find_shown(*id)?;
             match closed {
+                Closed::Hidden if matches!(self.find(*id)?.0, Place::Hidden(..)) => {}
                 Closed::Hidden => self.hide(*id)?,
                 Closed::Ended => ending.extend(self.end(*id)?),
             }
@@ -2689,6 +2775,7 @@ mod tests {
                 owner: Owner::Here {},
                 place: Default::default(),
             })],
+            order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),
@@ -2726,6 +2813,7 @@ mod tests {
             let mut model = Model {
                 next_id: 1,
                 projects: Vec::new(),
+                order: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 person: Person::default(),
@@ -2759,6 +2847,7 @@ mod tests {
         let mut model = Model {
             next_id: 1,
             projects: Vec::new(),
+            order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             person: Person::default(),

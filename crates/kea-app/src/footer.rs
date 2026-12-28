@@ -201,6 +201,7 @@ mod tests {
             project: project.map(ProjectId),
             text: String::new(),
             level: Level::Info,
+            ring: None,
         };
         let all = [
             word("both", None),

@@ -479,7 +479,7 @@ impl Task {
 
     fn happened(&mut self, event: Event) {
         match event {
-            Event::Changed(changed) => self.shared.changes.add(changed),
+            Event::Changed(changed) => self.shared.changes.add(*changed),
             Event::Screen {
                 stream,
                 size,
@@ -532,7 +532,7 @@ impl Task {
                 }
             }
             // That it came is all, or it is from a newer server.
-            Event::Alive {} | Event::Begin {} | Event::Unknown => {}
+            Event::Alive {} | Event::Begin { .. } | Event::Unknown => {}
         }
     }
 

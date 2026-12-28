@@ -14,7 +14,7 @@ use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Action, Agent, Asked, Comment, Diagnosis, EditorView, Label, Message, Notified, PaneId, Places,
-    Project, ProjectId, TabId, Task, Worker, WorkerId, with_worker,
+    Project, ProjectId, ProjectKey, TabId, Task, Worker, WorkerId, with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -509,6 +509,29 @@ impl Argument for Folders {
 
     fn missing() -> Option<Folders> {
         Some(Folders(Vec::new()))
+    }
+}
+
+/// The keys of several projects, or none.
+pub struct ProjectKeys(pub Vec<ProjectKey>);
+
+impl Argument for ProjectKeys {
+    const OPTIONAL: bool = true;
+
+    fn kind() -> Kind {
+        Kind::List(Box::new(Kind::Project))
+    }
+
+    fn read(value: Value) -> Option<ProjectKeys> {
+        from_json(value).map(ProjectKeys)
+    }
+
+    fn write(self) -> Value {
+        json(self.0)
+    }
+
+    fn missing() -> Option<ProjectKeys> {
+        Some(ProjectKeys(Vec::new()))
     }
 }
 

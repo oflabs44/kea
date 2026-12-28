@@ -16,7 +16,7 @@ use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
     FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
-    Question, QuestionId, Seen, TabId, Task, There, Worker,
+    ProjectKey, Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, ProgramId, Size};
@@ -586,7 +586,7 @@ impl fmt::Debug for Piece {
 #[serde(tag = "method", content = "params")]
 pub enum Event {
     #[serde(rename = "events.changed")]
-    Changed(Changed),
+    Changed(Box<Changed>),
     /// An empty terminal of this size begins here, in the place of all before.
     #[serde(rename = "stream.screen")]
     Screen {
@@ -660,7 +660,11 @@ pub enum Event {
     ConnectBack {},
     /// On a lent connection: somebody here uses it now. Answer: [`Tell::Begun`].
     #[serde(rename = "connection.begin")]
-    Begin {},
+    Begin {
+        /// So many more wait here for another one. An older server does not say it.
+        #[serde(default)]
+        waits: usize,
+    },
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
@@ -824,6 +828,9 @@ pub struct Changed {
     pub position: Position,
     /// Every project that exists, in order. Forget the others.
     pub projects: Vec<ProjectId>,
+    /// The order of the sidebar, always whole: see [`crate::state::State::order`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<ProjectKey>,
     /// The projects that are new or different, whole.
     pub changed: Vec<Project>,
     /// Every worker, always all of them.

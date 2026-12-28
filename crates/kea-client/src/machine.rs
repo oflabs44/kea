@@ -159,6 +159,11 @@ impl Machine {
         self.addresses.clear();
     }
 
+    /// This address is tried first, when it is one of them.
+    pub fn first_over(&mut self, address: &str) {
+        self.addresses.sort_by_key(|one| one != address);
+    }
+
     /// The program that keeps the keys of the person.
     pub fn uses_agent(&mut self, socket: OsString) {
         self.agent = Some(socket);
@@ -619,8 +624,8 @@ impl Lent {
     }
 
     /// Waits until somebody there uses it. Then the stream is a connection from that server, and whoever holds it
-    /// holds the second value too.
-    pub async fn begun(mut self) -> Result<(UnixStream, Box<dyn Send>), Error> {
+    /// holds the second value too. The third one: so many more wait there for another connection.
+    pub async fn begun(mut self) -> Result<(UnixStream, Box<dyn Send>, usize), Error> {
         let Met {
             stream,
             buffer,
@@ -631,12 +636,12 @@ impl Lent {
         alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Turns and not time: while this process sleeps, nobody can be heard.
         let mut missed = 0;
-        loop {
+        let waits = loop {
             tokio::select! {
                 message = first(stream, buffer, Expects::Hello) => {
                     missed = 0;
-                    if let FromServer::Event(Event::Begin {}) = message? {
-                        break;
+                    if let FromServer::Event(Event::Begin { waits }) = message? {
+                        break waits;
                     }
                 }
                 _ = alive.tick() => {
@@ -650,12 +655,12 @@ impl Lent {
                     send(stream, Tell::Alive {}.encode()).await?;
                 }
             }
-        }
+        };
         send(stream, Tell::Begun {}.encode()).await?;
         if let Carrier::Ssh(ssh) = carrier {
             ssh.works();
         }
-        Ok((self.met.stream, Box::new(self.met.carrier)))
+        Ok((self.met.stream, Box::new(self.met.carrier), waits))
     }
 }
 

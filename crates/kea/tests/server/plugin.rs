@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, Way, eventually};
+use crate::client::{Home, Server, Way, copy_program, eventually};
 use crate::remote::Near;
 
 fn node() -> PathBuf {
@@ -134,7 +134,12 @@ fn a_new_version_takes_over_without_a_gap() {
     let home = home_with_node();
     let server = home.serve();
     let old = "export const run = () => 'old';
-        export const slow = () => new Promise((yes) => setTimeout(yes, 3000, 'old'));";
+        import { existsSync } from 'node:fs';
+        const wait = (ms) => new Promise((yes) => setTimeout(yes, ms));
+        export const slow = async () => {
+            while (!existsSync(`${import.meta.dirname}/go`)) await wait(20);
+            return 'old';
+        };";
     let folder = write(&home, "tool", &["run", "slow"], old);
     home.call(&["plugin", "add", &folder]);
     std::thread::scope(|scope| {
@@ -155,6 +160,7 @@ fn a_new_version_takes_over_without_a_gap() {
         assert_eq!(said[0], "old");
         assert_eq!(home.call(&["tool", "run"])["text"], "new");
         assert!(!slow.is_finished());
+        fs::write(Path::new(&folder).join("go"), "").unwrap();
         assert_eq!(slow.join().unwrap()["text"], "old");
     });
     assert_eq!(home.fails(&["tool", "slow"]).1, "usage");
@@ -733,7 +739,17 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     let ends = now.as_secs() + 3 * 24 * 3600;
     let heard = |used: u64, ends: u64| {
         home.call(&["claude-week", "heard", &used.to_string(), &ends.to_string()]);
-        let footer = state(&home, "claude-week")["footer"][0]["text"].clone();
+        let word = state(&home, "claude-week")["footer"][0].clone();
+        let (footer, ring) = (word["text"].clone(), word["ring"].clone());
+        let left = footer.as_str().unwrap().split(&[' ', '%'][..]).nth(1);
+        let used = 100 - left.unwrap().parse::<u64>().unwrap();
+        assert_eq!(ring["share"], json!(used * 100), "{word}");
+        let about = ring["about"].as_str().unwrap();
+        let (first, resets) = about.split_once('\n').unwrap();
+        assert_eq!(first, format!("Claude weekly: {used}%"));
+        // A day and a time, and no age, because the number is new.
+        let is_short = resets.len() == "Resets Thu 14:00".len();
+        assert!(resets.starts_with("Resets ") && is_short, "{about}");
         let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
         (footer, told)
     };
@@ -755,6 +771,8 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     assert_eq!(heard(85, next), says(15, Some(15)));
     let told = home.call(&["notify", "list"])["notifications"][0]["text"].to_string();
     assert!(told.contains("begins Thursday 14:00."), "{told}");
+    let about = state(&home, "claude-week")["footer"][0]["ring"]["about"].clone();
+    assert_eq!(about, "Claude weekly: 85%\nResets Thu 14:00");
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
@@ -1444,6 +1462,33 @@ export const end = () => process.exit(1);"#;
     eventually("it goes with the plugin", || footer().is_empty());
 }
 
+#[test]
+fn a_ring_has_a_share_from_0_to_1_and_a_few_short_lines() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = r#"
+export const good = (_, { footer }) => footer({ text: "Week", share: 0.625, about: " a\u202eb\nc " });
+export const bad = async (_, { footer }) => {
+	const whys = [];
+	for (const what of [
+		...[-0.01, 1.01, NaN, Infinity, null, "0.5"].map((share) => ({ share })),
+		...["", "a\n\nb", "x".repeat(41), "a\nb\nc\nd\ne"].map((about) => ({ share: 1, about })),
+		{ about: "without a ring" },
+	]) {
+		await footer({ text: "x", ...what }).catch((error) => whys.push(error.message));
+	}
+	return whys.map((why) => why.split("`")[1]).join(" ");
+};"#;
+    let folder = write(&home, "week", &["good", "bad"], code);
+    home.call(&["plugin", "add", &folder]);
+    home.call(&["week", "good"]);
+    let ring = json!({ "share": 6250, "about": "a\u{fffd}b\nc" });
+    assert_eq!(state(&home, "week")["footer"][0]["ring"], ring);
+    let whys = [["share"; 6].as_slice(), &["about"; 5]].concat().join(" ");
+    assert_eq!(home.call(&["week", "bad"])["text"], whys);
+    assert_eq!(state(&home, "week")["footer"][0]["ring"], ring);
+}
+
 /// What `kea guide examples` gives an agent to copy.
 #[test]
 fn the_examples_of_the_guide_run() {
@@ -1598,7 +1643,7 @@ fn a_view_that_does_not_draw_changes_nothing() {
     let programs = home.path.join("programs");
     fs::create_dir(&programs).unwrap();
     let kea = programs.join("kea");
-    fs::copy(env!("CARGO_BIN_EXE_kea"), &kea).unwrap();
+    copy_program(env!("CARGO_BIN_EXE_kea"), &kea);
     let app = programs.join("kea-app");
     let script = r#"#!/bin/sh
 read -r asks || true

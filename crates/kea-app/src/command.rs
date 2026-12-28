@@ -9,6 +9,10 @@ pub enum Action {
     Split(Direction),
     Focus(Direction),
     Close,
+    /// Closes the tab for good. When something runs in it, the window asks.
+    CloseTab,
+    /// The same for the project, with all in it.
+    RemoveProject,
     NewTab,
     /// Opens the box for a new project.
     NewProject,
@@ -59,6 +63,10 @@ pub enum Action {
     Sidebar,
     /// Folds the project, or opens it.
     Fold,
+    /// Moves the project in the sidebar, above the one before it.
+    ProjectUp,
+    /// The same, below the next one.
+    ProjectDown,
     /// Makes the project local, or puts it into the Cloudflare account of the person.
     Local,
     /// Shows the page with the tasks.
@@ -202,6 +210,12 @@ pub const COMMANDS: &[Command] = &[
         "Open a folder as a project",
         Action::OpenFolder,
     ),
+    command("tab.close", "Close this tab", Action::CloseTab),
+    command(
+        "project.remove",
+        "Remove this project",
+        Action::RemoveProject,
+    ),
     command("tab.next", "Next tab", Action::NextTab),
     command("tab.previous", "Previous tab", Action::PreviousTab),
     command("panel.open", "Find anything", Action::Find),
@@ -231,6 +245,12 @@ pub const COMMANDS: &[Command] = &[
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),
     command("project.fold", "Fold or open this project", Action::Fold),
+    command("project.up", "Move this project up", Action::ProjectUp),
+    command(
+        "project.down",
+        "Move this project down",
+        Action::ProjectDown,
+    ),
     command(
         "project.local",
         "Make this project local, or end that",

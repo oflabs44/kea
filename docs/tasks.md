@@ -43,7 +43,7 @@ kea task list --mine                              # those that my pane gave or d
 - **When the pane or its program ends,** also by a restart of the machine, the task stays and says "no agent". Then any pane can take it. While that program runs, only its own pane, the pane that gave the task, and the person can give it away. An agent that ended in a shell which goes on is such a case.
 - **After a new start of the server,** all is as before.
 - **In a project that is not local, each task is on each of your computers** ([decision 19](decisions/19-local-or-in-cloudflare.md)), with the same number. For that, each number that a computer gives to a task or a message ends in a digit of its own, such as 830 and 840 on one and 831 on the other. A task from before its project went to the account can have another number there, and so can all tasks of an eleventh computer, which has no digit. `task list` shows a pane of another one as `mac:14`. When two computers change the same task, the first change counts: the other command is refused, or, when that computer was off, its agent hears that the task is not its own. A computer that is off or alone goes on, and the rest gets its changes when it is back. The giver hears its lines from its own server. The command of `task wait --until` and what it said stay on the computer where it runs.
-- **`kea project remove`** is refused while a task of the project is open. Those that are done go with it.
+- **`kea project remove`** is refused while a task of the project is open. Those that are done go with it. With `--open end`, the open ones are cancelled, and its panes end. An agent of another project that does one of them hears it.
 - **A task that another one waits for** cannot be cancelled, and two tasks cannot wait for each other.
 - **Who may change a task:** the pane that gave it, the one that does it, and the person. This stops mistakes, and no program that wants to cheat: all of them run under your account. A program in no pane counts as the person, so also one that comes over `--on` (from a pane there unless you [limit that machine](agents.md#agents-on-two-machines)), and one that an agent starts with `setsid`. A command in the background (`nohup … &`) still counts as its pane. In a shell in a pane, you are that pane.
 - **A window gets the tasks with the state,** without their long texts.
@@ -55,13 +55,13 @@ kea task list --mine                              # those that my pane gave or d
 
 ## In the sidebar
 
-A pane that does a task of another pane stands below that one, with a line between them. Nobody sorts by hand.
+A pane that does a task of another pane stands below that one, with a line to it. Nobody sorts by hand.
 
 - **The newest open task counts,** or else the newest one that is done. So an agent stays there after `done`, until its pane is closed. One that was done before Kea kept its pane does not count.
 - **The order comes from the tasks, and who is the orchestrator from [its own command](agents.md#who-leads-the-work).** An agent can give a task without being the orchestrator of the project.
 - **A task from the person** makes no connection, and in a circle the newest task makes none.
 - **When the pane of the orchestrator is closed,** its agents stand by themselves again.
-- **An agent in another project,** or one of a hidden orchestrator, stays where it is and says "for" and the name.
+- **An agent in another project,** or one of a hidden orchestrator, stays where it is. Under the mouse, and to a screen reader, its row says "for" and the name.
 - **A hidden agent** has its row there too, and a click brings it back. It still counts in "2 hidden".
 - **A task that waits for the person** gives its agent the orange dot, also when its program says that it is done. "Next waiting agent" goes there.
 - **The keys** for the next tab and the next waiting agent follow the order that one sees.

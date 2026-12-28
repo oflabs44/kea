@@ -346,7 +346,7 @@ fn others(profile: &Profile) -> kea_server::Others {
             let on = all.iter().filter(|machine| machine.connects());
             Some(on.map(|machine| machine.name().to_owned()).collect())
         }),
-        lends: Box::new(move |name, own, agent| {
+        lends: Box::new(move |name, own, agent, first| {
             let machine = kea_client::Machine::named(&lends, &name);
             Box::pin(async move {
                 let gone = || kea_server::NoLend::Away("it is not in the settings".to_owned());
@@ -355,6 +355,9 @@ fn others(profile: &Profile) -> kea_server::Others {
                     .ok_or_else(gone)?;
                 if let Some(agent) = agent {
                     machine.uses_agent(agent);
+                }
+                if let Some(first) = first {
+                    machine.first_over(&first);
                 }
                 let lent = machine.lend(own).await.map_err(no_lend)?;
                 Ok(kea_server::Lent {

@@ -72,8 +72,6 @@ pub struct Grounds {
     pub view: Ground,
     /// Behind the header of the active pane.
     pub header: Rgb,
-    /// Behind an orchestrator and its agents, in the sidebar.
-    pub team: Rgb,
 }
 
 /// How well one sees a layer where it lies.
@@ -88,22 +86,16 @@ pub struct Layer {
 
 impl Grounds {
     pub fn of(colours: &Colours) -> Grounds {
-        let is_light = colours.is_light();
         let header = mix(colours.ink, colours.surface, 0.07);
-        let team = match is_light {
-            true => mix([255; 3], colours.sidebar, 0.45),
-            false => mix(colours.ink, colours.sidebar, 0.05),
-        };
         let card = |ground| card(colours).over(ground);
         let of = |on: &[Rgb]| Ground::of(colours, on);
         Grounds {
             content: of(&[colours.surface, header]),
-            sidebar: of(&[colours.sidebar, team]),
+            sidebar: of(&[colours.sidebar]),
             floats: of(&[colours.floats, card(colours.floats)]),
             page: of(&[colours.surface, card(colours.surface)]),
             view: of(&[colours.surface, colours.floats]),
             header,
-            team,
         }
     }
 
@@ -119,12 +111,11 @@ impl Grounds {
         if seen(one) >= seen(other) { one } else { other }
     }
 
-    fn named(&self) -> [(&'static str, &Ground, Rgb); 6] {
+    fn named(&self) -> [(&'static str, &Ground, Rgb); 5] {
         [
             ("surface", &self.content, self.content.color),
             ("the active header", &self.content, self.header),
             ("sidebar", &self.sidebar, self.sidebar.color),
-            ("a team in the sidebar", &self.sidebar, self.team),
             ("floats", &self.floats, self.floats.color),
             (
                 "a card of a page",
