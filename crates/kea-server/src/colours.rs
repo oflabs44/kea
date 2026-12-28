@@ -39,10 +39,9 @@ pub async fn get(core: Arc<Core>, nvim: Nvim, name: String, parsers: Vec<String>
 
 /// In a Neovim of its own, so that an error or a compiler that hangs is not in the one of the person.
 async fn run(core: &Core, parsers: &[String]) -> Result<(), String> {
-    let (login, _) = core.login.get().await;
+    let found = editor::find(&core.login, Path::new("/")).await;
+    let (program, login, _) = found.map_err(|refusal| refusal.why)?;
     let env = environment::for_editor(&login, &core.starter);
-    let program = editor::find(&env, Path::new("/")).await;
-    let program = program.map_err(|refusal| refusal.why)?;
     let script = core.starter.folder.join("colours.lua");
     std::fs::write(&script, GET).map_err(|e| e.to_string())?;
     let mut command = Command::new(OsString::from(program));

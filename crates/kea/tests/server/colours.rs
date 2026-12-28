@@ -91,6 +91,8 @@ fn says(part: &str) -> impl Fn(&Screen) -> bool {
     }
 }
 
+/// The queries come last.
+const THERE: &str = "vim.uv.fs_stat(vim.fn.stdpath('data') .. '/colours/queries/rust') ~= nil";
 const COLOURS: &str = "vim.treesitter.highlighter.active[vim.api.nvim_get_current_buf()] ~= nil";
 
 #[test]
@@ -144,6 +146,8 @@ fn a_yes_gets_the_finer_colours_and_nothing_else_does() {
             // The row of the command panel, which knows no buffer.
             let row = ["editor", "colours", &pane, "--get"];
             gets(&row);
+            // Another Neovim and a compiler do it, so it takes longer than a picture.
+            eventually("they are there", || editors.lua(&pane, THERE) == "true");
             sees(&mut window, "the end", says("Rust has finer colours now")).await;
             assert!(
                 editors

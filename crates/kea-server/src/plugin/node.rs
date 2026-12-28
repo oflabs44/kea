@@ -12,7 +12,7 @@ use std::process::Child;
 use kea_protocol::text::Environment;
 use sha2::{Digest, Sha256};
 
-use super::watched;
+use super::{on_path, watched};
 
 /// Beside the folders of the profiles. None of them can have this name, because a profile has no `_`.
 const FOLDER: &str = "kea_node";
@@ -149,8 +149,10 @@ fn fetch(
     let (name, version) = (pin.name(), pin.version);
     let archive = new.join("node.tar.gz");
     let start = |program: &str, args: &[&str]| {
-        let mut command =
-            watched(env.clone(), program).map_err(|why| format!("{why}. Install it"))?;
+        let found = on_path(env, program).ok_or_else(|| {
+            format!("no '{program}' is on the PATH of your login shell. Install it")
+        })?;
+        let mut command = watched(env.clone(), &found);
         let child = command.args(args).current_dir(new).spawn();
         child.map_err(|e| format!("cannot run '{program}': {e}. Mend that"))
     };
