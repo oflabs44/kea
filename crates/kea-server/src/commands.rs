@@ -550,7 +550,7 @@ fields! {
     }
 
     struct TabNew {
-        /// The project of the tab. Without it: the one of `from`. For a pane of another machine: a place for its own
+        /// The project of the tab. Without it: the one of `from`, also for a pane of another machine when it is not local
         project: Option<ProjectRef>,
         /// A pane of the project. In a pane of Kea, it is that one
         from: Option<PaneRef>,
