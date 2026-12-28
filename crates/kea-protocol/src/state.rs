@@ -83,7 +83,7 @@ pub struct There {
     pub project: Option<FarProject>,
     /// Whose that project is, when it is a place for guests. Then `project` is not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest_of: Option<Guest>,
+    pub guest_of: Option<Box<Guest>>,
 }
 
 /// A project of another machine, as that one says it.

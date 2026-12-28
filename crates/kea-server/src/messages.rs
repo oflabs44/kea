@@ -106,7 +106,7 @@ impl Caller {
             host: there.host,
             project,
         });
-        there.guest_of.or(own)
+        there.guest_of.map(|guest| *guest).or(own)
     }
 
     /// Of a caller of another machine.
