@@ -803,7 +803,7 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
         .center()
         .hover_group()
-        .radius(round::SMALL)
+        .radius(round::PART)
         .hover_fill(ground::hover(theme))
         // Under the mouse, or when it is the active one.
         .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
@@ -827,7 +827,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .fill(rgb(theme.floats))
             .ink(rgb(theme.ink))
             .font(theme.font)
-            .radius(round::SMALL)
+            .radius(round::CONTROL)
             .padding(10.0, 7.0),
     );
     // Else a light desktop gives dark window buttons, on our dark surface.

@@ -545,7 +545,7 @@ impl Window {
         } else {
             let width = at.w - LIST - SIDE;
             let card = col().w(width).h(room - SIDE).padding(LINE);
-            let card = ground::outlined(card.radius(round::GROUP), theme);
+            let card = ground::outlined(card.radius(round::CARD), theme);
             let card = card.children(self.chosen_view(page, width - 2.0 * LINE, is_narrow));
             body.child(self.list(page, &groups, LIST)).child(card)
         };
@@ -643,7 +643,7 @@ impl Window {
             .h(TWO)
             .pl(SIDE)
             .pr(12.0)
-            .radius(round::PART)
+            .radius(round::CONTROL)
             .focusable(false)
             .press_on_down()
             .on_press(move |s: &mut Window, tx: &mut Tx| s.read_task(id, tx));
@@ -936,7 +936,7 @@ fn back(theme: &Theme) -> El {
         .pr(STEP)
         .gap(4.0)
         .items_center()
-        .radius(round::PART)
+        .radius(round::CONTROL)
         .no_window_drag()
         .cursor(rune::Cursor::Pointer)
         .hover_group()

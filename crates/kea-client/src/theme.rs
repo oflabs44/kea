@@ -23,6 +23,7 @@ pub struct Colours {
     pub surface: Rgb,
     pub ink: Rgb,
     pub active: Rgb,
+    pub tint: Rgb,
     pub selected: Rgb,
     pub line: Rgb,
     pub floats: Rgb,
@@ -68,10 +69,11 @@ pub const YELLOW: usize = 3;
 pub const BLUE: usize = 4;
 
 /// Each colour as a file has it, and what it is for. The first three must be there.
-pub const ROLES: [(&str, &str); 44] = [
+pub const ROLES: [(&str, &str); 45] = [
     ("surface", "behind everything"),
     ("ink", "text"),
     ("active", "what is chosen or active, and keys"),
+    ("tint", "mixed into the grounds of rows, cards, and fields"),
     ("selected", "behind the line of the cursor"),
     ("line", "between the parts"),
     ("floats", "behind what floats, brighter than the surface"),
@@ -298,10 +300,11 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
     let is_light = is_light(surface, ink);
     let or = |role, made: Rgb| written.get(role).copied().unwrap_or(made);
 
+    let tint = or("tint", active);
     let selected = or("selected", mix(ink, surface, 0.12));
     // A shadow says little on a dark ground, so what floats is brighter there, also where a file has it darker or
     // hardly brighter.
-    let raised = mix(active, surface, 0.09);
+    let raised = mix(tint, surface, 0.09);
     let floats = match (written.get("floats"), is_light) {
         (Some(own), true) => *own,
         (Some(own), false) if light(*own) >= light(raised) => *own,
@@ -309,7 +312,7 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
         (_, false) => raised,
     };
     // Clearly another ground than that of the content, more by its brightness than by its colour.
-    let sidebar = or("sidebar", mix(active, mix(ink, surface, 0.08), 0.04));
+    let sidebar = or("sidebar", mix(tint, mix(ink, surface, 0.08), 0.04));
     // One can read it on each ground of the window.
     let clear = |color| readable(color, ink, &[surface, floats, selected], CONTRAST).unwrap_or(ink);
     let in_footer = |color| readable(color, ink, &[surface], CONTRAST).unwrap_or(ink);
@@ -333,6 +336,7 @@ fn made(written: &BTreeMap<&'static str, Rgb>) -> Result<Colours, &'static str> 
         surface,
         ink,
         active,
+        tint,
         selected,
         line: or("line", mix(ink, surface, 0.15)),
         floats,
@@ -449,6 +453,7 @@ impl Colours {
             self.surface,
             self.ink,
             self.active,
+            self.tint,
             self.selected,
             self.line,
             self.floats,
