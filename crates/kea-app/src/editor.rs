@@ -786,7 +786,7 @@ impl Editor {
         let (first, last) = find(&is_selected).or_else(|| find(&own_row))?;
         let cells = sheet.rows[first].from.iter();
         let before = cells.take_while(|cell| Part::is_before(drawn.looks[&cell.highlight].part));
-        let x = own.x + ROOM[1] + before.count() as f32 * shows.cell.0;
+        let x = own.x + ROOM[3] + before.count() as f32 * shows.cell.0;
         let y = Self::band(own, first, shows).0;
         Some(Rect {
             x,
@@ -2139,9 +2139,9 @@ mod tests {
         let window = Over::Window(2);
         // One on the pane is below its title. One on the whole screen does not know the pane.
         let place = at(window, 1.0, 2.0, (10, 5), Some(own));
-        assert_eq!(corner(place), Some((530.0, 30.0 + layout::TITLE)));
+        assert_eq!(corner(place), Some((520.0, 30.0 + layout::TITLE)));
         let place = at(Over::Area, 1.0, 2.0, (10, 5), Some(own));
-        assert_eq!(corner(place), Some((30.0, 30.0)));
+        assert_eq!(corner(place), Some((20.0, 30.0)));
         // At the edge it moves inside. One that is too large begins at the corner, and is cut at the end.
         let place = at(window, 27.0, 50.0, (20, 5), Some(own));
         assert_eq!(corner(place), Some((840.0, 500.0)));
