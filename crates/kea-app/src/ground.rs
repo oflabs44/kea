@@ -61,8 +61,13 @@ pub fn lifted(card: El, theme: &Theme) -> El {
 
 /// A line of a list. When it is chosen or under the mouse, it has a ground with room around it.
 pub fn line(line: El, is_chosen: bool, theme: &Theme) -> El {
+    line_within(line, 6.0, is_chosen, theme)
+}
+
+/// [`line`], with so much of the line free at the left and the right of its ground.
+pub fn line_within(line: El, side: f32, is_chosen: bool, theme: &Theme) -> El {
     let ground = el()
-        .pin(Some(6.0), Some(LINE), Some(6.0), Some(LINE))
+        .pin(Some(side), Some(LINE), Some(side), Some(LINE))
         .radius(round::CONTROL);
     let ground = match is_chosen {
         true => ground.fill(chosen(theme)),

@@ -46,8 +46,8 @@ static MINUS: Icon = Icon::svg(
 const WAITS: Duration = Duration::from_millis(400);
 const AGAIN: Duration = Duration::from_millis(60);
 
-/// So that the words in the cards stand below those of the header.
-const PAD: f32 = INNER - INSIDE;
+/// The cards begin at the side, where the sign in the header and the names of their groups do.
+const PAD: f32 = INNER;
 const ROW: f32 = 36.0;
 /// With a line of quiet text under the name.
 const HIGH_ROW: f32 = 52.0;
@@ -386,7 +386,7 @@ impl Window {
         for group in all.chunk_by(|(_, a), (_, b)| a.group == b.group) {
             let name = text(format!("{:?}", group[0].1.group));
             let name = name.font(sized(theme.strong, 1.0)).color(rgb(theme.ink));
-            let name = row().h(ROW).mt(5.0).px(INSIDE).items_center().child(name);
+            let name = row().h(ROW).mt(5.0).items_center().child(name);
             let rows = group.iter().map(|(at, setting)| {
                 let (row, height) = self.row(page, *at, setting, theme);
                 needs += height;
@@ -443,7 +443,8 @@ impl Window {
             .gap(INSIDE)
             .items_center()
             .on_background_press(move |s: &mut Window, _: &mut Tx| s.go_to_row(at));
-        let line = ground::line(line, is_at, theme);
+        // Its ground lies in the card, with as much around it as above its first row.
+        let line = ground::line_within(line, 4.0, is_at, theme);
         let title = text(setting.title).font(theme.font).color(rgb(theme.ink));
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let name = col()
@@ -508,7 +509,6 @@ fn file(key: &'static str, says: String, is_wrong: bool, theme: &Theme) -> El {
             "Opens the file".to_owned()
         })
         .h(FILE)
-        .pl(INSIDE)
         .gap(8.0)
         .items_center()
         .hover_group()
@@ -696,7 +696,8 @@ impl Page {
                 .h(height)
                 .clip_corners([0.0; 4])
                 .children(view);
-            col().w_full().pb(below).a11y_hidden().child(rows)
+            // A card has its words further in than its edge. A pane has not.
+            col().w_full().px(EDGE).pb(below).a11y_hidden().child(rows)
         };
         let view = self.editor.view(&editor).0;
         let above = part(LINES.0, editor.cell, Some(view));

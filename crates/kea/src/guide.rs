@@ -173,6 +173,22 @@ pub fn role_lines(
     }
 }
 
+/// The person's own rules for an orchestrator, whole, so that it has them without reading a file, also after a
+/// compaction. Nothing without the file.
+pub fn orchestrator_rules(profile: &Profile) -> String {
+    let Ok(file) = profile.orchestrator_rules() else {
+        return String::new();
+    };
+    let shown = clean(&file.display().to_string());
+    match fs::read_to_string(&file) {
+        Ok(rules) => format!("The person's rules for an orchestrator, from {shown}:\n{rules}"),
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            format!("The person's rules for an orchestrator, in {shown}, cannot be read: {error}\n")
+        }
+    }
+}
+
 /// What an agent reads to write a plugin. Claude Code and Pi get it as a skill, the others with `kea guide`.
 pub const SKILL: &str = include_str!("../skill/SKILL.md");
 

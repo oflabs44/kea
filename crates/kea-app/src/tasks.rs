@@ -688,11 +688,13 @@ impl Window {
                     .w_full()
                     .h(height(task))
                     .pl(WORDS)
-                    .pr(EDGE)
+                    .pr(INNER + EDGE)
                     .justify_center();
                 let is_away = self.machines[id.machine.0].server.now().is_none();
+                // Its ground is a card of its own, so it begins at the side.
+                let line = line.focusable(false).press_on_down();
                 rows.push(
-                    chooses(line, page.at == Some(at), theme)
+                    ground::line_within(line, INNER, page.at == Some(at), theme)
                         .key(key_of(at))
                         .label(
                             [Some(&task.title[..]), Some(*name), who.as_deref()]
@@ -746,7 +748,7 @@ impl Window {
             Group::Done => chevron(page.shows_done, theme),
         };
         let number = text(count.to_string()).font(theme.font);
-        let head = row().w_full().h(layout::ROW).pl(INNER).pr(EDGE).gap(STEP);
+        let head = row().w_full().h(layout::ROW).pl(INNER).pr(INNER).gap(STEP);
         let head = head
             .items_center()
             .child(el().size(LOOKS, LOOKS).center().child(sign))
@@ -805,7 +807,7 @@ impl Window {
     fn chosen_view(&self, page: &Tasks, width: f32) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
-        let room = (width - 2.0 * EDGE).min(LONGEST).floor();
+        let room = (width - 2.0 * INNER).min(LONGEST).floor();
         let says = |says: String, color| text(says).font(theme.font).color(rgb(color));
         let teams = Teams::new(&self.machines);
         let group = Group::of(task);
@@ -849,7 +851,7 @@ impl Window {
             .child(spacer())
             .child(number);
         let head = col()
-            .w(width - 2.0 * EDGE)
+            .w(width - 2.0 * INNER)
             // The words are level with the first row of the list. Larger letters stand a point lower in their line, and
             // here the bottoms of the letters count.
             .pt(6.0 + (layout::ROW - theme.question.line_height) / 2.0 - 1.0)
@@ -858,9 +860,9 @@ impl Window {
             .children(facts)
             .children(self.buttons(page, (id, task), group));
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        let body = body.px(EDGE).py(EDGE).children(self.texts(page, id, room));
+        let body = body.px(INNER).py(EDGE).children(self.texts(page, id, room));
         let line = el().w_full().h(LINE).fill(ground::hair(theme));
-        let all = col().w(width).h_full().child(el().px(EDGE).child(head));
+        let all = col().w(width).h_full().child(el().px(INNER).child(head));
         Some(all.child(line).child(body.scroll(ScrollSpec::default())))
     }
 

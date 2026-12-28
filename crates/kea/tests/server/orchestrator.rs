@@ -107,6 +107,22 @@ fn an_agent_hears_its_role_at_each_start_and_keeps_it() {
 }
 
 #[test]
+fn only_an_orchestrator_hears_the_persons_rules() {
+    let (home, _server) = home();
+    let (page, other) = (tab(&home, DOES), tab(&home, DOES));
+    home.run(&["pane", "orchestrator", &page.to_string()]);
+    let folder = home.path.join(format!(".config/kea-{}", home.profile()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("orchestrator.md"),
+        "Give all work to helpers.\n",
+    )
+    .unwrap();
+    assert!(hears(&home, page, "compact").contains("Give all work to helpers."));
+    assert!(!hears(&home, other, "startup").contains("Give all work"));
+}
+
+#[test]
 fn the_old_and_the_new_one_hear_of_a_change_once_and_no_shell_does() {
     let (home, _server) = home();
     let (page, api, shell) = (tab(&home, DOES), tab(&home, DOES), tab(&home, DOES));
