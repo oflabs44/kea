@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
-use kea_protocol::state::Project;
+use kea_protocol::state::{Project, ProjectKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -44,6 +44,7 @@ struct Saving<'a> {
     revision: u64,
     next_id: u64,
     projects: Vec<&'a Project>,
+    order: &'a [ProjectKey],
     person: &'a Person,
 }
 
@@ -52,6 +53,9 @@ struct Loading {
     revision: u64,
     next_id: u64,
     projects: Vec<Project>,
+    /// An older Kea did not save it.
+    #[serde(default)]
+    order: Vec<ProjectKey>,
     /// An older Kea did not save it.
     #[serde(default)]
     person: Person,
@@ -122,6 +126,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                 model: Model {
                     next_id: 1,
                     projects: Vec::new(),
+                    order: Vec::new(),
                     workers: Vec::new(),
                     statuses: Vec::new(),
                     person: Person::default(),
@@ -176,6 +181,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
     let model = Model {
         next_id: file.next_id,
         projects: file.projects.into_iter().map(Arc::new).collect(),
+        order: file.order,
         workers: Vec::new(),
         statuses: Vec::new(),
         person: file.person,
@@ -213,6 +219,7 @@ pub fn encode(revision: u64, model: &Model) -> Vec<u8> {
         revision,
         next_id: model.next_id,
         projects: model.projects.iter().map(|project| &**project).collect(),
+        order: &model.order,
         person: &model.person,
     };
     serde_json::to_vec(&saving).expect("the state has only string keys")

@@ -511,7 +511,7 @@ impl Client {
 
     pub fn changed(&mut self) -> Changed {
         match self.next() {
-            Some(FromServer::Event(Event::Changed(changed))) => changed,
+            Some(FromServer::Event(Event::Changed(changed))) => *changed,
             other => panic!("no change: {other:?}"),
         }
     }
