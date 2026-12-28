@@ -3464,9 +3464,7 @@ impl Window {
             }
             Action::Fold => {
                 if let Some((project, _)) = self.project() {
-                    let team = self.work_and_focus();
-                    let team = team.and_then(|(work, pane)| team::of(work, project.id, pane?));
-                    let team = team.map(|tab| project.machine.on(tab));
+                    let team = focus.and_then(|pane| team::of(&self.machines, pane));
                     let project = project.machine.on(project.id.id);
                     let blocks = sidebar::blocks(&self.machines);
                     let block = blocks.iter().find(|block| block.has(project));
@@ -3504,12 +3502,6 @@ impl Window {
         found.or_else(|| works.find_map(|(at, _, work)| Some((at.on(work.projects.first()?), 0))))
     }
 
-    /// Of the machine that shows.
-    fn work_and_focus(&self) -> Option<(&Work, Option<PaneId>)> {
-        let focus = self.focus().map(|pane| pane.id);
-        Some((self.server().last()?, focus))
-    }
-
     /// Goes to the next row of the same project in the sidebar: a tab, or an agent below its orchestrator. After the
     /// last one comes the first.
     fn step(&mut self, by: isize, tx: &mut Tx) {
@@ -3521,9 +3513,7 @@ impl Window {
             let on = project.machine.on(project.id.id);
             let blocks = sidebar::blocks(&self.machines);
             let block = blocks.iter().find(|block| block.has(on))?;
-            let there = block.members.iter().copied();
-            let there = there.filter(|(at, ..)| self.machines[at.0].server.now().is_some());
-            team::step(there, self.focus(), by)
+            team::step(&self.machines, &block.members, self.focus(), by)
         });
         if let Some((tab, pane)) = next {
             self.go(tab, pane, tx);
