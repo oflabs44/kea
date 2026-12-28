@@ -82,6 +82,8 @@ const APART: f32 = 10.0;
 const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
+/// So many characters of its name a row keeps, before the name of a long computer is cut.
+const KEPT: usize = 12;
 /// So many helpers that are done have a row each.
 const MOST_DONE: usize = 3;
 /// The line from an orchestrator to its agents is below the middle of its sign. Their grounds begin right of it, so it
@@ -150,7 +152,7 @@ pub struct Row<'a> {
     pub files: Files,
     /// Quiet, beside the name: what an agent does, or what one sees of the agents of an orchestrator.
     pub beside: Option<String>,
-    /// At the right end: where it is, when that is not the machine of the person.
+    /// At the right end: where it is, when that is not the machine of the person, or its team is on several.
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
@@ -235,7 +237,7 @@ impl Place<'_> {
     fn sign(&self) -> &'static Icon {
         match self.trouble {
             Some(_) => &MACHINE_AWAY,
-            None => &MACHINE,
+            None => sign_of_machine(self.at),
         }
     }
 }
@@ -444,11 +446,17 @@ fn rows<'a>(
         let mut below = Vec::new();
         for member in &block.members {
             let start = below.len();
-            tabs_of(&teams, &block.members, *member, focus, seen, &mut below);
+            tabs_of(
+                &teams,
+                &block.members,
+                *member,
+                focus,
+                seen,
+                &place,
+                &mut below,
+            );
             for row in &mut below[start..] {
                 let at = row.is.machine();
-                let says_it = at != HERE && !matches!(row.is, Is::Done(_) | Is::Hidden(_));
-                row.under = says_it.then(|| place(at));
                 row.is_old = is_old(at);
                 row.closes = row.closes.filter(|_| !row.is_old);
             }
@@ -503,6 +511,7 @@ fn tabs_of<'a>(
     member: Member<'a>,
     focus: Option<On<PaneId>>,
     seen: &HashSet<On<PaneId>>,
+    place: &impl Fn(At) -> Place<'a>,
     rows: &mut Vec<Row<'a>>,
 ) {
     let (machine, work, project) = member;
@@ -514,6 +523,9 @@ fn tabs_of<'a>(
     for group in teams.groups(block, member) {
         let tab = machine.on(group.tab.id);
         let has_team = !group.agents.is_empty();
+        // A team on several computers says it in each of its rows, also in those on this one.
+        let is_apart = group.agents.iter().any(|one| one.id().machine != machine);
+        let under = |at: At| (at != HERE || is_apart).then(|| place(at));
         // Its orchestrator is in another project, or hidden. The rows below an orchestrator say all of its agents.
         let mut own = group.panes.iter().map(|pane| machine.on(pane.id));
         let lead = own.find_map(|pane| teams.lead(pane)).filter(|_| !has_team);
@@ -535,6 +547,7 @@ fn tabs_of<'a>(
             status: urgent(teams, seen, ids),
             files: files(panes),
             beside: lead.map(|lead| format!("for {lead}")),
+            under: under(machine),
             ..Row::new(is, name)
         });
         // Many that are done share one row. The one that has the keys keeps its own.
@@ -557,6 +570,7 @@ fn tabs_of<'a>(
                 leads: leads(id),
                 files: files(&[pane]),
                 beside: teams.says(id).map(str::to_owned),
+                under: under(id.machine),
                 ..Row::new(Is::Agent { at, is_last }, teams.name(*agent).into())
             }
         }));
@@ -1104,18 +1118,14 @@ impl Row<'_> {
         }
     }
 
-    /// At the right end of the first line, the same in each row: another machine, and how the agent does.
+    /// At the right end of the line, the same in each row: its computer, and how the agent does.
     fn ends(&self, theme: &Theme) -> [Option<El>; 2] {
-        // One line has no room for a name: the sign says that something is wrong there, and a click connects.
-        let under = self.under.as_ref();
-        let under = under.filter(|under| under.trouble.is_some());
-        let at = under.map(|under| {
-            // The name is enough, until something is wrong there.
+        let at = self.under.as_ref().map(|under| {
             let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
-            // The sign alone is small to hit, and says nothing to a screen reader.
-            let at = el().size(layout::SMALL_BUTTON, layout::SMALL_BUTTON);
-            let at = at.center().label(under.said()).child(sign);
-            under.pressed(at.ml(STEP))
+            let name = named(&under.name, theme.small, theme.quiet);
+            let at = row().h(layout::SMALL_BUTTON).ml(STEP);
+            let at = at.items_center().gap(GAP).label(under.said()).child(sign);
+            under.pressed(at.child(name.max_w(self.computer_room(theme))))
         });
         let state = self
             .status
@@ -1129,6 +1139,20 @@ impl Row<'_> {
         });
         let place = el().size(STATE, STATE).ml(STEP).center();
         [at, Some(place.children(state).children(closes))]
+    }
+
+    /// How wide the name of its computer can be. The row's own name keeps [`KEPT`] characters, or all of a shorter one.
+    fn computer_room(&self, theme: &Theme) -> f32 {
+        let (left, font) = match self.is {
+            Is::Agent { .. } => (INDENT + SIDE, sized(theme.medium, 0.5)),
+            _ => (SIDE, sized(theme.medium, 1.0)),
+        };
+        let kept: String = self.name.chars().take(KEPT).collect();
+        let kept = measure(&kept, &[], font, None).0.ceil();
+        // Before the name, and after it: the computer's sign, the state, and the edge.
+        let before = left + BOX + STEP + self.files.width();
+        let after = STEP + layout::icon::TINY + GAP + STEP + STATE + 12.0;
+        (WIDTH - 2.0 * SIDE - before - kept - after).max(0.0)
     }
 
     /// Under the mouse, or when it has the keys.
@@ -1990,7 +2014,8 @@ pub mod tests {
         [owned('a', pc), owned('b', mac)]
     }
 
-    /// A row as the window of this machine has it: only those of another one say where they are.
+    /// A row as the window of this machine has it, outside a team on several: only those of another one say where
+    /// they are.
     fn from(here: &str, row: &str) -> String {
         let row = row.replace(&format!(" @ {here}"), "");
         row.replace(&format!(" @ (crossed) {here}"), "")
@@ -2013,15 +2038,15 @@ pub mod tests {
             let lead = pc_at.on(PaneId(1));
             let build = mac_at.on(PaneId(2));
             let here = if pc_at == HERE { "pc" } else { "mac" };
+            // The team is on both, so each of its rows says it. The others only from elsewhere.
             let seen = [
-                head,
-                "- lead* [leads] @ pc",
-                "├ prices (task 7) @ pc",
-                "└ build Needs you (Merge it) @ mac",
-                "- server @ pc",
-                "- logs @ mac",
+                head.to_owned(),
+                "- lead* [leads] @ pc".to_owned(),
+                "├ prices (task 7) @ pc".to_owned(),
+                "└ build Needs you (Merge it) @ mac".to_owned(),
+                from(here, "- server @ pc"),
+                from(here, "- logs @ mac"),
             ];
-            let seen = seen.map(|row| from(here, row));
             assert_eq!(said_of(&machines, lead, &open), seen);
 
             // The keys go the same way.
@@ -2055,14 +2080,13 @@ pub mod tests {
             machines[pc_at.0].server = lost(&machines[pc_at.0]);
             let head_away = "v shop ~";
             let away = [
-                head_away,
-                "- lead [leads] @ (crossed) pc ~",
-                "├ prices (task 7) @ (crossed) pc ~",
-                "└ build* Needs you (Merge it) @ mac",
-                "- server @ (crossed) pc ~",
-                "- logs @ mac",
+                head_away.to_owned(),
+                "- lead [leads] @ (crossed) pc ~".to_owned(),
+                "├ prices (task 7) @ (crossed) pc ~".to_owned(),
+                "└ build* Needs you (Merge it) @ mac".to_owned(),
+                from(here, "- server @ (crossed) pc ~"),
+                from(here, "- logs @ mac"),
             ];
-            let away = away.map(|row| from(here, row));
             assert_eq!(said_of(&machines, build, &open), away);
             assert_eq!(after(&machines, build), Some(mac_at.on(TabId(10))));
             assert_eq!(after(&machines, on(mac_at, 1)), Some(tab));
@@ -2071,7 +2095,7 @@ pub mod tests {
             let mut machines = window(&pc, &mac);
             machines[mac_at.0].server = lost(&machines[mac_at.0]);
             let mut away = seen.clone();
-            away[3] = from(here, "└ build Needs you (Merge it) @ (crossed) mac ~");
+            away[3] = "└ build Needs you (Merge it) @ (crossed) mac ~".to_owned();
             away[5] = from(here, "- logs @ (crossed) mac ~");
             assert_eq!(said_of(&machines, lead, &open), away);
             assert_eq!(after(&machines, on(pc_at, 2)), Some(pc_at.on(TabId(30))));
@@ -2111,6 +2135,24 @@ pub mod tests {
             asked.tasks.insert(0, task(2, 0, back));
             assert_eq!(said_of(&window(&asked, &mac), lead, &open), seen);
         }
+    }
+
+    #[test]
+    fn a_team_on_one_computer_says_it_only_from_elsewhere() {
+        let mut shop = project(1, "shop", vec![tab(10, &[1]), tab(20, &[2])]);
+        shop.orchestrator = Some(PaneId(1));
+        let work = Work {
+            projects: vec![shop],
+            tasks: vec![task(7, 1, works(2))],
+            ..Work::default()
+        };
+        let here = [machine("pc", owned('a', work.clone()))];
+        assert_eq!(places(&here), ["shop", "sh", "sh (task 7)"]);
+        let there = [
+            machine("mac", Work::default()),
+            machine("pc", owned('a', work)),
+        ];
+        assert_eq!(places(&there), ["shop", "sh @ pc", "sh @ pc"]);
     }
 
     #[test]
@@ -2271,8 +2313,8 @@ pub mod tests {
             let rows = match pc_at {
                 HERE => [
                     "v shop",
-                    "- lead* [leads]",
-                    "├ prices (task 7)",
+                    "- lead* [leads] @ pc",
+                    "├ prices (task 7) @ pc",
                     "└ build Needs you (Merge it) @ mac",
                     "- server",
                     "- logs @ mac",
@@ -2281,7 +2323,7 @@ pub mod tests {
                     "v shop",
                     "- logs",
                     "- lead* [leads] @ pc",
-                    "├ build Needs you (Merge it)",
+                    "├ build Needs you (Merge it) @ mac",
                     "└ prices (task 7) @ pc",
                     "- server @ pc",
                 ],
