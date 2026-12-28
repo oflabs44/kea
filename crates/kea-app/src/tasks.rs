@@ -763,7 +763,7 @@ impl Window {
             .on_press(|s: &mut Window| s.fold_done())
     }
 
-    /// With the machine, when there are several.
+    /// With the machine, when who does it is on another one than this window.
     fn project_of(&self, id: On<u64>, task: &Task) -> String {
         let machine = &self.machines[id.machine.0];
         let mut projects = machine.server.last().into_iter().flat_map(|w| &w.projects);
@@ -778,12 +778,12 @@ impl Window {
             }),
         };
         let project = project.map_or("", |name| &name[..]);
-        if is_everywhere {
-            return project.to_owned();
-        }
-        match self.machines.len() {
-            1 => project.to_owned(),
-            _ => format!("{project}, {}", machine.name),
+        let doer = team::doer(&self.machines, id.machine, task).map(|pane| pane.machine);
+        // What nobody does yet in a project of all machines is on none of them.
+        let at = doer.or((!is_everywhere).then_some(id.machine));
+        match at.filter(|at| *at != HERE) {
+            Some(at) => format!("{project}, {}", self.machines[at.0].name),
+            None => project.to_owned(),
         }
     }
 

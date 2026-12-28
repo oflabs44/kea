@@ -83,7 +83,7 @@ pub struct There {
     pub project: Option<FarProject>,
     /// Whose that project is, when it is a place for guests. Then `project` is not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest_of: Option<Guest>,
+    pub guest_of: Option<Box<Guest>>,
 }
 
 /// A project of another machine, as that one says it.
@@ -91,6 +91,9 @@ pub struct There {
 pub struct FarProject {
     pub id: ProjectId,
     pub name: String,
+    /// Its ID in the account, when it is not local. The machine that hears this can have the same project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
 }
 
 /// Whose a project is. In a message it is the field `guest_of`, or nothing: an older program reads each one as its

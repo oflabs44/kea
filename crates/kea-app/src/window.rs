@@ -3531,13 +3531,7 @@ impl Window {
                 let Some(project) = self.project().map(|(project, _)| project) else {
                     return;
                 };
-                let machine = project.machine;
-                let args = [
-                    ("project".to_owned(), json!(project.id.id)),
-                    ("app".to_owned(), json!("empty")),
-                ];
-                let answer = self.call("tab.new", machine, focus, Map::from_iter(args));
-                self.wait(To::NewTab, machine, answer, tx);
+                self.new_tab(project.machine.on(project.id.id), tx);
             }
             Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
             // The command panel has it for the others.
@@ -4158,6 +4152,20 @@ impl Window {
         args.insert("direction".to_owned(), json!(direction));
         args.insert("by".to_owned(), json!(by));
         self.call("pane.resize", pane.machine, Some(pane), args)
+    }
+
+    pub fn new_tab(&mut self, project: On<kea_client::ProjectId>, tx: &mut Tx) {
+        let args = [
+            ("project".to_owned(), json!(project.id)),
+            ("app".to_owned(), json!("empty")),
+        ];
+        let answer = self.call(
+            "tab.new",
+            project.machine,
+            self.focus(),
+            Map::from_iter(args),
+        );
+        self.wait(To::NewTab, project.machine, answer, tx);
     }
 
     /// `machine`: whose server does it. `pane`: it says what went wrong. `None`: there is no connection any
@@ -5778,6 +5786,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(ends(&all, "tasks-done").0, TITLE);
         let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
         assert_eq!(foot, [(620.0, 652.0); 4]);
+    }
+
+    #[test]
+    fn the_plus_of_a_project_opens_a_tab_there_and_folds_nothing() {
+        let mut fake = Fake::new(1, pane(1));
+        let two = [(1000, "shop", 1), (1001, "bar", 2)]
+            .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
+        fake.has(two.into());
+        fake.called();
+        // The other project than the one in front.
+        fake.press("new-tab-0-1001");
+        let args = json!({ "project": 1001, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", args)]);
+        assert_eq!(fake.window.state.folded, Folded::default());
     }
 
     #[test]

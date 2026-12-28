@@ -192,12 +192,17 @@ impl Near<'_> {
 
     /// A server here, whose panes are the terminals of a person at this machine.
     pub fn serve(&self) -> Server {
-        let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
-        kea.arg("serve");
-        let server = Server::start(kea, self.path.join("state/kea-near/socket"));
+        let server = self.serve_again();
         let new = self.kea(&["project", "new", "--local", "here", "--folder", "/"]);
         assert!(new.status.success(), "{new:?}");
         server
+    }
+
+    /// With what it had before.
+    pub fn serve_again(&self) -> Server {
+        let mut kea = self.command(env!("CARGO_BIN_EXE_kea"));
+        kea.arg("serve");
+        Server::start(kea, self.path.join("state/kea-near/socket"))
     }
 
     /// A pane of this machine is no person for the far one. This gives it all there. After [`Near::serve`].

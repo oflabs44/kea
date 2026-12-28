@@ -62,6 +62,9 @@ struct Row {
     agreed: Option<Body>,
     /// What is on its way there. The inner `None`: somebody cancelled the task.
     sent: Option<Option<Body>>,
+    /// The newest row that another computer wrote.
+    #[serde(default)]
+    theirs: u64,
 }
 
 /// A task as the account has it: with each pane as one of its computer, and no number of another task.
@@ -307,17 +310,25 @@ struct Unsent {
     new: Vec<Task>,
 }
 
-/// What this computer did and the account has not. `again`: also what was sent already, over a connection before.
-fn unsent(saved: &Saved, model: &Model, own: &MachineId, again: bool) -> Unsent {
+/// What this computer did and the account has not. `known`: the projects that it was told of. `again`: also what was sent already, over a connection before.
+fn unsent(
+    saved: &Saved,
+    model: &Model,
+    own: &MachineId,
+    known: &BTreeSet<String>,
+    again: bool,
+) -> Unsent {
     let projects = projects(model);
     let shared = &saved.cloud;
     let tasks = saved.tasks.iter();
     let tasks: Vec<&Task> = tasks
         .filter(|task| projects.contains_key(&task.project))
         .collect();
+    // A giver on another computer heard of a result from before, or is owed it. In the account it would come again.
+    let is_over = |task: &Task| tasks::is_done(task) && matches!(task.giver, Giver::There { .. });
     let new = tasks
         .iter()
-        .filter(|task| !shared.tasks.contains_key(&task.id));
+        .filter(|task| !shared.tasks.contains_key(&task.id) && !is_over(task));
     let new = new.map(|task| (*task).clone()).collect();
     let (mut sends, mut gone) = (Vec::new(), Vec::new());
     for (id, row) in &shared.tasks {
@@ -334,8 +345,9 @@ fn unsent(saved: &Saved, model: &Model, own: &MachineId, again: bool) -> Unsent 
             }
             _ => None,
         };
-        let is_sent = row.sent.as_ref() == Some(&body);
-        if body != row.agreed && (again || !is_sent) {
+        // A change is made on the row before, so the next one waits for the answer to this one.
+        let can_go = again || row.sent.is_none();
+        if body != row.agreed && can_go && known.contains(&row.project) {
             sends.push((*id, body));
         }
     }
@@ -343,11 +355,11 @@ fn unsent(saved: &Saved, model: &Model, own: &MachineId, again: bool) -> Unsent 
 }
 
 /// Sends the changes of this computer, and the messages that the account does not have.
-pub async fn send(core: &Arc<Core>, again: bool) -> Result<(), String> {
+pub async fn send(core: &Arc<Core>, known: BTreeSet<String>, again: bool) -> Result<(), String> {
     let own = core.machine.clone();
     let (has_work, mail) = core.look(|model| {
         let saved = core.messages.read(model);
-        let Unsent { sends, gone, new } = unsent(&saved, model, &own, again);
+        let Unsent { sends, gone, new } = unsent(&saved, model, &own, &known, again);
         let has_work = !(sends.is_empty() && gone.is_empty() && new.is_empty());
         (has_work, saved.cloud.mail)
     });
@@ -367,10 +379,10 @@ pub async fn send(core: &Arc<Core>, again: bool) -> Result<(), String> {
     // It is on the disk before it goes: after a crash, this computer must know its own words again.
     let sends = change(core, move |saved, model| {
         let projects = projects(model);
-        for id in unsent(saved, model, &own, again).gone {
+        for id in unsent(saved, model, &own, &known, again).gone {
             saved.cloud.tasks.remove(&id);
         }
-        let new = unsent(saved, model, &own, again).new;
+        let new = unsent(saved, model, &own, &known, again).new;
         for task in new {
             let id = file::random().or_else(|e| refuse(Reason::System, e.to_string()))?;
             let row = Row {
@@ -379,10 +391,11 @@ pub async fn send(core: &Arc<Core>, again: bool) -> Result<(), String> {
                 seq: 0,
                 agreed: None,
                 sent: None,
+                theirs: 0,
             };
             saved.cloud.tasks.insert(task.id, row);
         }
-        let sends = unsent(saved, model, &own, again).sends;
+        let sends = unsent(saved, model, &own, &known, again).sends;
         let mut all = Vec::new();
         for (id, body) in sends {
             let row = saved.cloud.tasks.get_mut(&id).expect("it is one of them");
@@ -406,7 +419,7 @@ pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
             let shared = &mut saved.cloud;
             (shared.account, shared.seq, shared.mail_seq) = (account, 0, 0);
             for row in shared.tasks.values_mut() {
-                (row.seq, row.agreed, row.sent) = (0, None, None);
+                (row.seq, row.agreed, row.sent, row.theirs) = (0, None, None, 0);
             }
             Ok(())
         });
@@ -519,6 +532,7 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
             seq: told.seq,
             agreed: Some(body.clone()),
             sent: None,
+            theirs: told.seq,
         };
         saved.cloud.tasks.insert(id, row);
         let after = body.task(id, *project, saved, &own);
@@ -597,20 +611,17 @@ fn save_result(
 pub struct Wish {
     task: u64,
     seq: u64,
-    body: Option<Body>,
 }
 
 /// `None`: the task is of a local project.
-pub fn wish(saved: &Saved, task: u64, own: &MachineId) -> Option<Wish> {
-    let row = saved.cloud.tasks.get(&task)?;
-    let found = saved.tasks.iter().find(|one| one.id == task);
-    let body = found.map(|found| saved.cloud.body(found, &saved.tasks, own));
-    let seq = row.seq;
-    Some(Wish { task, seq, body })
+pub fn wish(saved: &Saved, task: u64) -> Option<Wish> {
+    let seq = saved.cloud.tasks.get(&task)?.seq;
+    Some(Wish { task, seq })
 }
 
 /// Waits until the change counts, or another computer was first. Without a connection, it counts for now.
 pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
+    let own = &core.machine;
     if !matches!(core.cloud.lock().link, Link::Connected(_)) {
         return Ok(());
     }
@@ -618,8 +629,12 @@ pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
         let Some(row) = saved.cloud.tasks.get(&wish.task) else {
             return Some(true);
         };
-        let agrees = row.agreed == wish.body && row.sent.is_none();
-        (agrees || row.seq > wish.seq).then_some(agrees)
+        if row.theirs > wish.seq {
+            return Some(false);
+        }
+        let task = saved.tasks.iter().find(|task| task.id == wish.task);
+        let body = task.map(|task| saved.cloud.body(task, &saved.tasks, own));
+        (row.agreed == body && row.sent.is_none()).then_some(true)
     });
     match timeout(PATIENCE, until).await {
         Ok(false) => {
