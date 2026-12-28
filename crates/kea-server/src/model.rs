@@ -14,9 +14,9 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
-    Label, Layout, Life, Location, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project,
-    ProjectId, Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker,
-    WorkerId, WorkerState,
+    Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
+    Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -240,7 +240,7 @@ impl Model {
             notes_folder: None,
             orchestrator: None,
             owner: Owner::Here {},
-            location: Location::ThisComputer,
+            place: Default::default(),
         }));
         id
     }
@@ -2627,7 +2627,7 @@ mod tests {
                 notes_folder: None,
                 orchestrator: None,
                 owner: Owner::Here {},
-                location: Location::ThisComputer,
+                place: Default::default(),
             })],
             workers: Vec::new(),
             statuses: Vec::new(),

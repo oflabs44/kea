@@ -3,6 +3,8 @@
 // repository on Artifacts, and this only makes it and gives a token for it.
 import { DurableObject } from "cloudflare:workers";
 
+// Kea compares it with its own. Raise it with each change of this file.
+const VERSION = 1;
 const TOKEN_LIVES = 30 * 24 * 60 * 60;
 
 async function hash(text) {
@@ -45,7 +47,7 @@ export class Kea extends DurableObject {
 
   /** The whole list, each time: a computer that missed something needs nothing else. */
   projects() {
-    return JSON.stringify({ t: "projects", all: this.sql.exec("SELECT id, name, head FROM projects ORDER BY rowid").toArray() });
+    return JSON.stringify({ t: "projects", version: VERSION, all: this.sql.exec("SELECT id, name, head FROM projects ORDER BY rowid").toArray() });
   }
 
   async webSocketMessage(ws, data) {

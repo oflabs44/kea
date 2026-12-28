@@ -1,5 +1,4 @@
-//! The projects that are on all computers of the person. The list of them is in the person's own Cloudflare account,
-//! behind one Worker (`crates/kea/src/cloud/worker.js`), and the files of each are a Git repository there (`files`).
+//! The projects that are not local. The list of them is in the person's own Cloudflare account, behind one Worker (`crates/kea/src/cloud/worker.js`), and the files of each are a Git repository there (`files`).
 //!
 //! `cloud.json` has the way there, and what the account and this computer last agreed on. A difference to that on one
 //! side is what changed there, also while this computer was away.
@@ -13,7 +12,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Location, Owner, ProjectId};
+use kea_protocol::state::{Owner, Place, ProjectId};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,6 +34,8 @@ use crate::registry::{Answer, Registry, choices, fields};
 use crate::tasks;
 
 const NAME: &str = "cloud.json";
+/// Of `worker.js`, which says the same. Raise both when that file changes.
+pub const VERSION: u64 = 1;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
@@ -75,6 +76,8 @@ pub struct Cloud {
 struct Inner {
     account: Option<Account>,
     link: Link,
+    /// The version of the Worker, once it said it.
+    worker: Option<u64>,
     /// The newest commit of each project in the account.
     heads: BTreeMap<String, Option<String>>,
     /// The keeper of the files of each project here.
@@ -101,6 +104,9 @@ struct Listed {
 #[serde(tag = "t", rename_all = "snake_case")]
 enum FromAccount {
     Projects {
+        /// Of the Worker.
+        #[serde(default)]
+        version: u64,
         all: Vec<Listed>,
     },
     Joined {
@@ -163,11 +169,11 @@ impl Cloud {
         timeout(PATIENCE, answered).await.ok()?.ok()
     }
 
-    /// The ID for a project that comes to all computers, or why there can be none.
+    /// The ID for a project that is not local, or why there can be none.
     pub fn new_id(&self) -> Result<String, Refusal> {
         if self.lock().account.is_none() {
-            let why = "this computer is not connected to your Cloudflare account. Log in with 'kea cloud login', or \
-                       take the command that 'kea cloud invite' prints on a computer that is connected";
+            let why = "this computer is not connected to your Cloudflare account yet: run 'kea cloud login', or make \
+                       the project local";
             return refuse(Reason::InvalidParams, why);
         }
         file::random().or_else(|e| refuse(Reason::System, e.to_string()))
@@ -267,7 +273,8 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                     continue;
                 };
                 match message {
-                    FromAccount::Projects { all } => {
+                    FromAccount::Projects { version, all } => {
+                        core.cloud.lock().worker = Some(version);
                         learn_heads(&core.cloud, &all);
                         list = Some(all);
                         is_news = true;
@@ -328,7 +335,7 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
     let before = account.known.clone();
     let mine: BTreeMap<String, (ProjectId, String)> = core.look(|model| {
         let mine = model.projects.iter().filter_map(|project| {
-            let id = project.location.id()?.to_owned();
+            let id = project.place.id()?.to_owned();
             Some((id, (project.id, project.name.clone())))
         });
         mine.collect()
@@ -410,7 +417,7 @@ async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
         let id = draft.model.new_project(name, Vec::new());
         let project = draft.model.project(&ProjectRef::Id(id))?;
         project.notes_folder = Some(Text::from(made.clone().into_os_string()));
-        project.location = Location::AllComputers { id: one.id.clone() };
+        project.place = Place::Cloud { id: one.id.clone() };
         Ok(())
     });
     new.map_err(|refusal| {
@@ -423,7 +430,7 @@ async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
 fn leave(core: &Arc<Core>, id: ProjectId) -> Result<(), String> {
     let left = core.act(|draft| {
         let project = draft.model.project(&ProjectRef::Id(id))?;
-        project.location = Location::ThisComputer;
+        project.place = Place::Local;
         let is_empty = project.tabs.is_empty() && project.hidden.is_empty();
         let model = &mut draft.model;
         let mut tasks = model.tasks.iter();
@@ -439,13 +446,6 @@ fn leave(core: &Arc<Core>, id: ProjectId) -> Result<(), String> {
     left.map_err(|refusal| refusal.why)
 }
 
-/// Where a project is. The person chooses it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Where {
-    AllComputers,
-    ThisComputer,
-}
-
 enum Connection {
     None,
     Connecting,
@@ -455,7 +455,6 @@ enum Connection {
 }
 
 choices! {
-    Where { AllComputers = "all-computers", ThisComputer = "this-computer" }
     Connection {
         None = "none", Connecting = "connecting", Connected = "connected", Refused = "refused", Away = "away",
     }
@@ -464,11 +463,11 @@ choices! {
 fields! {
     struct Nothing {}
 
-    struct ProjectLocation {
+    struct ProjectLocal {
         /// The project
         project: ProjectRef,
-        /// On all your computers, with its small folder as a Git repository in your Cloudflare account, or only on this one
-        location: Where,
+        /// It is not local any more: it goes to your Cloudflare account, and so to all your computers
+        off: Option<bool>,
     }
 
     struct Join {
@@ -486,6 +485,8 @@ fields! {
         connection: Connection,
         /// Why it is not connected
         why: Option<String>,
+        /// The Worker in your account is older than this Kea, and what to do about it
+        update: Option<String>,
         /// Each project whose files here are not yet the same as in the account, with the reason
         waits: Vec<String>,
     }
@@ -493,10 +494,11 @@ fields! {
 
 pub fn add(all: &mut Registry) {
     all.add_work(
-        "project.location",
-        "Choose where a project is: on all your computers, or only on this one. Taken from all computers, it stays \
-         here, and on another one only while it is in use there. All folders, and the repository in your account, stay",
-        project_location,
+        "project.local",
+        "Make a project local: only on this computer. It leaves your Cloudflare account and your other computers, but \
+         stays on one while it is in use there. All folders, and the repository in your account, stay. With `--off`, \
+         it goes to your account, and so to all your computers",
+        project_local,
     );
     all.add_work(
         "cloud.join",
@@ -515,31 +517,26 @@ pub fn add(all: &mut Registry) {
     );
 }
 
-async fn project_location(
-    core: Arc<Core>,
-    args: ProjectLocation,
-) -> Result<Answer<Nothing>, Refusal> {
-    let (is_guest, is_everywhere) = core.look(|model| {
+async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Nothing>, Refusal> {
+    let (is_guest, is_local) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
-        let is_everywhere = project.location.id().is_some();
-        Ok::<_, Refusal>((project.owner != Owner::Here {}, is_everywhere))
+        Ok::<_, Refusal>((project.owner != Owner::Here {}, project.place.is_local()))
     })?;
     if is_guest {
-        let why =
-            "this is a place for a project of another machine. Choose the location on that one";
+        let why = "this is a place for a project of another machine. Do it on that one";
         return refuse(Reason::InvalidParams, why);
     }
-    let location = match args.location {
-        Where::ThisComputer => Location::ThisComputer,
-        Where::AllComputers if is_everywhere => return Ok(Nothing {}.into()),
-        Where::AllComputers => {
+    let place = match args.off {
+        Some(true) if !is_local => return Ok(Nothing {}.into()),
+        Some(true) => {
             let id = core.cloud.new_id()?;
             crate::commands::notes_of(&core, &args.project).await?;
-            Location::AllComputers { id }
+            Place::Cloud { id }
         }
+        Some(false) | None => Place::Local,
     };
     core.act(|draft| {
-        draft.model.project(&args.project)?.location = location;
+        draft.model.project(&args.project)?.place = place;
         Ok(())
     })?;
     Ok(Nothing {}.into())
@@ -598,7 +595,7 @@ async fn show(core: Arc<Core>, _: Nothing) -> Result<Answer<Shown>, Refusal> {
 fn shown(core: &Core) -> Shown {
     let names: BTreeMap<String, String> = core.look(|model| {
         let all = model.projects.iter();
-        all.filter_map(|p| Some((p.location.id()?.to_owned(), p.name.clone())))
+        all.filter_map(|p| Some((p.place.id()?.to_owned(), p.name.clone())))
             .collect()
     });
     let inner = core.cloud.lock();
@@ -613,9 +610,13 @@ fn shown(core: &Core) -> Shown {
         let (name, why) = (names.get(id)?, keeper.waits.as_ref()?);
         Some(format!("{name}: {why}"))
     });
+    let is_old = inner.worker.is_some_and(|version| version < VERSION);
+    let update =
+        "the Worker in your account is older than this Kea. Update it with 'kea cloud login'";
     Shown {
         connection,
         why,
+        update: is_old.then(|| update.to_owned()),
         waits: waits.collect(),
     }
 }

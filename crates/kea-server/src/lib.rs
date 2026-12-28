@@ -76,7 +76,7 @@ use kea_protocol::client::Command;
 use kea_protocol::text::Environment;
 
 pub use background::{Outcome, start};
-pub use cloud::secret as cloud_secret;
+pub use cloud::{VERSION as CLOUD_VERSION, secret as cloud_secret};
 pub use launchd::{START_JOB, start_job};
 pub use pick::turns_or_hides;
 pub use plugin::{is_added, node_of};

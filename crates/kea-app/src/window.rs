@@ -4418,7 +4418,7 @@ pub mod tests {
             notes_folder: None,
             orchestrator: None,
             worker: None,
-            location: Default::default(),
+            place: Default::default(),
         }
     }
 
@@ -6882,16 +6882,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.system_key(Enter);
         let args = json!({ "name": "shop", "goal": "socks", "agent": "claude" });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
-        // Refused for a folder: the box stays with all that was written, and the keys go there. The agent is one
-        // further, and without one, "Create project" is two further than that.
+        // Refused for a folder: the box stays with all that was written, and the keys go there. "Local" is one
+        // further, then the agent, and without one, "Create project" is two further than that.
         fake.refuses();
+        fake.system_key(Tab);
+        fake.system_key(rune::Key::Text(" ".into()));
         fake.system_key(Tab);
         fake.system_key(Right);
         fake.system_key(Right);
         fake.system_key(Tab);
         fake.system_key(Tab);
         fake.system_key(Enter);
-        let args = json!({ "name": "shop", "goal": "socks" });
+        let args = json!({ "name": "shop", "goal": "socks", "local": true });
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
         let tab = json!({ "project": 1, "app": "empty" });
@@ -6921,8 +6923,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.called();
         fake.system_key(Enter);
         fake.writes("shop");
-        // Past the goal and the row that adds a folder. Beyond the first and the last value is nothing.
-        for key in [Tab, Tab, Tab, Left, Tab, Left, Right, Right] {
+        // Past the goal, the row that adds a folder, and "Local". Beyond the first and the last value is nothing.
+        for key in [Tab, Tab, Tab, Tab, Left, Tab, Left, Right, Right] {
             fake.system_key(key);
         }
         fake.system_key(Enter);
@@ -6930,7 +6932,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), [("project.new", args)]);
         fake.refuses();
         // Pi has a field. A letter there is no key of the box, and each agent keeps its own model.
-        // The refusal is about a folder, so the keys are before the agent.
+        // The refusal is about a folder, so the keys are two before the agent.
+        fake.system_key(Tab);
         fake.system_key(Tab);
         fake.system_key(Right);
         fake.system_key(Tab);
@@ -6966,7 +6969,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let pi = json!({ "name": "socks", "agent": "pi", "model": "openai/o" });
         assert_eq!(next(&mut fake, &[]), pi);
         let claude = json!({ "name": "socks", "agent": "claude" });
-        assert_eq!(next(&mut fake, &[Tab, Tab, Tab, Left]), claude);
+        assert_eq!(next(&mut fake, &[Tab, Tab, Tab, Tab, Left]), claude);
         assert_eq!(next(&mut fake, &[]), pi);
         // As after a restart, from a file with a word that is gone.
         let gone = "[new_project]\nagent = 'gone'\nclaude_model = 'gone'\npi_model = 'gone'";

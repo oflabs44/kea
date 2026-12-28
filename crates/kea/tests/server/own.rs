@@ -76,7 +76,7 @@ fn the_settings_give_every_pane_variables() {
     let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
     kea.arg("serve").env("SHELL", "/bin/sh");
     let _server = crate::client::Server::start(kea, home.socket());
-    home.run(&["project", "new", "shop"]);
+    home.run(&["project", "new", "--local", "shop"]);
     let folder = home
         .path
         .join(".config")

@@ -327,7 +327,7 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
 #[test]
 fn a_far_caller_gets_no_paths_and_no_comments() {
     let (far, server) = home();
-    far.call(&["project", "new", "api", "--folder", &far.mark()]);
+    far.call(&["project", "new", "--local", "api", "--folder", &far.mark()]);
     far.call(&["tab", "new", "api"]);
     server.kill();
     far.change_state(|state| {
@@ -883,7 +883,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
-    far.run(&["project", "new", "here"]);
+    far.run(&["project", "new", "--local", "here"]);
     let (code, task, errors) = near_asks(near, pane, "task", "task new Prices --on pc");
     assert_eq!(code, 0, "{errors}");
     let task = &task["task"];
@@ -917,7 +917,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
     );
 
     // Nobody sees the place now, so it makes room for a name that a person chooses.
-    far.run(&["project", "new", "here 2"]);
+    far.run(&["project", "new", "--local", "here 2"]);
     assert_eq!(names().iter().filter(|name| *name == "here 2").count(), 1);
 }
 

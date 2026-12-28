@@ -43,14 +43,14 @@ enum Done {
     Waits(String),
 }
 
-/// One keeper for each project that is on all computers.
+/// One keeper for each project that is not local.
 pub async fn keep_all(core: Arc<Core>) {
     let mut revisions = core.revisions();
     loop {
         revisions.borrow_and_update();
         let all: Vec<_> = core.look(|model| {
             let all = model.projects.iter();
-            all.filter_map(|p| Some((p.location.id()?.to_owned(), path(p.notes_folder.as_ref()?))))
+            all.filter_map(|p| Some((p.place.id()?.to_owned(), path(p.notes_folder.as_ref()?))))
                 .collect()
         });
         for (id, folder) in all {
@@ -70,7 +70,7 @@ fn path(folder: &kea_protocol::text::Text) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from(folder.clone()))
 }
 
-/// Until the project is on all computers no more.
+/// Until the project is local, or gone.
 async fn keep(core: Arc<Core>, id: String, folder: PathBuf, wake: Arc<Notify>) {
     let mut keeper = Keeper {
         core: core.clone(),
@@ -79,9 +79,8 @@ async fn keep(core: Arc<Core>, id: String, folder: PathBuf, wake: Arc<Notify>) {
         access: None,
     };
     let mut watcher = None;
-    let is_kept = |core: &Core| {
-        core.look(|model| (model.projects.iter()).any(|p| p.location.id() == Some(&id)))
-    };
+    let is_kept =
+        |core: &Core| core.look(|model| (model.projects.iter()).any(|p| p.place.id() == Some(&id)));
     while is_kept(&core) {
         if watcher.is_none() {
             watcher = watch(&keeper.folder, wake.clone()).await;
@@ -369,6 +368,12 @@ impl Keeper {
         else {
             return Err("your Cloudflare account gave no access to the repository".to_owned());
         };
+        // They become lines of a file that tells Git what to run.
+        let is_plain =
+            |text: &str| !text.contains(|c: char| c.is_control() || c == '"' || c == '\\');
+        if !is_plain(&remote) || !is_plain(&token) {
+            return Err("the answer of your Cloudflare account makes no sense".to_owned());
+        }
         // The token is in the file.
         let own = self.folder.join(".git");
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);

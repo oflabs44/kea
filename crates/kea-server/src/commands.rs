@@ -17,9 +17,9 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Location,
-    Owner, Pane, PaneId, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker,
-    WorkerId, WorkerState,
+    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
+    PaneId, Place, Project, ProjectId, ScreenState, Selection, TabId, Terminal, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, ProgramId, Size, Start};
@@ -30,7 +30,6 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::Begun;
 use crate::claude::{self, Claude};
-use crate::cloud::Where;
 use crate::core::{Core, Draft, Phase};
 use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
@@ -86,7 +85,7 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.remove",
-        "Remove a project that has no panes and no open tasks, also from your other computers when it is on all. Its \
+        "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
          folders stay on the disk",
         project_remove,
     );
@@ -462,8 +461,8 @@ fields! {
         goal: Option<String>,
         /// A folder of its code, which is there. It can come more than once
         folder: Folders,
-        /// Where the project is. On all your computers, its small folder is a Git repository in your Cloudflare account, and Kea keeps it the same on each. Without it: only on this one
-        location: Option<Where>,
+        /// Only on this computer. Without it, the project is in your Cloudflare account, and so on all your computers: its small folder is a Git repository there, and Kea keeps it the same on each
+        local: Option<bool>,
         /// Start this agent in a first tab: in the first `folder`, or else in the small folder. When it ends, the shell of the user goes on there. Without it, nothing starts
         agent: Option<Harness>,
         /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
@@ -2407,7 +2406,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         name,
         goal,
         folder,
-        location,
+        local,
         agent,
         model,
     } = args;
@@ -2426,20 +2425,19 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
     for folder in &folders {
         folder_is_there(folder).await?;
     }
-    let location = match location {
-        Some(Where::AllComputers) => Location::AllComputers {
+    let own = match local {
+        Some(true) => Place::Local,
+        Some(false) | None => Place::Cloud {
             id: core.cloud.new_id()?,
         },
-        Some(Where::ThisComputer) | None => Location::ThisComputer,
     };
     let made = make_notes(&core, name.clone(), goal).await?;
     let notes_folder = Text::from(made.clone().into_os_string());
     let begins_in = folders.first().unwrap_or(&notes_folder).clone();
     let project = core.act(|draft| {
         let project = draft.model.new_project(name, folders);
-        let own = draft.model.project(&ProjectRef::Id(project))?;
-        own.notes_folder = Some(notes_folder.clone());
-        own.location = location;
+        let new = draft.model.project(&ProjectRef::Id(project))?;
+        (new.notes_folder, new.place) = (Some(notes_folder.clone()), own);
         Ok(project)
     });
     let project = project.inspect_err(|_| notes::unmake(&made))?;

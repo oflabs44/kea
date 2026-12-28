@@ -70,7 +70,7 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     let first = first.tasks.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].about, None, "no long texts in the state");
-    home.run(&["project", "new", "site"]);
+    home.run(&["project", "new", "--local", "site"]);
     assert_eq!(window.changed().tasks, None, "only when they changed");
     asks(&home, worker, "take", &format!("task take {task}"))();
     // The lines that it read work in a shell as they are, also with a word of the usual kind in the report.

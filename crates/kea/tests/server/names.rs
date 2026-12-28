@@ -41,7 +41,7 @@ fn names(home: &Home) -> Vec<String> {
 fn a_name_is_of_one_pane_of_the_project_and_stays_until_the_pane_ends() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     home.call(&[
         "tab",
         "new",
@@ -86,7 +86,7 @@ fn a_name_means_the_own_project_first_and_else_the_only_one() {
     let (home, server) = home();
     let first = tab(&home, "cat");
     home.run(&["pane", "rename", &first.to_string(), "server"]);
-    home.call(&["project", "new", "site"]);
+    home.call(&["project", "new", "--local", "site"]);
     let second = home.call(&["tab", "new", "site", "--pane-name", "Server"])["pane"].clone();
     home.call(&["tab", "new", "site", "--pane-name", "logs"]);
     let state = server.client().state();
@@ -164,7 +164,7 @@ fn a_name_stays_when_the_program_ends() {
 fn a_word_that_a_command_knows_is_no_name() {
     let home = Home::new();
     let _server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     home.call(&["tab", "new", "shop"]);
     for word in [
         "save", "Drop", "down", "enter", "Up", "ctrl+c", "y", "--json",
@@ -210,7 +210,7 @@ fn a_letter_is_the_same_in_both_ways_to_write_it() {
     let (one, two) = ("caf\u{e9}", "cafe\u{301}");
     let home = Home::new();
     let _server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     home.call(&["tab", "new", "shop", "--pane-name", one]);
     home.call(&["split", "3", "--app", "empty"]);
     assert_eq!(home.fails(&["pane", "rename", "4", two]).1, "name_taken");

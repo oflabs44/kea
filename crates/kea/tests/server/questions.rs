@@ -15,7 +15,7 @@ fn asked() -> (Home, Server, Client, [String; 2]) {
     let home = Home::new();
     let server = home.serve();
     let window = server.client();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     let tab = home.call(&["tab", "new", "shop", "--", "sleep", "1000"]);
     let first = tab["pane"].to_string();
     let second = home.call(&["split", &first, "--", "sleep", "1000"])["pane"].to_string();

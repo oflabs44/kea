@@ -1,4 +1,4 @@
-//! Projects on all computers of a person. Two servers here are the two computers, and a stand-in is the Cloudflare
+//! Projects that are not local. Two servers here are the two computers, and a stand-in is the Cloudflare
 //! account: it speaks as `crates/kea/src/cloud/worker.js` does, with real repositories of Git.
 
 use std::collections::BTreeSet;
@@ -32,7 +32,7 @@ impl Account {
     fn list(&self) -> String {
         let all = self.projects.iter();
         let all = all.map(|(id, name, head)| json!({ "id": id, "name": name, "head": head }));
-        json!({ "t": "projects", "all": all.collect::<Vec<_>>() }).to_string()
+        json!({ "t": "projects", "version": 1, "all": all.collect::<Vec<_>>() }).to_string()
     }
 }
 
@@ -187,14 +187,13 @@ fn joins(first: &Home, second: &Home) {
 }
 
 #[test]
-fn a_project_on_all_computers_has_the_same_files_on_each() {
+fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
     let (one, two) = (Home::new(), Home::new());
     let (_first, second) = (one.serve(), two.serve());
     let new = ["project", "new", "shop", "--goal", "Sell socks."];
-    let everywhere = [&new[..], &["--location", "all-computers"]].concat();
 
     // Without an account it is refused, and leaves nothing.
-    assert_eq!(one.fails(&everywhere).1, "invalid_params");
+    assert_eq!(one.fails(&new).1, "invalid_params");
     assert!(!one.path.join("kea/shop").exists());
 
     let cloud = Cloud::start(&one);
@@ -207,8 +206,8 @@ fn a_project_on_all_computers_has_the_same_files_on_each() {
     assert_eq!(refused["connection"], "refused");
     joins(&one, &two);
 
-    one.call(&["project", "new", "own"]);
-    one.call(&everywhere);
+    one.call(&["project", "new", "own", "--local"]);
+    one.call(&new);
     let (here, there) = (folder(&one, "shop"), folder(&two, "shop"));
     eventually("the README arrives", || there.join("README.md").exists());
     let shown = two.call(&["project", "show", "shop"]);
@@ -234,7 +233,7 @@ fn a_project_on_all_computers_has_the_same_files_on_each() {
     fs::write(there.join("there.md"), "there").unwrap();
     fs::write(here.join("a *.md"), "one\nTWO here\nthree\n").unwrap();
     fs::write(here.join("here.md"), "here").unwrap();
-    let id = named(&one, "shop").unwrap()["location"]["id"].take();
+    let id = named(&one, "shop").unwrap()["cloud"].take();
     let repository = cloud.repositories.join(id.as_str().unwrap());
     eventually("the first one pushes", || {
         git(&repository, &["ls-tree", "--name-only", "main"]).contains("here.md")
@@ -250,7 +249,7 @@ fn a_project_on_all_computers_has_the_same_files_on_each() {
 }
 
 #[test]
-fn a_project_changes_its_name_and_its_location_on_all_computers() {
+fn a_project_gets_another_name_or_becomes_local() {
     let (one, two) = (Home::new(), Home::new());
     let (first, second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
@@ -258,13 +257,13 @@ fn a_project_changes_its_name_and_its_location_on_all_computers() {
     joins(&one, &two);
 
     // Projects of today: one gets its small folder now, and the name of the other is taken there.
-    two.call(&["project", "new", "shop"]);
-    one.call(&["project", "new", "shop"]);
+    two.call(&["project", "new", "shop", "--local"]);
+    one.call(&["project", "new", "shop", "--local"]);
     fs::create_dir(one.path.join("code")).unwrap();
     let code = one.path.join("code");
     one.call(&["project", "open", code.to_str().unwrap()]);
-    one.call(&["project", "location", "code", "all-computers"]);
-    one.call(&["project", "location", "shop", "all-computers"]);
+    one.call(&["project", "local", "code", "--off"]);
+    one.call(&["project", "local", "shop", "--off"]);
     let theirs = folder(&two, "code");
     eventually("its file is there", || theirs.join("README.md").exists());
     folder(&two, "shop 2");
@@ -277,20 +276,20 @@ fn a_project_changes_its_name_and_its_location_on_all_computers() {
     eventually("the account hears it", || {
         cloud.names().contains(&"store".to_owned())
     });
-    one.call(&["project", "location", "code", "this-computer"]);
+    one.call(&["project", "local", "code"]);
     eventually("the account has one", || cloud.names() == ["store"]);
     let second = two.serve();
     eventually("the second one has the name", || {
         named(&two, "store").is_some() && named(&two, "code").is_none()
     });
     assert!(theirs.join("README.md").exists());
-    assert!(named(&one, "code").unwrap().get("location").is_none());
+    assert_eq!(named(&one, "code").unwrap().get("local"), None);
 
     // In use there, it stays there, for itself.
     two.run(&["tab", "new", "store", "--", "sleep", "100"]);
     one.call(&["project", "remove", "store"]);
     eventually("it is only there", || {
-        cloud.names().is_empty() && named(&two, "store").unwrap().get("location").is_none()
+        cloud.names().is_empty() && named(&two, "store").unwrap().get("local").is_none()
     });
     // A new start brings nothing back.
     first.kill();

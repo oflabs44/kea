@@ -113,7 +113,7 @@ fn a_person_makes_a_project_and_arranges_its_panes() {
     let server = home.serve();
     fs::create_dir(home.path.join("shop")).unwrap();
     assert_eq!(
-        home.call(&["project", "new", "shop", "--folder", "shop/"])["project"],
+        home.call(&["project", "new", "--local", "shop", "--folder", "shop/"])["project"],
         json!(1)
     );
     assert_eq!(
@@ -180,7 +180,7 @@ fn a_person_makes_a_project_and_arranges_its_panes() {
 fn a_tab_without_any_folder_opens_at_home() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "talk"]);
+    home.call(&["project", "new", "--local", "talk"]);
     home.call(&["tab", "new", "talk"]);
     let state = server.client().state();
     let folder = Text::from(home.path.clone().into_os_string());
@@ -215,7 +215,10 @@ fn a_folder_opens_as_one_project_with_a_tab() {
 
     // A project without a tab gets one.
     client
-        .call("project.new", json!({"name": "site", "folder": "/usr"}))
+        .call(
+            "project.new",
+            json!({"local": true, "name": "site", "folder": "/usr"}),
+        )
         .unwrap();
     let opened = client.call("project.open", json!({"folder": "/usr"}));
     let state = client.state();
@@ -258,43 +261,68 @@ fn a_command_that_breaks_a_rule_changes_nothing() {
     let server = home.serve();
     let mut client = server.client();
     client
-        .call("project.new", json!({"name": "shop", "folder": "/usr"}))
+        .call(
+            "project.new",
+            json!({"local": true, "name": "shop", "folder": "/usr"}),
+        )
         .unwrap();
-    client.call("project.new", json!({"name": "site"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "site"}))
+        .unwrap();
     client.call("tab.new", json!({"project": "shop"})).unwrap();
     let before = client.state();
 
     let long = "x".repeat(201);
     let long_path = format!("/{}", "x".repeat(4096));
     let cases = [
-        ("project.new", json!({"name": "shop"}), Reason::NameTaken),
-        ("project.new", json!({"name": "42"}), Reason::InvalidParams),
-        ("project.new", json!({"name": " "}), Reason::InvalidParams),
         (
             "project.new",
-            json!({"name": "a\u{1b}[2J"}),
-            Reason::InvalidParams,
+            json!({"local": true, "name": "shop"}),
+            Reason::NameTaken,
         ),
-        ("project.new", json!({"name": long}), Reason::InvalidParams),
         (
             "project.new",
-            json!({"name": "x", "folder": "a/b"}),
+            json!({"local": true, "name": "42"}),
             Reason::InvalidParams,
         ),
         (
             "project.new",
-            json!({"name": "x", "folder": "/a\0"}),
+            json!({"local": true, "name": " "}),
             Reason::InvalidParams,
         ),
         (
             "project.new",
-            json!({"name": "x", "folder": long_path}),
+            json!({"local": true, "name": "a\u{1b}[2J"}),
             Reason::InvalidParams,
         ),
-        ("project.new", json!({"nam": "x"}), Reason::InvalidParams),
         (
             "project.new",
-            json!({"name": "x", "color": "red"}),
+            json!({"local": true, "name": long}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"local": true, "name": "x", "folder": "a/b"}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"local": true, "name": "x", "folder": "/a\0"}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"local": true, "name": "x", "folder": long_path}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"local": true, "nam": "x"}),
+            Reason::InvalidParams,
+        ),
+        (
+            "project.new",
+            json!({"local": true, "name": "x", "color": "red"}),
             Reason::InvalidParams,
         ),
         (
@@ -353,7 +381,9 @@ fn a_layout_holds_after_any_splits_and_closes() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    client.call("project.new", json!({"name": "shop"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let mut open = vec![client.get("tab.new", json!({"project": "shop"}), "pane")];
     let mut random = 1_u64;
     let mut next = |below: usize| {
@@ -391,7 +421,9 @@ fn a_tab_has_a_limit_and_a_full_one_can_still_close_panes() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    client.call("project.new", json!({"name": "shop"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let mut open = vec![client.get("tab.new", json!({"project": "shop"}), "pane")];
     let mut split = |pane: u64, direction: &str| {
         let args = json!({"pane": pane, "direction": direction});
@@ -417,7 +449,9 @@ fn a_pane_that_is_too_small_is_not_split() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    client.call("project.new", json!({"name": "shop"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let pane = client.get("tab.new", json!({"project": "shop"}), "pane");
     let right = json!({"pane": pane, "direction": "right"});
     let refused = (0..100).find_map(|_| client.call("pane.split", right.clone()).err());
@@ -435,7 +469,9 @@ fn the_deepest_layout_can_still_be_read() {
     let home = Home::new();
     let server = home.serve();
     let mut client = server.client();
-    client.call("project.new", json!({"name": "shop"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let mut pane = client.get("tab.new", json!({"project": "shop"}), "pane");
     let mut depth = 0;
     let refused = loop {
@@ -464,7 +500,7 @@ fn the_largest_state_still_fits_in_a_message() {
     folder[0] = b'/';
     let refused = (0..1000).find_map(|n| {
         let name = format!("p{n}");
-        if let Err(why) = client.call("project.new", json!({ "name": name })) {
+        if let Err(why) = client.call("project.new", json!({"local": true,  "name": name })) {
             return Some(why);
         }
         // Not with `project.new`, which wants a folder that is there.
@@ -518,9 +554,15 @@ fn a_wrong_use_is_told_before_anything_happens() {
         (&["pane", "split", "3", "--"], "program is missing"),
         (&["split", "3", "claude"], "after '--'"),
         (&["pane", "close", "3", "4"], "'4'"),
-        (&["project", "new", "a", "--nope", "b"], "'--nope'"),
-        (&["project", "new", "a", "--folder"], "'--folder'"),
-        (&["project", "new", "a", "--name", "b"], "'a'"),
+        (
+            &["project", "new", "--local", "a", "--nope", "b"],
+            "'--nope'",
+        ),
+        (
+            &["project", "new", "--local", "a", "--folder"],
+            "'--folder'",
+        ),
+        (&["project", "new", "--local", "a", "--name", "b"], "'a'"),
         (&["project", "list", "--profile", "../x"], "profile"),
     ];
     for (args, named) in cases {
@@ -532,7 +574,7 @@ fn a_wrong_use_is_told_before_anything_happens() {
     let state = server.client().state();
     assert_eq!(state.position.revision, 0);
     // After `--`, nothing is an option.
-    let out = home.kea(&["project", "new", "--", "--name"]);
+    let out = home.kea(&["project", "new", "--local", "--", "--name"]);
     assert!(out.status.success());
     assert_eq!(server.client().state().projects[0].name, "--name");
 }
@@ -552,8 +594,8 @@ fn a_group_has_a_help_of_its_own() {
 fn a_project_whose_name_looks_like_a_number_is_not_mixed_up() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "first"]);
-    home.call(&["project", "new", "+1"]);
+    home.call(&["project", "new", "--local", "first"]);
+    home.call(&["project", "new", "--local", "+1"]);
     home.call(&["project", "rename", "+1", "second"]);
     let state = server.client().state();
     let names: Vec<_> = state.projects.iter().map(|p| p.name.as_str()).collect();
@@ -568,14 +610,16 @@ fn projects_are_shown_for_a_person() {
     assert_eq!(show(&["project", "list"]), "No projects.\n");
     let mut client = server.client();
     // A folder can have characters that a terminal would obey.
-    client.call("project.new", json!({"name": "shop"})).unwrap();
+    client
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     let args = json!({"project": "shop", "folder": "/a\u{1b}[2J"});
     client.call("folder.add", args).unwrap();
     home.call(&["tab", "new", "shop", "--name", "none"]);
     home.call(&["pane", "split", "3", "right"]);
     home.call(&["pane", "split", "4", "down", "--folder", "/b"]);
     home.call(&["tab", "new", "shop"]);
-    home.call(&["project", "new", "a longer name"]);
+    home.call(&["project", "new", "--local", "a longer name"]);
     assert_eq!(
         show(&["project", "list"]),
         "ID  NAME           TABS  PANES  HIDDEN  FOLDERS\n\
@@ -720,8 +764,15 @@ fn each_profile_has_its_own_server() {
     let mut other = home.command(env!("CARGO_BIN_EXE_kea"));
     other.arg("serve").env("KEA_PROFILE", "other");
     let _other = Server::start(other, home.path.join("state/kea-other/socket"));
-    home.call(&["project", "new", "in-dev"]);
-    home.call(&["project", "new", "in-other", "--profile", "other"]);
+    home.call(&["project", "new", "--local", "in-dev"]);
+    home.call(&[
+        "project",
+        "new",
+        "--local",
+        "in-other",
+        "--profile",
+        "other",
+    ]);
 
     let names = |args: &[&str], profile: &str| {
         let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
@@ -740,7 +791,7 @@ fn a_second_server_of_a_profile_does_not_start() {
     let home = Home::new();
     let server = home.serve();
     assert!(home.serve_fails().contains("already has a server"));
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     server.kill();
     // The lock goes with the process, however that ended.
     assert_eq!(home.serve().client().state().projects.len(), 1);
@@ -814,7 +865,7 @@ fn the_server_passes_on_no_descriptor() {
 fn a_new_server_finds_everything_again() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop", "--folder", "/usr"]);
+    home.call(&["project", "new", "--local", "shop", "--folder", "/usr"]);
     home.call(&["tab", "new", "shop"]);
     home.call(&["pane", "split", "3", "up"]);
     home.call(&["pane", "close", "4"]);
@@ -851,7 +902,7 @@ fn a_server_that_is_killed_while_it_writes_loses_nothing_that_it_answered() {
         let writer = std::thread::spawn(move || {
             let mut done = 0_usize;
             loop {
-                let args = json!({"name": format!("p{round}-{done}")});
+                let args = json!({"local": true, "name": format!("p{round}-{done}")});
                 let command = "project.new".to_owned();
                 let args = args.as_object().unwrap().clone();
                 let id = kea_protocol::client::RequestId::Number(done as u64);
@@ -882,7 +933,7 @@ fn a_server_that_is_killed_while_it_writes_loses_nothing_that_it_answered() {
 fn half_a_new_file_does_not_matter() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     server.kill();
     fs::write(
         home.folder().join("state.json.new"),
@@ -918,7 +969,7 @@ fn many_folders(bytes: usize) -> String {
 fn a_server_without_numbers_left_refuses_and_goes_on() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     server.kill();
     let good = fs::read_to_string(home.state_file()).unwrap();
     let highest = 1_u64 << 53;
@@ -932,7 +983,7 @@ fn a_server_without_numbers_left_refuses_and_goes_on() {
         let server = home.serve();
         let mut client = server.client();
         let before = client.state();
-        let refused = client.call("project.new", json!({"name": "b"}));
+        let refused = client.call("project.new", json!({"local": true, "name": "b"}));
         assert_eq!(refused.unwrap_err(), Reason::NoRoom);
         assert_eq!(client.state(), before);
     }
@@ -942,7 +993,7 @@ fn a_server_without_numbers_left_refuses_and_goes_on() {
 fn a_link_in_the_place_of_the_state_is_refused_and_stays() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     server.kill();
     let real = home.path.join("real.json");
     fs::rename(home.state_file(), &real).unwrap();
@@ -964,8 +1015,8 @@ fn a_link_in_the_place_of_the_state_is_refused_and_stays() {
 fn a_state_that_cannot_be_used_stops_the_server_and_stays() {
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
-    home.call(&["project", "new", "site"]);
+    home.call(&["project", "new", "--local", "shop"]);
+    home.call(&["project", "new", "--local", "site"]);
     server.kill();
     let good = fs::read_to_string(home.state_file()).unwrap();
     let cases = [
@@ -1026,7 +1077,7 @@ fn a_state_without_a_focus_keeps_its_panes() {
     }
     let home = Home::new();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     home.call(&["tab", "new", "shop"]);
     server.kill();
     let mut state = serde_json::from_slice(&fs::read(home.state_file()).unwrap()).unwrap();
@@ -1043,7 +1094,7 @@ fn a_disk_that_takes_nothing_is_told_and_tried_again() {
     // In the way of the new file.
     let block = home.folder().join("state.json.new");
     fs::create_dir(&block).unwrap();
-    let out = home.kea(&["project", "new", "shop"]);
+    let out = home.kea(&["project", "new", "--local", "shop"]);
     assert!(out.status.success(), "it is done, only not saved");
     assert!(out.stdout.ends_with(b"\nproject: 1\n"));
     assert!(
@@ -1061,7 +1112,7 @@ fn a_disk_that_takes_nothing_is_told_and_tried_again() {
     assert!(
         server
             .client()
-            .call("project.new", json!({"name": "b"}))
+            .call("project.new", json!({"local": true, "name": "b"}))
             .unwrap()
             .saved
     );
@@ -1082,7 +1133,7 @@ fn a_server_with_a_state_starts_also_when_the_disk_takes_nothing() {
     );
     fs::remove_dir(&block).unwrap();
     let server = home.serve();
-    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "--local", "shop"]);
     server.kill();
 
     fs::create_dir(&block).unwrap();
@@ -1121,11 +1172,11 @@ fn a_full_error_output_does_not_stop_the_saving() {
     fs::create_dir(&block).unwrap();
     // More than one, because the first complaint can still find a place somewhere.
     for name in ["a", "b", "c", "d"] {
-        let called = client.call("project.new", json!({"name": name}));
+        let called = client.call("project.new", json!({"local": true, "name": name}));
         assert!(!called.unwrap().saved);
     }
     fs::remove_dir(&block).unwrap();
-    let called = client.call("project.new", json!({"name": "e"}));
+    let called = client.call("project.new", json!({"local": true, "name": "e"}));
     assert!(called.unwrap().saved);
 }
 
@@ -1137,7 +1188,10 @@ fn a_command_that_changes_nothing_does_not_wait_for_the_disk() {
     let _full = home.stop_disk();
     let mut waits = server.client();
     let command = "project.new".to_owned();
-    let args = json!({"name": "shop"}).as_object().unwrap().clone();
+    let args = json!({"local": true, "name": "shop"})
+        .as_object()
+        .unwrap()
+        .clone();
     let ask = Ask::CallCommand { command, args };
     waits.send(&ask.encode(&RequestId::Number(1)).unwrap());
     let mut reader = server.client();
@@ -1159,7 +1213,9 @@ fn a_client_that_was_away_gets_what_changed() {
     let server = home.serve();
     let mut agent = server.client();
     for name in ["a", "b", "c"] {
-        agent.call("project.new", json!({"name": name})).unwrap();
+        agent
+            .call("project.new", json!({"local": true, "name": name}))
+            .unwrap();
     }
     let mut copy = StateCopy::default();
     let mut away = server.client();
@@ -1173,7 +1229,9 @@ fn a_client_that_was_away_gets_what_changed() {
         .call("project.remove", json!({"project": "a"}))
         .unwrap();
     agent.call("tab.new", json!({"project": "c"})).unwrap();
-    agent.call("project.new", json!({"name": "d"})).unwrap();
+    agent
+        .call("project.new", json!({"local": true, "name": "d"}))
+        .unwrap();
     let mut back = server.client();
     let changed = back.subscribe(Some(seen.clone()));
     let names: Vec<_> = changed.changed.iter().map(|p| p.name.as_str()).collect();
@@ -1214,7 +1272,9 @@ fn nothing_waits_for_a_client_that_does_not_read() {
     let server = home.serve();
     let mut agent = server.client();
     let folder = format!("/{}", "x".repeat(4000));
-    agent.call("project.new", json!({"name": "shop"})).unwrap();
+    agent
+        .call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     agent
         .call("folder.add", json!({"project": "shop", "folder": folder}))
         .unwrap();
@@ -1305,7 +1365,8 @@ fn a_broken_client_ends_only_its_own_connection() {
 
     // One that goes in the middle of a frame.
     server.client().send(&[0, 0, 1, 0, 2, b'{']);
-    good.call("project.new", json!({"name": "shop"})).unwrap();
+    good.call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
 }
 
 #[test]
@@ -1316,7 +1377,8 @@ fn a_client_that_says_nothing_has_5_seconds() {
     let mut silent = server.connect();
     // Nobody waits for it.
     let mut good = server.client();
-    good.call("project.new", json!({"name": "shop"})).unwrap();
+    good.call("project.new", json!({"local": true, "name": "shop"}))
+        .unwrap();
     assert!(silent.next().is_none());
     // Only a lower limit: the server counts from later on, and a machine can be slow.
     assert!(start.elapsed() >= Duration::from_secs(5));
@@ -1343,7 +1405,7 @@ fn too_many_clients_are_told_and_do_not_stop_the_saving() {
     assert!(one_more.next().is_none());
     let (code, reason, why) = home.fails(&["project", "list"]);
     assert_eq!((code, reason.as_str()), (1, "no_room"), "{why}");
-    let called = first.call("project.new", json!({"name": "shop"}));
+    let called = first.call("project.new", json!({"local": true, "name": "shop"}));
     assert!(called.unwrap().saved);
     // One that goes makes a place.
     others.pop();

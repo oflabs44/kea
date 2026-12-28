@@ -56,7 +56,7 @@ fn home() -> (Home, Server) {
     let home = Home::with_workers(Way::Session);
     fs::create_dir(home.path.join(".claude")).unwrap();
     let server = home.serve();
-    home.run(&["project", "new", "shop", "--folder", "."]);
+    home.run(&["project", "new", "--local", "shop", "--folder", "."]);
     (home, server)
 }
 
@@ -501,7 +501,7 @@ fn a_claude_of_another_project_hears_nothing_of_this_one() {
     let editors = Editors::new(&neovims()[0]);
     let home = &editors.home;
     fs::create_dir(home.path.join(".claude")).unwrap();
-    home.run(&["project", "new", "bank", "--folder", "."]);
+    home.run(&["project", "new", "--local", "bank", "--folder", "."]);
     let here = tab(home, "exec sleep 1000");
     let there = home.run(&["tab", "new", "bank", "--", "sleep", "1000"])["pane"]
         .as_u64()
@@ -539,7 +539,7 @@ fn a_project_behind_a_link_is_the_same_for_the_picker_the_agents_and_claude() {
         fs::write(disk.join(name), "line 1\nline 2\n").unwrap();
     }
     std::os::unix::fs::symlink(&disk, home.path.join("work")).unwrap();
-    home.run(&["project", "new", "work", "--folder", "work"]);
+    home.run(&["project", "new", "--local", "work", "--folder", "work"]);
     let terminal = home.run(&["tab", "new", "work", "--", "sleep", "1000"])["pane"]
         .as_u64()
         .unwrap();

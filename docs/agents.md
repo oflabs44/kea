@@ -42,7 +42,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 The first command answers with the number of the project and its small folder.
 
-**On all your computers:** add `--location all-computers`. Then its small folder is a Git repository in your Cloudflare account, and Kea keeps it the same on each computer. Connect them once: `kea cloud login` on one, and on each other one the command that `kea cloud invite` prints. `kea project location shop all-computers` does it for a project that is there, and `this-computer` takes it back ([decision 19](decisions/19-the-location-of-a-project.md)).
+**Where it is:** in your Cloudflare account, and so on each of your computers: its small folder is a Git repository there, and Kea keeps it the same. Connect them once: `kea cloud login` on one, and on each other one the command that `kea cloud invite` prints. With `--local`, or the checkbox "Local" in the window, a project is only on this computer. `kea project local shop` changes that later, and with `--off` it goes to the account ([decision 19](decisions/19-local-or-in-cloudflare.md)).
 
 **With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
 

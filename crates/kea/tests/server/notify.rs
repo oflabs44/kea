@@ -177,7 +177,7 @@ fn a_client_gets_the_list_only_when_it_changed() {
     home.run(&["notify", "one"]);
     let all = client.subscribe(None);
     assert_eq!(all.notifications.unwrap()[0].title, "one");
-    home.run(&["project", "new", "other"]);
+    home.run(&["project", "new", "--local", "other"]);
     assert_eq!(client.changed().notifications, None);
     home.run(&["notify", "dismiss", "1"]);
     assert!(client.changed().notifications.is_some());

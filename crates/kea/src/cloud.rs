@@ -1,10 +1,11 @@
 //! `kea cloud login`: puts Kea's Worker into the Cloudflare account of the person. Wrangler, Cloudflare's own tool,
 //! does the sign-in and the upload, so Kea never sees the password.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use kea_client::Profile;
 use serde_json::Value;
@@ -12,14 +13,18 @@ use serde_json::Value;
 use crate::cli;
 
 pub const HELP: &str = "\
-Connects this computer to your Cloudflare account, for projects that are on all
-your computers.
+Connects this computer to your Cloudflare account, for each project that is not
+local.
 
 Usage: kea cloud login
 
-It opens Cloudflare in your browser, and asks you there. Then it puts a small
-program of Kea, the Worker 'kea-projects', into the account. Do this once, on one
-computer. For each other one, 'kea cloud invite' prints a command.
+It prints a link and a code. Open the link in any browser, also of another
+computer, and allow it there. Then it puts a small program of Kea, the Worker
+'kea-projects', into the account. Do this once, on one computer. For each other
+one, 'kea cloud invite' prints a command.
+
+Do it again when 'kea cloud show' says that the Worker is old. While the login is
+valid, it asks nothing.
 
 It needs pnpm, bun, or npm, which runs Cloudflare's tool Wrangler. The sign-in is
 only for Kea: another one that you use with Wrangler stays as it is.
@@ -31,6 +36,17 @@ Options:
 ";
 
 const WRANGLER: &str = "wrangler@4.177.0";
+/// The rights that Kea needs, and no more.
+const LOGIN: [&str; 7] = [
+    "login",
+    // The browser can be on another computer.
+    "--device",
+    "--scopes",
+    "account:read",
+    "user:read",
+    "workers_scripts:write",
+    "artifacts:write",
+];
 const WORKER: &str = include_str!("cloud/worker.js");
 const CONFIG: &str = include_str!("cloud/wrangler.json");
 const OUTPUT: &str = "output.ndjson";
@@ -57,14 +73,25 @@ pub fn login(options: cli::Options) -> ExitCode {
 /// Gives the code that connects a computer.
 fn put(folder: &Path) -> Result<String, String> {
     let failed = |e: std::io::Error| format!("cannot write in {}: {e}", folder.display());
-    fs::create_dir_all(folder).map_err(failed)?;
+    // The login is in it, and around it is all that Kea has.
+    let mut private = DirBuilder::new();
+    private.recursive(true).mode(0o700);
+    private.create(folder).map_err(failed)?;
     fs::write(folder.join("worker.js"), WORKER).map_err(failed)?;
     fs::write(folder.join("wrangler.json"), CONFIG).map_err(failed)?;
     // Of an earlier time.
     fs::write(folder.join(OUTPUT), "").map_err(failed)?;
     let (secret, hash) = kea_server::cloud_secret().map_err(failed)?;
-    wrangler(folder, &["login"])?;
-    wrangler(folder, &["deploy", "--var", &format!("FIRST:{hash}")])?;
+    if !wrangler(folder, &["whoami", "--json"], true)? && !wrangler(folder, &LOGIN, false)? {
+        return Err("the login failed: see above".to_owned());
+    }
+    if !wrangler(
+        folder,
+        &["deploy", "--var", &format!("FIRST:{hash}")],
+        false,
+    )? {
+        return Err("the Worker did not get into the account: see above".to_owned());
+    }
     let said = fs::read_to_string(folder.join(OUTPUT)).map_err(failed)?;
     let address = address(&said).ok_or("Wrangler did not say the address of the Worker")?;
     Ok(format!("{address}/{secret}"))
@@ -81,7 +108,8 @@ fn address(said: &str) -> Option<String> {
     targets.find_map(|target| Some(format!("wss://{}", target.strip_prefix("https://")?)))
 }
 
-fn wrangler(folder: &Path, words: &[&str]) -> Result<(), String> {
+/// Whether it did it. `quiet`: only this counts, and not what it says.
+fn wrangler(folder: &Path, words: &[&str], quiet: bool) -> Result<bool, String> {
     for (program, before) in [
         ("pnpm", &["dlx"][..]),
         ("bunx", &[]),
@@ -99,9 +127,11 @@ fn wrangler(folder: &Path, words: &[&str]) -> Result<(), String> {
             .env_remove("CLOUDFLARE_API_TOKEN")
             .env_remove("CLOUDFLARE_API_KEY")
             .env_remove("CLOUDFLARE_ACCOUNT_ID");
+        if quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         return match command.status() {
-            Ok(ended) if ended.success() => Ok(()),
-            Ok(_) => Err(format!("'wrangler {}' failed: see above", words[0])),
+            Ok(ended) => Ok(ended.success()),
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => Err(format!("cannot run '{program}': {e}")),
         };
@@ -111,6 +141,12 @@ fn wrangler(folder: &Path, words: &[&str]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_worker_says_the_version_that_kea_expects() {
+        let line = format!("const VERSION = {};\n", kea_server::CLOUD_VERSION);
+        assert!(super::WORKER.contains(&line));
+    }
+
     #[test]
     fn the_address_is_that_of_the_last_deploy() {
         let said = r#"{"type":"wrangler-session","version":1}

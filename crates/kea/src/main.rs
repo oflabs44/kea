@@ -45,8 +45,8 @@ not for 'kea server show' and 'kea server stop'.
 
 Built in:
   attach         Shows the terminal of a pane here: see 'kea attach --help'
-  cloud login    Connects this computer to your Cloudflare account, for projects
-                 that are on all your computers: see 'kea cloud login --help'
+  cloud login    Connects this computer to your Cloudflare account, for each
+                 project that is not local: see 'kea cloud login --help'
   connect        Joins its input and output to the server, for the Kea of another
                  machine: see 'kea connect --help'
   events         Prints each change of the server as it comes: see

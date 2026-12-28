@@ -437,7 +437,7 @@ fn the_last_editor_with_a_file_is_the_one_that_agents_see() {
             // An agent gets an editor of its own project, also when somebody went to another one later.
             fs::create_dir(editors.home.path.join("bank")).unwrap();
             fs::write(editors.home.path.join("bank/b.txt"), "money\n").unwrap();
-            (editors.home).call(&["project", "new", "bank", "--folder", "bank"]);
+            (editors.home).call(&["project", "new", "--local", "bank", "--folder", "bank"]);
             let there = editors.home.call(&["tab", "new", "bank", "--", "sh"])["pane"].to_string();
             let of = |pane: &str| editors.home.call(&["editor", "show", "--from", pane]);
             let none = editors.home.kea(&["editor", "show", "--from", &there]);
