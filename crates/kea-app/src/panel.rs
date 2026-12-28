@@ -77,8 +77,8 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
-    /// The helpers of the orchestrator in this tab that are done.
-    Done(On<TabId>),
+    /// The helpers of this pane that are done.
+    Done(On<PaneId>),
     Themes,
     /// The fonts of this machine.
     Fonts,
@@ -200,9 +200,9 @@ fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
             })
             .collect();
     }
-    if let Lists::Done(tab) = *lists {
+    if let Lists::Done(lead) = *lists {
         let teams = Teams::new(machines);
-        let done = team::done(&teams, &blocks(machines), tab);
+        let done = team::done(&teams, &blocks(machines), lead);
         let line = |agent: Agent| {
             let work = machines[agent.machine.0].server.last()?;
             let does = match agent.place() {

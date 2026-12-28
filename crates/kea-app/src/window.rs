@@ -65,9 +65,9 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Folded, Landing, Sidebar, Waiting};
+use crate::sidebar::{self, Folded, Landing, Shimmer, Sidebar, Waiting};
 use crate::tasks::Tasks;
-use crate::team;
+use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 use crate::tools::{self, Names, Tool};
@@ -856,6 +856,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             height: h,
             landing: s.landing.as_ref().map(|(_, landing)| landing),
             glides: s.glides,
+            shimmer: Shimmer::new(cx.is_reduced_motion(), cx.unix_ms()),
         };
         let place = Rect {
             w: sidebar::WIDTH,
@@ -1468,16 +1469,13 @@ impl Window {
         }
     }
 
-    /// The name of a tab is that of its only pane, and of its only agent, as in the sidebar.
-    fn name_of_agent(&self, id: On<PaneId>) -> Option<String> {
-        let tab = self.tab()?;
-        let places = place(&tab.layout, Rect::default()).panes;
-        let mut agents = places
-            .iter()
-            .map(|(pane, _)| self.on(pane))
-            .filter(|pane| self.agent(Some(*pane)).is_some());
-        let is_only_agent = agents.next() == Some(id) && agents.next().is_none();
-        (is_only_agent || places.len() == 1).then(|| tab.name.clone())?
+    /// The name of the tab when the pane is alone there, or else its role, as in the sidebar.
+    fn name_in_tab(&self, id: On<PaneId>) -> Option<String> {
+        let (project, _) = self.project()?;
+        let leads = project.id.orchestrator.map(|pane| project.machine.on(pane)) == Some(id);
+        let of_tab = self.tab().filter(|_| self.count() == 1);
+        let of_tab = of_tab.and_then(|tab| tab.name.clone());
+        of_tab.or_else(|| leads.then(|| LEAD.to_owned()))
     }
 
     /// What the active pane says of itself in its header.
@@ -4528,7 +4526,7 @@ impl Window {
         };
         let runs = agent::runs(content, agent);
         let title = (self.name_of(id, pane))
-            .or_else(|| self.name_of_agent(id))
+            .or_else(|| self.name_in_tab(id))
             .or_else(|| agent::folder(content, self.home_of(id.machine).as_deref()))
             .unwrap_or_else(|| runs.clone());
         let close = cross(format!("Close {title}"), is_active, theme);
@@ -4582,14 +4580,16 @@ impl Window {
         let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
         // The field has the place of the cross then.
         let close = (!is_named || room_for_field >= naming::NARROWEST).then_some(close);
-        // The project, where the name keeps its room beside it.
+        // The project, where the name keeps its room beside it. Panes beside each other would all say the same one.
         let project = self.project().map(|(project, _)| &project.id.name[..]);
-        let project = project.filter(|_| !is_named).and_then(|project| {
-            let says = format!("{project} / ");
-            let wide = advance(&says, theme.font).ceil();
-            let fits = wide + advance(&title, theme.medium).ceil() <= room_for_field;
-            fits.then_some((says, wide))
-        });
+        let project = project
+            .filter(|_| !is_named && self.count() == 1)
+            .and_then(|project| {
+                let says = format!("{project} / ");
+                let wide = advance(&says, theme.font).ceil();
+                let fits = wide + advance(&title, theme.medium).ceil() <= room_for_field;
+                fits.then_some((says, wide))
+            });
         let room_for_name = room_for_field - project.as_ref().map_or(0.0, |(_, wide)| *wide);
         let project = project.map(|(says, _)| {
             let says = text(says).font(theme.font).color(rgb(in_header.quiet));
@@ -6212,6 +6212,29 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_row_that_says_its_computer_has_two_lines_and_the_list_counts_both() {
+        let mut fake = Fake::two();
+        let tabs = (10..16).map(|id| tab(id, &[id])).collect();
+        fake.other_is(Server::Known(Arc::new(Work {
+            projects: vec![project(1, "bar", tabs)],
+            ..Work::default()
+        })));
+        // Rows of one line would all fit here.
+        fake.window.set_viewport((SIDE + 1000.0, 462.0), 1.0);
+        fake.frame();
+        let all = fake.window.elements();
+        let of = |key: &str| ends(&all, key);
+        let high = |key: &str| of(key).1 - of(key).0;
+        assert_eq!((high("tab-0-10"), high("tab-1-10")), (32.0, 46.0));
+        assert_eq!(of("tab-1-11").0, of("tab-1-10").1 + 2.0);
+        let top = of("tab-0-10").0;
+        fake.window
+            .wheel_event(rune::WheelEvent::new(0.0, -40.0).at(40.0, top + 4.0));
+        fake.frame();
+        assert_ne!(ends(&fake.window.elements(), "tab-0-10").0, top);
+    }
+
+    #[test]
     fn the_keys_always_show_the_whole_chosen_task_and_the_first_one_with_the_name_of_its_group() {
         let mut fake = Fake::new(1, pane(1));
         let tasks = (1..10).map(|id| (id, json!({ "state": "next" }), id));
@@ -6340,17 +6363,19 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let all = fake.window.elements();
         let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
         let more = more.unwrap().rect[0];
-        for begins in ["a title of", "Waits, "] {
+        let [title, wanted] = ["a title of", "For “an answer"].map(|begins| {
             // Right of the list.
             let is_it = |one: &&rune::ElementInfo| {
                 let says = one.text.as_deref().unwrap_or_default();
                 says.starts_with(begins) && one.rect[0] > SIDE + 320.0
             };
-            let [x, _, w, h] = all.iter().find(is_it).unwrap().rect;
-            assert!(x + w < more, "{begins}: {} of {more}", x + w);
-            // Words that stay in one line go on over the end of their place.
-            assert!(h > 30.0, "{begins}: {h} high");
-        }
+            all.iter().find(is_it).unwrap().rect
+        });
+        // Words that stay in one line go on over the end of their place.
+        assert!(title[3] > 30.0 && wanted[3] > 30.0, "{title:?} {wanted:?}");
+        assert!(title[0] + title[2] < more, "{title:?} of {more}");
+        // What it waits for has the whole width, below the buttons.
+        assert!(wanted[2] > title[2] && wanted[1] > title[1] + title[3]);
     }
 
     #[test]
@@ -6489,6 +6514,38 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         }
         fake.window.state.hear(Hears::Leader(Leader::Off));
         assert!(fake.window.state.drafts.values().eq(["Why?"]));
+    }
+
+    #[test]
+    fn a_header_names_the_project_only_when_its_pane_is_alone() {
+        let mut fake = Fake::new(1, pane(1));
+        let shows = |fake: &mut Fake, panes: &[u64], name: Option<&str>, lead| {
+            let mut one = tab(10, panes);
+            one.name = name.map(str::to_owned);
+            let mut shop = project(1, "shop", vec![one]);
+            shop.orchestrator = lead;
+            fake.has(vec![shop]);
+            fake.frame();
+            let all = fake.window.elements().into_iter();
+            let all = all.filter(|one| one.rect[0] >= SIDE && one.rect[1] < TITLE);
+            let says = all.filter_map(|one| Some(one.text?.to_string()));
+            // Not the folder.
+            says.filter(|says| !says.starts_with(['/', '~']))
+                .collect::<Vec<_>>()
+        };
+        let lead = Some(PaneId(1));
+        assert_eq!(
+            shows(&mut fake, &[1], Some("prices"), lead),
+            ["shop / ", "prices"]
+        );
+        assert_eq!(
+            shows(&mut fake, &[1], None, lead),
+            ["shop / ", "Orchestrator"]
+        );
+        let split = shows(&mut fake, &[1, 2], Some("prices"), lead);
+        assert_eq!(split, ["Orchestrator", "sh"]);
+        let split = shows(&mut fake, &[1, 2, 3], Some("prices"), None);
+        assert_eq!(split, ["sh", "sh", "sh"]);
     }
 
     #[test]
@@ -8757,7 +8814,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_ring_turns_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
+    fn a_name_moves_only_for_an_agent_that_is_known_to_work_and_not_with_less_motion() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();

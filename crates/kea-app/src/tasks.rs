@@ -4,7 +4,6 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use kea_client::theme::mix;
 use kea_client::{Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, json};
@@ -22,7 +21,9 @@ use crate::order::Did;
 use crate::page;
 use crate::panel::{Choice, Lists, step};
 use crate::shortcuts::InList;
-use crate::sidebar::{self, SIDE, Waiting, chevron, named};
+use crate::sidebar::{
+    self, APART, BETWEEN, FIRST, SECOND, SIDE, TWO, Waiting, chevron, named, resting,
+};
 use crate::team::{self, Teams};
 use crate::theme::{Theme, sized};
 use crate::tools;
@@ -42,13 +43,6 @@ static BACK: Icon = Icon::svg(
 );
 
 const LIST_KEY: &str = "tasks-list";
-/// Its first line, with the title, and its second one. As a row of the sidebar with two lines.
-const ROW: f32 = 46.0;
-const FIRST: f32 = 30.0;
-const SECOND: f32 = 16.0;
-const BETWEEN: f32 = 2.0;
-/// Above the name of the second group.
-const APART: f32 = 10.0;
 /// Of a project, in the switch.
 const MOST_NAME: usize = 24;
 /// From here on, the list and the chosen task are beside each other.
@@ -617,9 +611,7 @@ impl Window {
         let color = match (&task.state, is_chosen) {
             (_, true) => theme.ink,
             (TaskState::Next | TaskState::Waits { .. }, _) => theme.quiet,
-            (TaskState::Working { .. } | TaskState::Done { .. }, _) => {
-                mix(theme.ink, theme.quiet, 0.45)
-            }
+            (TaskState::Working { .. } | TaskState::Done { .. }, _) => resting(theme),
         };
         let says = match self.wanted(id, task) {
             Some(wanted) => format!("waits for {wanted}"),
@@ -632,12 +624,12 @@ impl Window {
                 .color(rgb(theme.quiet))
                 .nowrap()
         };
-        let ring = is_working.then(|| agent::working(false, theme).ml(STEP));
+        let ring = is_working.then(|| agent::working(theme).ml(STEP));
         let name = named(&task.title, sized(theme.medium, 1.0), color).grow(1.0);
         let first = row().w_full().h(FIRST).items_center();
         // Nearer to the title than to the edge.
         let second = row()
-            .mt(ROW - 6.0 - FIRST - SECOND)
+            .mt(TWO - 6.0 - FIRST - SECOND)
             .w_full()
             .h(SECOND)
             .items_center()
@@ -648,7 +640,7 @@ impl Window {
             .role("option")
             .label(label)
             .w_full()
-            .h(ROW)
+            .h(TWO)
             .pl(SIDE)
             .pr(12.0)
             .radius(round::PART)
@@ -694,12 +686,8 @@ impl Window {
         let room = (width - 2.0 * side).min(LONGEST).floor();
         let teams = Teams::new(&self.machines);
         let passed = passed(task.since, self.time);
-        let wanted = self.wanted(id, task);
-        // All of what it waits for shows, so it has a line of its own.
-        let has_two = is_narrow || wanted.is_some();
-        let state = match (&task.state, wanted) {
-            (TaskState::Done { .. }, _) => format!("Finished, {passed} ago"),
-            (_, Some(wanted)) => format!("Waits, {passed}, for {wanted}"),
+        let state = match &task.state {
+            TaskState::Done { .. } => format!("Finished, {passed} ago"),
             _ => format!("{}, {passed}", word(task)),
         };
         let from = match &task.giver {
@@ -719,18 +707,12 @@ impl Window {
         let does = quiet(format!("{does}from {from}"));
         let title = text(task.title.clone()).font(theme.question);
         let title = title.color(rgb(theme.ink)).wrap().w_full();
-        let facts = match has_two {
-            // As wide as the words can be, so that they go on in a new line.
-            true => col()
-                .w_full()
-                .child(quiet(state).wrap().w_full())
-                .child(does.wrap().w_full()),
-            false => row()
-                .w_full()
-                .gap(EDGE)
-                .child(quiet(state).min_w(0.0).truncate())
-                .child(does.nowrap()),
+        let does = does.min_w(0.0).truncate();
+        let facts = match is_narrow {
+            true => col().w_full(),
+            false => row().w_full().gap(EDGE),
         };
+        let facts = facts.child(quiet(state).nowrap()).child(does);
         let words = col()
             .grow(1.0)
             .min_w(0.0)
@@ -751,7 +733,13 @@ impl Window {
             .child(row().w_full().gap(EDGE).child(words).children(beside))
             .children(below);
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        let body = body.px(side).pb(20.0).children(self.texts(page, id, room));
+        // The most important of a task that waits.
+        let wanted = self.wanted(id, task).map(|wanted| {
+            let says = text(format!("For {wanted}")).font(theme.font);
+            says.color(rgb(theme.ink)).wrap().w(room)
+        });
+        let body = body.px(side).pb(20.0).gap(20.0).children(wanted);
+        let body = body.children(self.texts(page, id, room));
         let all = col().w(width).h_full().child(head);
         Some(all.child(body.scroll(ScrollSpec::default())))
     }
