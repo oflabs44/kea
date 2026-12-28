@@ -5,7 +5,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 // Kea compares it with its own. Raise it with each change of this file.
-const VERSION = 2;
+const VERSION = 3;
 const TOKEN_LIVES = 30 * 24 * 60 * 60;
 
 async function hash(text) {
@@ -64,6 +64,17 @@ export class Kea extends DurableObject {
     return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
   }
 
+  async access(id) {
+    try {
+      await this.env.PROJECTS.create(id, { setDefaultBranch: "main" });
+    } catch (error) {
+      if (!/exist/i.test(`${error.code} ${error}`)) throw error;
+    }
+    using repo = await this.env.PROJECTS.get(id);
+    const [{ remote }, token] = [await repo.info(), await repo.createToken("write", TOKEN_LIVES)];
+    return { remote, token: token.plaintext, lives: TOKEN_LIVES };
+  }
+
   /** Those that said hello, so each has all rows before a new one. `machine`: only that one. */
   tell(text, machine) {
     for (const ws of this.ctx.getWebSockets()) {
@@ -81,13 +92,11 @@ export class Kea extends DurableObject {
         return;
       case "git": {
         try {
-          await this.env.PROJECTS.create(message.id, { setDefaultBranch: "main" });
+          ws.send(JSON.stringify({ t: "git", id: message.id, ...(await this.access(message.id)) }));
         } catch (error) {
-          if (!/exist/i.test(`${error.code} ${error}`)) throw error;
+          // The computer says it to the person, and asks again soon.
+          ws.send(JSON.stringify({ t: "failed", id: message.id, why: `${error.code ?? "error"}: ${error.message}` }));
         }
-        using repo = await this.env.PROJECTS.get(message.id);
-        const [{ remote }, token] = [await repo.info(), await repo.createToken("write", TOKEN_LIVES)];
-        ws.send(JSON.stringify({ t: "git", id: message.id, remote, token: token.plaintext, lives: TOKEN_LIVES }));
         return;
       }
       case "hello": {
