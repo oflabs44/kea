@@ -40,6 +40,10 @@ Oladayo accepted this look, "look D", on 28 December 2026. It takes the place of
   - **They go by themselves** after some seconds, but not under the mouse, and not while one is open. A card that offers something stays until the person takes it or closes it. The list has the last ones of all editors.
   - **How to write one:** the title says what happened, and the text what it means or what to do. The rest is details. A note of a plugin has the title that it gives, or else its first line.
   - What no pane can say is the same card in the corner of the window. The sidebar says only what is wrong with a file of the person, because that lasts. What must have an answer first is a form in the middle.
+- **Agents that wait for the person** (Oladayo, 28 December 2026): a small panel at the top right, 14 from the edge and from the header, as wide as the card of the sidebar and with its text sizes. One row for each agent, the oldest first: its logo, its name, and below it one quiet line of what it asks, or else "Permission" or "Question". Behind that stands the computer, only when it is not the one of the project in the window. It only shows the way: a click goes to the pane, and nothing can be answered here.
+  - **It comes** when an agent waits for 3 seconds and its pane is not in view of the window in front, and goes by itself. The cross puts it away until something new waits. It never takes the keys, and it fades, but not with less motion.
+  - **At most four lines:** of more agents, the last one is "3 more", with the key for the next one. When three rows would cover more than half of the pane below, it has two.
+  - **It is no inbox:** a task that waits for its orchestrator is not there, and no note in the corner says that an agent waits.
 - **Buttons:** what one can do is a button, and all of them are the same one: `button` in `crates/kea-app/src/button.rs`. It lifts from its ground by its fill alone, with round corners, 28 points high, with the hand as the pointer. A group has at most one main button, in the accent. The others are a quiet fill, and the one that loses something for ever has the colour of an error.
   - **States:** nearer under the mouse, flat at once when pressed, a line in the colour of the text when Enter does it, and pale when it cannot be done now. Nothing moves between them.
   - **The colours are made from the theme,** so a theme names none for them. The words have a contrast of at least 4.5 in each state. A test checks this for the themes of Kea and for ones with three colours.
@@ -57,7 +61,7 @@ Oladayo accepted this look, "look D", on 28 December 2026. It takes the place of
 - **Icons:** Pi has its own logo, unchanged, in the colours of its file. Claude and all other agents have the diamond (why: `NOTICE.md`). File types are from Material Icon Theme (MIT). Kea's own signs share one line width.
 - **Fonts:** Instrument Sans and JetBrains Mono, both under the SIL Open Font License.
 
-Tried and rejected: a footer line, a light that crosses the name of an agent that works, a sidebar that floats as a card, a second bar with the tabs, titles that sit on the lines, a list "waiting for you" (an inbox can be a plugin later), a window without a sidebar, marks with different shapes.
+Tried and rejected: a footer line, a light that crosses the name of an agent that works, a sidebar that floats as a card, a second bar with the tabs, titles that sit on the lines, a list "waiting for you" as a place of its own (an inbox can be a plugin later), a window without a sidebar, marks with different shapes.
 
 Open: the kea sign is hard to recognise when small, and the default theme.
 
