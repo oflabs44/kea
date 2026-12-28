@@ -20,6 +20,7 @@ use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
+use crate::cloud::work;
 use crate::core::{Core, Phase};
 use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -159,6 +160,9 @@ pub struct Saved {
     /// Lines about tasks for givers of other machines that did not arrive yet.
     #[serde(default)]
     pub owed: Vec<tasks::Owed>,
+    /// What the Cloudflare account of the person and this computer have of each other.
+    #[serde(default)]
+    pub cloud: work::Shared,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,6 +198,7 @@ impl Default for Saved {
             sent_there: Vec::new(),
             tasks: Arc::default(),
             owed: Vec::new(),
+            cloud: work::Shared::default(),
         }
     }
 }
@@ -278,7 +283,7 @@ impl Saved {
     }
 
     /// The same for a pane of another machine.
-    fn count_there(&mut self, from: &There, to: PaneId, now: u64) -> Result<(), Refusal> {
+    pub fn count_there(&mut self, from: &There, to: PaneId, now: u64) -> Result<(), Refusal> {
         self.sent_there.retain(|(.., sent)| sent + 3600 > now);
         let from = (&from.machine, from.pane);
         let same = self.sent_there.iter();
@@ -445,7 +450,7 @@ pub async fn change<R: Send + 'static>(
 }
 
 /// Waits until `find` finds something.
-async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
+pub async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
     let mut changes = core.messages.changes.subscribe();
     loop {
         changes.borrow_and_update();
@@ -459,6 +464,12 @@ async fn until<R>(core: &Core, mut find: impl FnMut(&Saved) -> Option<R>) -> R {
 }
 
 pub fn add(all: &mut Registry) {
+    all.add_work(
+        "message.leave",
+        "Leave a message for an agent on another computer of yours that cannot be reached now. 'kea send --on' does it \
+         by itself",
+        leave,
+    );
     all.add_wait(
         "pane.own",
         "Says in which pane this program runs, as the system knows it: what 'kea --on' tells another machine",
@@ -496,6 +507,22 @@ fields! {
         text: String,
         /// The number of the message that this one answers
         answer: Option<u64>,
+    }
+
+    struct Leaves {
+        /// The other computer: its host name, or its name in the settings here
+        computer: String,
+        /// The number of the pane there
+        pane: u64,
+        /// The message, 16 KiB at most
+        text: String,
+        /// The number of the message that this one answers
+        answer: Option<u64>,
+    }
+
+    struct Left {
+        /// `waiting`: your Cloudflare account keeps the message until the other computer takes it
+        state: String,
     }
 
     struct Sent {
@@ -742,6 +769,39 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
     let result = Sent { message: id, state };
     let notices = notices.into_iter().chain(no_way_back).collect();
     Ok(Answer { result, notices })
+}
+
+/// For a computer that cannot be reached now.
+async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
+    let Leaves {
+        computer,
+        pane,
+        text,
+        answer,
+    } = args;
+    if text.trim().is_empty() || text.len() > LONGEST {
+        return refuse(Reason::InvalidParams, "a message has 1 byte to 16 KiB");
+    }
+    let Some(to) = core.cloud.computer(&core, &computer) else {
+        let why = format!("no computer of your Cloudflare account is called {computer:?}");
+        return refuse(Reason::InvalidParams, why);
+    };
+    let (chain, own) = (Caller::chain(), core.machine.clone());
+    change(&core, move |saved, model| {
+        let from = chain.iter().find_map(|id| model.pane_of_process(*id));
+        let there = There {
+            machine: own,
+            host: sys::host_name(),
+            pane: from,
+            name: from.and_then(|from| model.name_of(from)),
+            project: None,
+            guest_of: None,
+        };
+        work::post_text(saved, there, (to, PaneId(pane)), text, answer)
+    })
+    .await?;
+    let state = "waiting".to_owned();
+    Ok(Left { state }.into())
 }
 
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {

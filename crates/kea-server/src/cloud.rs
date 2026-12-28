@@ -4,13 +4,15 @@
 //! side is what changed there, also while this computer was away.
 
 mod files;
+pub mod work;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Owner, Place, ProjectId};
 use kea_protocol::text::Text;
@@ -35,7 +37,7 @@ use crate::tasks;
 
 const NAME: &str = "cloud.json";
 /// Of `worker.js`, which says the same. Raise both when that file changes.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
@@ -82,6 +84,9 @@ struct Inner {
     heads: BTreeMap<String, Option<String>>,
     /// The keeper of the files of each project here.
     keepers: BTreeMap<String, Keeper>,
+    computers: Vec<Computer>,
+    /// The messages that went over this connection.
+    mailed: BTreeSet<String>,
     /// Who waits for which answer.
     asked: Vec<(String, oneshot::Sender<FromAccount>)>,
 }
@@ -100,6 +105,12 @@ struct Listed {
     head: Option<String>,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct Computer {
+    machine: MachineId,
+    host: String,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum FromAccount {
@@ -108,7 +119,24 @@ enum FromAccount {
         #[serde(default)]
         version: u64,
         all: Vec<Listed>,
+        /// Of a Worker that knows tasks.
+        #[serde(default)]
+        account: String,
+        #[serde(default)]
+        computers: Vec<Computer>,
     },
+    /// What another computer did with a task, or that a change of this one counts, or does not.
+    Task(work::FromRow),
+    Mail {
+        seq: u64,
+        body: Value,
+    },
+    /// The account has this message of this computer.
+    Mailed {
+        id: String,
+    },
+    /// All that came while this computer was away is here.
+    Synced {},
     Joined {
         hash: String,
     },
@@ -125,9 +153,9 @@ impl FromAccount {
     /// What somebody waits for.
     fn key(&self) -> Option<&str> {
         match self {
-            FromAccount::Projects { .. } => None,
             FromAccount::Joined { hash } => Some(hash),
             FromAccount::Git { id, .. } => Some(id),
+            _ => None,
         }
     }
 }
@@ -167,6 +195,16 @@ impl Cloud {
             return None;
         }
         timeout(PATIENCE, answered).await.ok()?.ok()
+    }
+
+    /// The computer with this host name, or this name in the settings here.
+    pub fn computer(&self, core: &Core, name: &str) -> Option<MachineId> {
+        let all = self.lock().computers.clone();
+        let mut others = all.into_iter().filter(|one| one.machine != core.machine);
+        let is_it = |one: &Computer| {
+            one.host == name || (core.others.name)(&one.machine).as_deref() == Some(name)
+        };
+        others.find(is_it).map(|one| one.machine)
     }
 
     /// The ID for a project that is not local, or why there can be none.
@@ -252,13 +290,18 @@ async fn connect(account: &Account) -> Result<Socket, Link> {
 async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
     let (to, mut out) = mpsc::unbounded_channel();
     core.cloud.says(Link::Connected(to));
+    core.cloud.lock().mailed.clear();
     let mut revisions = core.revisions();
+    let mut works = core.messages.changes();
+    // What is sent before that could be old already.
+    let mut is_synced = false;
+    let mut shared = BTreeSet::new();
     let mut list: Option<Vec<Listed>> = None;
     let mut ping = interval(PING);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut heard = Instant::now();
     loop {
-        let mut is_news = false;
+        let (mut is_news, mut has_work, mut again) = (false, false, false);
         tokio::select! {
             message = socket.next() => {
                 heard = Instant::now();
@@ -273,12 +316,38 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                     continue;
                 };
                 match message {
-                    FromAccount::Projects { version, all } => {
+                    FromAccount::Projects { version, all, account, computers } => {
+                        if list.is_none() && let Err(why) = work::hello(core, account).await {
+                            return why;
+                        }
+                        if let Err(why) = work::learn_computers(core, &computers).await {
+                            return why;
+                        }
+                        core.cloud.lock().computers = computers;
                         core.cloud.lock().worker = Some(version);
                         learn_heads(&core.cloud, &all);
                         list = Some(all);
                         is_news = true;
                     }
+                    FromAccount::Task(row) => {
+                        if let Err(why) = work::take(core, row).await {
+                            return why;
+                        }
+                        continue;
+                    }
+                    FromAccount::Mail { seq, body } => {
+                        if let Err(why) = work::receive(core, seq, body).await {
+                            return why;
+                        }
+                        continue;
+                    }
+                    FromAccount::Mailed { id } => {
+                        if let Err(why) = work::is_mailed(core, id).await {
+                            return why;
+                        }
+                        continue;
+                    }
+                    FromAccount::Synced {} => (is_synced, has_work, again) = (true, true, true),
                     answer => {
                         let mut inner = core.cloud.lock();
                         let asked = &inner.asked;
@@ -297,6 +366,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                 continue;
             }
             Ok(()) = revisions.changed() => {}
+            Ok(()) = works.changed() => has_work = true,
             _ = ping.tick() => {
                 if heard.elapsed() > PING * 2 {
                     return "it does not answer".to_owned();
@@ -309,6 +379,19 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
         }
         if let Some(list) = &mut list
             && let Err(why) = agree(core, list, is_news).await
+        {
+            return why;
+        }
+        let now: BTreeSet<_> = core.look(|model| {
+            let all = model.projects.iter();
+            all.filter_map(|p| p.place.id().map(str::to_owned))
+                .collect()
+        });
+        has_work |= now != shared;
+        shared = now;
+        if is_synced
+            && has_work
+            && let Err(why) = work::send(core, again).await
         {
             return why;
         }

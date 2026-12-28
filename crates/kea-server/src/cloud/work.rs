@@ -1,0 +1,615 @@
+//! The tasks of the projects that are not local, and the messages to agents on other computers.
+//!
+//! The account has one row for each task. It takes a change only when that was made on the newest row, so of two
+//! computers that take the same task, one gets it. Here, a task that differs from what both sides last had is a change
+//! of this computer: it is sent, now or when the account can be reached again. What the account has always wins.
+//! A message stays here until the account has it, and there until the other computer has it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use kea_protocol::hello::MachineId;
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::{
+    Giver, Message, MessageState, PaneId, Task, TaskState, There, Told, WaitsFor, Wanted,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::time::timeout;
+
+use super::{Computer, Link};
+use crate::core::Core;
+use crate::messages::{self, Saved, change};
+use crate::model::{Model, Refusal, refuse};
+use crate::{file, sys, tasks};
+
+/// So long a command waits to hear whether its change of a task counts. After it, the change is sent later.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// It is saved beside the tasks and the messages, in one step with them.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Shared {
+    /// Which account the rest is about. One that was made again, or another one, knows none of it.
+    account: String,
+    /// The number of the newest row that this computer has.
+    seq: u64,
+    /// The same of the messages.
+    mail_seq: u64,
+    /// By the number of the task here.
+    tasks: BTreeMap<u64, Row>,
+    /// What the account does not have yet.
+    mail: Vec<Mail>,
+    /// Those that are connected to the account, or were.
+    computers: BTreeSet<MachineId>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Row {
+    /// The same on each computer, unlike the number of the task.
+    id: String,
+    /// In the account.
+    project: String,
+    seq: u64,
+    /// The task as both sides had it last. `None`: the account never had it.
+    agreed: Option<Body>,
+    /// What is on its way there. The inner `None`: somebody cancelled the task.
+    sent: Option<Option<Body>>,
+}
+
+/// A task as the account has it: with each pane as one of its computer, and no number of another task.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Body {
+    /// The number that it got first. The others take it when they can, so it mostly is the same.
+    number: u64,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
+    since: u64,
+    from: Option<There>,
+    /// Who does it, or did it.
+    by: Option<There>,
+    state: State,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+enum State {
+    Next,
+    Working,
+    WaitsForTask {
+        id: String,
+    },
+    WaitsForPerson {
+        title: String,
+        about: Option<String>,
+    },
+    WaitsOutside {
+        title: String,
+        about: Option<String>,
+    },
+    Done {
+        report: Option<String>,
+    },
+}
+
+/// A message for an agent on another computer.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Mail {
+    id: String,
+    to: MachineId,
+    pane: PaneId,
+    what: What,
+    text: String,
+    since: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+enum What {
+    /// From an agent.
+    Text { from: There, answers: Option<u64> },
+    /// From Kea, about the task with this ID in the account.
+    Line { task: String, host: String },
+}
+
+fn there(core_machine: &MachineId, pane: Option<PaneId>) -> There {
+    There {
+        machine: core_machine.clone(),
+        host: sys::host_name(),
+        pane,
+        name: None,
+        project: None,
+        guest_of: None,
+    }
+}
+
+impl Shared {
+    /// The giver hears of this task from its own server, because its computer has the task too.
+    pub fn is_heard_by(&self, task: u64, giver: &There) -> bool {
+        self.tasks.contains_key(&task) && self.computers.contains(&giver.machine)
+    }
+
+    /// A task that is done and that nobody keeps any more.
+    pub fn forget(&mut self, task: u64) {
+        self.tasks.remove(&task);
+    }
+
+    fn number_of(&self, id: &str) -> Option<u64> {
+        let mut all = self.tasks.iter();
+        all.find(|(_, row)| row.id == id).map(|(number, _)| *number)
+    }
+
+    fn body(&self, task: &Task, all: &[Task], own: &MachineId) -> Body {
+        let known = self.tasks.get(&task.id).and_then(|row| row.agreed.as_ref());
+        let outside = |what: &Wanted| (what.title.clone(), what.about.clone());
+        let state = match &task.state {
+            TaskState::Next => State::Next,
+            TaskState::Working { .. } => State::Working,
+            TaskState::Waits { on, .. } => match on {
+                WaitsFor::Person(what) => {
+                    let (title, about) = outside(what);
+                    State::WaitsForPerson { title, about }
+                }
+                WaitsFor::Outside(what) => {
+                    let (title, about) = outside(what);
+                    State::WaitsOutside { title, about }
+                }
+                WaitsFor::Task { task } => match self.tasks.get(task) {
+                    Some(row) => State::WaitsForTask { id: row.id.clone() },
+                    // One of another project, which the other computers may not have.
+                    None => {
+                        let found = all.iter().find(|one| one.id == *task);
+                        let title =
+                            found.map_or("another task".to_owned(), |one| one.title.clone());
+                        State::WaitsOutside { title, about: None }
+                    }
+                },
+            },
+            TaskState::Done { report, .. } => State::Done {
+                report: report.clone(),
+            },
+        };
+        let on = |pane: Option<PaneId>| pane.map(|pane| there(own, Some(pane)));
+        Body {
+            number: known.map_or(task.id, |known| known.number),
+            title: task.title.clone(),
+            about: task.about.clone(),
+            since: task.since,
+            from: match &task.giver {
+                Giver::There { from_there } => Some(from_there.clone()),
+                giver => on(giver.pane()),
+            },
+            by: task.does_there.clone().or_else(|| on(task.by())),
+            state,
+        }
+    }
+}
+
+impl Body {
+    /// The task here. `before`: what this computer alone knows of it.
+    fn task(
+        &self,
+        id: u64,
+        project: kea_protocol::state::ProjectId,
+        saved: &Saved,
+        own: &MachineId,
+    ) -> Task {
+        let is_here = |there: &There| there.machine == *own;
+        let by = self.by.as_ref();
+        let does_there = by.filter(|there| !is_here(there)).cloned();
+        // A number for the old form of a state. With `does_there`, nobody takes it for a pane of this computer.
+        let pane = by.and_then(|there| there.pane).unwrap_or(PaneId(0));
+        let wanted = |title: &String, about: &Option<String>| Wanted {
+            title: title.clone(),
+            about: about.clone(),
+            watch: None,
+        };
+        let state = match &self.state {
+            State::Next => TaskState::Next,
+            State::Working => TaskState::Working { pane },
+            State::WaitsForTask { id } => TaskState::Waits {
+                pane,
+                on: match saved.cloud.number_of(id) {
+                    Some(task) => WaitsFor::Task { task },
+                    None => WaitsFor::Outside(wanted(&"another task".to_owned(), &None)),
+                },
+            },
+            State::WaitsForPerson { title, about } => TaskState::Waits {
+                pane,
+                on: WaitsFor::Person(wanted(title, about)),
+            },
+            State::WaitsOutside { title, about } => TaskState::Waits {
+                pane,
+                on: WaitsFor::Outside(wanted(title, about)),
+            },
+            State::Done { report } => TaskState::Done {
+                pane: by.and_then(|there| there.pane),
+                report: report.clone(),
+            },
+        };
+        Task {
+            id,
+            project,
+            title: self.title.clone(),
+            giver: match &self.from {
+                Some(from) if is_here(from) => from
+                    .pane
+                    .map_or(Giver::Nobody {}, |from| Giver::Pane { from }),
+                Some(from) => Giver::There {
+                    from_there: from.clone(),
+                },
+                None => Giver::Nobody {},
+            },
+            since: self.since,
+            state,
+            does_there: does_there.filter(|_| !matches!(self.state, State::Next)),
+            no_agent: false,
+            about: self.about.clone(),
+            output: None,
+            told: Told::Nothing,
+        }
+    }
+}
+
+/// The ID in the account of each project that is not local.
+fn projects(model: &Model) -> BTreeMap<kea_protocol::state::ProjectId, String> {
+    let all = model.projects.iter();
+    all.filter_map(|p| Some((p.id, p.place.id()?.to_owned())))
+        .collect()
+}
+
+struct Unsent {
+    /// By the number of the task here.
+    sends: Vec<(u64, Option<Body>)>,
+    /// Those that the account and this computer do not share any more.
+    gone: Vec<u64>,
+    /// Those that they do not share yet.
+    new: Vec<Task>,
+}
+
+/// What this computer did and the account has not. `again`: also what was sent already, over a connection before.
+fn unsent(saved: &Saved, model: &Model, own: &MachineId, again: bool) -> Unsent {
+    let projects = projects(model);
+    let shared = &saved.cloud;
+    let tasks = saved.tasks.iter();
+    let tasks: Vec<&Task> = tasks
+        .filter(|task| projects.contains_key(&task.project))
+        .collect();
+    let new = tasks
+        .iter()
+        .filter(|task| !shared.tasks.contains_key(&task.id));
+    let new = new.map(|task| (*task).clone()).collect();
+    let (mut sends, mut gone) = (Vec::new(), Vec::new());
+    for (id, row) in &shared.tasks {
+        let body = match tasks.iter().find(|task| task.id == *id) {
+            Some(task) if projects[&task.project] == row.project => {
+                Some(shared.body(task, &saved.tasks, own))
+            }
+            // Its project is gone or local, or went to the account again. With that no task was cancelled.
+            _ if !projects.values().any(|own| *own == row.project)
+                || saved.tasks.iter().any(|task| task.id == *id) =>
+            {
+                gone.push(*id);
+                continue;
+            }
+            _ => None,
+        };
+        let is_sent = row.sent.as_ref() == Some(&body);
+        if body != row.agreed && (again || !is_sent) {
+            sends.push((*id, body));
+        }
+    }
+    Unsent { sends, gone, new }
+}
+
+/// Sends the changes of this computer, and the messages that the account does not have.
+pub async fn send(core: &Arc<Core>, again: bool) -> Result<(), String> {
+    let own = core.machine.clone();
+    let (has_work, mail) = core.look(|model| {
+        let saved = core.messages.read(model);
+        let Unsent { sends, gone, new } = unsent(&saved, model, &own, again);
+        let has_work = !(sends.is_empty() && gone.is_empty() && new.is_empty());
+        (has_work, saved.cloud.mail)
+    });
+    let mut sent = core.cloud.lock().mailed.clone();
+    sent.retain(|id| mail.iter().any(|one| one.id == *id));
+    for one in &mail {
+        if again || !sent.contains(&one.id) {
+            core.cloud
+                .tell(&json!({ "t": "mail", "id": one.id, "to": one.to, "body": one }));
+            sent.insert(one.id.clone());
+        }
+    }
+    core.cloud.lock().mailed = sent;
+    if !has_work {
+        return Ok(());
+    }
+    // It is on the disk before it goes: after a crash, this computer must know its own words again.
+    let sends = change(core, move |saved, model| {
+        let projects = projects(model);
+        for id in unsent(saved, model, &own, again).gone {
+            saved.cloud.tasks.remove(&id);
+        }
+        let new = unsent(saved, model, &own, again).new;
+        for task in new {
+            let id = file::random().or_else(|e| refuse(Reason::System, e.to_string()))?;
+            let row = Row {
+                id,
+                project: projects[&task.project].clone(),
+                seq: 0,
+                agreed: None,
+                sent: None,
+            };
+            saved.cloud.tasks.insert(task.id, row);
+        }
+        let sends = unsent(saved, model, &own, again).sends;
+        let mut all = Vec::new();
+        for (id, body) in sends {
+            let row = saved.cloud.tasks.get_mut(&id).expect("it is one of them");
+            row.sent = Some(body.clone());
+            all.push(json!({
+                "t": "task", "id": row.id, "project": row.project, "base": row.seq, "body": body,
+            }));
+        }
+        Ok(all)
+    });
+    for one in sends.await.map_err(|refusal| refusal.why)? {
+        core.cloud.tell(&one);
+    }
+    Ok(())
+}
+
+/// The first words of this computer on a connection: who it is, and what it has. `account`: which one it is.
+pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
+    if core.look(|model| core.messages.read(model)).cloud.account != account {
+        let begun = change(core, move |saved, _| {
+            let shared = &mut saved.cloud;
+            (shared.account, shared.seq, shared.mail_seq) = (account, 0, 0);
+            for row in shared.tasks.values_mut() {
+                (row.seq, row.agreed, row.sent) = (0, None, None);
+            }
+            Ok(())
+        });
+        begun.await.map_err(|refusal| refusal.why)?;
+    }
+    let shared = core.look(|model| core.messages.read(model)).cloud;
+    core.cloud.tell(&json!({
+        "t": "hello", "machine": core.machine, "host": sys::host_name(),
+        "after": shared.seq, "mail": shared.mail_seq,
+    }));
+    Ok(())
+}
+
+pub async fn learn_computers(core: &Arc<Core>, all: &[Computer]) -> Result<(), String> {
+    let all: BTreeSet<_> = all.iter().map(|one| one.machine.clone()).collect();
+    let knows = core.look(|model| core.messages.read(model)).cloud.computers == all;
+    if knows {
+        return Ok(());
+    }
+    let learnt = change(core, move |saved, _| {
+        saved.cloud.computers = all;
+        Ok(())
+    });
+    learnt.await.map_err(|refusal| refusal.why)
+}
+
+/// A row of the account.
+#[derive(Deserialize)]
+pub struct FromRow {
+    id: String,
+    project: String,
+    seq: u64,
+    body: Option<Value>,
+}
+
+pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
+    let body = told.body.map(serde_json::from_value::<Body>).transpose();
+    let body = body.map_err(|e| format!("a task makes no sense: {e}"))?;
+    let own = core.machine.clone();
+    let taken = change(core, move |saved, model| {
+        saved.cloud.seq = saved.cloud.seq.max(told.seq);
+        let number = saved.cloud.number_of(&told.id);
+        if let Some(row) = number.and_then(|number| saved.cloud.tasks.get_mut(&number)) {
+            if told.seq <= row.seq {
+                return Ok(Vec::new());
+            }
+            row.seq = told.seq;
+            // What this computer did meanwhile stays, and is the next change.
+            if row.sent.take().is_some_and(|sent| sent == body) {
+                row.agreed = body;
+                if row.agreed.is_none() {
+                    saved.cloud.tasks.retain(|_, row| row.id != told.id);
+                }
+                return Ok(Vec::new());
+            }
+        }
+        let at = |saved: &Saved| saved.tasks.iter().position(|task| Some(task.id) == number);
+        let before = at(saved).map(|at| saved.tasks[at].clone());
+        let Some(body) = body else {
+            if let Some(before) = before {
+                saved.cloud.forget(before.id);
+                Arc::make_mut(&mut saved.tasks).retain(|task| task.id != before.id);
+                saved.forget(before.id, &[before.giver.pane(), before.pane()]);
+                tasks::stop(saved, model, &before, "is cancelled", None);
+            }
+            return Ok(Vec::new());
+        };
+        let all = projects(model);
+        let Some((project, _)) = all.iter().find(|(_, id)| **id == told.project) else {
+            return Ok(Vec::new());
+        };
+        // The same number as there when it is free. All later ones are higher, so the next ones mostly are the same.
+        let id = number.unwrap_or(body.number.max(saved.next));
+        saved.next = saved.next.max(id + 1);
+        let row = Row {
+            id: told.id,
+            project: told.project,
+            seq: told.seq,
+            agreed: Some(body.clone()),
+            sent: None,
+        };
+        saved.cloud.tasks.insert(id, row);
+        let after = body.task(id, *project, saved, &own);
+        let list = Arc::make_mut(&mut saved.tasks);
+        match list.iter_mut().find(|task| task.id == id) {
+            Some(task) => *task = after.clone(),
+            None => list.push(after.clone()),
+        }
+        // What this computer cannot say with its own words must not look like a change of it.
+        let agreed = saved.cloud.body(&after, &saved.tasks, &own);
+        let row = saved
+            .cloud
+            .tasks
+            .get_mut(&id)
+            .expect("it was just put there");
+        row.agreed = Some(agreed);
+        tasks::changed_there(saved, model, before.as_ref(), &after)
+    });
+    let unheard = taken.await.map_err(|refusal| refusal.why)?;
+    tasks::tell_person(core, unheard).await;
+    Ok(())
+}
+
+/// What the account must have for a change of this task to count.
+pub struct Wish {
+    task: u64,
+    seq: u64,
+    body: Option<Body>,
+}
+
+/// `None`: the task is of a local project.
+pub fn wish(saved: &Saved, task: u64, own: &MachineId) -> Option<Wish> {
+    let row = saved.cloud.tasks.get(&task)?;
+    let found = saved.tasks.iter().find(|one| one.id == task);
+    let body = found.map(|found| saved.cloud.body(found, &saved.tasks, own));
+    let seq = row.seq;
+    Some(Wish { task, seq, body })
+}
+
+/// Waits until the change counts, or another computer was first. Without a connection, it counts for now.
+pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
+    if !matches!(core.cloud.lock().link, Link::Connected(_)) {
+        return Ok(());
+    }
+    let until = messages::until(core, |saved| {
+        let Some(row) = saved.cloud.tasks.get(&wish.task) else {
+            return Some(true);
+        };
+        let agrees = row.agreed == wish.body && row.sent.is_none();
+        (agrees || row.seq > wish.seq).then_some(agrees)
+    });
+    match timeout(PATIENCE, until).await {
+        Ok(false) => {
+            let id = wish.task;
+            let why = format!(
+                "another computer changed task {id} just before, and that counts. See: kea task show {id}"
+            );
+            refuse(Reason::TaskState, why)
+        }
+        Ok(true) | Err(_) => Ok(()),
+    }
+}
+
+/// Puts a line of Kea about a task on its way to its giver on another computer.
+pub fn post_line(saved: &mut Saved, task: u64, to: &There, text: String) -> Result<(), Refusal> {
+    let (Some(row), Some(pane)) = (saved.cloud.tasks.get(&task), to.pane) else {
+        return Ok(());
+    };
+    let what = What::Line {
+        task: row.id.clone(),
+        host: sys::host_name(),
+    };
+    post(saved, (to.machine.clone(), pane), what, text)
+}
+
+/// The same for a message of an agent.
+pub fn post_text(
+    saved: &mut Saved,
+    from: There,
+    to: (MachineId, PaneId),
+    text: String,
+    answers: Option<u64>,
+) -> Result<(), Refusal> {
+    post(saved, to, What::Text { from, answers }, text)
+}
+
+fn post(
+    saved: &mut Saved,
+    (to, pane): (MachineId, PaneId),
+    what: What,
+    text: String,
+) -> Result<(), Refusal> {
+    saved.cloud.mail.push(Mail {
+        id: file::random().or_else(|e| refuse(Reason::System, e.to_string()))?,
+        to,
+        pane,
+        what,
+        text,
+        since: tasks::now(),
+    });
+    Ok(())
+}
+
+/// The account has this message.
+pub async fn is_mailed(core: &Arc<Core>, id: String) -> Result<(), String> {
+    let gone = change(core, move |saved, _| {
+        saved.cloud.mail.retain(|one| one.id != id);
+        Ok(())
+    });
+    gone.await.map_err(|refusal| refusal.why)
+}
+
+/// A message from another computer. It comes again until this computer says that it has it, and counts once.
+pub async fn receive(core: &Arc<Core>, seq: u64, mail: Value) -> Result<(), String> {
+    let mail: Mail =
+        serde_json::from_value(mail).map_err(|e| format!("a message makes no sense: {e}"))?;
+    let lost = change(core, move |saved, model| {
+        if seq <= saved.cloud.mail_seq {
+            return Ok(None);
+        }
+        saved.cloud.mail_seq = seq;
+        let Mail {
+            pane,
+            what,
+            text,
+            since,
+            ..
+        } = mail;
+        let host = match &what {
+            What::Text { from, .. } => from.host.clone(),
+            What::Line { host, .. } => host.clone(),
+        };
+        let done = match &what {
+            What::Line { task, .. } => match saved.cloud.number_of(task) {
+                Some(task) => tasks::line(saved, model, pane, task, &format!("task {task} {text}")),
+                None => return Ok(None),
+            },
+            What::Text { from, answers } => {
+                let counted = saved.count_there(from, pane, tasks::now());
+                counted.and_then(|()| {
+                    messages::post(saved, model, |id| Message {
+                        id,
+                        from: None,
+                        name: None,
+                        to: pane,
+                        answers: *answers,
+                        task: None,
+                        about_role: false,
+                        there: Some(from.clone()),
+                        since,
+                        state: MessageState::Waiting,
+                        text: text.clone(),
+                    })
+                })
+            }
+        };
+        Ok(done.is_err().then_some((host, pane, text)))
+    });
+    if let Some((host, PaneId(pane), text)) = lost.await.map_err(|refusal| refusal.why)? {
+        let title = format!("A message from {host} found no agent in pane {pane}");
+        crate::notify::of_kea(core, &title, text).await;
+    }
+    core.cloud.tell(&json!({ "t": "got", "seq": seq }));
+    Ok(())
+}
