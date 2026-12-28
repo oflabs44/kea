@@ -28,6 +28,9 @@ use crate::{file, sys, tasks};
 /// So long a command waits to hear whether its change of a task counts. After it, the change is sent later.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// Of a message: the text of an agent, and what Kea says about a report in it.
+const LONGEST: usize = messages::LONGEST + 1024;
+
 /// It is saved beside the tasks and the messages, in one step with them.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Shared {
@@ -445,7 +448,7 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         let number = saved.cloud.number_of(&told.id);
         if let Some(row) = number.and_then(|number| saved.cloud.tasks.get_mut(&number)) {
             if told.seq <= row.seq {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             }
             row.seq = told.seq;
             // What this computer did meanwhile stays, and is the next change.
@@ -454,11 +457,25 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
                 if row.agreed.is_none() {
                     saved.cloud.tasks.retain(|_, row| row.id != told.id);
                 }
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             }
         }
-        let at = |saved: &Saved| saved.tasks.iter().position(|task| Some(task.id) == number);
-        let before = at(saved).map(|at| saved.tasks[at].clone());
+        let before = saved
+            .tasks
+            .iter()
+            .find(|task| Some(task.id) == number)
+            .cloned();
+        let row = number.and_then(|number| saved.cloud.tasks.get(&number));
+        let was_done = row.and_then(|row| row.agreed.as_ref());
+        let was_done = was_done.is_some_and(|body| matches!(body.state, State::Done { .. }));
+        // Only this computer knows this result, and it does not count.
+        let lost = before
+            .as_ref()
+            .filter(|task| !was_done && tasks::is_done(task));
+        let lost = match lost {
+            Some(task) => save_result(saved, model, task, &own)?,
+            None => None,
+        };
         let Some(body) = body else {
             if let Some(before) = before {
                 saved.cloud.forget(before.id);
@@ -466,11 +483,11 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
                 saved.forget(before.id, &[before.giver.pane(), before.pane()]);
                 tasks::stop(saved, model, &before, "is cancelled", None);
             }
-            return Ok(Vec::new());
+            return Ok((Vec::new(), lost));
         };
         let all = projects(model);
         let Some((project, _)) = all.iter().find(|(_, id)| **id == told.project) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), lost));
         };
         // The same number as there when it is free. Messages have numbers too, so it often is not.
         let id = number.unwrap_or(body.number.max(saved.next));
@@ -497,11 +514,62 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
             .get_mut(&id)
             .expect("it was just put there");
         row.agreed = Some(agreed);
-        tasks::changed_there(saved, model, before.as_ref(), &after)
+        let unheard = tasks::changed_there(saved, model, before.as_ref(), &after)?;
+        Ok((unheard, lost))
     });
-    let unheard = taken.await.map_err(|refusal| refusal.why)?;
+    let (unheard, lost) = taken.await.map_err(|refusal| refusal.why)?;
     tasks::tell_person(core, unheard).await;
+    if let Some((title, text)) = lost {
+        crate::notify::of_kea(core, &title, text).await;
+    }
     Ok(())
+}
+
+/// Another computer changed this task before the account had its result. The agent that gave it gets that as a message
+/// of the one that did it. `Some`: there is none, and the person must see this title and text.
+fn save_result(
+    saved: &mut Saved,
+    model: &Model,
+    task: &Task,
+    own: &MachineId,
+) -> Result<Option<(String, String)>, Refusal> {
+    let TaskState::Done { report, .. } = &task.state else {
+        return Ok(None);
+    };
+    let title = format!("A result that does not count: {}", task.title);
+    let report = report.as_deref().unwrap_or("There is no report.");
+    let text = format!(
+        "Task {:?} was done on {}, but another computer changed or cancelled it before it heard that, and that counts. \
+         The report:\n\n{report}",
+        task.title,
+        sys::host_name()
+    );
+    let from = task.by();
+    if let Giver::There { from_there: to } = &task.giver
+        && let Some(pane) = to.pane
+        && saved.cloud.is_heard_by(task.id, to)
+    {
+        let from = there(own, from);
+        post_text(saved, from, (to.machine.clone(), pane), text, None)?;
+        return Ok(None);
+    }
+    let Some(to) = task.giver.pane() else {
+        return Ok(Some((title, text)));
+    };
+    let posted = messages::post(saved, model, |id| Message {
+        id,
+        from,
+        name: from.and_then(|from| model.name_of(from)),
+        to,
+        answers: None,
+        task: None,
+        about_role: false,
+        there: None,
+        since: tasks::now(),
+        state: MessageState::Waiting,
+        text: text.clone(),
+    });
+    Ok(posted.is_err().then_some((title, text)))
 }
 
 /// What the account must have for a change of this task to count.
@@ -622,7 +690,7 @@ pub async fn receive(core: &Arc<Core>, seq: u64, mail: Value) -> Result<(), Stri
         let Ok(from) = messages::checked(*from) else {
             return Ok((None, None));
         };
-        if text.len() > messages::LONGEST {
+        if text.len() > LONGEST {
             return Ok((None, None));
         }
         let host = from.host.clone();

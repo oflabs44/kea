@@ -505,8 +505,10 @@ pub async fn of_task(
     let _ = added.await;
 }
 
-/// Something that no agent hears, and that is about no task here.
+/// Something that no agent hears, and that is about no task here. A long text is in the details as a whole.
 pub async fn of_kea(core: &Arc<Core>, title: &str, text: String) {
+    let is_long = text.chars().nth(LONGEST_TEXT).is_some();
+    let details = is_long.then(|| text.as_str().into());
     let new = Notification {
         title: cut(title, LONGEST_TITLE),
         text: Some(cut(&text, LONGEST_TEXT)),
@@ -518,7 +520,7 @@ pub async fn of_kea(core: &Arc<Core>, title: &str, text: String) {
         ..empty()
     };
     let added = change(core, |all, _| {
-        all.add(new, None);
+        all.add(new, details);
         Ok(())
     });
     // The list refuses nothing but a state that is too large.
