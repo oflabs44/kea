@@ -35,6 +35,7 @@ use crate::core::{Core, Phase, Takes};
 use crate::dropped::{self, Copying};
 use crate::editor::Editor;
 use crate::engine::Terminal;
+use crate::hears::{HEARS, Hears};
 use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
@@ -68,15 +69,7 @@ const MOST_DROPS: usize = 16;
 enum Subscription {
     None,
     /// It has everything up to here that this level may see.
-    From(Which, Position, Level),
-}
-
-/// Of which projects a client hears.
-#[derive(Clone, Copy)]
-enum Which {
-    All,
-    /// See [`Ask::SubscribeAccount`].
-    Account,
+    From(Position, Level),
 }
 
 /// What the client can still do.
@@ -123,6 +116,8 @@ struct Connection {
     is_window: bool,
     /// Of a connection that came backwards, until its caller said its pane: the only Kea that it can be.
     unnamed: Option<MachineId>,
+    /// Of the account only, from the first time that it subscribed to that.
+    hears: Hears,
 }
 
 /// What becomes of a connection when its talk is over.
@@ -326,6 +321,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         wanted: None,
         is_window: false,
         unnamed,
+        hears: Hears::All,
     };
     let greeted = tokio::time::timeout(HELLO, connection.greet()).await;
     if !matches!(greeted, Ok(Ok(()))) {
@@ -492,7 +488,7 @@ impl Connection {
                     }
                     if waits == 0 {
                         // Nothing else tells of a change of the settings.
-                        if self.is_behind() {
+                        if self.is_behind() || self.lost_its_level() {
                             self.tell_changes()?;
                         }
                         self.write(Event::Alive {}.encode())?;
@@ -1003,6 +999,9 @@ impl Connection {
     fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
         let refuse = |why: &str| Err(Refusal::new(Reason::InvalidParams, why));
         let there = crate::messages::checked(there)?;
+        if self.hears != Hears::All {
+            return refuse("this connection is of a window");
+        }
         if let Some(machine) = self.unnamed.take() {
             // Its pane and its host are what it says. Which Kea it is, is not.
             let there = There { machine, ..there };
@@ -1019,6 +1018,14 @@ impl Connection {
         Ok(Done {})
     }
 
+    /// Runs a command for this client.
+    fn calls<F: Future>(&self, called: F) -> impl Future<Output = F::Output> + use<F> {
+        HEARS.scope(
+            self.hears.clone(),
+            CALLER.scope(self.caller.clone(), called),
+        )
+    }
+
     async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {
         if !matches!(self.agreement, Agreement::Agreed { .. }) {
             let why = "the versions of the client and the server do not fit";
@@ -1030,6 +1037,9 @@ impl Connection {
             *level = level_of(&core, there).0;
         }
         if let Err(refusal) = self.allowed(levels::of_ask(&ask)) {
+            return self.done(id, Err::<Done, _>(refusal));
+        }
+        if let Err(refusal) = self.hears.allow(&core, &ask) {
             return self.done(id, Err::<Done, _>(refusal));
         }
         match ask {
@@ -1081,13 +1091,13 @@ impl Connection {
                     return self.refuse(Some(id), Reason::NoRoom, why);
                 }
                 let called = async move { (id, core.call(&command, args).await) };
-                self.waits.spawn(CALLER.scope(self.caller.clone(), called));
+                self.waits.spawn(self.calls(called));
                 Ok(())
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
-                tokio::spawn(CALLER.scope(self.caller.clone(), async move {
+                tokio::spawn(self.calls(async move {
                     let called = core.call(&command, args).await;
                     // The client can be gone.
                     let _ = tell.send(Finished::Command(id, called)).await;
@@ -1096,7 +1106,7 @@ impl Connection {
             }
             Ask::CallCommand { command, args } => {
                 let called = core.call(&command, args);
-                let called = CALLER.scope(self.caller.clone(), called).await;
+                let called = self.calls(called).await;
                 self.done(id, called)
             }
             Ask::GetState {} => {
@@ -1113,12 +1123,14 @@ impl Connection {
             Ask::Subscribe { after } => {
                 self.done(id, Ok(Done {}))?;
                 self.revisions.borrow_and_update();
-                self.tell(Which::All, after)
+                self.tell(after)
             }
             Ask::SubscribeAccount { after } => {
+                // Only what this server knows by itself, and never what a caller says that it is.
+                self.hears = Hears::Account(self.unnamed.clone());
                 self.done(id, Ok(Done {}))?;
                 self.revisions.borrow_and_update();
-                self.tell(Which::Account, after)
+                self.tell(after)
             }
             Ask::Attach {
                 stream,
@@ -1267,34 +1279,44 @@ impl Connection {
 
     /// Whether the level of now lets the client see more than it got.
     fn is_behind(&self) -> bool {
-        let Subscription::From(_, after, had) = &self.subscription else {
+        let Subscription::From(after, had) = &self.subscription else {
             return false;
         };
         let level = self.level();
         level >= Level::Read && (level > *had || *self.revisions.borrow() > after.revision)
     }
 
+    /// A window of the account that may not hear anything more.
+    fn lost_its_level(&self) -> bool {
+        self.hears != Hears::All
+            && matches!(self.subscription, Subscription::From(..))
+            && self.level() < Level::Read
+    }
+
     fn tell_changes(&mut self) -> io::Result<()> {
         self.revisions.borrow_and_update();
-        let Subscription::From(which, after, had) = &self.subscription else {
+        let Subscription::From(after, had) = &self.subscription else {
             return Ok(());
         };
         let level = self.level();
+        if self.lost_its_level() {
+            // It would show its last rows as if they were of now. When it comes again, it hears why it has none.
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         // It stays subscribed, and gets what it missed when the level goes up again.
         if level < Level::Read {
             return Ok(());
         }
         // Without a place it gets everything, also what was hidden before.
-        let (which, after) = (*which, (level <= *had).then(|| after.clone()));
-        self.tell(which, after)
+        let after = (level <= *had).then(|| after.clone());
+        self.tell(after)
     }
 
-    fn tell(&mut self, which: Which, after: Option<Position>) -> io::Result<()> {
+    fn tell(&mut self, after: Option<Position>) -> io::Result<()> {
         let level = self.level();
-        let mut changed = match which {
-            Which::All => self.core.since(after.as_ref()),
-            // Only what this server knows by itself, and never what a caller says that it is.
-            Which::Account => (self.core).since_for_account(after.as_ref(), self.unnamed.as_ref()),
+        let mut changed = match &self.hears {
+            Hears::All => self.core.since(after.as_ref()),
+            Hears::Account(to) => self.core.since_for_account(after.as_ref(), to.as_ref()),
         };
         let tasks = changed.tasks.as_deref_mut().unwrap_or_default();
         let notifications = changed.notifications.as_deref_mut().unwrap_or_default();
@@ -1305,7 +1327,7 @@ impl Connection {
             tasks,
             notifications,
         );
-        self.subscription = Subscription::From(which, changed.position.clone(), level);
+        self.subscription = Subscription::From(changed.position.clone(), level);
         self.write(Event::Changed(Box::new(changed)).encode())
     }
 
