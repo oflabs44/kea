@@ -1,5 +1,6 @@
 use std::ffi::{CStr, OsString};
 use std::io;
+use std::net::{IpAddr, UdpSocket};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -318,6 +319,17 @@ pub fn give_memory_back() {
     unsafe {
         libc::malloc_trim(0);
     }
+}
+
+/// The own addresses that a connection to the internet would have now: they change with the network, and a VPN that
+/// takes everything changes them too. Nothing is sent: a UDP socket only looks up the way. Both addresses that it asks
+/// for are kept free for documents.
+pub fn network() -> [Option<IpAddr>; 2] {
+    [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")].map(|(own, other)| {
+        let socket = UdpSocket::bind(own).ok()?;
+        socket.connect(other).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    })
 }
 
 /// The name of this machine, without what comes after its first dot.

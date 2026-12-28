@@ -2202,6 +2202,11 @@ impl Window {
         if let Did::Chose(Choice::NewProject(machine)) = did {
             return self.new_project(machine, tx);
         }
+        if let Did::Chose(Choice::Connect(machine)) = did {
+            // Without a thread, no try can help, and the row says why.
+            let _ = self.machines[machine.0].link.want(Want::Connect);
+            return;
+        }
         // What is typed while the box is open is for nobody else.
         if matches!(self.hears, Hears::NewProject(_)) && !matches!(did, Did::Chose(_)) {
             return;
@@ -2289,7 +2294,7 @@ impl Window {
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // They wait for nothing, so they are done above.
-                Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) => {}
+                Choice::Theme(..) | Choice::Font(..) | Choice::Answer(..) | Choice::Connect(_) => {}
                 Choice::Project(machine, folder) => self.chose_folder(machine, folder, tx),
                 Choice::Notice(id, action) => self.go_to_notice(id, action, tx),
                 Choice::Act(action) => self.act(action, tx),
@@ -4697,7 +4702,7 @@ pub mod tests {
                 match want {
                     Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
                     Want::Edit(pane, reader) => self.editors.push((pane.0, *reader)),
-                    Want::Pick(_) | Want::Copy(_) => {}
+                    Want::Pick(_) | Want::Copy(_) | Want::Connect => {}
                     Want::Call {
                         command,
                         args,
@@ -7354,6 +7359,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 since: 0,
                 why: "no route".to_owned(),
                 work,
+                is_hurried: false,
             });
         }
 
@@ -7365,6 +7371,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                     Want::Show(_, reader) => readers.push(*reader),
                     Want::Edit(..) | Want::Pick(_) => {}
                     Want::Copy(copies) => self.copies.push(copies),
+                    Want::Connect => called.push("connect"),
                     Want::Call { command, done, .. } => {
                         self.waits.push(done);
                         called.push(name(command));
@@ -7523,6 +7530,25 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn one_click_connects_with_a_machine_that_is_away() {
+        let mut fake = Fake::two();
+        fake.other_called();
+        // The name of the machine, below that of its project. The mouse counts from the left edge of the panes.
+        let all = fake.window.elements();
+        let is_it = |one: &&rune::ElementInfo| one.text.as_deref() == Some("pc");
+        let [x, y, w, h] = all.iter().find(is_it).unwrap().rect;
+        let below_name = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(below_name, below_name);
+        assert!(!fake.other_called().1.contains(&"connect"));
+        fake.other_away();
+        fake.mouse(below_name, below_name);
+        assert_eq!(fake.other_called().1, ["connect"]);
+        fake.window
+            .update(|s, tx| s.pick(Choice::Connect(At(1)), tx));
+        assert_eq!(fake.other_called().1, ["connect"]);
+    }
+
+    #[test]
     fn the_window_begins_with_the_first_machine_that_has_a_tab() {
         let mut fake = Fake::with(2);
         let projects = vec![project(1, "bar", vec![tab(10, &[1])])];
@@ -7537,6 +7563,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             since: 0,
             why: "no Kea server runs".to_owned(),
             work: None,
+            is_hurried: false,
         });
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
@@ -7592,6 +7619,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             since: footer::time(),
             why: "no route".to_owned(),
             work: Some(work),
+            is_hurried: false,
         });
         assert!(is_still(&mut fake));
     }

@@ -61,6 +61,8 @@ pub enum Server {
         why: String,
         /// As it was last.
         work: Option<Arc<Work>>,
+        /// A person wanted a try now, and nobody knows yet what becomes of it.
+        is_hurried: bool,
     },
     /// Not connected, and no try can help.
     Over {
@@ -123,7 +125,10 @@ impl Server {
     pub fn trouble(&self) -> Option<&'static str> {
         Some(match self {
             Server::Known(_) => return None,
-            Server::Connecting => "Connecting…",
+            Server::Connecting
+            | Server::Away {
+                is_hurried: true, ..
+            } => "Connecting…",
             Server::Silent(_) => "No answer",
             Server::Away { .. } => "Not connected",
             Server::Over { end, .. } => match end {
@@ -167,6 +172,8 @@ pub enum Want {
     /// Searches until the panel closes.
     Pick(Box<search::Reader>),
     Copy(Copies),
+    /// Connects with the machine now, without a pause. When the window is connected, the server of this computer does.
+    Connect,
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
         command: Cow<'static, str>,
@@ -253,6 +260,10 @@ impl Link {
             wake,
             copy: StateCopy::default(),
             readers: JoinSet::new(),
+            machine: match &way {
+                Way::Here { .. } => None,
+                Way::There(machine) => Some(machine.clone()),
+            },
         };
         std::thread::spawn(move || runtime.block_on(follower.run(way)));
         Ok(Link {
@@ -298,6 +309,8 @@ struct Follower {
     wake: Wake,
     copy: StateCopy,
     readers: JoinSet<()>,
+    /// `None`: this one.
+    machine: Option<Machine>,
 }
 
 /// The window is gone.
@@ -421,6 +434,7 @@ impl Follower {
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Pick(reader)) => self.pick(*reader),
                     Some(Want::Call { .. }) => (self.wake)(),
+                    Some(Want::Connect) => self.hurry(),
                     Some(Want::Copy(Copies { there, failed, percent, .. })) => {
                         failed(format!("{there} is not connected, so nothing was pasted."));
                         drop(percent);
@@ -428,6 +442,18 @@ impl Follower {
                     }
                 },
             }
+        }
+    }
+
+    fn hurry(&self) {
+        let Some(machine) = &self.machine else {
+            return;
+        };
+        machine.hurry();
+        let mut now = self.tell.borrow().clone();
+        if let Server::Away { is_hurried, .. } = &mut now {
+            *is_hurried = true;
+            self.says(now);
         }
     }
 
@@ -525,6 +551,11 @@ impl Follower {
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Pick(reader)) => self.pick(*reader),
+                    Some(Want::Connect) => {
+                        if let Some(machine) = self.machine.clone() {
+                            tokio::spawn(async move { machine.wake_server().await });
+                        }
+                    }
                     Some(Want::Copy(copies)) => {
                         tokio::spawn(copy(connection.clone(), copies, self.wake.clone()));
                     }
@@ -606,7 +637,17 @@ fn says(tell: &watch::Sender<Server>, wake: &Wake, now: Server) {
 fn away(tell: &watch::Sender<Server>, wake: &Wake, since: u64, why: &Error) {
     let work = tell.borrow().last().cloned();
     let why = clean(&why.to_string());
-    says(tell, wake, Server::Away { since, why, work });
+    let is_hurried = false;
+    says(
+        tell,
+        wake,
+        Server::Away {
+            since,
+            why,
+            work,
+            is_hurried,
+        },
+    );
 }
 
 /// `None`: another try can help.
