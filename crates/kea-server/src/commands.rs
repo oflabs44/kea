@@ -633,7 +633,7 @@ fields! {
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
-        /// The number of a task that the pane in it does. It has it before the program starts, which reads it with `kea task show`
+        /// The number of a task that the pane in it does. It has it before the program starts, which reads it with `kea task read`
         task: Option<u64>,
     }
 
@@ -697,7 +697,7 @@ fields! {
         program: Option<Vec<Text>>,
         /// A variable for the program, on top of the login environment: `NAME` with the value that it has here, or `NAME=VALUE`. It can come more than once. `TERM`, `KEA_…`, and others of the terminal are refused
         env: Option<Environment>,
-        /// The number of a task that the new pane does. It has it before the program starts, which reads it with `kea task show`
+        /// The number of a task that the new pane does. It has it before the program starts, which reads it with `kea task read`
         task: Option<u64>,
     }
 
@@ -3095,7 +3095,7 @@ async fn open<R>(
     let _ = core.act(|draft| undo(&mut draft.model, pane));
     if let Some(task) = task {
         refusal.why +=
-            &format!(". Nobody does task {task} now: kea task take {task}, or give it again");
+            &format!(". Nobody does task {task} now: kea task claim {task}, or give it again");
     }
     Err(refusal)
 }

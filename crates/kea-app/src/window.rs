@@ -6422,7 +6422,9 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.window.update(|s, tx| s.open_tasks(tx));
         fake.system_key(rune::Key::Down);
         let shows = |id| ("task.show", json!({ "task": id }));
-        assert_eq!(fake.called(), [shows(1), shows(2)]);
+        let lists = ("task.list", json!({}));
+        assert_eq!(fake.called(), [shows(1), lists, shows(2)]);
+        fake.waits.remove(1);
         let says = |fake: &mut Fake, nth: usize, id: u64, about: &str| {
             let task = json!({ "id": id, "project": 1000, "title": "t", "since": id, "state": "next", "about": about });
             let Value::Object(result) = json!({ "task": task }) else {
@@ -6435,6 +6437,46 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(!fake.sees("the first"));
         says(&mut fake, 0, 2, "the second");
         assert!(fake.sees("the second"));
+    }
+
+    #[test]
+    fn a_row_says_the_last_line_of_its_task_and_asks_again_only_after_a_new_one() {
+        let works = |entries: u64| json!({ "state": "working", "pane": 1, "entries": entries });
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, works(1), 1)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        let lists = |fake: &mut Fake| {
+            let called = fake.called().into_iter();
+            called.filter(|(name, _)| *name == "task.list").count()
+        };
+        assert_eq!(lists(&mut fake), 1);
+        let shows = |fake: &Fake, says: &str| {
+            let all = fake.window.elements();
+            all.iter().any(|one| one.text.as_deref() == Some(says))
+        };
+        let says = |fake: &mut Fake, last: &str| {
+            let task = json!({ "id": 1, "project": 1000, "title": "t", "since": 1, "state": "next", "last": last });
+            let Value::Object(result) = json!({ "tasks": [task] }) else {
+                unreachable!()
+            };
+            // The newest question is that for the list.
+            let _ = fake.waits.pop().unwrap().send(Ok(result));
+            fake.frame();
+        };
+        says(&mut fake, "the first note");
+        assert!(shows(&fake, "the first note"));
+        fake.has_tasks(&[(1, works(1), 1)]);
+        fake.frame();
+        assert_eq!(lists(&mut fake), 0);
+        // Until the answer comes, the row keeps what it had.
+        fake.has_tasks(&[(1, works(2), 1)]);
+        fake.frame();
+        assert_eq!(lists(&mut fake), 1);
+        assert!(shows(&fake, "the first note"));
+        says(&mut fake, "the second note");
+        assert!(shows(&fake, "the second note"));
     }
 
     #[test]

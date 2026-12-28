@@ -112,6 +112,43 @@ enum Texts {
     },
 }
 
+/// Of each task of a machine what `task.list` says last of it: the first line of its result, or of its newest entry. The
+/// state has it not.
+#[derive(Default)]
+enum Lasts {
+    #[default]
+    Nothing,
+    /// `of`: as the state had them. `before`: what was said before a change.
+    Asked {
+        of: Marks,
+        answer: Answer,
+        before: HashMap<u64, String>,
+    },
+    Here {
+        of: Marks,
+        says: HashMap<u64, String>,
+    },
+}
+
+/// Of each task its number, how many entries it had, and its state. With another one, its last line can be another too.
+type Marks = Vec<(u64, u64, &'static str)>;
+
+impl Lasts {
+    fn of(&self) -> Option<&Marks> {
+        match self {
+            Lasts::Nothing => None,
+            Lasts::Asked { of, .. } | Lasts::Here { of, .. } => Some(of),
+        }
+    }
+
+    fn says(&self) -> Option<&HashMap<u64, String>> {
+        match self {
+            Lasts::Nothing => None,
+            Lasts::Asked { before: says, .. } | Lasts::Here { says, .. } => Some(says),
+        }
+    }
+}
+
 /// Whose tasks have a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Of {
@@ -129,6 +166,7 @@ pub struct Tasks {
     /// Below the result of the chosen task, how it went.
     shows_way: bool,
     texts: Texts,
+    lasts: HashMap<At, Lasts>,
 }
 
 pub type Item<'a> = (On<u64>, &'a Task);
@@ -194,6 +232,10 @@ impl Tasks {
         (self.at, self.does) = (Some(id), does);
     }
 
+    fn last(&self, id: On<u64>) -> Option<&String> {
+        self.lasts.get(&id.machine)?.says()?.get(&id.id)
+    }
+
     /// What `task.show` said of the chosen task, or before its last change.
     fn whole(&self) -> Option<Result<&Task, &str>> {
         match &self.texts {
@@ -226,6 +268,7 @@ impl Window {
                     does: Does::Chooses,
                     shows_way: false,
                     texts: Texts::Nothing,
+                    lasts: HashMap::new(),
                 });
             }
             Some(page) if !is_shown => page.of = Of::Project,
@@ -298,8 +341,60 @@ impl Window {
         work.flat_map(|work| work.tasks.iter().map(|task| task.since))
     }
 
-    /// After news of a server: keeps a task chosen, and asks for its texts when it is another one than before.
+    /// After news of a server.
     pub fn take_tasks(&mut self) -> bool {
+        // Both, each time.
+        self.take_chosen() | self.take_lasts()
+    }
+
+    /// Asks each machine again when something changed that a last line can come from.
+    fn take_lasts(&mut self) -> bool {
+        let Some(mut page) = self.tasks.take() else {
+            return false;
+        };
+        let mut is_new = false;
+        for (at, machine) in self.machines.iter().enumerate() {
+            let Some(work) = machine.server.now().filter(|work| !work.tasks.is_empty()) else {
+                continue;
+            };
+            let marks = work.tasks.iter();
+            let marks: Marks = marks.map(|t| (t.id, t.entries, word(t))).collect();
+            let lasts = page.lasts.entry(At(at)).or_default();
+            if lasts.of() != Some(&marks)
+                && let Some(answer) = self.call("task.list", At(at), None, Map::new())
+            {
+                let before = lasts.says().cloned().unwrap_or_default();
+                *lasts = Lasts::Asked {
+                    of: marks,
+                    answer,
+                    before,
+                };
+            }
+            if let Lasts::Asked { of, answer, before } = lasts
+                && let Some(ended) = answer.take()
+            {
+                let (of, before) = (std::mem::take(of), std::mem::take(before));
+                *lasts = match ended {
+                    Ended::Did(mut result) => {
+                        let tasks = result.remove("tasks").unwrap_or_default();
+                        let tasks: Vec<Task> = serde_json::from_value(tasks).unwrap_or_default();
+                        let says = tasks.into_iter().filter_map(|t| Some((t.id, t.last?)));
+                        let says = says.collect();
+                        Lasts::Here { of, says }
+                    }
+                    // The rows do without.
+                    Ended::Refused(_) => Lasts::Here { of, says: before },
+                    Ended::Lost => Lasts::Nothing,
+                };
+                is_new = true;
+            }
+        }
+        self.tasks = Some(page);
+        is_new
+    }
+
+    /// Keeps a task chosen, and asks for its texts when it is another one than before.
+    fn take_chosen(&mut self) -> bool {
         let Some(mut page) = self.tasks.take() else {
             return false;
         };
@@ -615,7 +710,8 @@ impl Window {
         };
         let says = match self.wanted(id, task) {
             Some(wanted) => format!("waits for {wanted}"),
-            None => who(teams, &self.machines, id.machine, task)
+            None => (page.last(id).cloned())
+                .or_else(|| who(teams, &self.machines, id.machine, task))
                 .unwrap_or_else(|| "nobody has it yet".to_owned()),
         };
         let small = |says: String| {

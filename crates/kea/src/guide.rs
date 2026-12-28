@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
 use kea_client::{
-    AgentRole, Command, Giver, Guest, Helps, Layout, Plugin, Profile, Project, Task, Text, There,
+    AgentRole, Command, Giver, Guest, Helps, Layout, Plugin, Profile, Project, Task, Text,
 };
 use serde_json::json;
 
@@ -119,31 +119,23 @@ pub fn guest_lines(guest: &Guest) -> String {
 }
 
 /// What the agent of a pane is to the others, in a sentence or two. It pays for each word as long as it lives.
-/// `machine_name`: what `--on` calls a machine here.
-pub fn role_lines(
-    role: AgentRole,
-    projects: &[Project],
-    tasks: &[Task],
-    machine_name: impl Fn(&There) -> String,
-) -> String {
+pub fn role_lines(role: AgentRole, projects: &[Project], tasks: &[Task]) -> String {
     // The task with its command, who gave it, and how to write to them.
     let helps = |helps: Helps| {
         let task = tasks.iter().find(|task| task.id == helps.task)?;
-        let (pane, name, on, to) = match (&task.giver, helps.from) {
+        let (pane, name, on) = match (&task.giver, helps.from) {
             (Giver::There { from_there }, _) => {
                 let host = quoted(&from_there.host);
-                let to = format!("--on {} ", clean(&machine_name(from_there)));
                 (
                     from_there.pane?,
                     from_there.name.as_ref(),
                     format!(" on {host}"),
-                    to,
                 )
             }
             (_, Some(from)) => {
                 let mut panes = projects.iter().flat_map(Project::panes);
                 let pane = panes.find(|pane| pane.id == from)?;
-                (from, pane.name.as_ref(), String::new(), String::new())
+                (from, pane.name.as_ref(), String::new())
             }
             (_, None) => return None,
         };
@@ -154,10 +146,10 @@ pub fn role_lines(
         let id = task.id;
         Some((
             format!(
-                "your {last}task {id} (\"$KEA_BIN\" task show {id}) is from the agent in pane {}{name}{on}",
+                "your {last}task {id} (\"$KEA_BIN\" task read {id}) is from the agent in pane {}{name}{on}",
                 pane.0
             ),
-            format!("\"$KEA_BIN\" send {to}{} '…'", pane.0),
+            format!("\"$KEA_BIN\" task reply {id} --wake '…'"),
         ))
     };
     match role {
@@ -397,7 +389,7 @@ const EXAMPLES: [Example; 18] = [
         "split --name tests -- npm test",
     ),
     plain(
-        "Never give the person a command to copy. Run it beside you, when it needs them (a login) or they want to watch it (a server)",
+        "Never give the person a command to copy: run it beside you when they must act (a login) or watch (a server)",
         "split --name login -- gh auth login",
     ),
     plain(
@@ -411,7 +403,7 @@ const EXAMPLES: [Example; 18] = [
     plain("Press keys in it", "pane press 7 ctrl+c"),
     plain("Read its screen. More: '--lines 200'", "capture 7"),
     plain(
-        "Wait until its program ends. With its exit code, or 124 when the time is over",
+        "Wait until its program ends. Its exit code, or 124 after the time",
         "wait 7 --timeout 5m",
     ),
     Example {
@@ -428,16 +420,16 @@ const EXAMPLES: [Example; 18] = [
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),
     plain(
-        "Find a function or a type by its name. Also: diagnostics, changed, list",
+        "Find a function or type by name. Also: diagnostics, changed, list",
         "pick symbols price",
     ),
     Example {
-        about: "Ask the person to pick a row, or to answer in own words. '--help': the rows and the exit codes",
+        about: "Ask the person to pick a row, or to answer in own words. '--help': rows and exit codes",
         around: ["printf '%s\\n' price cost total | ", ""],
         words: "pick show --title 'Which name?' --own-words --timeout 5m",
     },
     plain(
-        "Write to the agent in a pane. Its answer comes to you by itself. 'messages': what waits and what came",
+        "Write to the agent in a pane. Its answer comes by itself. All: 'messages'",
         "send 7 'Is it up?'",
     ),
     plain(
@@ -445,8 +437,8 @@ const EXAMPLES: [Example; 18] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task new' gives the 28. Then end your turn: a line comes when it is done or stuck. 'task --help'",
-        "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task show, and do it'",
+        "Give work to a new agent, in its own tab ('split' only if the person watches). 'task create' gives the 28. Then end your turn: a line comes when it is done, stuck, or asks. 'task --help'",
+        "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task read, and do it'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];
@@ -578,7 +570,7 @@ Commands. '{KEA} <command> --help' explains one, '--json' gives JSON:
 "
     );
     let is_own = |command: &&Command| {
-        if NOT_FOR_AGENTS.contains(&&command.name[..]) {
+        if command.is_old || NOT_FOR_AGENTS.contains(&&command.name[..]) {
             return false;
         }
         let group = command.name.split('.').next();

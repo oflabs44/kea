@@ -1,11 +1,12 @@
 // Kea in the person's own Cloudflare account. `kea cloud login` puts it there.
 // One Durable Object has the computers that joined and the list of the projects. The files of each project are a
 // repository on Artifacts, and this only makes it and gives a token for it. A task is one row, and a change of it counts
-// only when it was made on the newest one. A message stays until the other computer has it.
+// only when it was made on the newest one. What agents write in the thread of a task is one row each, which never
+// changes. A message stays until the other computer has it.
 import { DurableObject } from "cloudflare:workers";
 
 // Kea compares it with its own. Raise it with each change of this file.
-const VERSION = 3;
+const VERSION = 4;
 const TOKEN_LIVES = 30 * 24 * 60 * 60;
 
 async function hash(text) {
@@ -14,6 +15,7 @@ async function hash(text) {
 }
 
 const row = ({ id, project, seq, body }) => JSON.stringify({ t: "task", id, project, seq, body: body && JSON.parse(body) });
+const entry = ({ id, task, seq, body }) => JSON.stringify({ t: "entry", id, task, seq, body: JSON.parse(body) });
 const letter = ({ seq, body }) => JSON.stringify({ t: "mail", seq, body: JSON.parse(body) });
 
 export default {
@@ -36,6 +38,8 @@ export class Kea extends DurableObject {
       CREATE TABLE IF NOT EXISTS machines (machine TEXT PRIMARY KEY NOT NULL, host TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT);
       CREATE INDEX IF NOT EXISTS tasks_by_seq ON tasks (seq);
+      CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, task TEXT NOT NULL, body TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS entries_by_task ON entries (task);
       CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
@@ -103,6 +107,14 @@ export class Kea extends DurableObject {
         this.sql.exec("INSERT INTO machines VALUES (?, ?) ON CONFLICT DO UPDATE SET host = excluded.host", message.machine, message.host);
         ws.serializeAttachment({ machine: message.machine });
         for (const one of this.sql.exec("SELECT * FROM tasks WHERE seq > ? ORDER BY seq", message.after)) ws.send(row(one));
+        // After the tasks, which they belong to. An older Kea does not ask for them.
+        // A computer keeps the newest 100 of a task. Of the older ones only notes stay away: without its answer, a question would be open for ever.
+        const entries = this.sql.exec(
+          `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY task ORDER BY seq DESC) AS place FROM entries WHERE seq > ?)
+           WHERE place <= 100 OR json_extract(body, '$.is') <> 'note' ORDER BY seq`,
+          message.entries ?? Number.MAX_SAFE_INTEGER,
+        );
+        for (const one of entries) ws.send(entry(one));
         const mail = this.sql.exec("SELECT * FROM mail WHERE machine = ? AND seq > ? AND body IS NOT NULL ORDER BY seq", message.machine, message.mail);
         for (const one of mail) ws.send(letter(one));
         ws.send(JSON.stringify({ t: "synced" }));
@@ -120,6 +132,17 @@ export class Kea extends DurableObject {
         const text = body && JSON.stringify(body);
         this.sql.exec("INSERT INTO tasks VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET seq = excluded.seq, body = excluded.body", id, project, seq, text);
         this.tell(row({ id, project, seq, body: text }));
+        // Somebody cancelled the task.
+        if (!text) this.sql.exec("DELETE FROM entries WHERE task = ?", id);
+        return;
+      }
+      case "entry": {
+        const { id, task, body } = message;
+        if (this.sql.exec("SELECT 1 FROM tasks WHERE id = ? AND body IS NOT NULL", task).toArray().length === 0) return;
+        const [one] = this.sql.exec("INSERT OR IGNORE INTO entries (id, task, body) VALUES (?, ?, ?) RETURNING *", id, task, JSON.stringify(body)).toArray();
+        if (one) this.tell(entry(one));
+        // The computer did not hear that it is here.
+        else ws.send(entry(this.sql.exec("SELECT * FROM entries WHERE id = ?", id).one()));
         return;
       }
       case "mail": {
@@ -148,6 +171,7 @@ export class Kea extends DurableObject {
         break;
       case "take":
         this.sql.exec("DELETE FROM projects WHERE id = ?", message.id);
+        this.sql.exec("DELETE FROM entries WHERE task IN (SELECT id FROM tasks WHERE project = ?)", message.id);
         this.sql.exec("DELETE FROM tasks WHERE project = ?", message.id);
         break;
       default:

@@ -239,6 +239,7 @@ pub fn described(manifest: Manifest) -> Vec<Command> {
         about: arg.about,
         // A flag that is not there is a no.
         optional: arg.optional || arg.kind == Kind::Flag,
+        is_old: false,
         kind: arg.kind,
     };
     let result = Field {
@@ -246,11 +247,13 @@ pub fn described(manifest: Manifest) -> Vec<Command> {
         about: "What the plugin answers".to_owned(),
         kind: Kind::Lines,
         optional: false,
+        is_old: false,
     };
     let commands = manifest.commands.into_iter().map(|does| Command {
         name: format!("{}.{}", manifest.name, does.name),
         short: None,
         about: does.about,
+        is_old: false,
         changes: does.changes,
         args: does.args.into_iter().map(field).collect(),
         result: vec![result.clone()],

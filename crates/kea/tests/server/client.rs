@@ -532,3 +532,18 @@ pub fn eventually(what: &str, mut so: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// What a program sends that calls one command: its greeting, and the call.
+pub fn calls(command: &str, args: Map<String, Value>) -> [Vec<u8>; 2] {
+    let hello = Hello {
+        versions: VERSIONS,
+        role: Role::CommandLine,
+        build: "test".to_owned(),
+    };
+    let command = command.to_owned();
+    let ask = Ask::CallCommand { command, args };
+    [
+        hello.encode().unwrap(),
+        ask.encode(&RequestId::Number(1)).unwrap(),
+    ]
+}

@@ -126,6 +126,7 @@ fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>, by
         to,
         answers: None,
         task: None,
+        entry: None,
         about_role: true,
         there: None,
         since: now(),

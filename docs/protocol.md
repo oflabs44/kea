@@ -505,7 +505,7 @@ A command with `--on` that runs in a pane says so first on each connection, also
 
 - **From then on, this connection has the level** that the settings of the called machine give that ID: `control`, and so everything, unless the person limited it to `message` or `read`. What needs more is refused with `not_allowed`, and the text has the line that limits it. Input, a paste, and a new size need `control`. The table is in `kea-server/src/levels.rs`: what it does not name needs `control`.
 - **It is a new method**, because a server that skips it would let the pane do everything. An older server refuses it, and then the command asks nothing more.
-- **Below `control` it sees no comments**, which quote lines of files: not in `project.list`, `project.show`, `state.get`, or the events. Below `read`, the first two also have no folders, no open file, and no root of an editor. `plugin.list` has only the name, about, off, and the kind of the state.
+- **Below `control` it sees no comments**, which quote lines of files: not in `project.list`, `project.show`, `state.get`, or the events. Below `read`, the first two also have no folders, no open file, and no root of an editor. `plugin.list` has only the name, about, off, and the kind of the state. Of a task it sees no `last`, and of a question that blocks one not the words: its `title` is "an answer". A notification of Kea that is about no pane has no `text`.
 - **`read` shows the screens of panes, and with `editor read` every file that an editor has open**, also what is not saved.
 - **It is taken once**, and not from a program in a pane of the server itself.
 - **It can start a server** there, as a person's command does. Not over a lent connection, which has one.
@@ -903,7 +903,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **A project** that is not local has `"local": false`, and `cloud`: its ID in the Cloudflare account of the person, the same on each computer. The number of the project is not the same. A local one has neither, as each project of an older server.
 - **A task** of such a project that a pane of another computer does has `does_there`, in the form of `from_there`. Its `pane` is then the number there, and none of this machine.
 - **A project** has `guest_of` when it is a place for guests: `machine`, `host`, and `project` with `id`, `name`, and `cloud` when it is not local, those of its owner. An older client reads it as a project like the others.
-- **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), or in its place `from_there` for a pane of another machine (`machine`, `host`, `pane`, `name`; an older client reads it as neither), `since`, `no_agent`, optional (true: nothing runs in the pane that does it, or only a shell in the place of the agent that ended), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`. Long texts are not here.
+- **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), or in its place `from_there` for a pane of another machine (`machine`, `host`, `pane`, `name`; an older client reads it as neither), `since`, `no_agent`, optional (true: nothing runs in the pane that does it, or only a shell in the place of the agent that ended), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`, and with `question` when an answer in the thread lets it go on. `entries` and `questions`, both left out at 0, are how many entries its [thread](#the-thread-of-a-task) ever had, and how many questions in it are open. Long texts are not here.
 - **`order`**, left out when nobody ordered them, has the keys of the projects as the sidebar shows them, also of other machines. The key of a project is its ID in the account (`cloud`), or for a local one `<machine>:<id>`. Only compare them. A project that is not in it comes after the others, and a key can name a project that is gone or away. `project.move` changes it. A window takes the order of the server of its own machine.
 - **`footer`**, left out when there is none, has what plugins say in the header of the pane that has the keys, by their names: `plugin`, `text` (at most 30 characters, safe to show), `level` (`info`, `warning`, `error`), `project`, optional, and `ring`, optional. With `ring`, a window draws a ring in the foot of its sidebar in the place of the text: `share` is how much of it is full, in 1/10,000, and `about`, optional, is what shows over it, with at most 4 lines of 40 characters. An older client shows the text. A plugin has one at most for the machine, and one for each project. A window shows the one for the project in front, or else the one for the machine. It is not saved. It changes once a second at most.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
@@ -1230,12 +1230,38 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 ### Tasks
 
-[Tasks](tasks.md) says what they are. `task.new`, `task.take`, `task.give`, `task.wait`, `task.done`, `task.free`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.show` read them, and only `task.show` gives the long texts: `about` of the task and of `on`, and `report`, 16 KiB at most each. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
+[Tasks](tasks.md) says what they are. `task.create`, `task.claim`, `task.assign`, `task.needs`, `task.wait`, `task.block`, `task.unblock`, `task.complete`, `task.release`, and `task.cancel` change one, and `pane.split` with `task` gives one to the new pane before its program starts. `task.list` and `task.read` read them, and only `task.read` gives the long texts: `about` of the task and of `on`, `report`, 16 KiB at most each, and `done_when`, 1000 bytes at most. The server finds the pane of the caller as for messages. At most 300 are open. They are in `work.json` too, and have their numbers from the same count.
 
-- **`task.wait`** takes `for`, or one of `until` (with `folder` and `limit`), `at`, and `in`. In `task.show` and `task.list`, `on` then has `watch`: `until` is `time` with `at`, or `command` with `run`, `folder`, `limit` in seconds, `told` (the agent heard that it still waits), and `next`, when it runs again. Without `next`, it runs now. The state and its events have no `watch`.
-- **`output`** in `task.show` is the end of what the command printed.
-- **`told`** in `task.show` and `task.list` is what the server said of a silent agent in this state of the task: `{"agent": {"at": …}}` (it was asked), `rests`, or `ended`. The state has it not.
+- **Old and new names.** The command line has the words of Vercel's Board. The states and fields keep the names that they had, so that an older client and an older server can read them. The old commands go on to work: `commands.list` has them with `is_old`, and no help shows them. The same holds for an argument with `is_old`.
+- **`task.wait`** takes `title`, or one of `until` (with `folder` and `limit`), `at`, and `in`. In `task.read` and `task.list`, `on` then has `watch`: `until` is `time` with `at`, or `command` with `run`, `folder`, `limit` in seconds, `told` (the agent heard that it still waits), and `next`, when it runs again. Without `next`, it runs now. The state and its events have no `watch`.
+- **`output`** in `task.read` is the end of what the command printed.
+- **`told`** in `task.read` and `task.list` is what the server said of a silent agent in this state of the task: `{"agent": {"at": …}}` (it was asked), `rests`, or `ended`. The state has it not.
 - **A message about a task** has `task` and no `from`: it is from Kea. A notification about a task is from `kea` without a pane, with the key `task/` and the number.
+
+| Old command | New |
+| --- | --- |
+| `task.new` with `title` and `about` | `task.create` with `text`: the first line is the title |
+| `task.show` | `task.read` |
+| `task.take`, `task.give`, `task.free` | `task.claim`, `task.assign`, `task.release` |
+| `task.done` with `report` | `task.complete` with `result` |
+| `task.wait` with `for` | `task.block` for an answer, `task.needs` for a task, else `task.wait` with `title` |
+
+| In the protocol | In words |
+| --- | --- |
+| `next` | ready |
+| `working` | claimed |
+| `waits` | waiting, or blocked: with `question`, or for `person` |
+| `done`, `report` | completed, the result |
+
+#### The thread of a task
+
+- **`task.reply`** takes a `number`: of a task for a note, or of a question for its answer. With `wake`, a note wakes too. **`task.ask`** and **`task.block`** ask, and the second one lets the task wait for the answer. Each gives the number of its `entry`, from the count of tasks and messages.
+- **`task.read`** also gives `thread`, the oldest first, and `gone`, optional: so many fell out. An entry has `number`, `from` or `from_there` or neither (the person, or a program in no pane) as a task has it, `since`, `kind` (`note`, `question`, or `answer` with `to`, the number of the question), and `text`. A question is open when no answer to it is there. With `after`, the thread has only what came to this server after that entry. That is not always the end of it: another computer can have written before.
+- **To see a new one**, look at `entries` of the task in the state: it only grows.
+- **`last`** in `task.list`, optional, is one line of 120 characters at most: the first line of the report, or else of the newest entry. The state has it not.
+- **A message of an entry** has `task` and `entry`: its `number`, its `kind`, and `for_you`. Its `from` is who wrote it, so it is no line of Kea. The first line is the server's, as for each message.
+- **In the account**, an entry is a row of its own: `{"t":"entry","id":…,"task":…,"body":…}` goes to the Worker, and comes back to each computer with its `seq`. The same `id` counts once. `hello` has `entries`, the last `seq` that this computer has. A Worker before version 4 knows none of this, and the computer sends it nothing. A computer that asks gets the newest 100 of a task, and of the older ones only questions and answers. An entry that fell out of a full thread before it went to the account never goes there. What a server cannot read, such as a kind from a newer Kea, it asks for again at each connection, with all that came after it.
+- **A question that blocks a task** is in the task of the account too, with its `id` there and its `number`. So the task keeps its question when the number is taken on another computer, or when the entry comes later. When it never comes, the giver gets a line that the task is blocked, and `task.unblock` lets it go on.
 
 ### Notifications
 
