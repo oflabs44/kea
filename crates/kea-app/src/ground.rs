@@ -4,7 +4,7 @@ use kea_client::theme::ground::Tint;
 use rune::{Color, El, Shadow, el};
 
 use crate::draw::rgb;
-use crate::layout::{LINE, round};
+use crate::layout::{HAIR, LINE, round};
 use crate::theme::Theme;
 
 pub fn layer(tint: Tint) -> Color {
@@ -31,9 +31,25 @@ pub fn chosen(theme: &Theme) -> Color {
     layer(theme.ground.chosen)
 }
 
-/// The thin lines: below a header, and between two parts.
+/// The colour of the thin lines: between two parts, and around what stands out.
 pub fn hair(theme: &Theme) -> Color {
     layer(theme.ground.line)
+}
+
+/// The thin line around what stands out from what lies behind it.
+pub fn outlined(part: El, theme: &Theme) -> El {
+    part.border(HAIR, hair(theme))
+}
+
+/// The thin line at these sides of a part: top, right, bottom, left.
+pub fn edged(part: El, sides: [bool; 4], theme: &Theme) -> El {
+    let widths = sides.map(|is_there| if is_there { HAIR } else { 0.0 });
+    part.border_sides(widths, hair(theme))
+}
+
+/// A line between two parts below each other. It takes [`LINE`] of room.
+pub fn across(theme: &Theme) -> El {
+    edged(el().w_full().h(LINE), [true, false, false, false], theme)
 }
 
 /// Over all that waits behind a box.

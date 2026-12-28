@@ -590,7 +590,7 @@ impl Window {
                 }
             })
         });
-        let bar = bar(buttons, theme)
+        let bar = bar(buttons)
             .window_drag()
             .child(sidebar::sign_of_page(Which::Tasks, theme.ink))
             .child(title.ml(STEP - OVER))
@@ -618,7 +618,11 @@ impl Window {
         } else {
             let list = (at.w * 0.4).clamp(LIST.0, LIST.1).floor();
             body.child(self.list(page, &groups, (list, room)))
-                .child(el().w(LINE).h_full().fill(ground::hair(theme)))
+                .child(ground::edged(
+                    el().w(LINE).h_full(),
+                    [false, false, false, true],
+                    theme,
+                ))
                 .children(self.chosen_view(page, at.w - list - LINE))
         };
         col().w_full().h_full().label(NAME).child(bar).child(body)
@@ -659,7 +663,7 @@ impl Window {
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let teams = Teams::new(&self.machines);
         let mut parts = Vec::new();
-        let line = || el().w_full().h(LINE).fill(ground::hair(theme));
+        let line = || ground::across(theme);
         for (group, name, own) in groups {
             let head = self.head(page, *group, name, own.len());
             let head = col().w_full().child(head).child(line());
@@ -861,7 +865,7 @@ impl Window {
             .children(self.buttons(page, (id, task), group));
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
         let body = body.px(INNER).py(EDGE).children(self.texts(page, id, room));
-        let line = el().w_full().h(LINE).fill(ground::hair(theme));
+        let line = ground::across(theme);
         let all = col().w(width).h_full().child(el().px(INNER).child(head));
         Some(all.child(line).child(body.scroll(ScrollSpec::default())))
     }

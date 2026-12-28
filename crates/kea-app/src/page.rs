@@ -353,7 +353,7 @@ impl Window {
         // What is wrong with the settings, the page says itself.
         let wrong = self.wrong(at.w / 2.0);
         let wrong = wrong.filter(|_| self.settings.fault().is_none());
-        let bar = bar(buttons, theme)
+        let bar = bar(buttons)
             .window_drag()
             .child(sidebar::sign_of_page(Which::Settings, theme.ink))
             .child(title.ml(STEP - OVER))
@@ -709,9 +709,9 @@ impl Page {
             // Else the band of a line would cover the frame.
             .padding(LINE)
             .radius(round::FLOATS)
-            .border(LINE, ground::hair(theme))
+            .border(crate::layout::HAIR, ground::hair(theme))
             .child(above)
-            .child(el().w_full().h(LINE).fill(ground::hair(theme)))
+            .child(ground::across(theme))
             .child(below)
     }
 }

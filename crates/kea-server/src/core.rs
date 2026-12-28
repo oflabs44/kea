@@ -36,6 +36,7 @@ use crate::notify::{self, Notifications};
 use crate::pick;
 use crate::plugin::{self, Plugins};
 use crate::registry::{Answer, Handler, Object, Registry};
+use crate::resume::Resumes;
 use crate::start::Starter;
 use crate::streams::Streams;
 use crate::watch::Watches;
@@ -65,6 +66,7 @@ pub struct Core {
     pub login: Arc<Login>,
     pub messages: Messages,
     pub watches: Watches,
+    pub resumes: Resumes,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -192,6 +194,7 @@ impl Core {
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),
+            resumes: Resumes::load(&starter.folder)?,
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
             streams: Streams::default(),
@@ -353,6 +356,10 @@ impl Core {
             *now = phase.max(*now);
             is_later
         });
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        *self.phase.borrow() >= Phase::Stopping
     }
 
     /// Waits until the server is there, or further.

@@ -70,7 +70,7 @@ impl Drawing<'_> {
     }
 
     fn line(&self) -> El {
-        el().w_full().h(LINE).fill(ground::hair(self.theme))
+        ground::across(self.theme)
     }
 
     fn part(&mut self, part: &Part) -> El {
