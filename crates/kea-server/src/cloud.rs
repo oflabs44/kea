@@ -197,14 +197,15 @@ impl Cloud {
         timeout(PATIENCE, answered).await.ok()?.ok()
     }
 
-    /// The computer with this host name, or this name in the settings here.
+    /// The computer with this name in the settings here, or else this host name.
     pub fn computer(&self, core: &Core, name: &str) -> Option<MachineId> {
         let all = self.lock().computers.clone();
-        let mut others = all.into_iter().filter(|one| one.machine != core.machine);
-        let is_it = |one: &Computer| {
-            one.host == name || (core.others.name)(&one.machine).as_deref() == Some(name)
-        };
-        others.find(is_it).map(|one| one.machine)
+        let others = all.into_iter().filter(|one| one.machine != core.machine);
+        let others: Vec<_> = others.collect();
+        let is_named = |one: &&Computer| (core.others.name)(&one.machine).as_deref() == Some(name);
+        let named = others.iter().find(is_named);
+        let found = named.or_else(|| others.iter().find(|one| one.host == name))?;
+        Some(found.machine.clone())
     }
 
     /// The ID for a project that is not local, or why there can be none.
