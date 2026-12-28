@@ -7,10 +7,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use kea_client::{EditorRoom, PaneId, Selected, Text};
+use kea_protocol::state::Seen;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use crate::client::eventually;
+use crate::client::{Client, eventually};
 use crate::editor::{Editors, SETUP, setup_folder};
 use crate::pictures::{Window, room};
 use crate::streams::{block_on, open};
@@ -591,6 +592,47 @@ fn the_text_is_the_one_of_now_within_its_limits() {
     });
 }
 
+/// The next change of what the person sees. Others come between, such as that a file has unsaved text.
+fn next_seen(client: &mut Client) -> Box<Seen> {
+    loop {
+        if let Some(seen) = client.changed().seen {
+            return seen;
+        }
+    }
+}
+
+/// A key that somebody holds. On a busy computer, two of its keys can be so far from each other that the cursor rests.
+struct Held {
+    last: Option<Instant>,
+    rests: u64,
+}
+
+impl Held {
+    fn new() -> Held {
+        Held {
+            last: None,
+            rests: 0,
+        }
+    }
+
+    async fn key(&mut self, person: &mut Window, key: &str) {
+        let last = self.last.replace(Instant::now());
+        person.does(&[key]).await;
+        // Less than the 250 ms of Neovim, because the times here are not quite the ones there.
+        let is_rest = last.is_some_and(|last| last.elapsed() > Duration::from_millis(200));
+        self.rests += u64::from(is_rest);
+    }
+
+    /// One event at the end, and at most one more for each rest.
+    fn has_told(&self, events: u64) {
+        let rests = self.rests;
+        assert!(
+            (1..=1 + rests).contains(&events),
+            "{events} events, {rests} rests"
+        );
+    }
+}
+
 #[test]
 fn events_come_when_the_cursor_rests_and_none_while_it_moves() {
     on_each(|folder| {
@@ -600,9 +642,11 @@ fn events_come_when_the_cursor_rests_and_none_while_it_moves() {
             let connection = open(&editors.home).await;
             let mut person = Window::attach(&connection, &pane, own_room()).await;
             person.does(&["j"]).await;
-            sleep(Duration::from_millis(400)).await;
             let mut client = editors.home.client();
-            let seen = client.subscribe(None).seen.unwrap();
+            let mut seen = client.subscribe(None).seen.unwrap();
+            while seen.cursor.as_ref().is_none_or(|cursor| cursor.line != 2) {
+                seen = next_seen(&mut client);
+            }
             assert_eq!(
                 seen.file,
                 Text::from(editors.home.path.join("shop/a.txt").into_os_string())
@@ -620,33 +664,44 @@ fn events_come_when_the_cursor_rests_and_none_while_it_moves() {
             assert_eq!(revision(), before + 1);
             let before = revision();
             // A key that somebody holds, for more than a second.
-            person.does(&["V"]).await;
+            let mut held = Held::new();
+            held.key(&mut person, "V").await;
             for _ in 0..40 {
-                person.does(&["j"]).await;
+                held.key(&mut person, "j").await;
                 sleep(Duration::from_millis(30)).await;
             }
-            let selected = client.changed().seen.unwrap().selection.unwrap();
+            let mut selected = next_seen(&mut client).selection.unwrap();
+            while selected.end.line != 45 {
+                selected = next_seen(&mut client).selection.unwrap();
+            }
             assert_eq!(selected.kind, Selected::Lines);
-            assert_eq!((selected.start.line, selected.end.line), (5, 45));
-            assert_eq!(revision(), before + 1);
+            assert_eq!(selected.start.line, 5);
+            held.has_told(revision() - before);
             person.does(&["escape"]).await;
             assert_eq!(client.changed().seen.unwrap().selection, None);
             // Typing is one event at its end, and one for the first change of the file.
             person.does(&["o"]).await;
+            let is_at = |client: &mut Client, line, column| {
+                while (next_seen(client).cursor)
+                    .is_none_or(|at| (at.line, at.column) != (line, column))
+                {}
+            };
+            is_at(&mut client, 46, 1);
             sleep(Duration::from_millis(400)).await;
             let before = revision();
+            let mut held = Held::new();
             for _ in 0..20 {
-                person.does(&["x"]).await;
+                held.key(&mut person, "x").await;
                 sleep(Duration::from_millis(20)).await;
             }
-            sleep(Duration::from_millis(400)).await;
-            assert_eq!(revision(), before + 1);
+            is_at(&mut client, 46, 21);
+            held.has_told(revision() - before);
             // Another file in the same pane.
             person.does(&["escape"]).await;
             person.command("w | edit c.txt").await;
             person.does(&[]).await;
             let file = Text::from(editors.home.path.join("shop/c.txt").into_os_string());
-            while client.changed().seen.unwrap().file != file {}
+            while next_seen(&mut client).file != file {}
         });
     });
 }

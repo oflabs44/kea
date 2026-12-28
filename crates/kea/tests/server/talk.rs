@@ -650,8 +650,10 @@ fn of_two_lost_editors_each_text_comes_back_and_no_name_runs_a_command() {
                 window.command("w").await;
                 window.command("enew").await;
                 window.command("bwipe #").await;
-                window.settle().await;
-                assert_eq!(fs::read_to_string(&file).unwrap(), format!("{text}\n"));
+                window.does(&[]).await;
+                eventually("the text is saved", || {
+                    fs::read_to_string(&file).is_ok_and(|now| now == format!("{text}\n"))
+                });
                 // This editor's own one goes with `bwipe`, and both old ones stay.
                 eventually("two copies", || copies().len() == 2);
             }
