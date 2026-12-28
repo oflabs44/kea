@@ -438,13 +438,19 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         .body
         .map(|body| serde_json::from_value::<Body>(body).ok()?.checked());
     let body = match body {
-        // Such as of a newer Kea. It comes again with the next connection.
-        Some(None) => return Ok(()),
+        // Such as of a newer Kea. It comes again with the next connection, and so do the rows after it.
+        Some(None) => {
+            core.cloud.lock().has_skipped = true;
+            return Ok(());
+        }
         body => body.flatten(),
     };
     let own = core.machine.clone();
+    let has_skipped = core.cloud.lock().has_skipped;
     let taken = change(core, move |saved, model| {
-        saved.cloud.seq = saved.cloud.seq.max(told.seq);
+        if !has_skipped {
+            saved.cloud.seq = saved.cloud.seq.max(told.seq);
+        }
         let number = saved.cloud.number_of(&told.id);
         if let Some(row) = number.and_then(|number| saved.cloud.tasks.get_mut(&number)) {
             if told.seq <= row.seq {

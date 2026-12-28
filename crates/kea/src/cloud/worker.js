@@ -38,7 +38,7 @@ export class Kea extends DurableObject {
       CREATE INDEX IF NOT EXISTS tasks_by_seq ON tasks (seq);
       CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
-      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT);
+      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
     `);
     this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
     this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
@@ -57,8 +57,9 @@ export class Kea extends DurableObject {
 
   /** The whole list, each time: a computer that missed something needs nothing else. */
   projects() {
-    const all = this.sql.exec("SELECT id, name, head FROM projects ORDER BY rowid").toArray();
-    const computers = this.sql.exec("SELECT machine, host FROM machines").toArray();
+    const all = this.sql.exec("SELECT id, name, head, origin FROM projects ORDER BY rowid").toArray();
+    // The place of a computer in this list never changes, so none is ever taken out.
+    const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
     const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
     return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
   }
@@ -127,7 +128,8 @@ export class Kea extends DurableObject {
         this.sql.exec("UPDATE mail SET body = NULL WHERE seq = ? AND machine = ?", message.seq, ws.deserializeAttachment()?.machine);
         return;
       case "add":
-        this.sql.exec("INSERT OR IGNORE INTO projects VALUES (?, ?, NULL)", message.id, message.name);
+        // `origin`: which project of which computer it was before.
+        this.sql.exec("INSERT OR IGNORE INTO projects VALUES (?, ?, NULL, ?)", message.id, message.name, message.origin ?? null);
         break;
       case "rename":
         this.sql.exec("UPDATE projects SET name = ? WHERE id = ?", message.name, message.id);

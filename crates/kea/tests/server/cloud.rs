@@ -563,3 +563,43 @@ fn a_result_that_does_not_count_still_comes_to_who_gave_the_task() {
         })
     });
 }
+
+#[test]
+fn a_task_that_only_a_newer_kea_can_read_comes_after_the_update() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    second.kill();
+    for title in ["Newer", "Later"] {
+        one.call(&["task", "new", title, "--project", "shop"]);
+        eventually("the account has it", || {
+            let account = cloud.account.lock().unwrap();
+            account
+                .tasks
+                .iter()
+                .any(|row| row["body"]["title"] == title)
+        });
+    }
+    let says = |word: &str| {
+        let mut account = cloud.account.lock().unwrap();
+        let mut rows = account.tasks.iter_mut();
+        let row = rows.find(|row| row["body"]["title"] == "Newer").unwrap();
+        row["body"]["state"]["is"] = json!(word);
+    };
+    let titles = || -> Vec<Value> {
+        let all = tasks(&two).into_iter();
+        all.map(|mut one| one["title"].take()).collect()
+    };
+    says("a word of a newer Kea");
+    let second = two.serve();
+    eventually("the later one is there", || titles() == ["Later"]);
+    second.kill();
+    // As if this Kea knew the word now.
+    says("next");
+    let _second = two.serve();
+    eventually("both are there", || titles().len() == 2);
+}

@@ -50,7 +50,7 @@ kea task list --mine                              # those that my pane gave or d
 
 ## The page
 
-**The page "Tasks"** (`tasks.show`: the leader and `T`, or "Tasks" at the bottom of the sidebar, with the number of those that need you) has the tasks of all projects and machines, or after `tab` (`look-into`, or `tasks.turn`) only those of this project: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
+**The page "Tasks"** (`tasks.show`: the leader and `T`, or "Tasks" at the bottom of the sidebar, with the number of those that need you) has the tasks of all projects and machines, or after `tab` (`look-into`, or `tasks.turn`) only those of this project. A task that is on each of your computers has one row: what needs you first, then what works, waits, is next, and is done. Enter goes to the pane, and in a narrow window first to the whole task.
 **"Done" ends a task that waits for you, "Take back" makes it `next` again, and "Cancel" takes one away** after a yes. Enter alone keeps it: `tab` or an arrow key goes to the other answer. They are commands of the panel too (`task.done`, `task.free`, `task.cancel`), so a key can have them. When the machine of the task is not connected, a line in their place says so.
 
 ## In the sidebar
