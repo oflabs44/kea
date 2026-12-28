@@ -359,14 +359,23 @@ impl Keeper {
             .core
             .cloud
             .ask(&self.id, json!({ "t": "git", "id": self.id }));
-        let Some(FromAccount::Git {
-            remote,
-            token,
-            lives,
-            ..
-        }) = asked.await
-        else {
-            return Err("your Cloudflare account gave no access to the repository".to_owned());
+        let (remote, token, lives) = match asked.await {
+            Some(FromAccount::Git {
+                remote,
+                token,
+                lives,
+                ..
+            }) => (remote, token, lives),
+            Some(FromAccount::Failed { why, .. }) => {
+                return Err(format!(
+                    "your Cloudflare account gave no access to the repository: {why}"
+                ));
+            }
+            _ => {
+                let why =
+                    "your Cloudflare account did not answer when Kea asked for the repository";
+                return Err(why.to_owned());
+            }
         };
         // They become lines of a file that tells Git what to run.
         let is_plain =
