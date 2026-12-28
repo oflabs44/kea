@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
-use crate::client::{Home, eventually};
+use crate::client::{Home, Server, eventually};
+use crate::notify::list;
 use crate::tasks::{agent, does, lines, serve_faster};
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -491,4 +492,74 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     two.run(&["pane", "end", &worker.to_string()]);
     let ended = format!("task {shoes} \"Shoes\" is not done, and its agent ended");
     eventually("its giver hears that", || hears(&one, &ended) == 1);
+}
+
+/// Without a network. It goes on alone, until `is_back`.
+fn is_away(cloud: &Cloud, home: &Home, server: Server) -> (Server, BTreeSet<String>) {
+    server.kill();
+    let known = std::mem::take(&mut cloud.account.lock().unwrap().computers);
+    let server = home.serve();
+    eventually("it is alone", || {
+        home.call(&["cloud", "show"])["connection"] == "refused"
+    });
+    (server, known)
+}
+
+fn is_back(cloud: &Cloud, home: &Home, (server, known): (Server, BTreeSet<String>)) -> Server {
+    server.kill();
+    cloud.account.lock().unwrap().computers = known;
+    home.serve()
+}
+
+#[test]
+fn a_result_that_does_not_count_still_comes_to_who_gave_the_task() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    one.call(&["cloud", "join", &cloud.code()]);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    let (lead, worker) = (agent(&one), agent(&two));
+    let of_lead = does(&one, lead, "task new Prices")["task"]
+        .as_u64()
+        .unwrap();
+    let of_person = one.call(&["task", "new", "Socks", "--project", "shop"])["task"].take();
+    let of_person = of_person.as_u64().unwrap();
+    for id in [of_lead, of_person] {
+        eventually("the task is there", || !task(&two, id).is_null());
+        assert_eq!(does(&two, worker, &format!("task take {id}")), json!({}));
+        eventually("one sees it", || task(&one, id)["state"] == "working");
+    }
+
+    let away = is_away(&cloud, &two, second);
+    for id in [of_lead, of_person] {
+        let done = format!("task done {id} --report 'Report {id}'");
+        assert_eq!(does(&two, worker, &done), json!({}));
+    }
+    one.call(&["task", "free", &of_lead.to_string()]);
+    one.call(&["task", "cancel", &of_person.to_string()]);
+    let _second = is_back(&cloud, &two, away);
+
+    eventually("the one that was freed is free on both", || {
+        task(&two, of_lead)["state"] == "next" && task(&one, of_lead)["state"] == "next"
+    });
+    let report = |id: u64| format!("Report {id}");
+    eventually("its giver gets the report", || {
+        lines(&one, lead)
+            .iter()
+            .any(|line| line.ends_with(&report(of_lead)))
+    });
+    eventually("the cancelled one is gone", || {
+        task(&two, of_person).is_null()
+    });
+    // The person gave it.
+    eventually("the person sees the report", || {
+        let mut all = list(&two).into_iter();
+        all.any(|one| {
+            one["text"]
+                .as_str()
+                .is_some_and(|text| text.ends_with(&report(of_person)))
+        })
+    });
 }

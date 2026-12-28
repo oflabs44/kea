@@ -36,12 +36,12 @@ export class Kea extends DurableObject {
       CREATE TABLE IF NOT EXISTS machines (machine TEXT PRIMARY KEY NOT NULL, host TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT);
       CREATE INDEX IF NOT EXISTS tasks_by_seq ON tasks (seq);
-      CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT);
     `);
     this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
-    this.sql.exec("INSERT INTO last SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
+    this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
@@ -59,8 +59,8 @@ export class Kea extends DurableObject {
   projects() {
     const all = this.sql.exec("SELECT id, name, head FROM projects ORDER BY rowid").toArray();
     const computers = this.sql.exec("SELECT machine, host FROM machines").toArray();
-    const { account } = this.sql.exec("SELECT account FROM last").one();
-    return JSON.stringify({ t: "projects", version: VERSION, account, all, computers });
+    const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
+    return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
   }
 
   /** Those that said hello, so each has all rows before a new one. `machine`: only that one. */
@@ -119,6 +119,10 @@ export class Kea extends DurableObject {
         if (one) this.tell(letter(one), message.to);
         return;
       }
+      // Of the projects in the sidebar, also local ones. It is a list of words that only Kea reads.
+      case "order":
+        this.sql.exec("UPDATE last SET sidebar = ?", JSON.stringify(message.all));
+        break;
       case "got":
         this.sql.exec("UPDATE mail SET body = NULL WHERE seq = ? AND machine = ?", message.seq, ws.deserializeAttachment()?.machine);
         return;
