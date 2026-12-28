@@ -134,6 +134,8 @@ pub struct Window {
     pub folded: Folded,
     /// Of the project that the person drags in the sidebar, while it would move.
     pub landing: Option<Landing>,
+    /// In the frame where the projects of the sidebar changed their order.
+    pub glides: bool,
     /// A person can take it away.
     has_sidebar: bool,
     /// Of each tab that has a zoomed pane.
@@ -585,6 +587,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         tx.settle_keep_scroll();
         is_new = true;
     }
+    s.glides = false;
     for at in (0..s.machines.len()).map(At) {
         let home = &mut s.machines[at.0].link.home;
         if home.has_changed().unwrap_or(false) {
@@ -600,6 +603,10 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         if let Some(server) = server {
             s.follow(at, server, now);
         }
+    }
+    if s.glides {
+        // Else only what an input changed moves.
+        tx.animated();
     }
     // Only now: between an answer and its state, the keys seem to be in the pane from before.
     if is_new {
@@ -802,6 +809,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             new_project: s.shortcuts.now.ways(Action::NewProject),
             height: h,
             landing: s.landing.as_ref(),
+            glides: s.glides,
         };
         let place = Rect {
             w: sidebar::WIDTH,
@@ -1158,6 +1166,7 @@ impl Window {
             shown,
             folded: Folded::default(),
             landing: None,
+            glides: false,
             has_sidebar: settings.now.sidebar.show,
             settings,
             zooms: HashMap::new(),
@@ -1983,7 +1992,13 @@ impl Window {
     /// Takes what the server of this machine says.
     fn follow(&mut self, at: At, server: Server, now: f64) {
         let focus = self.focus();
+        let mut order = self.project_keys();
         let before = std::mem::replace(&mut self.machines[at.0].server, server);
+        // One that comes or goes changes no order.
+        let mut after = self.project_keys();
+        after.retain(|key| order.contains(key));
+        order.retain(|key| after.contains(key));
+        self.glides |= order != after;
         if let Some(work) = self.machines[at.0].server.now() {
             let tabs: Vec<_> = tabs(work).map(|tab| at.on(tab.id)).collect();
             self.zooms
@@ -7740,6 +7755,43 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         release(&mut fake, near);
         assert!(!is_open(&fake));
         assert_eq!(moves(&mut fake), [] as [Value; 0]);
+    }
+
+    /// The change comes from the server, so no input of a person starts it.
+    #[test]
+    fn projects_glide_to_a_new_order_and_what_folds_is_there_at_once() {
+        for is_calm in [false, true] {
+            let mut fake = three_projects();
+            fake.window.core_mut().enable_motion_needs_cause();
+            fake.window.state.settings.now.reduce_motion = match is_calm {
+                true => ReduceMotion::On,
+                false => ReduceMotion::Off,
+            };
+            fake.waits_for(1.0);
+            let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+            let y = |fake: &Fake, key: &str| middle(fake, key).1;
+            let (first, last) = (y(&fake, "project-0-1"), y(&fake, "project-1-1"));
+            order_is(&mut fake, vec![bar, shop, site]);
+            // The tab goes with its project.
+            let (head, tab) = (y(&fake, "project-1-1"), y(&fake, "tab-1-10"));
+            assert_eq!(head < last - 1.0 && head > first + 1.0, !is_calm);
+            let mut before = head;
+            for _ in 0..60 {
+                fake.frame();
+                let now = y(&fake, "project-1-1");
+                // Without a bounce.
+                assert!(now <= before + 0.01 && now >= first - 0.01);
+                assert!((y(&fake, "tab-1-10") - now - (tab - head)).abs() < 0.1);
+                before = now;
+            }
+            assert!((before - first).abs() < 0.1 && !fake.window.animating());
+            let tab = y(&fake, "tab-0-10");
+            fake.press("project-1-1");
+            assert!(y(&fake, "tab-0-10") < tab - 10.0);
+            let folded = y(&fake, "tab-0-10");
+            fake.waits_for(0.5);
+            assert_eq!(y(&fake, "tab-0-10"), folded);
+        }
     }
 
     #[test]

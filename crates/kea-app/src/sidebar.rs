@@ -14,7 +14,7 @@ use kea_term::Rgb;
 use rune::text::measure;
 use rune::{
     Current, Cursor, El, Icon, PayloadHover, PointerEvent, ScrollSpec, TextStyle, Tx, col, el,
-    icon, memo, row, spacer, text,
+    icon, memo, row, spacer, text, tok,
 };
 
 use crate::agent::{self, DOT, Files, Sign, word};
@@ -782,6 +782,8 @@ pub struct Sidebar<'a> {
     pub height: f32,
     /// Of the project that somebody drags.
     pub landing: Option<&'a Landing>,
+    /// The order just changed, so each project moves to its new place.
+    pub glides: bool,
 }
 
 impl Sidebar<'_> {
@@ -810,7 +812,7 @@ impl Sidebar<'_> {
             &theme.colours,
             (&self.new_project, &self.tools, &self.trouble),
             (self.leading.to_bits(), self.height.to_bits()),
-            self.landing,
+            (self.landing, self.glides),
         );
         memo("sidebar", version, || self.build(theme))
     }
@@ -926,6 +928,12 @@ impl Sidebar<'_> {
             line.pin(Some(SIDE), top, Some(SIDE), bottom)
                 .fill(rgb(theme.active))
         });
+        let all = all.key(format!("place-{}", String::from(key.clone())));
+        // In the window, all is there at once (`instant_changes`).
+        let all = match self.glides {
+            true => all.animated_changes().frame_motion(tok::motion::SNAP),
+            false => all,
+        };
         takes(all, key.clone(), |at| at.y > at.h / 2.0).children(line)
     }
 
