@@ -3511,7 +3511,10 @@ async fn start_neovim(
             None => Err(Trouble::Gone),
         };
         match started {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                tokio::spawn(gives_rest(core.clone(), pane, env));
+                return Ok(());
+            }
             Err(Trouble::Gone) if tries < TRIES => {
                 tries += 1;
                 let id = new_worker_id()?;
@@ -3519,6 +3522,20 @@ async fn start_neovim(
             }
             Err(trouble) => return Err(trouble.into()),
         }
+    }
+}
+
+/// A Neovim lives long. So one that began while the login shell was too slow gets the rest when that is there, and not
+/// only the next one.
+async fn gives_rest(core: Arc<Core>, pane: PaneId, given: Environment) {
+    let Ok(Some((_, editor))) = editor_of(&core, &PaneRef::Id(pane)).await else {
+        return;
+    };
+    core.login.is_read().await;
+    let (login, _) = core.login.get().await;
+    let news = environment::news(&given, &environment::for_editor(&login, &core.starter));
+    if !news.is_empty() {
+        editor.gets_environment(news).await;
     }
 }
 

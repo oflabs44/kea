@@ -1314,6 +1314,25 @@ impl Editor {
         }
     }
 
+    /// What the login shell said only after this Neovim began. It waits until Neovim is ready, or has ended.
+    pub async fn gets_environment(&self, news: Vec<(Text, Option<Text>, Text)>) {
+        let news = news.into_iter().map(|(name, old, new)| {
+            let old = old.map_or(Value::Nil, path);
+            Value::Array(vec![path(name), old, path(new)])
+        });
+        let args = vec![Value::Array(news.collect())];
+        loop {
+            match self.ready().await {
+                Ok(nvim) => {
+                    return nvim.tell("nvim_exec_lua", nvim::lua("environment_there", args));
+                }
+                Err(refusal) if refusal.reason == Reason::Ended => return,
+                // Its setup can wait for a person.
+                Err(_) => sleep(QUIT).await,
+            }
+        }
+    }
+
     /// Something that needs no answer, when Neovim is there.
     pub fn tells(&self, name: &str, args: Vec<Value>) {
         if let Some(nvim) = self.connected() {

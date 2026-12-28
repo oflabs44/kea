@@ -179,7 +179,10 @@ end
 
 -- One note for each language on this machine, when the hands rest in such a file. The server asks for it when a person is
 -- at a window. The file `offered/<name>` says that it was there, and only one Neovim can make it.
-local cannot = false -- Without a tool, there is no note until the next Neovim.
+local cannot = false -- Without a tool, there is no note until the next Neovim, or a new PATH.
+function M.tools_there()
+  cannot = false
+end
 function M.colours_offer(buf)
   local kind = api.nvim_get_current_buf() == buf and KINDS[vim.bo[buf].filetype]
   cannot = cannot or missing() ~= nil
