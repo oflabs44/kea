@@ -949,8 +949,10 @@ fn a_dead_login_that_connections_share_holds_up_no_new_one() {
     ));
     near.host("pc", r#"[ ! -e "$near/dead" ] || exec sleep 60; far"#);
     let _near_server = near.serve();
-    let link = || far.run(&["machine", "list"])["machines"][0]["connection"].take();
-    eventually("it is connected", || link() == "connected from there");
+    eventually("it is connected", || {
+        let list = far.run(&["machine", "list"]);
+        list["machines"][0]["connection"] == "connected from there"
+    });
     near.run(&["project", "list"]);
     let calls = fs::read_to_string(near.path.join("calls")).unwrap();
     let shares = |call: &&str| call.contains("ControlMaster=auto");
