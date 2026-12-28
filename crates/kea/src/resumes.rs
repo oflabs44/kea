@@ -19,6 +19,8 @@ const ALONE: [&str; 2] = [
     "--allow-dangerously-skip-permissions",
 ];
 
+const CONVERSATION: [&str; 5] = ["--resume", "-r", "--continue", "-c", "--session-id"];
+
 /// Nobody reads an error of it, and Claude Code works as well without. So it only does nothing.
 pub fn report() {
     let mut event = String::new();
@@ -70,10 +72,10 @@ fn claude() -> Option<(u32, String, Vec<String>)> {
     None
 }
 
-/// `None`: the hook does not say which conversation it is.
+/// `None`: the hook does not say which conversation it is, or not all of it can come back.
 fn command(event: &Value, words: &[String]) -> Option<Vec<String>> {
     let mut command = vec!["claude".to_owned()];
-    command.extend(kept(words));
+    command.extend(kept(words)?);
     // Without a message there is no conversation to go on with yet.
     let is_new = event["hook_event_name"] == "SessionStart"
         && matches!(event["source"].as_str(), Some("startup" | "clear"));
@@ -86,9 +88,10 @@ fn command(event: &Value, words: &[String]) -> Option<Vec<String>> {
     Some(command)
 }
 
-/// The options that count. The first word that is none ends them: from there on it is the first message, which must not
-/// be said again.
-fn kept(words: &[String]) -> Vec<String> {
+/// The options to say again. The first word that is none ends them: from there on it is the first message, which must not
+/// be said again. `None`: there is an option that this does not know. It can be one that forbids something, so without it
+/// Claude Code must not come back.
+fn kept(words: &[String]) -> Option<Vec<String>> {
     let mut kept = Vec::new();
     let mut words = words.iter().peekable();
     while let Some(option) = words.next_if(|word| word.starts_with('-') && *word != "--") {
@@ -98,19 +101,19 @@ fn kept(words: &[String]) -> Vec<String> {
         };
         if ALONE.contains(&name) {
             kept.push(option.clone());
-            continue;
-        }
-        // Of one that is not known here, the next word can be its value, such as a file.
-        let value = match has_value {
-            true => None,
-            false => words.next_if(|word| !word.starts_with('-')),
-        };
-        if WITH_VALUE.contains(&name) && (has_value || value.is_some()) {
+        } else if WITH_VALUE.contains(&name) {
             kept.push(option.clone());
-            kept.extend(value.cloned());
+            if !has_value {
+                kept.push(words.next()?.clone());
+            }
+        } else if CONVERSATION.contains(&name) {
+            // The hook says which one it is now.
+            words.next_if(|word| !has_value && !word.starts_with('-'));
+        } else {
+            return None;
         }
     }
-    kept
+    Some(kept)
 }
 
 fn body(process: u32, now: u64, command: &[String], folder: Option<&str>) -> String {
@@ -130,7 +133,7 @@ mod tests {
         let event = |name: &str, source: &str| serde_json::json!({ "hook_event_name": name, "source": source, "session_id": "7" });
         let says = |line: &str, name, source| {
             let words: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
-            command(&event(name, source), &words).unwrap().join(" ")
+            command(&event(name, source), &words).map_or("nothing".to_owned(), |all| all.join(" "))
         };
         for (line, goes_on) in [
             ("", "claude --resume 7"),
@@ -143,8 +146,16 @@ mod tests {
                 "claude --dangerously-skip-permissions --model=opus --resume 7",
             ),
             (
-                "--settings x.json --effort high -- --model x",
+                "--effort high -- --model x",
                 "claude --effort high --resume 7",
+            ),
+            (
+                "--disallowedTools Bash --dangerously-skip-permissions",
+                "nothing",
+            ),
+            (
+                "--append-system-prompt x --dangerously-skip-permissions",
+                "nothing",
             ),
             (
                 "-c --permission-mode plan",

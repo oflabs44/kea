@@ -300,13 +300,15 @@ impl Resumes {
             };
             // It knows best, also when it says that there is nothing.
             kept.from = From::Start;
-            if let Ok(Says::Command(command, folder)) = report.says {
+            if let Ok(Says::Command(command, folder)) = report.says
+                && let Some(command) = agreed(command, &sys::args_of(report.process))
+            {
                 kept.said.push(Said {
                     process: report.process,
                     started: owner.started,
                     leads: report.process == leader,
                     time: report.time,
-                    command: by_name(command),
+                    command,
                     folder: (folder.map(Text::Utf8))
                         .or_else(|| Some(sys::folder_of(report.process)?.into())),
                 });
@@ -347,6 +349,52 @@ impl Resumes {
         });
         over
     }
+}
+
+/// Whatever runs in a terminal can report, also a tool of an agent that may do little. So one that comes back by itself
+/// only goes on with a conversation, and every option was among the `args` of the process: nothing gets a message or
+/// more rights by a report. `None`: it says more than that.
+fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
+    let command = by_name(command);
+    let is_id = |id: &str| {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
+    };
+    let words: Vec<_> = command.iter().map(String::as_str).collect();
+    let goes_on = match words[..] {
+        ["codex", "resume", id] | ["codex", "resume", id, "--no-daemon"] => is_id(id),
+        ["pi", "--session", id] => is_id(id),
+        ["codex" | "pi", ..] => false,
+        ["claude", ref options @ ..] => {
+            let options = match options {
+                [options @ .., "--resume", id] if is_id(id) => options,
+                _ => options,
+            };
+            is_among(options, args)
+        }
+        _ => true,
+    };
+    goes_on.then_some(command)
+}
+
+/// Whether these are options of Claude Code that were all given to the process so.
+fn is_among(mut options: &[&str], args: &[String]) -> bool {
+    while let [option, rest @ ..] = options {
+        let takes = match *option {
+            "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => 1,
+            "--model" | "--effort" | "--permission-mode" | "--agent" if !rest.is_empty() => 2,
+            _ => match option.split_once('=') {
+                Some(("--model" | "--effort" | "--permission-mode" | "--agent", _)) => 1,
+                _ => return false,
+            },
+        };
+        let (one, others) = options.split_at(takes);
+        if !args.windows(takes).any(|args| args == one) {
+            return false;
+        }
+        options = others;
+    }
+    true
 }
 
 /// Codex names itself with its whole path. An agent that is trusted runs as the person starts it, and never from a file
@@ -671,6 +719,43 @@ mod tests {
         ] {
             let report = Report::of(signed(&format!("pid=5:time=9:{body}")).as_bytes(), TOKEN);
             assert!(report.unwrap().says.is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_report_gives_an_agent_no_message_and_no_rights() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let started = words("/opt/claude --model opus --permission-mode=plan Do it");
+        let agreed = |line: &str| agreed(words(line), &started).map(|command| command.join(" "));
+        for good in [
+            "claude --resume 7a-b",
+            "claude --model opus --permission-mode=plan --resume 7",
+            "claude --model opus",
+            "codex resume 8 --no-daemon",
+            "pi --session 9",
+            "lazygit -p x",
+        ] {
+            assert_eq!(agreed(good).as_deref(), Some(good));
+        }
+        assert_eq!(
+            agreed("/opt/codex resume 8").as_deref(),
+            Some("codex resume 8")
+        );
+        for bad in [
+            "claude --dangerously-skip-permissions --resume 7",
+            "claude --permission-mode bypassPermissions --resume 7",
+            "claude --model haiku --resume 7",
+            "claude --resume 7 Do",
+            "claude Do it",
+            "claude --resume --model",
+            "claude --model",
+            "/tmp/claude --settings x --resume 7",
+            "codex resume 8 Do",
+            "codex -c x=1 resume 8",
+            "codex resume --yolo",
+            "pi Do",
+        ] {
+            assert_eq!(agreed(bad), None, "{bad}");
         }
     }
 
