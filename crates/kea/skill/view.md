@@ -44,7 +44,7 @@ A FREE DESIGN, for what the person describes. Elements in lower case are Rune's:
   const line = (all: number[]) => all.map((n, at) => `${at ? "L" : "M"}${at * 10} ${40 - n}`).join(" ");
   export const render = (state: { sold: number[] } | null) => { const sold = state?.sold ?? []; return <>
     <box minCol={220} gap={12}>
-      <col gap={4} pad={16} fill="floats" border="line" hover="selected"
+      <col gap={4} pad={16} fill="floats" border="line" hover="hover"
         onPress={() => call("refresh")}>
         <text color="quiet">Sold today</text>
         <text size={40} weight="bold" tabular>{sold.at(-1) ?? 0}</text>
@@ -72,11 +72,15 @@ ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are 
   <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours. The
                      function gets nothing: onEnter={() => call("add", { who: field("who") })}
 
-COLORS: ink, quiet, surface, floats, selected, line, active, done, warning, failed, needs_you, blue,
-  yellow. "done/20" is 20 % of one. Take these names: they are right in dark and in light. "#rrggbb" and
-  "#rrggbbaa" are the same in both, so use them for a brand, with a fill of your own behind the text.
+COLORS: ink, quiet, surface, floats, sidebar, line, active, done, warning, info, failed, needs_you, blue,
+  yellow, hover (what is under the mouse), chosen (the row that one chose), selection (selected text),
+  selected (the line of the cursor in an editor, not for rows). "done/20" is 20 % of one. Take these names:
+  they are right in dark and in light. "#rrggbb" and "#rrggbbaa" are the same in both, so use them for a
+  brand, with a fill of your own behind the text.
 LIMITS: a text has 20,000 letters, all texts of a view 200,000, and the paths of all its shapes 256 KB.
-CORNERS are square, always, also when the person asks for round ones: that is the design of Kea.
+CORNERS are round in Kea, and its parts have them by themselves. For a design of yours, radius="group" is a card
+  or several rows, "control" a button or a field, "part" what lies in one of these, "small" a small button.
+  What lies in something else has smaller corners. No number: so all fits to the rest of the window.
 LENGTHS are in points. "row", "edge", and "step" are the sizes that Kea uses.
 EQUAL COLUMNS: <box minCol={220} gap={12}> has as many as fit, each 220 wide or more. In a narrow pane they
   go below each other. A fixed number, such as the bars of a chart: <box cols={7} gap={8}>.
@@ -87,7 +91,7 @@ ALL OF THEM TAKE (what is in brackets is about the word before it)
   room      pad px py pt pr pb pl, m mx my mt mr mb ml, gap
   place     align="start|center|end|stretch", justify="start|center|end|between", center, wrap, cols={3},
             minCol={220}, pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
-  look      fill, border, borderWidth, outline, outlineWidth, opacity,
+  look      fill, border, borderWidth, radius="group|control|part|small", outline, outlineWidth, opacity,
             shadow="raised|floating|overlay", gradient={["active", "blue"]}, angle={90}, clip
   scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already)
   mouse     hover, press (both are colors), pressScale, cursor="pointer", hoverGroup (on a box. These are

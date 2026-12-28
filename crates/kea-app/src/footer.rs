@@ -1,5 +1,5 @@
-//! The line at the bottom of the window: the folder of the active pane, and where its cursor is, or that
-//! its agent failed. Sizes and spaces are those of `docs/design/app.css`.
+//! What the header of the active pane says beside its title: the folder, what is wrong with a file of the person, the
+//! words of plugins, which name this place the footer, and the state of an editor. And times, in words.
 
 use std::cmp::Reverse;
 use std::path::Path;
@@ -7,37 +7,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kea_client::{FooterWord, Level, ProjectId};
 use rune::text::advance;
-use rune::{Cursor, El, Icon, Tx, el, icon, row, spacer, text};
+use rune::{El, el, text};
 
 use crate::agent::DOT;
-use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::Mode;
 use crate::editor::look::Mark;
-use crate::layout::{EDGE, LINE};
-use crate::order::Did;
-use crate::panel::Choice;
-use crate::tasks;
 use crate::theme::Theme;
-use crate::window::Window;
 
-/// With the line above it.
-pub const HEIGHT: f32 = 32.0 + LINE;
-
-/// The dot on the bell.
-const MARK: f32 = 6.0;
-/// The box of a sign in the corner.
-const SIGN: f32 = 24.0;
-/// The bell ends at the edge, and not its box.
-const END: f32 = EDGE - 6.0;
-/// Between things that have nothing to do with each other, and between the parts of one.
-const APART: f32 = 18.0;
-const NEAR: f32 = 12.0;
-
-static BELL: Icon = Icon::svg(
-    "bell",
-    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4 11.5V7a4 4 0 0 1 8 0v4.5M2 11.5h12M6.5 14h3"/></svg>"#,
-);
+/// Between the words of two plugins.
+const APART: f32 = 12.0;
 
 /// Seconds since 1970, as the server counts them.
 pub fn time() -> u64 {
@@ -51,20 +30,6 @@ pub fn minutes(since: u64, time: u64) -> (u64, u64) {
     (passed / 60, 60 - passed % 60)
 }
 
-/// Which signs in the corner have a dot.
-pub struct Marks {
-    /// An offer, a warning, or an error went away before the person saw it.
-    pub has_missed: bool,
-    /// Whether a task waits for the person. `None`: the sidebar says it.
-    pub has_task: Option<bool>,
-}
-
-/// What plugins say here, by their names, and the width of the footer.
-pub struct Words<'a> {
-    pub all: Vec<&'a FooterWord>,
-    pub width: f32,
-}
-
 /// What each plugin says about this project, or else about the machine.
 pub fn said(all: &[FooterWord], project: Option<ProjectId>) -> Vec<&FooterWord> {
     let is_own = |word: &FooterWord| word.project.is_some() && word.project == project;
@@ -74,9 +39,7 @@ pub fn said(all: &[FooterWord], project: Option<ProjectId>) -> Vec<&FooterWord> 
     all.iter().filter(is_said).collect()
 }
 
-/// A part of the right end.
-const FAILED: &str = "Failed";
-
+/// What the active pane says of itself in its header.
 #[derive(Debug, PartialEq)]
 pub enum Says {
     Words(String),
@@ -107,7 +70,7 @@ pub fn passed(since: u64, time: u64) -> String {
 
 /// The folder that the program last reported (OSC 7), or else the one that the pane started in.
 /// `hosts`: the names of the machine of the pane. A shell that went on to another one, over SSH, reports a
-/// folder that is not there. Then nobody knows the folder, and the footer has none.
+/// folder that is not there. Then nobody knows the folder.
 pub fn folder(
     reported: &str,
     started: &str,
@@ -178,102 +141,33 @@ fn decoded(path: &str) -> Option<String> {
     Some(path.replace(char::is_control, "\u{fffd}"))
 }
 
-/// `machine`: the name of another one, and what is wrong with its connection. This one needs no name.
-/// `trouble`: what is wrong with the file of the person. It takes the place of the machine and the folder.
-/// `words`: they get only the room that all the rest leaves, and go one by one, a warning after the others.
-pub fn view(
-    machine: Option<(&str, Option<&'static str>)>,
-    folder: Option<String>,
-    says: Vec<Says>,
-    trouble: Option<String>,
-    words: Words,
-    marks: Marks,
-    theme: &Theme,
-) -> El {
+/// What is wrong, after its dot. The text gives way to what is at the right end, as a folder does: so it is a child of the
+/// row itself.
+pub fn wrong(trouble: String, theme: &Theme) -> [El; 2] {
+    let dot = el()
+        .size(DOT, DOT)
+        .radius(DOT / 2.0)
+        .fill(rgb(theme.failed));
+    let says = text(trouble.clone()).font(theme.font).color(rgb(theme.ink));
+    let says = says
+        .key("trouble")
+        .role("alert")
+        .label(trouble.clone())
+        // A narrow window does not have all of it.
+        .help(trouble)
+        .min_w(0.0)
+        .truncate();
+    [dot, says]
+}
+
+/// The words that have room in this width. Those that warn go last.
+pub fn fitting(words: Vec<&FooterWord>, mut room: f32, theme: &Theme) -> Vec<El> {
     // Each digit has the same width, so that nothing moves while they change.
     let numbers = theme.font.features("'tnum' 1");
-    let ink = rgb(theme.ink);
-    let wide = |says: &str, font| advance(says, font).ceil();
-    let machine = machine.map(|(name, trouble)| match trouble {
-        Some(trouble) => format!("{name}: {trouble}"),
-        None => name.to_owned(),
-    });
-    // With their whole length.
-    let left: Vec<f32> = match &trouble {
-        Some(trouble) => vec![DOT, wide(trouble, theme.font)],
-        None => (machine.iter().chain(&folder))
-            .map(|says| wide(says, theme.font))
-            .collect(),
-    };
-    let folder = folder.map(|folder| {
-        let folder = text(folder).font(theme.font).color(ink);
-        // The end of a folder says the most.
-        folder.min_w(0.0).truncate_head()
-    });
-    let machine = machine.map(|name| text(name).font(theme.font).color(rgb(theme.quiet)));
-    let trouble = trouble.map(|trouble| {
-        let dot = el()
-            .size(DOT, DOT)
-            .radius(DOT / 2.0)
-            .fill(rgb(theme.failed));
-        let says = text(trouble.clone()).font(theme.font).color(ink);
-        // The text gives way to what is at the right end, as the folder does: so it is a child of
-        // the footer itself.
-        let says = says
-            .key("trouble")
-            .role("alert")
-            .label(trouble.clone())
-            // A narrow window does not have all of it.
-            .help(trouble)
-            .min_w(0.0)
-            .truncate();
-        [dot, says]
-    });
-    let (machine, folder) = match trouble {
-        Some(_) => (None, None),
-        None => (machine, folder),
-    };
-    // The dot is close to its text. A machine and a folder stand further apart.
-    let gap = match trouble {
-        Some(_) => 8.0,
-        None => APART,
-    };
-    let bell = match marks.has_missed {
-        true => "Notifications that you did not see",
-        false => "Notifications",
-    };
-    let bell = sign(
-        "bell",
-        &BELL,
-        bell,
-        marks.has_missed,
-        Action::Notices,
-        theme,
-    );
-    let tasks = marks.has_task.map(|has_task| {
-        let help = match has_task {
-            true => "Tasks: one waits for you",
-            false => "Tasks",
-        };
-        let action = Action::Tasks;
-        sign("tasks", &tasks::SIGN, help, has_task, action, theme)
-    });
-    let signs = SIGN * (1.0 + marks.has_task.map_or(0.0, |_| 1.0));
-    let right: f32 = (says.iter())
-        .map(|says| match says {
-            Says::Words(words) => wide(words, numbers) + NEAR,
-            Says::Failed => wide(FAILED, numbers) + NEAR,
-            Says::Mode(_, word) => wide(word, theme.medium) + NEAR,
-        })
-        .sum();
-    // With a gap for each at the left, and for the space, what is said, and the signs.
-    let gaps = gap * (left.len() + 2) as f32;
-    let taken = EDGE + left.iter().sum::<f32>() + gaps + right + signs + END;
-    let mut room = words.width - taken;
-    let mut fit: Vec<_> = words.all.into_iter().enumerate().collect();
+    let mut fit: Vec<_> = words.into_iter().enumerate().collect();
     fit.sort_by_key(|(_, word)| Reverse(word.level));
     let has_room = |(_, word): &(usize, &FooterWord)| {
-        room -= wide(&word.text, numbers) + APART;
+        room -= advance(&word.text, numbers).ceil() + APART;
         room >= 0.0
     };
     let mut fit: Vec<_> = fit.into_iter().take_while(has_room).collect();
@@ -290,64 +184,10 @@ pub fn view(
             .font(numbers)
             .color(rgb(color))
             .nowrap()
+            .mr(APART)
             .help(format!("From the plugin {}", word.plugin))
     });
-    let words: Vec<El> = words.collect();
-    let says = says.into_iter().map(|says| match says {
-        Says::Words(words) => text(words).font(numbers).color(ink),
-        Says::Failed => (text(FAILED).font(numbers)).color(rgb(Mark::Error.color(theme))),
-        Says::Mode(mode, word) => text(word).font(theme.medium).color(rgb(mode.color(theme))),
-    });
-    row()
-        .pl(EDGE)
-        .pr(END)
-        .gap(gap)
-        .items_center()
-        .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
-        .pt(LINE)
-        .children(trouble.into_iter().flatten())
-        .children(machine)
-        .children(folder)
-        .child(spacer())
-        .child(row().gap(NEAR).children(says))
-        // Without one, there is no gap for them.
-        .children((!words.is_empty()).then(|| row().gap(APART).children(words)))
-        // In the corner, where a longer or shorter text does not move them.
-        .child(row().children(tasks).child(bell))
-}
-
-/// A button in the corner. `is_marked`: with the orange dot.
-fn sign(
-    key: &'static str,
-    sign: &'static Icon,
-    help: &'static str,
-    is_marked: bool,
-    action: Action,
-    theme: &Theme,
-) -> El {
-    let mark = is_marked.then(|| {
-        let dot = el().size(MARK, MARK).radius(MARK / 2.0);
-        dot.fill(rgb(theme.needs_you)).absolute(15.0, 3.0)
-    });
-    let color = if is_marked { theme.ink } else { theme.quiet };
-    el().key(key)
-        .role("button")
-        .label(help)
-        .help(help)
-        .cursor(Cursor::Pointer)
-        .size(SIGN, SIGN)
-        .center()
-        .hover_group()
-        .hover_fill(rgb(theme.selected))
-        .on_press(move |s: &mut Window, tx: &mut Tx| {
-            s.does(Did::Chose(Choice::Act(action)), tx);
-        })
-        .child(
-            icon(sign, 16.0)
-                .color(rgb(color))
-                .group_color(rgb(theme.ink)),
-        )
-        .children(mark)
+    words.collect()
 }
 
 #[cfg(test)]

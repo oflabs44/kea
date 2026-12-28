@@ -3,7 +3,7 @@ import { call } from "@kea/view";
 
 type Look = { used: number; free: number };
 const Card = ({ children, ...props }) => (
-	<col gap={8} pad={16} fill="floats" border="line" {...props}>{children}</col>
+	<col gap={8} pad={16} fill="floats" border="line" radius="group" {...props}>{children}</col>
 );
 
 export function render(looks: Look[] | null) {
@@ -15,7 +15,7 @@ export function render(looks: Look[] | null) {
 	const line = "M" + all.map((look, at) => `${at} ${100 - look.used}`).join(" L");
 	return (
 		<box minCol={240} gap={12} pad="edge">
-			<Card hover="selected" onPress={() => call("look")}>
+			<Card hover="hover" onPress={() => call("look")}>
 				<text color="quiet">Disk used</text>
 				<text size={44} lineHeight={48} weight="bold" color={color} tabular>{now.used} %</text>
 				<text color="quiet">{now.free} GB free. Press to look again</text>

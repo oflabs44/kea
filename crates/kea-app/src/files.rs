@@ -1,5 +1,5 @@
-//! The signs of files, by their names: those of the design (`docs/design/app.js`), which are from Material Icon
-//! Theme (see `NOTICE.md`). They keep their own colours.
+//! The signs of files, by their names: from Material Icon Theme
+//! (see `NOTICE.md`). They keep their own colours.
 
 use rune::Icon;
 

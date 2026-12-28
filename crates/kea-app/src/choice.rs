@@ -3,16 +3,17 @@
 use kea_client::{Cause, PaneId, Reason, Refused};
 use kea_term::{Key, Rgb};
 use rune::text::measure;
-use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, spacer, text};
 
 use crate::agent::{DOT, Sign};
-use crate::button::{self, Is, Rank, button};
+use crate::button::{Is, Rank, button};
 use crate::draw::rgb;
-use crate::layout::{EDGE, TITLE};
+use crate::ground;
+use crate::layout::{self, EDGE, TITLE, round};
 use crate::link::plain;
 use crate::machine::{At, On};
 use crate::order::Did;
-use crate::panel::{LINE_HEIGHT as ROW, PAD as INSIDE};
+use crate::panel::PAD as INSIDE;
 use crate::shortcuts::Opens;
 use crate::theme::Theme;
 use crate::window::Window;
@@ -216,6 +217,8 @@ pub struct Shown<'a> {
 pub const NAME: &str = "New pane";
 /// How strong a pane without the keys shows.
 pub const QUIET: f32 = 0.8;
+/// The height of an entry, with the room below it.
+const TALL: f32 = 48.0;
 const QUESTION: &str = "What do you want here?";
 /// The widest list, and its least room to the edges of the place.
 const WIDTH: f32 = 400.0;
@@ -230,6 +233,7 @@ const BESIDE: f32 = 8.0;
 
 /// The title, in the middle under it the question and the rows, and under them what is to say.
 pub fn show(shown: Shown, theme: &Theme) -> El {
+    let theme = &theme.on(&theme.grounds.content);
     let Shown {
         pane,
         is_active,
@@ -245,7 +249,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
         says = vec![Says::Note(how.to_owned())];
     }
 
-    let width = (w - 2.0 * MARGIN).clamp(0.0, WIDTH);
+    let width = (w - 2.0 * MARGIN).clamp(0.0, 320.0);
     let mut parts = Vec::new();
     let mut tall = 0.0;
     if !opens.is_empty() {
@@ -256,7 +260,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
             width - 2.0 * INSIDE,
         );
         parts.push(question.mx(INSIDE).mb(UNDER));
-        tall += height + UNDER + opens.len() as f32 * ROW;
+        tall += height + UNDER + opens.len() as f32 * TALL;
     }
     parts.extend((opens.iter()).map(|opens| line(pane, opens, chosen, theme).w(width)));
     let rows = tall;
@@ -320,7 +324,7 @@ pub fn start(
         .key("open-folder")
         .on_press(move |s: &mut Window, tx: &mut Tx| s.open_folder(machine, tx));
     let buttons = row().ml(INSIDE).gap(GAP).child(new).child(opens);
-    let top = ((h - height - UNDER - button::HEIGHT) / 2.0)
+    let top = ((h - height - UNDER - layout::BUTTON) / 2.0)
         .floor()
         .max(MARGIN);
     col()
@@ -331,21 +335,6 @@ pub fn start(
         .child(says.mx(INSIDE).mb(UNDER))
         .items_start()
         .child(buttons)
-}
-
-/// A row of the list: the key, a sign, and what it opens.
-fn entry(key: El, sign: El, name: &str, theme: &Theme) -> El {
-    let written = text(name.to_owned()).font(theme.font);
-    row()
-        .label(name.to_owned())
-        .h(ROW)
-        .px(INSIDE)
-        .gap(GAP)
-        .items_center()
-        .hover_fill(rgb(theme.selected))
-        .child(el().w(16.0).child(key))
-        .child(sign)
-        .child(written.color(rgb(theme.ink)).truncate())
 }
 
 /// Text in as many lines as it needs, and how high that is.
@@ -382,18 +371,37 @@ fn under(says: Says, width: f32, theme: &Theme) -> (El, f32) {
 /// One thing that can open. All of it can be clicked.
 fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) -> El {
     let key = opens.key;
-    let written = text(key.to_string())
-        .font(theme.key)
-        .color(rgb(theme.active));
-    let sign = Sign::opens(&opens.runs).view(None, true, theme);
-    let line = entry(written, sign, &opens.name, theme)
+    let name = text(opens.name.clone()).font(theme.medium);
+    let written = text(key.to_string()).font(theme.key).color(rgb(theme.ink));
+    let written = el()
+        .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
+        .center()
+        .radius(round::SMALL)
+        .child(written);
+    let ground = if chosen == Some(key) {
+        ground::chosen(theme)
+    } else {
+        ground::card(theme)
+    };
+    let card = row()
+        .w_full()
+        .h(TALL - 6.0)
+        .pl(12.0)
+        .pr(8.0)
+        .gap(GAP)
+        .items_center()
+        .radius(round::GROUP)
+        .fill(ground)
+        .hover_fill(ground::hover(theme))
+        .child(Sign::opens(&opens.runs).view(None, true, theme))
+        .child(name.color(rgb(theme.ink)))
+        .child(spacer())
+        .child(written.fill(ground::control(theme)));
+    el().h(TALL)
         .key(format!("opens-{key}"))
         .role("menuitem")
-        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick_in(pane, key, tx));
-    match chosen == Some(key) {
-        true => line.fill(rgb(theme.selected)),
-        false => line,
-    }
+        .on_press(move |s: &mut Window, tx: &mut Tx| s.pick_in(pane, key, tx))
+        .child(card)
 }
 
 #[cfg(test)]

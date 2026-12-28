@@ -13,12 +13,13 @@ use rune::text::installed_families;
 use rune::{Cursor, El, Icon, Phase, ScrollSpec, Tx, col, el, icon, row, spacer, text};
 
 use crate::agent::{DOT, PLUS};
-use crate::button::{self, Is, Rank, button};
+use crate::button::{Is, Rank, button};
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::editor::{Editor, stream};
 use crate::folders::PickedFor;
-use crate::layout::{EDGE, LINE, OVER, ROOM, Rect, STEP, TITLE};
+use crate::ground;
+use crate::layout::{self, EDGE, INNER, LINE, OVER, ROOM, Rect, STEP, TITLE, round};
 use crate::machine::HERE;
 use crate::order::Did;
 use crate::pane::Pane;
@@ -26,7 +27,7 @@ use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
 use crate::sidebar;
 use crate::terminal::{Shows, Terminal};
-use crate::theme::Theme;
+use crate::theme::{Theme, sized};
 use crate::window::{Which, Window, bar, cell, cross};
 
 pub const NAME: &str = "Settings";
@@ -45,9 +46,8 @@ static MINUS: Icon = Icon::svg(
 const WAITS: Duration = Duration::from_millis(400);
 const AGAIN: Duration = Duration::from_millis(60);
 
-const PAD: f32 = EDGE;
-/// The column with the names of the groups.
-const GROUP: f32 = 84.0;
+/// So that the words in the cards stand below those of the header.
+const PAD: f32 = INNER - INSIDE;
 const ROW: f32 = 36.0;
 /// With a line of quiet text under the name.
 const HIGH_ROW: f32 = 52.0;
@@ -55,7 +55,7 @@ const HIGH_ROW: f32 = 52.0;
 const INSIDE: f32 = EDGE;
 /// The lines at the top and at the end, about the files.
 const FILE: f32 = 44.0;
-const CONTROL: f32 = button::HEIGHT;
+const CONTROL: f32 = layout::BUTTON;
 /// The name of a font or a theme gets cut at this width.
 const LONGEST: f32 = 168.0;
 /// The rows get tight below the first one, and the way from a name to its control gets long above the second.
@@ -263,7 +263,7 @@ impl Window {
     pub fn set_setting(&mut self, setting: &'static Setting, new: &str) {
         if let Takes::Theme = setting.takes {
             let folder = self.changes.profile.themes().unwrap_or_default();
-            if let Ok(colours) = theme::read(&folder, new).0 {
+            if let Ok(colours) = theme::read(&folder, new).colours {
                 self.set_theme(new.to_owned(), colours);
             }
             return;
@@ -346,19 +346,24 @@ impl Window {
 
     /// `at`: its place. `buttons`: as for [`bar`].
     pub fn page_view(&self, page: &Page, at: Rect, buttons: (f32, f32), shows: &Shows) -> El {
-        let theme = shows.theme;
+        let theme = &shows.theme.on(&shows.theme.grounds.page);
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
-        let title = text(NAME).font(theme.strong).color(rgb(theme.ink));
+        let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
+        // What is wrong with the settings, the page says itself.
+        let wrong = self.wrong(at.w / 2.0);
+        let wrong = wrong.filter(|_| self.settings.fault().is_none());
         let bar = bar(buttons, theme)
+            .window_drag()
             .child(sidebar::sign_of_page(Which::Settings, theme.ink))
             .child(title.ml(STEP - OVER))
+            .children(wrong)
             .child(spacer())
             .child(close);
         let (rows, card) = widths(at.w);
         let height = at.h - TITLE;
-        let (list, needs) = self.rows(page, GROUP + rows, theme);
-        let list = list.w(GROUP + rows + 2.0 * PAD).h_full().px(PAD);
+        let (list, needs) = self.rows(page, rows, theme);
+        let list = list.w(rows + 2.0 * PAD).h_full().px(PAD);
         // With an area that scrolls, Rune draws the whole window again for each key.
         let list = match needs > height {
             true => list.scroll(ScrollSpec::default()),
@@ -366,7 +371,7 @@ impl Window {
         };
         let card = card.map(|width| {
             let card = page.card(width.floor(), height - 2.0 * PAD, shows);
-            card.absolute(GROUP + rows + 2.0 * PAD, PAD)
+            card.absolute(rows + 2.0 * PAD, PAD)
         });
         let body = el().w_full().h(height).clip_corners([0.0; 4]);
         let page = col().w_full().h_full().label(NAME).child(bar);
@@ -379,27 +384,18 @@ impl Window {
         let mut groups = Vec::new();
         let all: Vec<_> = shown().iter().enumerate().collect();
         for group in all.chunk_by(|(_, a), (_, b)| a.group == b.group) {
-            let name = row().w(GROUP).h(ROW).items_center();
-            let name = name.child(
-                text(format!("{:?}", group[0].1.group))
-                    .font(theme.font)
-                    .color(rgb(theme.quiet)),
-            );
+            let name = text(format!("{:?}", group[0].1.group));
+            let name = name.font(sized(theme.strong, 1.0)).color(rgb(theme.ink));
+            let name = row().h(ROW).mt(5.0).px(INSIDE).items_center().child(name);
             let rows = group.iter().map(|(at, setting)| {
                 let (row, height) = self.row(page, *at, setting, theme);
                 needs += height;
                 row
             });
-            let rows = col().w(width - GROUP).children(rows);
-            needs += LINE;
-            groups.push(
-                row()
-                    .w(width)
-                    .pt(LINE)
-                    .border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
-                    .child(name)
-                    .child(rows),
-            );
+            let rows = col().w_full().py(4.0).radius(round::FLOATS).children(rows);
+            let rows = rows.fill(ground::card(theme));
+            needs += ROW + 5.0 + 8.0 + 9.0;
+            groups.push(col().w(width).mb(9.0).child(name).child(rows));
         }
         let (says, is_wrong) = match self.wrong_setting(page) {
             Some(why) => (why.to_owned(), true),
@@ -447,10 +443,7 @@ impl Window {
             .gap(INSIDE)
             .items_center()
             .on_background_press(move |s: &mut Window, _: &mut Tx| s.go_to_row(at));
-        let line = match is_at {
-            true => line.fill(rgb(theme.selected)),
-            false => line,
-        };
+        let line = ground::line(line, is_at, theme);
         let title = text(setting.title).font(theme.font).color(rgb(theme.ink));
         let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
         let name = col()
@@ -484,7 +477,7 @@ impl Window {
 
 /// Of the rows and the card. The rows get most of it, and without enough for both, there is no card.
 pub fn widths(all: f32) -> (f32, Option<f32>) {
-    let room = all - 2.0 * PAD - GROUP;
+    let room = all - 2.0 * PAD;
     let beside = room - PAD;
     let rows = (beside * 0.58).clamp(ROWS.0, ROWS.1);
     match beside - rows {
@@ -515,7 +508,7 @@ fn file(key: &'static str, says: String, is_wrong: bool, theme: &Theme) -> El {
             "Opens the file".to_owned()
         })
         .h(FILE)
-        .pl(GROUP + INSIDE)
+        .pl(INSIDE)
         .gap(8.0)
         .items_center()
         .hover_group()
@@ -533,60 +526,62 @@ pub fn one_of<T: PartialEq + Copy + 'static>(
     theme: &Theme,
     take: impl Fn(&mut Window, T, &mut Tx) + Copy + 'static,
 ) -> El {
-    let parts = values
-        .into_iter()
-        .enumerate()
-        .flat_map(|(nth, (value, word))| {
-            let is_chosen = value == now;
-            let color = if is_chosen { theme.ink } else { theme.quiet };
-            let says = text(word.clone()).font(theme.font).color(rgb(color));
-            let part = part(theme)
-                .key(word.clone())
-                .label(word)
-                .role("radio")
-                .px(10.0)
-                .hover_group()
-                .child(says.group_color(rgb(theme.ink)).min_w(0.0).truncate())
-                .on_press(move |s: &mut Window, tx: &mut Tx| take(s, value, tx));
-            let part = match is_chosen {
-                true => part
-                    .fill(rgb(theme.selected))
-                    .hover_fill(rgb(theme.selected)),
-                false => part,
-            };
-            // Where the frame gives way in a narrow place, only the first words get cut.
-            let part = if nth == 0 {
-                part.min_w(0.0).shrink()
-            } else {
-                part
-            };
-            [(nth > 0).then(|| between(theme)), Some(part)]
-                .into_iter()
-                .flatten()
-        });
+    let parts = values.into_iter().enumerate().map(|(nth, (value, word))| {
+        let is_chosen = value == now;
+        let color = if is_chosen { theme.ink } else { theme.quiet };
+        let says = text(word.clone()).font(theme.font).color(rgb(color));
+        let part = part(theme)
+            .key(word.clone())
+            .label(word)
+            .role("radio")
+            .px(10.0)
+            .hover_group()
+            .child(says.group_color(rgb(theme.ink)).min_w(0.0).truncate())
+            .on_press(move |s: &mut Window, tx: &mut Tx| take(s, value, tx));
+        let part = match is_chosen {
+            true => part.fill(ground::pressed(theme)),
+            false => part,
+        };
+        // Where the frame gives way in a narrow place, only the first words get cut.
+        match nth {
+            0 => part.min_w(0.0).shrink(),
+            _ => part,
+        }
+    });
     frame(edge, theme).children(parts)
 }
 
+/// The height of a switch, and of the knob in it.
+const TRACK: f32 = 20.0;
+const KNOB: f32 = 14.0;
+
 /// Around a control. It has a ground of its own, so that what is chosen in it shows on a band too.
 fn frame(edge: Rgb, theme: &Theme) -> El {
-    let frame = row().h(CONTROL).padding(LINE).fill(rgb(theme.surface));
-    frame.border(LINE, rgb(edge))
+    let line = match edge == theme.line {
+        true => rune::Color::TRANSPARENT,
+        false => rgb(edge),
+    };
+    row()
+        .h(CONTROL)
+        .padding(2.0)
+        .radius(round::CONTROL)
+        .fill(ground::control(theme))
+        .border(LINE, line)
 }
 
 fn part(theme: &Theme) -> El {
-    let part = row().h_full().center().focusable(false);
-    part.hover_fill(rgb(theme.selected).alpha(0.5))
-}
-
-fn between(theme: &Theme) -> El {
-    el().w(LINE).h_full().fill(rgb(theme.line))
+    row()
+        .h_full()
+        .center()
+        .focusable(false)
+        .radius(round::PART)
+        .hover_fill(ground::hover(theme))
 }
 
 /// What stands at the right end of a row.
 fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El {
     let frame = frame(theme.line, theme);
     let part = || part(theme);
-    let between = || between(theme);
     let font = theme.font.features("'tnum' 1");
     match &setting.takes {
         Takes::Number(..) => {
@@ -598,7 +593,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                     .role("button")
                     .label(format!("{}, {says}", setting.title))
                     .w(CONTROL)
-                    .child(icon(sign, 12.0).color(rgb(color)))
+                    .child(icon(sign, layout::icon::TINY).color(rgb(color)))
                     .on_drag(move |s: &mut Window, drag, tx| match drag.phase {
                         Phase::Down => {
                             s.go_to_row(at);
@@ -617,9 +612,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
             let number = row().w(56.0).h_full().center().child(number);
             frame
                 .child(button(&MINUS, -1, "less"))
-                .child(between())
                 .child(number)
-                .child(between())
                 .child(button(&PLUS, 1, "more"))
         }
         Takes::One(words) => {
@@ -632,14 +625,15 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
         }
         Takes::Switch => {
             let is_on = now == "true";
-            let knob = el().size(14.0, 14.0);
+            let knob = el().size(KNOB, KNOB).radius(KNOB / 2.0);
             let (track, knob) = match is_on {
                 true => (theme.active, knob.fill(rgb(theme.surface))),
                 false => (theme.surface, knob.fill(rgb(theme.quiet))),
             };
             let edge = if is_on { theme.active } else { theme.quiet };
             let track = row()
-                .size(36.0, 20.0)
+                .radius(TRACK / 2.0)
+                .size(36.0, TRACK)
                 .px(2.0)
                 .items_center()
                 .fill(rgb(track))
@@ -669,7 +663,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                 .gap(6.0)
                 .max_w(LONGEST)
                 .child(name.min_w(0.0).truncate())
-                .child(icon(&sidebar::OPEN, 14.0).color(rgb(theme.quiet)))
+                .child(icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet)))
                 .on_press(move |s: &mut Window, tx: &mut Tx| {
                     s.go_to_row(at);
                     s.take_row(tx);
@@ -713,9 +707,10 @@ impl Page {
             .w(width)
             // Else the band of a line would cover the frame.
             .padding(LINE)
-            .border(LINE, rgb(theme.line))
+            .radius(round::FLOATS)
+            .border(LINE, ground::hair(theme))
             .child(above)
-            .child(el().w_full().h(LINE).fill(rgb(theme.line)))
+            .child(el().w_full().h(LINE).fill(ground::hair(theme)))
             .child(below)
     }
 }

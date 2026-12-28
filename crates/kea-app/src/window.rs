@@ -15,10 +15,10 @@ use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
-    After, Cells, Content, Direction, EditorRoom, Exit, Label, Layout, Life, Look, Notification,
-    NotificationState, PaneId, PickSource, Profile, ProgramId, ProgramStatus, Project, Question,
-    QuestionId, Reason, Register, Reported, Sender, Settings, Size, Tab, TabId, Text,
-    look::ReduceMotion,
+    After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Label, Layout, Life, Look,
+    Notification, NotificationState, PaneId, PickSource, Profile, ProgramId, ProgramStatus,
+    Project, Question, QuestionId, Reason, Register, Reported, Sender, Settings, Size, Tab, TabId,
+    Text, look::ReduceMotion,
 };
 use kea_nvim::hints::Hint;
 use kea_nvim::talk::Note;
@@ -31,7 +31,7 @@ use rune::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
-use crate::agent::{self, Files, Sign};
+use crate::agent::{self, DOT, Files, Sign};
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::command::Action;
@@ -45,9 +45,10 @@ use crate::editor::talk::Said;
 use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders, PickedFor};
 use crate::follow::{self, Kept};
-use crate::footer::{self, Marks, Says, Words};
+use crate::footer::{self, Says};
+use crate::ground;
 use crate::keys::{Typed, key, typed};
-use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
+use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
 use crate::logos;
@@ -62,11 +63,12 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Folded, Shimmer, Sidebar, Waiting};
+use crate::sidebar::{self, Folded, Sidebar, Waiting};
 use crate::tasks::Tasks;
 use crate::team;
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
+use crate::tools::{self, Names, Tool};
 use crate::view::View;
 
 /// What is with a terminal pane whose program ended.
@@ -95,13 +97,10 @@ const SLOW: f64 = 0.3;
 const NEEDS_PANE: &str = "This command needs a pane, and no pane has the keys.";
 /// Above and below what stands at the bottom of a pane.
 const NOTICE: f32 = 9.0;
-/// How strong the colour is over a terminal that takes the files under the mouse.
-const DROPS: f32 = 0.15;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
 /// of it, without the sidebar.
 const LEAST: (f32, f32) = (480.0, 320.0);
 
-/// Of the design (`docs/design/app.js`).
 pub static CROSS: Icon = Icon::svg(
     "cross",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m4 4 8 8M12 4l-8 8"/></svg>"#,
@@ -109,6 +108,15 @@ pub static CROSS: Icon = Icon::svg(
 
 /// Between the name of a pane and what says that it is zoomed.
 const ZOOMED: f32 = 14.0;
+/// Between the title of a pane and what the header says beside it, and between its parts.
+const BESIDE: f32 = 12.0;
+/// What the buttons of the window leave of a narrow header for its title, and the least room for a folder in it.
+const LEAST_TITLE: f32 = 150.0;
+const LEAST_FOLDER: f32 = 60.0;
+/// What a title keeps beside words about something wrong.
+const LEAST_NAME: f32 = 30.0;
+/// So far the mouse goes on a header before the window goes with it. Until then it is a click.
+const MOVES: f32 = 4.0;
 
 /// The timer for the footer's next minute, for the keys that wait, and below for a mouse that rests.
 const MINUTE: WakeKey = WakeKey::new(1);
@@ -417,9 +425,11 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     // On a Mac, Rune else draws inside the resize that a window manager makes, and the system shows that
     // frame only after the event. A second resize before that can wait a second for a free drawable.
     let app = app.resize_sync(ResizeSync::Off);
-    // On a Mac, the window has no bar of the system, and its buttons are at the top of the sidebar. A
-    // desktop that draws the frame itself, such as Hyprland, keeps its own.
-    let app = app.titlebar(Titlebar::new(TITLE).traffic_lights(14.0, 12.0));
+    // The window has no bar of the system. On a Mac, its buttons are at the top left, level with the words of the headers.
+    let bar = Titlebar::new(TITLE)
+        .traffic_lights(16.0, 15.0)
+        .own_frame(true);
+    let app = app.titlebar(bar);
     let handle = app.handle();
     let wake: Wake = Arc::new(move || {
         handle.update_urgent(|_, _| {});
@@ -435,7 +445,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         if let Ok(settings) = &settings {
             name.clone_from(&settings.theme);
         }
-        let (colours, files) = theme::read(&themes, &name);
+        let theme::Read { colours, files, .. } = theme::read(&themes, &name);
         ((settings, colours), files)
     };
     let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
@@ -554,8 +564,6 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     while let Ok(read) = s.changes.logos.try_recv() {
         s.wrong_logo = read.show();
-        // The footer can come or go.
-        s.resize();
         is_new = true;
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
@@ -679,6 +687,15 @@ pub fn cell(font: TextStyle) -> (f32, f32) {
     (advance("M", font), height)
 }
 
+/// A header with a click of its own is no part that Rune moves the window by.
+fn move_window(_: &mut Window, drag: &mut Drag, tx: &mut Tx) {
+    let has_moved = drag.dx.hypot(drag.dy) >= MOVES;
+    if drag.phase == Phase::Move && has_moved && drag.data == 0.0 {
+        drag.data = 1.0;
+        tx.drag_window();
+    }
+}
+
 /// The mouse on this element is for the grid of an editor.
 fn hears(view: El, pane: On<PaneId>, spot: Spot, is_calm: bool) -> El {
     view.pointer_buttons([PointerButton::Primary, PointerButton::Middle])
@@ -700,30 +717,21 @@ fn at(place: Rect) -> El {
     el().absolute(place.x, place.y).size(place.w, place.h)
 }
 
-/// The place of the panes in a window of this size: above the footer, and beside the sidebar, where there
-/// is room for it. `footer`: its height.
-fn beside((w, h): (f32, f32), has_sidebar: bool, footer: f32) -> Rect {
+/// The place of the panes in a window of this size: beside the sidebar, where there is room for it.
+fn beside((w, h): (f32, f32), has_sidebar: bool) -> Rect {
     let x = match has_sidebar && w >= LEAST.0 {
         true => sidebar::WIDTH,
         false => 0.0,
     };
-    Rect {
-        x,
-        y: 0.0,
-        w: w - x,
-        h: (h - footer).max(0.0),
-    }
+    let w = w - x;
+    Rect { x, y: 0.0, w, h }
 }
 
-/// Where a title begins beside the buttons of the window, which end here. As in the design.
-fn beside_buttons(end: f32) -> f32 {
-    end + 16.0
-}
-
+/// Where the sign of a title begins: above the text of a terminal, or beside the buttons of the window, which end here.
 fn title_left(buttons: (f32, f32)) -> f32 {
     match buttons.0 > 0.0 {
-        true => beside_buttons(buttons.0),
-        false => EDGE - OVER,
+        true => buttons.0 + 6.0,
+        false => layout::INNER - OVER,
     }
 }
 
@@ -739,21 +747,22 @@ pub fn bar(buttons: (f32, f32), theme: &Theme) -> El {
         // The line is not a part of the room.
         .pb(layout::LINE)
         .items_center()
-        .border_sides([0.0, 0.0, layout::LINE, 0.0], rgb(theme.line))
+        .border_sides([0.0, 0.0, layout::LINE, 0.0], ground::hair(theme))
 }
 
 /// The button at the right end of a title bar.
 pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
     el().key("close")
         .label(label)
-        .size(24.0, 24.0)
+        .size(layout::SMALL_BUTTON, layout::SMALL_BUTTON)
         .center()
         .hover_group()
-        .hover_fill(rgb(theme.selected))
+        .radius(round::SMALL)
+        .hover_fill(ground::hover(theme))
         // Under the mouse, or when it is the active one.
         .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
         .child(
-            icon(&CROSS, 14.0)
+            icon(&CROSS, layout::icon::SMALL)
                 .color(rgb(theme.quiet))
                 .group_color(rgb(theme.ink)),
         )
@@ -769,43 +778,36 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // On a Mac, the system draws it.
     cx.help_look(
         HelpLook::system(true)
-            .fill(rgb(theme.selected))
+            .fill(rgb(theme.floats))
             .ink(rgb(theme.ink))
             .font(theme.font)
-            .radius(0.0)
+            .radius(round::SMALL)
             .padding(10.0, 7.0),
     );
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
-    let footer_height = s.footer_height();
-    let area = beside((w, h), s.has_sidebar, footer_height);
+    let area = beside((w, h), s.has_sidebar);
     // The buttons of the window, where the app has to leave room for them.
-    let buttons = cx.chrome_insets();
-    let shimmer = Shimmer::new(cx.is_reduced_motion(), cx.unix_ms());
-    let sidebar = (area.x > 0.0).then(|| {
+    let mut buttons = cx.chrome_insets();
+    let has_sidebar = area.x > 0.0;
+    let sidebar = has_sidebar.then(|| {
         let sidebar = Sidebar {
             listed: sidebar::listed(&s.machines, s.focus(), &s.folded, s.is_slow, s.time),
-            page: s.shown_page(),
-            needs_you: s.tasks_for_person(),
-            has_top: buttons.height > 0.0,
+            leading: buttons.leading,
+            tools: s.tools(),
+            trouble: s.trouble(),
             new_project: s.shortcuts.now.ways(Action::NewProject),
-            height: area.h,
-            shimmer,
+            height: h,
         };
         let place = Rect {
-            x: 0.0,
             w: sidebar::WIDTH,
-            ..area
+            h,
+            ..Rect::default()
         };
-        at(place).child(sidebar.view(theme))
+        let own = theme.on(&theme.grounds.sidebar);
+        at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own))
     });
-    let footer = Rect {
-        x: 0.0,
-        y: area.h,
-        w,
-        h: footer_height,
-    };
     let shows = Shows {
         pane: None,
         theme,
@@ -815,21 +817,20 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             && matches!(s.hears, Hears::Leader(Leader::Off | Leader::Ended)),
         is_lit: s.is_lit,
         composed: &s.composed,
-        shimmer,
         is_calm: cx.is_reduced_motion(),
         rest: 0.0,
     };
     let over = match &s.hears {
         Hears::Leader(Leader::Waits(before)) => {
             let hints = leader::after(&s.shortcuts.now, before);
-            Some(leader::hints(&hints, (w, area.h), theme))
+            Some(leader::hints(&hints, (w, h), theme))
         }
         Hears::Leader(Leader::Off | Leader::Ended) => {
             let hints = s.editor_hints();
-            (!hints.is_empty()).then(|| leader::hints(&hints, (w, area.h), theme))
+            (!hints.is_empty()).then(|| leader::hints(&hints, (w, h), theme))
         }
         Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
-        Hears::Panel(panel) => Some(panel.view((w, h), theme)),
+        Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
     };
     let own = &s.said;
@@ -840,8 +841,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         panes.find(|(_, at)| (at.x + at.w, at.y + at.h) >= (area.x + area.w, area.y + area.h));
     let mut running = s.running.iter();
     let running = corner.and_then(|(pane, _)| running.find(|one| one.id == s.on(pane)));
-    let taken = running.and_then(|running| running.says_now().place((w, area.h)));
-    let said = (own.borrow_mut()).view(None, "Kea", (w, area.h), taken, theme);
+    let taken = running.and_then(|running| running.says_now().place((w, h)));
+    let said = (own.borrow_mut()).view(None, "Kea", (w, h), taken, theme);
     let said = said.filter(|_| !s.has_hints());
     let window = el()
         .w_full()
@@ -857,10 +858,47 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             s.save_setting();
             false
         })
-        .children(sidebar)
-        .children(
-            (footer.h > 0.0).then(|| at(footer).child(s.footer(area.x > 0.0, w).w_full().h_full())),
+        .children(sidebar);
+    let layout = s.layout();
+    // Without the sidebar, the way back to it is at the left, and its buttons are at the right. They stand over the
+    // header there, and it leaves them this room.
+    let is_narrow = w < LEAST.0;
+    let tools = (!has_sidebar).then(|| {
+        let of_pane = layout.as_ref().and_then(|layout| {
+            let panes = s.zoomed(place(layout, area), area).panes;
+            let is_there = |at: &Rect| at.y == 0.0 && at.x + at.w >= w;
+            panes
+                .iter()
+                .find(|(_, at)| is_there(at))
+                .map(|(_, at)| at.w)
+        });
+        let room = match s.shown {
+            Shown::Page(..) => w,
+            _ => of_pane.unwrap_or(w),
+        };
+        let mut all = s.tools();
+        // In a narrow pane, only the first ones: the panel has all the others.
+        all.truncate(tools::fitting(room - LEAST_TITLE));
+        let end = tools::width(all.len()) + STEP;
+        let (first, left) = (buttons.leading + STEP, w - buttons.trailing - end);
+        // There is no room for a sidebar in a narrow window, so there is no way back to it either.
+        let toggle = (!is_narrow).then(|| {
+            buttons.leading = first + layout::BUTTON;
+            el().absolute(first, (TITLE - layout::BUTTON) / 2.0)
+                .child(tools::toggle(theme))
+        });
+        buttons.trailing += end;
+        let all = tools::view(
+            &all,
+            left,
+            w,
+            Names::Below,
+            &theme.on(&theme.grounds.sidebar),
         );
+        let all = el().absolute(left, (TITLE - tools::SIZE) / 2.0).child(all);
+        let both = el().absolute(0.0, 0.0).size(0.0, 0.0);
+        both.children(toggle).child(all)
+    });
     // What the window's own buttons take of a title here.
     let taken = |place: &Rect| {
         let taken = |is_there, buttons| {
@@ -875,12 +913,15 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             taken(place.x + place.w >= w, buttons.trailing),
         )
     };
-    // With no sidebar, a Mac's window moves by the place around its buttons.
-    let handle = (area.x == 0.0 && buttons.leading > 0.0).then(|| {
-        el().absolute(0.0, 0.0)
-            .size(beside_buttons(buttons.leading), TITLE)
-            .window_drag()
-    });
+    // The same header where there is no pane.
+    let empty = || {
+        let place = Rect { h: TITLE, ..area };
+        let name = s.project().map(|(project, _)| &project.id.name[..]);
+        let name = text(name.unwrap_or("Kea").to_owned()).font(theme.medium);
+        let bar = bar(taken(&area), theme).window_drag();
+        let name = name.color(rgb(theme.ink)).nowrap().ml(OVER);
+        at(place).child(bar.child(name).children(s.wrong(f32::MAX)))
+    };
     let page = match (s.shown, &s.page, &s.tasks) {
         (Shown::Page(Which::Settings, _), Some(page), _) => {
             Some(s.page_view(page, area, taken(&area), &shows))
@@ -892,18 +933,19 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     };
     if let Some(page) = page {
         return window
-            .child(at(area).child(page))
-            .children(handle)
+            .child(at(area).clip_corners([0.0; 4]).child(page))
+            .children(tools)
             .children(said)
             .children(over);
     }
-    let Some(layout) = s.layout() else {
+    let Some(layout) = layout else {
         if let Some(machine) = s.has_nothing() {
-            let several = s.machines.len() > 1;
-            let name = several.then(|| &s.machines[machine.0].name[..]);
+            let name = s.name_elsewhere(machine);
             let start = choice::start(machine, name, over.is_none(), (area.w, area.h), theme);
             return window
                 .child(at(area).child(start))
+                .child(empty())
+                .children(tools)
                 .children(said)
                 .children(over);
         }
@@ -912,6 +954,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .map(|says| text(says).font(theme.font).color(rgb(theme.quiet)));
         return window
             .child(at(area).px(EDGE).center().children(says))
+            .child(empty())
+            .children(tools)
             .children(said)
             .children(over);
     };
@@ -926,17 +970,19 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             ..shows
         };
         at(*place)
-            .child(s.pane(pane, (place.w, place.h), taken(place), &shows))
+            .clip_corners([0.0; 4])
+            .child(s.pane(
+                pane,
+                (place.w, place.h),
+                place.y == 0.0,
+                taken(place),
+                &shows,
+            ))
             .key(format!("pane-{}-{}", s.shown.machine().0, pane.id.0))
     });
     let borders = places.borders.iter();
     let lines = borders.map(|border| border.line);
-    let lines = lines.map(|line| at(line).fill(rgb(theme.line)));
-    // An only pane is the active one without a sign.
-    let active = (places.panes.iter())
-        .find(|(pane, _)| Some(s.on(pane)) == s.focus() && !places.borders.is_empty());
-    let active =
-        active.map(|(_, place)| at(layout::frame(*place)).border(layout::LINE, rgb(theme.active)));
+    let lines = lines.map(|line| at(line).fill(ground::hair(theme)));
     let grabs = places.borders.iter().map(|border| {
         let grabbed = border.clone();
         at(border.grab)
@@ -949,12 +995,11 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     });
     window
         .children(panes)
-        .children(handle)
         .children(lines)
-        .children(active)
         .children(grabs)
         .child(at(area).clip_corners([0.0; 4]).children(floats))
         .children(cards)
+        .children(tools)
         .children(said)
         .children(over)
 }
@@ -1192,6 +1237,11 @@ impl Window {
         agent.map(|agent| &agent.reported)
     }
 
+    /// The name of a machine, when it is another one than that of the window.
+    fn name_elsewhere(&self, machine: At) -> Option<&str> {
+        (machine != HERE).then(|| &self.machines[machine.0].name[..])
+    }
+
     pub fn home_of(&self, machine: At) -> Option<PathBuf> {
         match machine {
             HERE => self.home.clone(),
@@ -1199,52 +1249,161 @@ impl Window {
         }
     }
 
-    /// Of the active pane.
-    fn footer(&self, has_sidebar: bool, width: f32) -> El {
-        let focus = self.focus();
-        let panes = self.tab().map(|tab| place(&tab.layout, Rect::default()));
-        let panes = panes.map_or(Vec::new(), |places| places.panes);
-        let pane = panes.iter().find(|(pane, _)| Some(self.on(pane)) == focus);
-        let at = self.shown.machine();
-        let machine = &self.machines[at.0];
-        let terminal = self.running.iter().find(|t| Some(t.id) == focus);
-        let folder = pane.and_then(|(pane, _)| {
-            let home = self.home_of(at);
-            // The folder that one looks into, and not the one where its Neovim works.
-            if let Some(folder) = agent::folder(&pane.content, home.as_deref()) {
-                return Some(folder);
+    /// The buttons of the window.
+    fn tools(&self) -> Vec<Tool> {
+        let one = |which: tools::Which| {
+            let keys = self.shortcuts.now.ways(which.action());
+            let mut ways = keys.split(", ");
+            // The first one of a Mac, and the last one of the others.
+            let way = match cfg!(target_os = "macos") {
+                true => ways.next(),
+                false => ways.last(),
+            };
+            let waits = match which {
+                tools::Which::Notices => {
+                    let mut all = self.notices();
+                    let has_missed = all.any(|(at, one)| self.is_missed(at, one));
+                    has_missed.then(|| "some that you did not see".to_owned())
+                }
+                tools::Which::Tasks => {
+                    let count = self.tasks_for_person();
+                    (count > 0).then(|| format!("{count} for you"))
+                }
+                tools::Which::Find | tools::Which::Settings => None,
+            };
+            Tool {
+                which,
+                keys: way.unwrap_or_default().to_owned(),
+                waits,
+                is_shown: match self.shown {
+                    Shown::Page(Which::Tasks, _) => which == tools::Which::Tasks,
+                    Shown::Page(Which::Settings, _) => which == tools::Which::Settings,
+                    _ => false,
+                },
             }
-            let started = std::ffi::OsString::from(pane.folder.clone());
-            let reported = terminal.map_or("", Running::folder);
-            footer::folder(
-                reported,
-                &started.to_string_lossy(),
-                &machine.hosts,
-                home.as_deref(),
-            )
+        };
+        tools::Which::ALL.map(one).into()
+    }
+
+    /// What is wrong with a file of the person, for a header with so much room. The sidebar says it where it shows: it
+    /// has room for all of the words.
+    pub fn wrong(&self, room: f32) -> Option<El> {
+        let (area, _) = self.area()?;
+        if area.x > 0.0 {
+            return None;
+        }
+        let wrong = footer::wrong(self.trouble()?, &self.theme.on(&self.theme.grounds.content));
+        let wrong = row().gap(STEP).items_center().children(wrong);
+        Some(wrong.ml(BESIDE).min_w(0.0).max_w(room.max(0.0)))
+    }
+
+    /// Beside the title of a pane, in so much `room` for both: how much the title gets, where the pane works at the left,
+    /// and what it says at the right. What it says of itself and what is wrong always have room. For them, the words of
+    /// plugins go first, then the folder, and then the title is cut.
+    fn beside_title(
+        &self,
+        pane: &kea_client::Pane,
+        title: &str,
+        room: f32,
+        theme: &Theme,
+    ) -> (f32, Option<El>, Vec<El>) {
+        let is_active = Some(self.on(pane)) == self.focus();
+        // Each digit has the same width, so that nothing moves while they change.
+        let numbers = theme.font.features("'tnum' 1");
+        let mut left = room;
+        let mut says = Vec::new();
+        for said in is_active.then(|| self.header_says()).into_iter().flatten() {
+            let (said, color) = match said {
+                Says::Words(words) => (words, theme.quiet),
+                Says::Failed => ("The agent failed".to_owned(), theme.failed),
+                Says::Mode(mode, word) => (word.to_owned(), mode.color(theme)),
+            };
+            left -= advance(&said, numbers).ceil() + BESIDE;
+            let said = text(said).font(numbers).color(rgb(color)).mr(BESIDE);
+            says.push(match left >= 0.0 {
+                true => said.nowrap(),
+                false => said.min_w(0.0).truncate(),
+            });
+        }
+        let left_for_title = left.max(0.0);
+        let title_width = advance(title, theme.medium).ceil();
+        let least = left_for_title - title_width.min(LEAST_NAME) - BESIDE;
+        if let Some(wrong) = is_active.then(|| self.wrong(least)).flatten() {
+            let wants = self.trouble().map_or(0.0, |says| {
+                DOT + STEP + advance(&says, theme.font).ceil() + BESIDE
+            });
+            let title_room = (left_for_title - wants).max(title_width.min(LEAST_NAME));
+            return (title_room, Some(wrong), says);
+        }
+        left -= title_width + BESIDE;
+        let folder = self.folder_of(pane).filter(|folder| folder != title);
+        let folder = folder.filter(|_| left >= LEAST_FOLDER);
+        let folder = folder.map(|folder| {
+            let wide = (advance(&folder, theme.font).ceil() + BESIDE).min(left);
+            left -= wide;
+            let folder = text(folder).font(theme.font).color(rgb(theme.quiet));
+            // The end of a folder says the most.
+            folder.ml(BESIDE).max_w(wide - BESIDE).truncate_head()
         });
-        let words = |words| vec![Says::Words(words)];
-        let says = match (self.says_question(), self.agent(focus)) {
-            (Some(question), _) => words(question),
+        // They get only what all the rest leaves.
+        let words = is_active.then(|| footer::fitting(self.words(), left, theme));
+        let words = words.unwrap_or_default();
+        let says = words.into_iter().chain(says).collect();
+        (left_for_title, folder, says)
+    }
+
+    /// Where a program in this pane works, or the folder of its file.
+    fn folder_of(&self, pane: &kea_client::Pane) -> Option<String> {
+        let home = self.home_of(self.shown.machine());
+        match &pane.content {
+            Content::Editor(editor) if !editor.help => {
+                let file = std::ffi::OsString::from(editor.file.clone());
+                let folder = Path::new(&file).parent()?.to_str()?;
+                (!folder.is_empty()).then(|| footer::in_home(folder, home.as_deref()))
+            }
+            Content::Terminal(_) => {
+                let started = std::ffi::OsString::from(pane.folder.clone());
+                let running = self.running.iter().find(|one| one.id == self.on(pane));
+                let hosts = &self.machines[self.shown.machine().0].hosts;
+                footer::folder(
+                    running.map_or("", Running::folder),
+                    &started.to_string_lossy(),
+                    hosts,
+                    home.as_deref(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// The name of a tab is that of its only agent, as in the sidebar.
+    fn name_of_agent(&self, id: On<PaneId>) -> Option<String> {
+        let tab = self.tab()?;
+        let places = place(&tab.layout, Rect::default()).panes;
+        let mut agents = places
+            .iter()
+            .map(|(pane, _)| self.on(pane))
+            .filter(|pane| self.agent(Some(*pane)).is_some());
+        (agents.next() == Some(id) && agents.next().is_none()).then(|| tab.name.clone())?
+    }
+
+    /// What the active pane says of itself in its header.
+    fn header_says(&self) -> Vec<Says> {
+        let focus = self.focus();
+        let running = self.running.iter().find(|one| Some(one.id) == focus);
+        match (self.says_question(), self.agent(focus)) {
+            (Some(question), _) => vec![Says::Words(question)],
             (None, Some(agent)) if agent.status == ProgramStatus::Error => vec![Says::Failed],
             (None, Some(_)) => Vec::new(),
-            (None, None) => terminal.and_then(Running::says).unwrap_or_default(),
-        };
-        let other = (at != HERE).then(|| (&machine.name[..], machine.server.trouble()));
-        let has_missed = self.notices().any(|(at, one)| self.is_missed(at, one));
-        let marks = Marks {
-            has_missed,
-            has_task: (!has_sidebar).then(|| self.tasks_for_person() > 0),
-        };
-        // Those of the machine in front, as its folder. Without a connection, nobody knows whether they are still true.
-        let work = machine.server.now();
+            (None, None) => running.and_then(Running::says).unwrap_or_default(),
+        }
+    }
+
+    /// Those of plugins, of the machine in front. Without a connection, nobody knows whether they are still true.
+    fn words(&self) -> Vec<&FooterWord> {
+        let work = self.machines[self.shown.machine().0].server.now();
         let project = self.project().map(|(project, _)| project.id.id);
-        let words = Words {
-            all: work.map_or(Vec::new(), |work| footer::said(&work.footer, project)),
-            width,
-        };
-        let trouble = self.trouble();
-        footer::view(other, folder, says, trouble, words, marks, &self.theme)
+        work.map_or(Vec::new(), |work| footer::said(&work.footer, project))
     }
 
     // ---- The notifications ----
@@ -1636,14 +1795,6 @@ impl Window {
             .or_else(|| self.wrong_logo.clone())
     }
 
-    /// Without the status bar, nothing else would say what is wrong.
-    fn footer_height(&self) -> f32 {
-        match self.settings.now.status_bar.show || self.trouble().is_some() {
-            true => footer::HEIGHT,
-            false => 0.0,
-        }
-    }
-
     /// The person changed the settings file.
     fn take_settings(&mut self, read: Result<Settings, String>) {
         let had_sidebar = self.settings.now.sidebar.show;
@@ -1762,7 +1913,7 @@ impl Window {
     /// Opens the panel with the themes. One that is wrong is not among them.
     pub fn find_theme(&mut self, tx: &mut Tx) {
         let folder = self.changes.profile.themes().unwrap_or_default();
-        let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
+        let colours = |name: String| Some((theme::read(&folder, &name).colours.ok()?, name));
         let all = theme::names(&folder).into_iter().filter_map(colours);
         let all = all.map(|(colours, name)| (name, colours)).collect();
         self.composed.clear();
@@ -1823,8 +1974,6 @@ impl Window {
     fn check_keys(&mut self) {
         let commands = self.machines[HERE.0].link.commands.borrow().clone();
         self.wrong_key = commands.and_then(|all| self.shortcuts.now.check(&all));
-        // The footer can come or go.
-        self.resize();
     }
 
     /// Takes what the server of this machine says.
@@ -2304,6 +2453,7 @@ impl Window {
                 Choice::Edit(edit) => self.edit(edit, tx),
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 Choice::NewProject(machine) => self.new_project(machine, tx),
+                Choice::NewTab(project) => self.new_tab(project, tx),
                 // It changes only the panel.
                 Choice::Into(_) => {}
                 // They wait for nothing, so they are done above.
@@ -2607,7 +2757,7 @@ impl Window {
     /// Without the sidebar and the footer, and the pixels of a point.
     pub fn area(&self) -> Option<(Rect, f32)> {
         let (size, scale) = self.size?;
-        Some((beside(size, self.has_sidebar, self.footer_height()), scale))
+        Some((beside(size, self.has_sidebar), scale))
     }
 
     /// Whether what has the focus takes text, so that a plain Space is not the leader. A program in a
@@ -2653,8 +2803,7 @@ impl Window {
         let Some((project, _)) = self.project() else {
             return;
         };
-        let machine = &self.machines[project.machine.0];
-        let elsewhere = (self.machines.len() > 1).then(|| machine.name.clone());
+        let elsewhere = self.name_elsewhere(project.machine).map(str::to_owned);
         let text = match source {
             PickSource::Text => self.sought.clone(),
             _ => String::new(),
@@ -2687,8 +2836,7 @@ impl Window {
         if !is_free || self.focus() != Some(machine.on(asked.pane)) {
             return false;
         }
-        let there = &self.machines[machine.0];
-        let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
+        let elsewhere = self.name_elsewhere(machine).map(str::to_owned);
         let source = PickSource::Question(asked.id);
         let (mut search, reader) = Search::new(
             source,
@@ -2814,8 +2962,7 @@ impl Window {
 
     /// The same panel, for whatever one needs a folder.
     pub fn find_folder(&mut self, machine: At, purpose: PickedFor, tx: &mut Tx) {
-        let there = &self.machines[machine.0];
-        let elsewhere = (self.machines.len() > 1).then(|| there.name.clone());
+        let elsewhere = self.name_elsewhere(machine).map(str::to_owned);
         self.composed.clear();
         let folders = Folders::new(machine, elsewhere, purpose);
         self.hear(Hears::Panel(Box::new(Panel::open_folder(folders))));
@@ -3400,13 +3547,7 @@ impl Window {
                 let Some(project) = self.project().map(|(project, _)| project) else {
                     return;
                 };
-                let machine = project.machine;
-                let args = [
-                    ("project".to_owned(), json!(project.id.id)),
-                    ("app".to_owned(), json!("empty")),
-                ];
-                let answer = self.call("tab.new", machine, focus, Map::from_iter(args));
-                self.wait(To::NewTab, machine, answer, tx);
+                self.new_tab(project.machine.on(project.id.id), tx);
             }
             Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
             // The command panel has it for the others.
@@ -3517,18 +3658,18 @@ impl Window {
             },
             Action::Theme => self.find_theme(tx),
             Action::Zoom => self.set_zoom(self.zoom().turn(focus, self.count())),
+            Action::Sidebar if self.size.is_some_and(|((w, _), _)| w < LEAST.0) => {}
             Action::Sidebar => {
                 self.has_sidebar = !self.has_sidebar;
                 self.resize();
             }
             Action::Fold => {
                 if let Some((project, _)) = self.project() {
-                    let team = focus.and_then(|pane| team::of(&self.machines, pane));
                     let project = project.machine.on(project.id.id);
                     let blocks = sidebar::blocks(&self.machines);
                     let block = blocks.iter().find(|block| block.has(project));
                     let head = block.map_or(project, |block| block.turns(&self.folded));
-                    self.folded.turn_here(head, team);
+                    self.folded.turn(head);
                 }
             }
             Action::Local => {
@@ -3666,9 +3807,11 @@ impl Window {
         for (pane, at) in places {
             let running = self.running.iter_mut().find(|t| t.id == pane);
             match running.map(|running| &mut running.what) {
-                Some(What::Terminal(terminal)) => terminal.fit(layout::size(at, mono, scale)),
+                Some(What::Terminal(terminal)) => {
+                    terminal.fit(layout::size(at, layout::TERMINAL, mono, scale))
+                }
                 Some(What::Editor(editor)) => {
-                    let Size { cols, rows, .. } = layout::size(at, text, scale);
+                    let Size { cols, rows, .. } = layout::size(at, layout::ROOM, text, scale);
                     editor.fit(EditorRoom {
                         size: Cells { cols, rows },
                         area: layout::cells(area, text),
@@ -4028,6 +4171,20 @@ impl Window {
         self.call("pane.resize", pane.machine, Some(pane), args)
     }
 
+    fn new_tab(&mut self, project: On<kea_client::ProjectId>, tx: &mut Tx) {
+        let args = [
+            ("project".to_owned(), json!(project.id)),
+            ("app".to_owned(), json!("empty")),
+        ];
+        let answer = self.call(
+            "tab.new",
+            project.machine,
+            self.focus(),
+            Map::from_iter(args),
+        );
+        self.wait(To::NewTab, project.machine, answer, tx);
+    }
+
     /// `machine`: whose server does it. `pane`: it says what went wrong. `None`: there is no connection any
     /// more.
     pub fn call(
@@ -4068,6 +4225,7 @@ impl Window {
         &self,
         pane: &kea_client::Pane,
         size: (f32, f32),
+        is_at_top: bool,
         buttons: (f32, f32),
         shows: &Shows,
     ) -> El {
@@ -4085,6 +4243,7 @@ impl Window {
         };
         let runs = agent::runs(content, agent);
         let title = (self.name_of(id, pane))
+            .or_else(|| self.name_of_agent(id))
             .or_else(|| agent::folder(content, self.home_of(id.machine).as_deref()))
             .unwrap_or_else(|| runs.clone());
         let close = cross(format!("Close {title}"), is_active, theme);
@@ -4121,39 +4280,67 @@ impl Window {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
         };
+        let in_header = theme.on(&theme.grounds.content);
         let (font, color) = match is_awake {
-            true => (theme.strong, theme.ink),
-            false => (theme.font, theme.quiet),
+            true => (theme.medium, in_header.ink),
+            false => (theme.medium, in_header.quiet),
         };
         let left = title_left(buttons);
         let files = Files::of([content]);
         // Between the sign and what is right of the name.
         let room = {
             let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-            size.0 - (left + 20.0 + STEP - OVER) - zoomed - (24.0 + EDGE - 8.0 + buttons.1)
+            let ends = 2.0 * 24.0 + STEP + EDGE - 8.0 + buttons.1;
+            size.0 - (left + 20.0 + STEP - OVER) - zoomed - ends
         };
         let room_for_field = room - files.width();
         let is_named = matches!(&self.hears, Hears::Name(naming) if naming.pane == id);
         // The field has the place of the cross then.
         let close = (!is_named || room_for_field >= naming::NARROWEST).then_some(close);
-        let name = match (&self.hears, status) {
-            (Hears::Name(naming), _) if naming.pane == id => {
+        let (title_room, detail, says) = match is_named {
+            true => (room_for_field, None, Vec::new()),
+            false => self.beside_title(pane, &title, room_for_field, &in_header),
+        };
+        let name = match &self.hears {
+            Hears::Name(naming) if naming.pane == id => {
                 naming.field(runs, font, room_for_field, theme)
             }
-            (_, Some(ProgramStatus::Working)) => shows.shimmer.over(&title, font, theme.ink, room),
-            _ => text(title.clone()).font(font).color(rgb(color)).truncate(),
+            _ => {
+                let name = text(title.clone()).font(font).color(rgb(color));
+                name.max_w(title_room).truncate()
+            }
         };
-        let bar = bar(buttons, theme)
+        let more = tools::more(&title, is_active, theme);
+        let more = more.on_press(move |s: &mut Window, tx: &mut Tx| {
+            s.click_pane(id, tx);
+            s.find(Lists::Pane);
+        });
+        let bar = bar(buttons, theme);
+        // An only pane is the active one without a sign.
+        let bar = match is_active && self.count() > 1 {
+            true => bar.fill(rgb(theme.grounds.header)),
+            false => bar,
+        };
+        let bar = bar
             .child(sign)
             .child(name.ml(STEP - OVER))
             .children(files.view(theme))
             .children(zoomed.map(|(_, says)| says_zoomed(says)))
+            .children(detail)
             .child(spacer())
-            .children(close)
+            .children(says)
+            .child(more)
+            .children(close);
+        let bar = bar
             // Without this, the first press of the two would not reach the pane.
             .press_on_down()
             .on_background_press(move |s: &mut Window, tx: &mut Tx| s.click_pane(id, tx))
             .on_double_press(move |s: &mut Window, _: &mut Tx| s.name_pane(id));
+        // The headers at the top are the title bar of the window too.
+        let bar = match is_at_top {
+            true => bar.on_drag(move_window),
+            false => bar,
+        };
         if has_list {
             return frame.child(choice::show(
                 choice::Shown {
@@ -4210,7 +4397,7 @@ impl Window {
                         .child(terminal.view(&shows).opacity(opacity))
                         .children((self.dragged_over == Some(id)).then(|| {
                             let sign = el().absolute(0.0, 0.0).w_full().h_full();
-                            sign.fill(rgb(theme.active).alpha(DROPS))
+                            sign.fill(ground::drops(theme))
                         }))
                 }
                 What::Editor(editor) => {
@@ -4430,7 +4617,7 @@ pub mod tests {
     use crate::pane::Half;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
-    use kea_client::{Axis, Cause, FooterWord, HiddenPane, Level, ProjectId, Reason, Refused};
+    use kea_client::{Axis, Cause, HiddenPane, Level, ProjectId, Reason, Refused};
     use tokio::sync::{mpsc, watch};
 
     fn no() -> Refused {
@@ -4578,12 +4765,7 @@ pub mod tests {
             let env = rune::Env::new(true, 1.0);
             Fake {
                 woke,
-                window: rune::Runtime::new(
-                    window,
-                    view,
-                    (SIDE + 1000.0, 660.0 + footer::HEIGHT),
-                    env,
-                ),
+                window: rune::Runtime::new(window, view, (SIDE + 1000.0, 660.0), env),
                 server,
                 wants,
                 other,
@@ -4733,6 +4915,15 @@ pub mod tests {
             }
             self.window.pointer_up(to.0, to.1);
             self.frame();
+        }
+
+        /// A click in the middle of what has this key.
+        fn press(&mut self, key: &str) {
+            let all = self.window.elements();
+            let one = all.iter().find(|one| one.key.as_deref() == Some(key));
+            let [x, y, w, h] = one.unwrap_or_else(|| panic!("no {key}")).rect;
+            let at = (x + w / 2.0 - SIDE, y + h / 2.0);
+            self.mouse(at, at);
         }
 
         fn types(&mut self, text: &str) {
@@ -5052,7 +5243,7 @@ export const render = () => <><box fill="#ff0000" w={300} h={200} onDrag={(drag)
         fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
         fake.frame();
         let area = fake.window.state.area().unwrap().0;
-        let from = (area.x + 50.0, area.y + 100.0);
+        let from = (50.0, area.y + 100.0);
         let to = (from.0 + 60.0, from.1);
         // The first one shows where the keys are.
         fake.gets(rune::Key::Enter, false);
@@ -5571,7 +5762,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn the_sidebar_and_the_page_of_the_tasks_share_their_edges() {
+    fn words_that_stand_below_each_other_begin_at_the_same_edge() {
         let mut fake = Fake::new(1, pane(1));
         fake.has_tasks(&[(1, json!({ "state": "next" }), 5)]);
         fake.window
@@ -5585,11 +5776,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let [x, _, w, _] = all.iter().find(is_it).unwrap().rect;
             (x, x + w)
         };
-        let words_begin = layout::EDGE + layout::SIGN + STEP;
-        assert_eq!(place("shop", 0.0).0, words_begin);
-        assert_eq!(place("Tasks", SIDE).0, SIDE + words_begin);
-        assert_eq!(place("Next", SIDE).0, SIDE + words_begin);
-        assert_eq!(place("t", SIDE).0, SIDE + words_begin);
+        assert_eq!(place("Projects", 0.0).0, place("shop", 0.0).0);
+        let begins = place("Tasks", SIDE).0;
+        assert_eq!(place("Next", SIDE).0, begins);
+        assert_eq!(place("t", SIDE).0, begins);
         assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - EDGE);
     }
 
@@ -5601,7 +5791,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn the_ground_of_a_row_touches_the_line_beside_it() {
+    fn the_first_row_touches_the_header_and_the_buttons_stand_in_one_line() {
         let mut fake = Fake::new(1, pane(1));
         let two = [(1000, "shop", 1), (1001, "bar", 2)]
             .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
@@ -5611,35 +5801,108 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             .update(|s, tx| s.does(Did::Chose(Choice::Act(Action::Tasks)), tx));
         fake.frame();
         let all = fake.window.elements();
-        // The line of the title is its last point, and the one between two projects is one point high.
+        // The line of the header is its last point.
         assert_eq!(ends(&all, "project-0-1000").0, TITLE);
-        let (last, next) = (ends(&all, "tab-0-1000").1, ends(&all, "project-0-1001").0);
-        assert_eq!(next - last, layout::LINE);
         assert_eq!(ends(&all, "tasks-done").0, TITLE);
-        assert_eq!(ends(&all, "page-Tasks").1, ends(&all, "page-Settings").0);
-        assert_eq!(ends(&all, "page-Settings").1, 660.0);
+        let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
+        assert_eq!(foot, [(620.0, 652.0); 4]);
+    }
+
+    /// How wide the text shows, and its left edge.
+    fn seen(fake: &mut Fake, says: &str) -> (f32, f32) {
+        fake.frame();
+        let all = fake.window.elements();
+        let one = all.iter().find(|one| one.text.as_deref() == Some(says));
+        let [x, _, w, _] = one.unwrap_or_else(|| panic!("no {says}")).rect;
+        (w, x)
     }
 
     #[test]
-    fn no_two_lines_of_the_sidebar_are_a_few_points_apart() {
+    fn what_is_wrong_has_room_beside_a_title_of_any_length() {
+        let mut fake = Fake::new(1, pane(1));
+        let mut long = tab(1000, &[1]);
+        long.name = Some("a title that is much longer than half of the window ".repeat(4));
+        let mut work = Work {
+            projects: vec![project(1, "shop", vec![long.clone()])],
+            ..Work::default()
+        };
+        work.statuses = vec![crate::sidebar::tests::status(
+            1,
+            json!({ "state": "error" }),
+        )];
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        if let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) {
+            terminal.writes("fine");
+        }
+        fake.window.update(|s, tx| s.act(Action::Sidebar, tx));
+        for width in [520.0, 700.0, 1000.0] {
+            fake.window.set_viewport((width, 700.0), 1.0);
+            fake.window.state.wrong_key = None;
+            let font = fake.window.state.theme.font;
+            let (wide, x) = seen(&mut fake, "The agent failed");
+            assert!(
+                wide >= advance("The agent failed", font) - 1.0,
+                "{wide} at {x} in {width}"
+            );
+            assert!(x + wide <= width);
+            // The words of a fault can be cut, and one still sees that there is one.
+            let fault = "shortcuts.toml, line 3: there is no such command";
+            fake.window.state.wrong_key = Some(fault.to_owned());
+            let (wide, x) = seen(&mut fake, fault);
+            assert!(
+                wide >= 60.0 && x + wide <= width,
+                "{wide} at {x} in {width}"
+            );
+            seen(&mut fake, "The agent failed");
+        }
+    }
+
+    #[test]
+    fn a_project_without_its_owner_says_so_beside_a_name_of_any_length() {
+        let mut fake = Fake::new(1, pane(1));
+        let name = "a project with a very long name";
+        let mut guest = project(1, name, vec![tab(10, &[1])]);
+        guest.owner = serde_json::from_value(json!({ "guest_of": {
+            "machine": "c".repeat(32), "host": "elsewhere", "project": { "id": 1, "name": name }
+        }}))
+        .unwrap();
+        fake.has(vec![guest]);
+        let (wide, x) = seen(&mut fake, "not connected");
+        let font = fake.window.state.theme.font;
+        assert!(wide >= 0.8 * advance("not connected", font) && x + wide < SIDE);
+        assert!(seen(&mut fake, name).0 > 0.0);
+    }
+
+    #[test]
+    fn the_plus_of_a_project_opens_a_tab_there_and_folds_nothing() {
+        let mut fake = Fake::new(1, pane(1));
+        let two = [(1000, "shop", 1), (1001, "bar", 2)]
+            .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
+        fake.has(two.into());
+        fake.called();
+        // The other project than the one in front.
+        fake.press("new-tab-0-1001");
+        let args = json!({ "project": 1001, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", args)]);
+        assert_eq!(fake.window.state.folded, Folded::default());
+    }
+
+    #[test]
+    fn the_foot_of_the_sidebar_is_whole_at_every_height() {
         let mut fake = Fake::new(1, pane(1));
         let two = [(1000, "shop", 1), (1001, "bar", 2)]
             .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
         fake.has(two.into());
         for height in 200..260 {
             let height = height as f32;
-            let size = (SIDE + 1000.0, height + footer::HEIGHT);
+            let size = (SIDE + 1000.0, height);
             fake.window.set_viewport(size, 1.0);
             fake.frame();
             let all = fake.window.elements();
-            let (last, page) = (ends(&all, "tab-0-1001").1, ends(&all, "page-Tasks").0);
-            let between = page - last;
-            // One line, or two with room between them. Below 0, the rows scroll.
-            assert!(
-                between <= layout::LINE || between >= 16.0,
-                "{between} points at {height}"
-            );
-            assert_eq!(ends(&all, "page-Settings").1, height);
+            assert_eq!(ends(&all, "find"), (height - 40.0, height - 8.0));
+            // The rows scroll when they would go into it.
+            assert!(ends(&all, "projects").1 <= height - 48.0);
         }
     }
 
@@ -5657,7 +5920,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.has_tasks(&tasks.collect::<Vec<_>>());
         fake.window.update(|s, tx| s.open_tasks(tx));
         for height in [240.0, 263.0, 301.0] {
-            let size = (SIDE + 1000.0, height + footer::HEIGHT);
+            let size = (SIDE + 1000.0, height);
             fake.window.set_viewport(size, 1.0);
             fake.frame();
             for key in [rune::Key::Down, rune::Key::Up] {
@@ -5949,7 +6212,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), []);
 
         // A click elsewhere: in another pane, and in the footer.
-        for elsewhere in [(100.0, 400.0), (500.0, 660.0 + footer::HEIGHT / 2.0)] {
+        for elsewhere in [(100.0, 400.0), (100.0, 650.0)] {
             opens(&mut fake);
             types(&mut fake, "logs");
             fake.mouse(elsewhere, elsewhere);
@@ -6012,19 +6275,16 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         fake.types("a");
         assert_eq!(fake.typed_into(), [1]);
-        // The rows: the machine until 38, `shop` from 44, its tabs from 72 and 102, `bar` from 146, and
-        // its tab from 174.
-        let press = |fake: &mut Fake, y| fake.mouse((-100.0, y), (-100.0, y));
-        for (y, shown, pane) in [(117.0, 11, 2), (189.0, 20, 4), (87.0, 10, 1)] {
+        for (tab, pane) in [(11, 2), (20, 4), (10, 1)] {
             fake.readers.clear();
-            press(&mut fake, y);
-            assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(shown))));
+            fake.press(&format!("tab-0-{tab}"));
+            assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(tab))));
             fake.types("b");
             assert_eq!(fake.typed_into(), [pane]);
         }
         // Folded, `bar` is where the first tab was, and the window still shows the same tab.
-        press(&mut fake, 58.0);
-        press(&mut fake, 97.0);
+        fake.press("project-0-1");
+        fake.press("project-0-2");
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         assert_eq!(fake.called(), []);
     }
@@ -6042,21 +6302,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         };
         fake.server.send_replace(Server::Known(Arc::new(work)));
         fake.frame();
-        // The rows: the tab from 72, and the agent from 102.
-        for (y, pane) in [(87.0, 1), (117.0, 2)] {
-            fake.mouse((-100.0, y), (-100.0, y));
+        for (row, pane) in [("tab-0-10", 1), ("agent-0-2", 2)] {
+            fake.press(row);
             assert_eq!(fake.window.state.focus(), Some(HERE.on(PaneId(pane))));
         }
-        // The arrow before the sign only folds.
-        fake.called();
-        fake.mouse((-218.0, 87.0), (-218.0, 87.0));
-        assert_eq!(fake.called(), []);
-        fake.mouse((-100.0, 117.0), (-100.0, 117.0));
-        assert_eq!(
-            fake.window.state.focus(),
-            Some(HERE.on(PaneId(2))),
-            "no row is there"
-        );
     }
 
     #[test]
@@ -6111,7 +6360,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let mut fake = Fake::new(1, nested());
         let (w, h) = cell(fake.window.state.theme.mono);
         let fits = |width: f32, height: f32| {
-            let (cols, rows) = ((width - 28.0) / w, (height - 56.0) / h);
+            let (cols, rows) = ((width - 64.0) / w, (height - TITLE - 18.0) / h);
             (cols as u16, rows as u16)
         };
         let sizes = |fake: &mut Fake| {
@@ -6139,6 +6388,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let mut told = fake.window.state.changes.look.subscribe();
         fake.window.update(|s, tx| s.act(Action::Theme, tx));
         assert!(shows(&mut fake) == own);
+        // Else the window would make all of its look again for each frame.
+        assert!(!fake.window.state.dress());
         fake.window.update(|s, tx| s.panel().unwrap().step(1, tx));
         assert!(shows(&mut fake).is_light());
         fake.window.state.close_panel();
@@ -6157,6 +6408,16 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let wrong = Err("themes/a.toml, line 2".to_owned());
         fake.window.state.colours.take(wrong);
         assert!(shows(&mut fake) == new);
+        let has_alert = |fake: &Fake| {
+            let all = fake.window.elements();
+            let alert = all.iter().find(|one| one.key.as_deref() == Some("trouble"));
+            alert.map(|one| one.rect[0])
+        };
+        // Above the foot of the sidebar, and without one in the header.
+        assert!(has_alert(&fake).unwrap() < SIDE);
+        fake.window.update(|s, tx| s.act(Action::Sidebar, tx));
+        fake.frame();
+        assert!(has_alert(&fake).unwrap() < SIDE + 1000.0);
         let says = fake.window.state.trouble().unwrap();
         assert!(
             says.contains("line 2. The colours from before still work"),
@@ -6175,17 +6436,15 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let read = |text: &str| Settings::read(text, &Profile::choose(None).unwrap());
         let window = &mut fake.window.state;
         window.take_settings(read("status_bar.show = false\nfont.size = 28"));
-        assert_eq!(window.footer_height(), 0.0);
         let after = sizes(&mut fake);
         assert_eq!(after.len(), 2);
         for (before, after) in before.iter().zip(&after) {
             assert!(after.0 <= before.0 / 2 && after.1 < before.1, "{after:?}");
         }
-        // The footer comes back to say it, and the font stays.
+        // The header says it, and the font stays.
         let window = &mut fake.window.state;
         window.take_settings(read("font.size = 5"));
         assert!(window.trouble().unwrap().contains("line 1"));
-        assert_eq!(window.footer_height(), footer::HEIGHT);
         assert_eq!(window.theme.mono.size, 28.0);
         // A window that opened with a wrong file has no other machines, also when the file is right again.
         window.others = Others::Unknown;
@@ -6198,10 +6457,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     #[test]
     fn the_words_of_plugins_take_only_the_room_that_is_left() {
         let mut fake = Fake::new(1, pane(1));
-        // Each part of the footer with its text, and where it begins and ends.
+        // Each part of the header with its text, and where it begins and ends.
         let parts = |fake: &Fake| {
             let all = fake.window.elements().into_iter();
-            let all = all.filter(|one| one.rect[1] >= 660.0);
+            let all = all.filter(|one| one.rect[0] >= SIDE && one.rect[1] < TITLE);
             let part = |one: rune::ElementInfo| {
                 let [x, _, w, _] = one.rect;
                 (one.text.unwrap_or_default().to_string(), x, x + w)
@@ -6243,13 +6502,13 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             // The one that warns stays when others have to go.
             let at = if at + 1 == words.len() { 19 } else { at };
             assert_eq!(*text, format!("The word number {at:02} of them all"));
-            assert!(*from >= end + layout::EDGE, "{after:?}");
+            assert!(*from >= end + BESIDE, "{after:?}");
             end = *to;
         }
-        assert!(end <= SIDE + 1000.0 - 24.0, "{after:?}");
+        assert!(end <= SIDE + 1000.0 - 48.0, "{after:?}");
         // One more would have had no room.
         let (_, from, to) = words[0];
-        assert!(from - folder.2 < to - from + 4.0 * 18.0, "{after:?}");
+        assert!(from - folder.2 < to - from + 4.0 * BESIDE, "{after:?}");
         says(&mut fake, 0);
         assert_eq!(parts(&fake), before);
     }
@@ -6561,6 +6820,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(copied(&mut fake), None);
         fake.mouse((300.0, 48.0), (1.0, 48.0));
         assert_eq!(copied(&mut fake).as_deref(), Some("kea"));
+        // Beside the text and above it: the room there is a part of the terminal.
+        fake.mouse((4.0, 56.0), (300.0, 56.0));
+        assert_eq!(copied(&mut fake).as_deref(), Some("kea"));
+        fake.mouse((996.0, 46.0), (1.0, 46.0));
+        assert_eq!(copied(&mut fake).as_deref(), Some("kea"));
     }
 
     #[test]
@@ -6743,8 +7007,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         };
         fake.has(projects(vec![tab(10, &[1]), tab(11, &[2])], &[3, 4]));
         fake.frame();
-        // The row below the two tabs.
-        fake.mouse((-100.0, 147.0), (-100.0, 147.0));
+        fake.press("hidden-0-1");
         assert_eq!(
             field(&mut fake),
             Some(Choice::BringBack(HERE.on(PaneId(3))))
@@ -7340,7 +7603,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.refuses();
             assert_eq!(fake.window.state.focus(), None);
             assert_eq!(fake.window.state.said.borrow().first(), Some(says));
-            // The status bar is for what is wrong with a file.
+            // A header is for what is wrong with a file.
             assert_eq!(fake.window.state.trouble(), None);
             fake.waits_for(10.1);
             assert_eq!(fake.window.state.said.borrow().first(), None);
@@ -7726,21 +7989,19 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn nothing_moves_for_an_agent_that_worked_when_its_machine_went_away() {
-        // The light over a name wakes the window again and again, also where it rests between two times.
+    fn nothing_moves_for_an_agent_that_works_also_when_its_machine_went_away() {
         fn is_still(fake: &mut Fake) -> bool {
             fake.waits_for(1.0);
             let next = fake.window.next_wake();
             !fake.window.animating() && next.is_none_or(|next| next.as_secs() >= 10)
         }
-        // In its row, and in the title of its pane.
         let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
         let mut work = Work::clone(fake.other.borrow().last().unwrap());
         let works = json!({ "pane": 1, "state": "working" });
         work.statuses = vec![serde_json::from_value(works).unwrap()];
         let work = Arc::new(work);
         fake.other_is(Server::Known(work.clone()));
-        assert!(!is_still(&mut fake));
+        assert!(is_still(&mut fake));
         fake.other_is(Server::Away {
             // The next whole minute, which the window waits for, is far away.
             since: footer::time(),
@@ -8709,7 +8970,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.called(), []);
         // The last line does the same, also in a pane without the keys.
         focus_is(&mut fake, 1);
-        fake.mouse((600.0, 415.0), (600.0, 415.0));
+        fake.press("opens-o");
         assert!(fake.window.state.searches().is_some());
         fake.called();
         fake.window

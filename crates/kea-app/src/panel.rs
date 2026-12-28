@@ -20,23 +20,26 @@ use rune::{
 use crate::agent::{self, Sign, word};
 use crate::call::Call;
 use crate::command::{Action, COMMANDS, Command};
-use crate::draw::{AROUND, floating, rgb};
+use crate::draw::{floating, rgb};
 use crate::editor::command;
 use crate::editor::talk::{Asked, is_replace};
 use crate::files;
 use crate::folders::PickedFor;
 use crate::folders::{Folders, HOME};
 use crate::footer;
+use crate::ground;
 use crate::keys::{Typed, key, typed};
-use crate::layout::{EDGE, LINE, Rect, TITLE, place};
+use crate::layout::{self, EDGE, LINE, Rect, TITLE, place};
 use crate::link::{Server, Work};
-use crate::machine::{At, Machine, On, works};
+use crate::machine::{At, HERE, Machine, On, works};
 use crate::new_project::NewProject;
 use crate::notices;
 use crate::page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
 use crate::sidebar::Waiting;
+use crate::sidebar::blocks;
+use crate::team::{self, Agent, Teams};
 use crate::terminal::Shows;
 use crate::theme::Theme;
 use crate::window::Window;
@@ -71,11 +74,15 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
+    /// The helpers of the orchestrator in this tab that are done.
+    Done(On<TabId>),
     Themes,
     /// The fonts of this machine.
     Fonts,
     /// What the editors said last.
     Notices,
+    /// What one can do with the active pane.
+    Pane,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +115,8 @@ pub enum Choice {
     /// Opens the panel with the folders of this machine.
     Folders(At),
     NewProject(At),
+    /// In this project, also when another one is in front.
+    NewTab(On<ProjectId>),
     /// Connects with this machine now.
     Connect(At),
     /// Looks into this folder: the panel stays, with this in its field.
@@ -161,10 +170,54 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
             })
             .collect();
     }
+    if let Lists::Done(tab) = *lists {
+        let teams = Teams::new(machines);
+        let done = team::done(&teams, &blocks(machines), tab);
+        let line = |agent: Agent| {
+            let work = machines[agent.machine.0].server.last()?;
+            let does = match agent.place() {
+                Waiting::Shown(tab, pane) => Choice::Show(tab, Some(pane)),
+                Waiting::Hidden(pane) => Choice::BringBack(pane),
+            };
+            let did = teams.says(agent.id()).unwrap_or_default();
+            let there = &machines[agent.machine.0].name;
+            let did = match agent.machine {
+                HERE => did.to_owned(),
+                _ => format!("{there}, {did}"),
+            };
+            let name = teams.name(agent);
+            let line = line(
+                work,
+                agent.pane,
+                did.clone(),
+                &format!("{name} {did}"),
+                does,
+            );
+            Some(Line { name, ..line })
+        };
+        return done.into_iter().filter_map(line).collect();
+    }
+    if *lists == Lists::Pane {
+        let own = COMMANDS.iter().filter(|command| {
+            matches!(
+                command.action,
+                Action::Split(_) | Action::Zoom | Action::Name | Action::Lead | Action::Close
+            )
+        });
+        let own = own.map(|command| Line {
+            sign: None,
+            name: command.says.to_owned(),
+            status: None,
+            place: keys.ways(command.action),
+            finds: command.says.to_owned(),
+            does: Choice::Act(command.action),
+        });
+        return own.collect();
+    }
     let mut lines = Vec::new();
     for (at, machine, work) in works(machines) {
-        // With only one, there is nothing to tell apart.
-        let name = (machines.len() > 1).then_some(&machine.name[..]);
+        // What is on this machine needs no name of it.
+        let name = (at != HERE).then_some(&machine.name[..]);
         let projects = work.projects.iter();
         lines.extend(projects.flat_map(|project| places(at, name, work, project)));
     }
@@ -346,7 +399,9 @@ impl Lines {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
                 Lists::Notices if self.all.is_empty() => "Nobody said anything yet.",
-                Lists::Hidden(_) | Lists::Notices => "Nothing has this name.",
+                Lists::Hidden(_) | Lists::Done(_) | Lists::Notices | Lists::Pane => {
+                    "Nothing has this name."
+                }
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
             };
@@ -671,9 +726,11 @@ impl Panel {
             Has::Lines(lines) => match &lines.lists {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
+                Lists::Done(_) => "Go to a helper that is done".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
                 Lists::Fonts => "Change the font".to_owned(),
                 Lists::Notices => "Notifications".to_owned(),
+                Lists::Pane => "What to do with this pane".to_owned(),
             },
         }
     }
@@ -694,7 +751,7 @@ impl Panel {
             .caret_color(rgb(theme.ink))
             // As in the command line of an editor: one always sees where one types.
             .caret_blink(false)
-            .selection_color(rgb(theme.selected))
+            .selection_color(rgb(theme.selection))
             .placeholder(asks, rgb(theme.quiet))
             .no_focus_ring()
             .on_edit_opt(|s: &mut Window| s.panel().map(|panel| &mut panel.typed))
@@ -904,13 +961,14 @@ fn card(stand: &Stand, label: String, theme: &Theme) -> El {
         .absolute(stand.x - LINE, stand.top - LINE)
         .w(stand.width + 2.0 * LINE)
         .padding(LINE);
-    floating(card, AROUND, theme)
+    floating(card, theme)
 }
 
 /// What stands under the field or the question of a card, with the line between them.
 fn below(list: El, theme: &Theme) -> El {
+    let list = el().w_full().py(6.0).child(list);
     let part = col().w_full().pt(LINE).child(list);
-    part.border_sides([LINE, 0.0, 0.0, 0.0], rgb(theme.line))
+    part.border_sides([LINE, 0.0, 0.0, 0.0], ground::hair(theme))
 }
 
 /// A line of the list.
@@ -922,15 +980,12 @@ pub fn one_of(line: El, is_chosen: bool, theme: &Theme) -> El {
         .gap(10.0)
         .items_center()
         .focusable(false);
-    match is_chosen {
-        true => line.fill(rgb(theme.selected)),
-        false => line.hover_fill(rgb(theme.selected).alpha(0.5)),
-    }
+    ground::line(line, is_chosen, theme)
 }
 
 /// The command line of Neovim, with its completion or history. All keys go to Neovim. `shows`: that of the editor.
 pub fn command_line(line: &CommandLine, home: &Home, shows: &Shows) -> El {
-    let theme = shows.theme;
+    let theme = &shows.theme.on(&shows.theme.grounds.floats);
     let stand = home.stand(&COMMAND);
     let list = line.list.as_ref().filter(|list| !list.rows.is_empty());
     let all = list.map_or(0, |list| list.all);
@@ -1116,7 +1171,7 @@ fn offer(list: &List, at: usize, says: &str, shows: &Shows) -> El {
         .on_press(move |s: &mut Window, tx: &mut Tx| s.step_command(steps, tx));
     let name = says.to_owned();
     let says = text(name.clone()).font(theme.text);
-    let sign = (list.source == Source::Files).then(|| icon(files::sign(&name), 16.0));
+    let sign = (list.source == Source::Files).then(|| icon(files::sign(&name), layout::icon::FULL));
     let says = says.color(rgb(theme.ink));
     // Else the words stand under those of the command, right of its sign.
     let says = says.ml(if sign.is_none() { shows.cell.0 } else { 0.0 });

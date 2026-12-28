@@ -355,7 +355,7 @@ See section 8. A view can be in one of three places. The plugin can suggest one,
 
 1. A pane.
 2. A floating pane, for a quick look.
-3. A small status entry in the sidebar or the status bar.
+3. A small status entry in the sidebar or a header.
 
 ## 8. Plugins
 
@@ -382,7 +382,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 - The server sends the view's code to the app. This is how a plugin on the PC shows its view on the Mac.
 - **Views are described, not drawn:** rows, text, lists, buttons, fields. Kea draws them natively. Kea offers its code view, diff view, and terminal as ready parts. Kea clips a view to its place, so it cannot paint over Kea's own parts.
 - The view engine is **`rune-psychoscript`**. It is sandboxed and has time and memory limits. Kea does the swap itself: a new version starts beside the old one, gets its state, and must draw once before it is shown. Text fields belong to the app.
-- A view is **TSX with Rune's own elements**, in any design that the person describes, **and with Kea's own parts** (list, section, button, field) beside them, which look like Kea with no effort. Corners are square in both. There is no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
+- A view is **TSX with Rune's own elements**, in any design that the person describes, **and with Kea's own parts** (list, section, button, field) beside them, which look like Kea with no effort. Corners are round in both: Kea's parts have them by themselves, and an element says the name of its size. There is no build step. It is not React: there are no hooks and no HTML. State is a variable in the file, and the view hands it over at a reload. A wrong element or property is an error.
 - The background part runs in **Node, one process per plugin, inside two layers**: Node's own permission switches, and a sandbox of the operating system around the process (bubblewrap on Linux, `sandbox-exec` on macOS). The sandbox is what enforces. The switches give clear errors and close more doors. Node runs TypeScript that only adds types: no `enum`, and imports end in `.ts`.
 - **Kea brings its own Node.** At the first plugin it downloads one pinned version into its own folder, checks it against a checksum that is built into Kea, and never uses the one on the PATH. A scheduled check looks at Node's security releases, and a fix for the pinned version starts a new Kea release, so nobody has to remember it. With no network at the first plugin, plugins stay off with a clear error, and everything else in Kea works.
 - Packages are in the plugin's own `node_modules`, installed before it loads. Kea never installs at load time.
@@ -494,6 +494,8 @@ command = ["claude"]
 - `new_pane` lists what a new pane can open. An entry without a command is the person's shell. One with `action = "pick.files"` finds a file of the project and opens it in that pane. An empty pane in the window shows this list and starts nothing before the person chose. On the command line, `kea split` and `kea tab new` still start the shell when no program is given.
 - The leader that Kea starts with is `ctrl+b`, as in the design (24 December 2026). `ctrl+space` did not reach Kea: Hyprland and macOS take it. Twice sends it to the program, which Claude Code needs for its own `ctrl+b`.
 - **A theme gives colours to roles**, such as text, muted, danger, or added line. Apps and plugins ask for a role, never for a colour. A theme is a file: `themes/<name>.toml` beside the settings. `kea-client` reads it, makes the colours that it does not have, and checks it, for the window and for `kea theme`.
+- **A theme names few colours, and one rule makes what lies on each ground** (Oladayo, 28 December 2026: "if this causes us to adjust the way we do theming, then so be it"). The grounds are the content, the sidebar, what floats, and the cards of a page. For each, `kea-client` makes the text, the quiet text, the thin line, and the layers for "under the mouse", "pressed", and "chosen", once when the theme loads. A layer gets stronger until one sees it, and the text until one can read it there. No part of the window mixes such a colour itself. The `selected` of a theme is only the line of the cursor in an editor.
+- **A colour that Kea does not know is left out, and is no error,** so that a theme of a newer Kea works in an older one. `kea theme check` names each, because it can be a typing error.
 - The editor's code colours come from the theme, by the meaning of each highlight, or stay Neovim's own.
 
 | Group | Lives on | Has |

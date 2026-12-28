@@ -11,7 +11,7 @@ kea plugin add plugins/claude-week     once on each machine
 kea claude-week left                   how much is left, and when the new week begins
 ```
 
-Each Claude Code that starts in a new pane then tells it how much of the week is used, and the footer shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When the footer stays empty after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there.
+Each Claude Code that starts in a new pane then tells it how much of the week is used, and the header of the pane with the keys shows `Week: 38% left`. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When the footer stays empty after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there.
 
 ## Make one
 
@@ -140,7 +140,7 @@ export function start({ notify }: Kea) {
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time, so change it with `state.change`, which gets the old value, and keeps and returns the new one, with no other change between. Its function is not `async`. A `get` and then a `set` could lose what another command kept. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case. A line `kea notify` with `--on` or `--profile` is refused, because another Kea does not know that a plugin asks. A line that runs `kea` through another program, such as `env` or `setsid`, gets around these checks: it is full trust too.
-- **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words at the bottom of the window, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
+- **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words in the header of the pane that has the keys, at its right end, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
 - **`footer({ text: "19:48" }, { project: 3 })`** is for one project, by its number or its name. A window shows each plugin once: with the text for the project in front, or else with the one for the machine. So write no name of a project into the text. `footer(undefined, { project: 3 })` takes only this one away, and a project that is removed takes its text with it.
 - **The projects** come from a line in `run`: `"kea project list --json"` prints `{ "projects": [{ "id", "name", "folders", … }] }`. Nothing tells a plugin yet that there is a new one, or which project a call comes from. So ask again on your timer.
 - **Times are those of the person.** `new Date(time).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })` gives `Monday 14:00`. The zone is that of the machine where the plugin runs, as it was at the last load.
@@ -227,14 +227,14 @@ A design of your own:
 | `<picture src>` | a PNG or JPEG in the folder of the plugin, at most 2 MB |
 
 ```tsx
-<col gap={4} pad={16} fill="floats" border="line" hover="selected" onPress={() => call("refresh")}>
+<col gap={4} pad={16} fill="floats" border="line" radius="group" hover="hover" onPress={() => call("refresh")}>
 	<text color="quiet">Sold today</text>
 	<text size={40} weight="bold">{sold}</text>
 </col>
 ```
 
-- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are square, as everywhere in Kea. One that does not exist is an error with its line.
-- **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `#rrggbb` is the same in both.
+- **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, `"part"`, or `"small"`, and with no number. One that does not exist is an error with its line.
+- **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.

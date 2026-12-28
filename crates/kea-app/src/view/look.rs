@@ -8,9 +8,8 @@ use rune::{
 use serde_json::{Map, Value};
 
 use crate::draw::rgb;
-use crate::editor::look::Mark;
 use crate::editor::markdown::is_link;
-use crate::layout::{EDGE, ROW, STEP};
+use crate::layout::{EDGE, ROW, STEP, round};
 use crate::theme::{Theme, row_of};
 use crate::view::parts::{Event, Kind, Own, said};
 use crate::view::picture::{Picture, Pictures};
@@ -26,7 +25,7 @@ const MOST_SLIDE: f64 = 100.0;
 const MOST_STOPS: usize = 16;
 
 /// What works in Rune, and not in a view.
-const OFF: [(&str, &str); 17] = [
+const OFF: [(&str, &str); 16] = [
     (
         "raise",
         "it would paint over what Kea itself shows. The last one in a <box> is on top",
@@ -53,8 +52,7 @@ const OFF: [(&str, &str); 17] = [
         "an element is at its new place at once. Use 'enter' and 'exit'",
     ),
     ("matchedCrop", "a view has no 'matched'"),
-    ("radius", "the corners in Kea are square"),
-    ("corners", "the corners in Kea are square"),
+    ("corners", "all four are alike. Use radius=\"group\""),
     (
         "focusable",
         "Kea has the keys: they go to all that has onPress",
@@ -194,7 +192,12 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
             }
             "gradient" => later(e, &mut all.stops, p.stops()?),
             "angle" => later(e, &mut all.angle, p.within(-MOST, MOST)?),
-            "clip" => p.when(e, square)?,
+            "radius" => {
+                let sizes = [round::GROUP, round::CONTROL, round::PART, round::SMALL];
+                let radius = sizes[p.one_of(&["group", "control", "part", "small"])?];
+                later(e, &mut all.radius, radius)
+            }
+            "clip" => later(e, &mut all.clips, p.flag()?),
             "scrollY" => later(e, &mut all.scrolls.1, p.flag()?),
             "scrollX" => later(e, &mut all.scrolls.0, p.flag()?),
             "stickBottom" => later(e, &mut all.sticks, p.flag()?),
@@ -276,8 +279,8 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
 }
 
 /// Cuts what is in it at all four sides. Of `clip_x` and `clip_y`, Rune takes only the last one.
-fn square(e: El) -> El {
-    e.clip_corners([0.0; 4])
+fn cut(e: El, radius: f32) -> El {
+    e.clip_corners([radius; 4])
 }
 
 /// What needs more than one property.
@@ -285,6 +288,8 @@ fn square(e: El) -> El {
 struct Later {
     border: (Option<f32>, Option<Color>),
     outline: (Option<f32>, Option<Color>),
+    radius: f32,
+    clips: bool,
     stops: Vec<(f32, Color)>,
     angle: f32,
     /// To the side, and up and down.
@@ -305,6 +310,12 @@ fn later<T>(e: El, place: &mut T, value: T) -> El {
 impl Later {
     fn put_on(self, mut e: El, theme: &Theme) -> Got<El> {
         let line = rgb(theme.line);
+        if self.radius > 0.0 {
+            e = e.radius(self.radius);
+        }
+        if self.clips {
+            e = cut(e, self.radius);
+        }
         if let (width, color) = self.border
             && (width, color) != (None, None)
         {
@@ -483,16 +494,21 @@ impl Prop<'_> {
     }
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 18] = [
     "ink",
     "quiet",
     "surface",
     "floats",
+    "sidebar",
+    "hover",
+    "chosen",
     "selected",
+    "selection",
     "line",
     "active",
     "done",
     "warning",
+    "info",
     "failed",
     "needs_you",
     "blue",
@@ -506,15 +522,20 @@ pub fn color(own: &str, theme: &Theme) -> Option<Color> {
         None => (own, 100),
     };
     let color = match name {
-        "ink" => rgb(theme.ink),
-        "quiet" => rgb(theme.quiet),
+        "ink" => rgb(theme.grounds.view.ink),
+        "quiet" => rgb(theme.grounds.view.quiet),
         "surface" => rgb(theme.surface),
         "floats" => rgb(theme.floats),
+        "sidebar" => rgb(theme.sidebar),
+        "hover" => rgb(theme.grounds.plain(theme.grounds.view.hover)),
+        "chosen" => rgb(theme.grounds.plain(theme.grounds.view.chosen)),
         "selected" => rgb(theme.selected),
+        "selection" => rgb(theme.selection),
         "line" => rgb(theme.line),
         "active" => rgb(theme.active),
         "done" => rgb(theme.done),
-        "warning" => rgb(Mark::Warning.color(theme)),
+        "warning" => rgb(theme.warning),
+        "info" => rgb(theme.info),
         "failed" => rgb(theme.failed),
         "needs_you" => rgb(theme.needs_you),
         "blue" => rgb(theme.terminal[kea_client::theme::BLUE]),
@@ -826,7 +847,7 @@ fn picture(own: &Own, with: &With) -> Got<El> {
             let says = text(super::safe(&format!("{src}: {why}")));
             // In the room of the picture, and not over what is beside it.
             let says = says.font(theme.font).color(rgb(theme.quiet));
-            square(el()).child(says.wrap().w_full().min_w(0.0))
+            cut(el(), 0.0).child(says.wrap().w_full().min_w(0.0))
         }
         Some(Picture::Waits(_) | Picture::Reads(_)) | None => el(),
     }
