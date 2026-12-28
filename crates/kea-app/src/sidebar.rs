@@ -109,7 +109,8 @@ static ELBOW: Icon = Icon::svg(
     r#"<svg viewBox="0 0 10.5 10.5"><path fill="none" stroke="currentColor" stroke-width="1" d="M.5 0V5A5 5 0 0 0 5.5 10H10.5"/></svg>"#,
 );
 
-/// How the name of an agent that works looks: dimmed, and a soft band of light crosses it, then rests.
+/// How the name of an agent that works looks: as any other at rest, and a soft band of light makes it brighter, then
+/// rests.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Shimmer {
     /// The person wants less motion.
@@ -134,11 +135,7 @@ impl Shimmer {
     fn over(self, name: &str, font: TextStyle, color: Rgb, under_mouse: Rgb, room: f32) -> El {
         let (width, height) = measure(name, &[], font, None);
         let width = width.ceil().min(room.max(0.0));
-        let written = |alpha| {
-            named(name, font, color)
-                .color(rgb(color).alpha(alpha))
-                .w(width)
-        };
+        let written = |color| named(name, font, color).w(width);
         let Self::Moves { wait } = self else {
             return named(name, font, color).group_color(rgb(under_mouse));
         };
@@ -159,15 +156,15 @@ impl Shimmer {
             }
         };
         let part = || el().absolute(0.0, 0.0).size(BAND, height);
-        let bright = written(1.0).absolute(0.0, 0.0);
+        let bright = written(under_mouse).absolute(0.0, 0.0);
         let bright = part().looping(slide(BAND, -SPAN)).child(bright);
         let band = part()
             .clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0)
             .looping(slide(-BAND, SPAN))
             .a11y_hidden()
             .child(bright);
-        let dim = written(0.65).group_color(rgb(under_mouse));
-        el().size(width, height).child(dim).child(band)
+        let base = written(color).group_color(rgb(under_mouse));
+        el().size(width, height).child(base).child(band)
     }
 }
 
@@ -1301,7 +1298,8 @@ impl Row<'_> {
         }
         // After the name: the sign of its files, the state, and the edge.
         let room = WIDTH - 2.0 * SIDE - left - self.files.width() - STEP - STATE - 12.0;
-        shimmer.over(&self.name, font, ink, theme.ink, room)
+        // Also a chosen one starts from the colour at rest, so that the light can be seen on it.
+        shimmer.over(&self.name, font, resting(theme), theme.ink, room)
     }
 
     /// `line`: the colour of the line from an orchestrator to its agents.
@@ -1371,7 +1369,7 @@ impl Row<'_> {
         // The chosen one has the full ink, and the others stand back a little.
         let ink = match is_chosen {
             true => theme.ink,
-            false => mix(theme.ink, theme.quiet, 0.45),
+            false => resting(theme),
         };
         match self.is {
             Is::Open(id) | Is::Folded(id) | Is::Bare(id) => {
@@ -1558,6 +1556,11 @@ fn tab_key(tab: On<TabId>) -> String {
 
 fn agent_key(pane: On<PaneId>) -> String {
     format!("agent-{}-{}", pane.machine.0, pane.id.0)
+}
+
+/// The name of a tab or an agent that is not the chosen one.
+fn resting(theme: &Theme) -> Rgb {
+    mix(theme.ink, theme.quiet, 0.45)
 }
 
 fn named(name: &str, font: TextStyle, color: Rgb) -> El {
