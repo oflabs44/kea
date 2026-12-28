@@ -19,6 +19,7 @@ mod kinds;
 mod layout;
 mod leader;
 mod link;
+mod logos;
 mod machine;
 mod naming;
 mod new_project;

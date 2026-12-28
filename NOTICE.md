@@ -150,4 +150,4 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - The file for a dark or a light background, to match it. The two coloured ones are the same, so Kea has one of them for all themes. The one-colour files are for "a layout where all logos are monochrome". The design still has such a one.
 - A quarter of its width stays free on each side.
 
-**Claude's** logo is not used. The [guidelines](https://www.anthropic.com/legal/trademark-guidelines) of Anthropic (read on 24 December 2026) allow it only in materials that they approved before. So Claude has Kea's own sign, as all other agents do.
+**Claude's** logo is not used. The [guidelines](https://www.anthropic.com/legal/trademark-guidelines) of Anthropic (read on 24 December 2026) allow it only in materials that they approved before. So Claude has Kea's own sign, as all other agents do. A person can put a logo into [a folder of their own](docs/settings.md#logos-of-agents), and none of those is in this repository or in a build.

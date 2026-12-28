@@ -50,6 +50,7 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
+use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::new_project::{NewProject, Wrote};
@@ -140,6 +141,8 @@ pub struct Window {
     pub sends: Option<(At, Answer)>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
+    /// What is wrong with a logo of the person.
+    wrong_logo: Option<String>,
     pub settings: Kept<Settings>,
     colours: Kept<Colours>,
     pub changes: Changes,
@@ -203,6 +206,7 @@ pub struct Changes {
     keys: mpsc::Receiver<Read>,
     /// With the theme that they name.
     settings: mpsc::Receiver<(Result<Settings, String>, Result<Colours, String>)>,
+    logos: mpsc::Receiver<logos::Read>,
     /// To the server of each machine, for the programs there.
     look: watch::Sender<Look>,
 }
@@ -441,11 +445,14 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
     };
     let colours = Kept::new(colours, Colours::of_kea);
     let (tell_look, looks) = watch::channel(look(&colours.now));
+    let (own, logos) = logos::follow(&profile, wake.clone())?;
+    let wrong_logo = own.show();
     let changes = Changes {
         wake: wake.clone(),
         profile: profile.clone(),
         keys,
         settings,
+        logos,
         look: tell_look,
     };
     let settings = Kept::new(read, Settings::default);
@@ -463,7 +470,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
             At(1 + at.ok_or_else(|| format!("no machine '{name}' is in the settings"))?)
         }
     };
-    let window = Window::new(
+    let mut window = Window::new(
         (machines, others),
         pane.map_or(Shown::First, |pane| Shown::With(at.on(pane))),
         shortcuts,
@@ -471,6 +478,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         changes,
         paths,
     );
+    window.wrong_logo = wrong_logo;
     #[cfg(not(feature = "timing"))]
     let app = app.on_frame_drawn(|_| crate::glide::drawn());
     #[cfg(feature = "timing")]
@@ -543,6 +551,12 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new |= closed;
     if let Some(until) = until {
         tx.wake_at_key(SAID, until);
+    }
+    while let Ok(read) = s.changes.logos.try_recv() {
+        s.wrong_logo = read.show();
+        // The footer can come or go.
+        s.resize();
+        is_new = true;
     }
     while let Ok((settings, colours)) = s.changes.settings.try_recv() {
         s.colours.take(colours);
@@ -1014,9 +1028,17 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
             let to = move |s: &Window| (s.focus(), s.empty.is_some(), program(s));
             let (machine, before) = (s.shown.machine(), (!s.order.waits()).then(|| to(s)));
             tx.read_clipboard(move |s: &mut Window, content, tx| {
-                let text = content.text();
-                if s.shown.machine() != machine || before.is_some_and(|before| before != to(s)) {
+                let (files, text) = (content.files(), content.text());
+                // Files cannot wait until somebody knows the pane.
+                let is_lost = before.map_or(!files.is_empty(), |before| before != to(s));
+                if s.shown.machine() != machine || is_lost {
                     s.complain(INPUT_DROPPED, tx.clock());
+                } else if !files.is_empty()
+                    && let Some((Some(pane), false, _)) = before
+                    && matches!(s.what(pane), Some(What::Terminal(_)))
+                {
+                    // Before the text: a file manager puts the names of the files there.
+                    s.give_files(pane, files, tx.clock());
                 } else if !text.is_empty() {
                     s.does(Did::Paste(text.to_owned()), tx);
                 } else if let Some(image) = content.image() {
@@ -1060,6 +1082,7 @@ impl Window {
             draft_of_project: None,
             sends: None,
             wrong_key: None,
+            wrong_logo: None,
             changes,
             paths,
             page: None,
@@ -1597,6 +1620,7 @@ impl Window {
         (self.shortcuts.trouble("keys").or_else(keys))
             .or_else(settings)
             .or_else(colours)
+            .or_else(|| self.wrong_logo.clone())
     }
 
     /// Without the status bar, nothing else would say what is wrong.
@@ -2057,18 +2081,18 @@ impl Window {
         if let Some(tab) = self.at() {
             self.click(tab, Some(pane), tx);
         }
+        self.give_files(pane, files, tx.clock());
+    }
+
+    /// The terminal gets the paths of these files of this machine, also when it is on another one.
+    fn give_files(&mut self, pane: On<PaneId>, files: &[PathBuf], now: f64) {
         if pane.machine != HERE {
             // The paths mean nothing there, or another file.
             let says = match files {
                 [one] => one.file_name().unwrap_or_default().display().to_string(),
                 all => format!("{} files", all.len()),
             };
-            return self.copy_to(
-                pane,
-                dropped::What::Files(files.to_vec()),
-                &says,
-                tx.clock(),
-            );
+            return self.copy_to(pane, dropped::What::Files(files.to_vec()), &says, now);
         }
         let files = files
             .iter()
@@ -4494,6 +4518,7 @@ pub mod tests {
                     }),
                     keys: std::sync::mpsc::channel().1,
                     settings: std::sync::mpsc::channel().1,
+                    logos: std::sync::mpsc::channel().1,
                     look: watch::channel(look(&Colours::of_kea())).0,
                 },
                 Paths {
@@ -7632,6 +7657,39 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         }
         fake.frame();
         assert_eq!(typed_here(&mut fake), "");
+    }
+
+    #[test]
+    fn copied_files_go_the_way_of_dropped_ones_and_not_as_their_names() {
+        let file = || PathBuf::from("/a b/it's.png");
+        let copied = || rune::ClipboardContent::new("it's.png").with_files([file()]);
+        let pastes = |fake: &mut Fake, content: rune::ClipboardContent| {
+            presses_paste(fake);
+            for one in fake.window.take_clipboard_read_requests() {
+                fake.window.complete_clipboard_read(one.id, content.clone());
+            }
+            fake.frame();
+        };
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.other_called();
+        pastes(&mut fake, copied());
+        assert!(!fake.other_called().1.contains(&"pane.drop"));
+        let copies = fake.copies.pop().unwrap();
+        assert_eq!((copies.pane, copies.program), (PaneId(1), ProgramId(101)));
+        assert!(matches!(&copies.what, dropped::What::Files(all) if *all == [file()]));
+
+        let running =
+            json!({ "program": 5, "command": "claude", "state": { "running": { "pid": 1 } } });
+        let mut fake = Fake::empty();
+        has_program(&mut fake, running, false);
+        fake.called();
+        pastes(&mut fake, copied());
+        let args = json!({ "pane": 1, "files": ["/a b/it's.png"] });
+        assert!(fake.called().contains(&("pane.drop", args)));
+        assert_eq!(typed_last(&mut fake), "");
+        // Words stay words, also when they are a path.
+        pastes(&mut fake, "/a b/it's.png".into());
+        assert_eq!(typed_last(&mut fake), "/a b/it's.png");
     }
 
     #[test]
