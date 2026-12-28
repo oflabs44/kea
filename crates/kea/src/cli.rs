@@ -408,14 +408,11 @@ async fn own_place(profile: &Profile) -> Option<String> {
         (Owner::Here {}, None) => String::new(),
     };
     let role = AgentRole::of(pane, &all, &tasks);
-    let name = |there: &There| {
-        kea_client::name_of(profile, &there.machine).unwrap_or_else(|| there.host.clone())
-    };
     let rules = match role {
         AgentRole::Orchestrator { .. } => guide::orchestrator_rules(profile),
         AgentRole::Helper(_) | AgentRole::None => String::new(),
     };
-    Some(place + &guide::role_lines(role, &all, &tasks, name) + &rules)
+    Some(place + &guide::role_lines(role, &all, &tasks) + &rules)
 }
 
 /// Asks the server of this machine about the pane that this program runs in. `answer`: a message that came here.
@@ -1199,6 +1196,8 @@ fn read<'a>(
         let long = match &*command.name {
             "pane.send" | "message.send" | "notify.send" => "text",
             "task.new" | "task.wait" => "about",
+            "task.create" | "task.reply" | "task.ask" | "task.block" => "text",
+            "task.complete" => "result",
             "task.done" => "report",
             "project.new" => "goal",
             _ => "",
@@ -1303,7 +1302,7 @@ fn command_help(command: &Command) -> String {
         if !fields.is_empty() {
             help += &format!("\n{title}:\n");
         }
-        for field in fields {
+        for field in fields.iter().filter(|field| !field.is_old()) {
             let about = &field.about;
             let is_argument = title == "Arguments";
             let name = match is_argument {
@@ -1331,7 +1330,12 @@ fn help(built_in: &str, json: bool, commands: &[Command]) -> String {
     if json {
         return format!("{}\n", json!({ "commands": commands }));
     }
-    let commands = list(&commands.iter().collect::<Vec<_>>());
+    let commands = list(
+        &commands
+            .iter()
+            .filter(|command| !command.is_old)
+            .collect::<Vec<_>>(),
+    );
     format!("{built_in}\nCommands of the server:\n{commands}")
 }
 
@@ -1400,8 +1404,17 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::Task => {
                 (serde_json::from_value(value.clone()).ok()).map(crate::tasks::list)
             }
-            (Kind::Task, Some(value)) => (serde_json::from_value(value.clone()).ok())
-                .map(|task| crate::tasks::whole(task, is_far)),
+            (Kind::Task, Some(value)) => {
+                let task = serde_json::from_value(value.clone()).ok();
+                let thread = crate::tasks::Thread {
+                    entries: (result.remove("thread"))
+                        .and_then(|all| serde_json::from_value(all).ok())
+                        .unwrap_or_default(),
+                    after: result.remove("after").and_then(|after| after.as_u64()),
+                    gone: result.remove("gone").and_then(|gone| gone.as_u64()),
+                };
+                task.map(|task| crate::tasks::whole(task, thread, is_far))
+            }
             (Kind::List(kind), Some(value))
                 if **kind == Kind::PickRow && command.name != "pick.question" =>
             {

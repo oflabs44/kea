@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Giver, Level, Message, MessageState, PaneId, ProjectId, Status, Task, TaskState, There, Told,
-    WaitsFor, Wanted, Watch,
+    Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, ProjectId, Status, Task,
+    TaskState, There, Told, WaitsFor, Wanted, Watch,
 };
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
@@ -20,15 +20,17 @@ use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 use crate::watch::Waiting;
-use crate::{FarLine, NotTold, far, notify, sys};
+use crate::{FarLine, NotTold, far, notify, sys, threads};
 
 /// Of all projects. With the longest titles, they still fit in one message with the largest state.
 const MOST_OPEN: usize = 300;
 const MOST_DONE: usize = 200;
 /// Of a title, in characters.
 const LONGEST_TITLE: usize = 100;
+const LONGEST_LAST: usize = 120;
 /// So many of those that are done are in the list.
 const DONE_IN_LIST: usize = 10;
+const LONGEST_DONE_WHEN: usize = 1000;
 /// Of a command that somebody waits for, in bytes.
 const LONGEST_COMMAND: usize = 1000;
 /// After so long, in seconds, an agent hears that its task still waits: one day.
@@ -81,24 +83,35 @@ pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
 }
 
 /// As the state has them. [`Model::shown_tasks`] is what every client gets with each change.
-pub fn without_texts(tasks: &[Task]) -> Vec<Task> {
-    let mut tasks = without_long_texts(tasks);
+pub fn without_texts(saved: &Saved) -> Vec<Task> {
+    let mut tasks = without_long_texts(saved);
     for task in &mut tasks {
         if let TaskState::Waits { on, .. } = &mut task.state
             && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
         {
             what.watch = None;
         }
+        task.last = None;
     }
     tasks
 }
 
-fn without_long_texts(tasks: &[Task]) -> Vec<Task> {
-    let mut tasks = tasks.to_vec();
+/// With what the list says of each thread.
+fn without_long_texts(saved: &Saved) -> Vec<Task> {
+    let mut tasks = saved.tasks.to_vec();
     for task in &mut tasks {
-        (task.about, task.output) = (None, None);
+        (task.about, task.done_when, task.output) = (None, None, None);
+        if let Some(thread) = saved.threads.get(&task.id) {
+            (task.entries, task.questions) = (thread.count(), thread.open().len() as u64);
+            let newest = thread.read(None).pop();
+            task.last = newest.map(|one| first_line(&one.text, LONGEST_LAST));
+        }
         match &mut task.state {
-            TaskState::Done { report, .. } => *report = None,
+            TaskState::Done { report, .. } => {
+                if let Some(report) = report.take() {
+                    task.last = Some(first_line(&report, LONGEST_LAST));
+                }
+            }
             TaskState::Waits { on, .. } => match on {
                 WaitsFor::Person(what) | WaitsFor::Outside(what) => what.about = None,
                 WaitsFor::Task { .. } => {}
@@ -107,6 +120,18 @@ fn without_long_texts(tasks: &[Task]) -> Vec<Task> {
         }
     }
     tasks
+}
+
+/// For a line of a list, with at most so many characters.
+fn first_line(text: &str, most: usize) -> String {
+    let line = harmless(text.trim().lines().next().unwrap_or_default());
+    match line.trim().char_indices().nth(most) {
+        Some(_) => {
+            let cut: String = line.trim().chars().take(most - 1).collect();
+            format!("{}…", cut.trim_end())
+        }
+        None => line.trim().to_owned(),
+    }
 }
 
 impl Model {
@@ -141,6 +166,18 @@ pub struct Unheard {
     text: String,
 }
 
+impl Unheard {
+    pub fn new(task: &Task, level: Level, text: String) -> Unheard {
+        Unheard {
+            task: task.id,
+            project: task.project,
+            level,
+            title: task.title.clone(),
+            text,
+        }
+    }
+}
+
 /// One line of Kea about a task, for the agent in this pane.
 fn line(
     saved: &mut Saved,
@@ -150,7 +187,7 @@ fn line(
     what: &str,
 ) -> Result<u64, Refusal> {
     let more = match at(saved, task) {
-        Ok(_) => format!(". More: \"$KEA_BIN\" task show {task}"),
+        Ok(_) => format!(". More: \"$KEA_BIN\" task read {task}"),
         // Somebody cancelled it.
         Err(_) => String::new(),
     };
@@ -162,6 +199,7 @@ fn line(
         to,
         answers: None,
         task: Some(task),
+        entry: None,
         about_role: false,
         since: now(),
         state: MessageState::Waiting,
@@ -208,7 +246,7 @@ fn hear(
         _ => String::new(),
     };
     let (goes_on, what) = match event {
-        Event::Done(other) => (true, format!("goes on: task {other} is done")),
+        Event::Done(other) => (true, format!("goes on: task {other} is completed")),
         Event::Time => (true, "goes on: its time has come".to_owned()),
         Event::Command => (
             true,
@@ -296,6 +334,39 @@ pub struct Owed {
     by: Option<PaneId>,
     text: String,
     since: u64,
+    /// The text of an entry in the thread. Else it is about the state of the task.
+    #[serde(default)]
+    pub is_entry: bool,
+}
+
+/// Puts an entry of a thread on its way to an agent on another machine, which does not have the task itself.
+pub fn owe_entry(saved: &mut Saved, task: &Task, entry: &Entry, to: There) {
+    let (id, title, number) = (task.id, &task.title, entry.number);
+    let what = match entry.kind {
+        EntryKind::Question => format!("question {number} in"),
+        EntryKind::Answer { .. } => "an answer in".to_owned(),
+        EntryKind::Note => "a note in".to_owned(),
+    };
+    let how = match entry.kind {
+        EntryKind::Question => format!("Answer it: \"$KEA_BIN\" task reply {number} -"),
+        _ => format!("More: \"$KEA_BIN\" task read {id}"),
+    };
+    let text = format!(
+        "{what} the thread of task {id} {title:?}:\n{}\n{how}, with --on and the machine that this is from",
+        threads::start_of(&entry.text).0
+    );
+    let owed = Owed {
+        id: saved.number(),
+        task: id,
+        project: task.project,
+        title: title.clone(),
+        to,
+        by: entry.by.pane(),
+        text,
+        since: now(),
+        is_entry: true,
+    };
+    saved.owed.push(owed);
 }
 
 /// Sends each owed line, also those from before a new start.
@@ -385,8 +456,8 @@ fn tell(
     let (giver, project) = (task.giver.clone(), task.project);
     let (what, card) = match news {
         News::Done => (
-            "is done".to_owned(),
-            Some((Level::Info, "It is done.".to_owned())),
+            "is completed".to_owned(),
+            Some((Level::Info, "It is completed.".to_owned())),
         ),
         News::Person => {
             let what = for_person(&task.state).unwrap_or_default();
@@ -396,24 +467,24 @@ fn tell(
             )
         }
         News::Free => {
-            let card = "It is not done, and nobody does it any more.".to_owned();
+            let card = "It is not completed, and nobody does it any more.".to_owned();
             (
-                "is not done, and nobody does it any more".to_owned(),
+                "is not completed, and nobody does it any more".to_owned(),
                 Some((Level::Info, card)),
             )
         }
         News::Silent(Silence::Ended) => {
-            let card = "It is not done, and its agent ended.".to_owned();
+            let card = "It is not completed, and its agent ended.".to_owned();
             (
-                "is not done, and its agent ended".to_owned(),
+                "is not completed, and its agent ended".to_owned(),
                 Some((Level::Warning, card)),
             )
         }
         News::Silent(Silence::Rests) => {
-            ("still says 'working', and its agent is at its prompt. That is no error when it has work in the background".to_owned(), None)
+            ("still says 'claimed', and its agent is at its prompt. That is no error when it has work in the background".to_owned(), None)
         }
         News::Silent(Silence::Blocked) => {
-            let what = "still says 'working', but its agent waits for the person";
+            let what = "still says 'claimed', but its agent waits for the person";
             (what.to_owned(), None)
         }
     };
@@ -430,7 +501,7 @@ fn tell(
     }
     if let Giver::There { from_there: to } = giver {
         // Only the newest of a task counts.
-        saved.owed.retain(|one| one.task != id);
+        saved.owed.retain(|one| one.task != id || one.is_entry);
         let owed = Owed {
             id: saved.number(),
             task: id,
@@ -439,9 +510,10 @@ fn tell(
             to,
             by,
             text: format!(
-                "{what}. More: \"$KEA_BIN\" task show {id}, with --on and the machine that this is from"
+                "{what}. More: \"$KEA_BIN\" task read {id}, with --on and the machine that this is from"
             ),
             since: now(),
+            is_entry: false,
         };
         saved.owed.push(owed);
         return Ok(None);
@@ -460,6 +532,28 @@ fn tell(
         title,
         text,
     }))
+}
+
+/// The end of a task, for each pane here that follows it, but not for those who hear it anyway: who gave it, and whose
+/// own task waited for it.
+fn tell_followers(
+    saved: &mut Saved,
+    model: &Model,
+    id: u64,
+    caller: Option<PaneId>,
+) -> Result<(), Refusal> {
+    let task = saved.tasks[at(saved, id)?].clone();
+    let what = format!("task {id} {:?} is completed", task.title);
+    for pane in threads::followers(saved, &task) {
+        let hears = |one: &Task| waits_for(one) == Some(id) && one.pane() == Some(pane);
+        if [caller, task.giver.pane()].contains(&Some(pane)) || saved.tasks.iter().any(hears) {
+            continue;
+        }
+        if saved.count(caller, pane, now()).is_ok() {
+            let _ = line(saved, model, pane, id, &what);
+        }
+    }
+    Ok(())
 }
 
 /// The same for what somebody did with a command. Nobody hears of their own doing.
@@ -509,7 +603,11 @@ fn silence(
     };
     let is_silent = matches!(task.state, TaskState::Working { .. }) && task.told != Told::Rests;
     // Who asked the one that gave the task can only wait for the answer.
-    if !is_silent || from.is_some_and(|from| saved.has_asked(pane, from, task.since)) {
+    let waits = saved.threads.get(&task.id);
+    if !is_silent
+        || waits.is_some_and(|thread| thread.has_asked(pane))
+        || from.is_some_and(|from| saved.has_asked(pane, from, task.since))
+    {
         return None;
     }
     let says = says?;
@@ -539,7 +637,7 @@ fn break_silence(
     };
     let is_first = silence == Silence::Rests && saved.tasks[at].told == Told::Nothing;
     let ask = format!(
-        "your task {id} {:?} still says 'working', and you are at your prompt. Say what is so: \"$KEA_BIN\" task done {id}, or what it waits for, also when that is your own work in the background: \"$KEA_BIN\" task wait {id} --for outside --title '…'",
+        "your task {id} {:?} still says 'claimed', and you are at your prompt. Say what is so: \"$KEA_BIN\" task complete {id} -, with the result, or what it waits for, also when that is your own work in the background: \"$KEA_BIN\" task wait {id} '…'",
         saved.tasks[at].title
     );
     let told = match silence {
@@ -647,67 +745,131 @@ pub async fn wake(core: Arc<Core>, waiting: Waiting, event: Event, output: Optio
 
 pub fn add(all: &mut Registry) {
     all.add_work(
-        "task.new",
-        "Write down a piece of work, and print its number. To give it to a new agent: 'kea tab new \
-         --name <what it is for> --task <number> -- <agent>'. Beside your pane, with 'split', only when the person \
-         should watch or asks for it. Agents that change code at the same time each need a worktree of their own: \
-         '--folder <path>'. Stay on the machine of the project, unless the person or the work needs another one",
-        new,
+        "task.create",
+        "Write down a piece of work, and print its number. Write for someone who starts with nothing: the goal and \
+         why, what is known, where to look, what not to touch, how to check. The first line is the title.\n\n\
+         To give it to a new agent: 'kea tab new --name <what it is for> --task <number> -- <agent>'. Beside your \
+         pane, with 'split', only when the person should watch or asks for it. Agents that change code at the same \
+         time each need a worktree of their own: '--folder <path>'. Stay on the machine of the project, unless the \
+         person or the work needs another one",
+        create,
     );
     all.add_wait(
         "task.list",
-        "Show the tasks that are not done, and the last 10 that are",
+        "Show the tasks that are not completed, and the last 10 that are",
         list,
     );
+    all.short("task.list", "tasks");
     all.add_wait(
-        "task.show",
-        "Show a task whole: what to do, why it waits, or the report. Without a number: the one that your pane does",
+        "task.read",
+        "Read a task whole: what to do, what it waits for, its thread, and the result. Without a number: the one that \
+         your pane does",
         show,
     );
     all.add_work(
-        "task.take",
+        "task.claim",
         "Do a task in your pane from now on: one that nobody does, one whose agent has ended, or your own that waits",
         take,
     );
     all.add_work(
+        "task.reply",
+        "Write in the thread of a task. With the number of the task: a note, such as a step that is done, which wakes \
+         nobody. With the number of a question: its answer, which wakes all who follow the task",
+        reply,
+    );
+    all.add_work(
+        "task.ask",
+        "Ask in the thread of a task, and work on. The question is for the agent that gave the task, or, when that one \
+         asks, for the one that does it. It wakes all who follow the task, and so does the answer",
+        ask,
+    );
+    all.add_work(
+        "task.block",
+        "Ask the agent that gave the task something without which you cannot go on, and end your turn. Its answer wakes \
+         you, and your task goes on. To ask and work on: 'kea task ask'\n\n\
+         With '--until', your task also goes on when a command ends with 0, such as when a pull request was merged or \
+         closed:\n  \
+         kea task block 28 'Merge 88?' --until 'gh pr view 88 --json state --jq .state | grep -v OPEN'",
+        block,
+    );
+    all.add_work(
+        "task.unblock",
+        "Let a task go on that is blocked or waits, without an answer. Its agent hears it",
+        unblock,
+    );
+    all.add_work(
+        "task.needs",
+        "Say that your task waits for another one, and end your turn. When that one is completed, yours goes on by \
+         itself, and you get one line about it",
+        needs,
+    );
+    all.add_work(
         "task.wait",
-        "Say what a task waits for, and end your turn. When another task is done, a time comes ('--at', '--in'), or a \
-         command ends with 0 ('--until'), your task is 'working' again, and you get one line about it.\n\n\
-         A pull request that was merged or closed:\n  \
-         kea task wait 28 --for person --title 'Merge 88' --until 'gh pr view 88 --json state --jq .state | grep -v OPEN'\n\
-         Checks that ended, well or not. 'kea task show 28' then says 'pass', 'fail pass', or so:\n  \
+        "Say what your task waits for, and end your turn. When a time comes ('--at', '--in'), or a command ends with 0 \
+         ('--until'), it goes on by itself, and you get one line about it.\n\n\
+         Checks that ended, well or not. 'kea task read 28' then says 'pass', 'fail pass', or so:\n  \
          kea task wait 28 --until 'gh pr checks 88 --json bucket --jq \"map(.bucket) | unique | @tsv\" | grep -v pending'\n\n\
-         Without '--at', '--in', '--until', or a task, nobody wakes you: 'kea task take' goes on",
+         Without '--at', '--in', or '--until', nobody wakes you: 'kea task unblock' goes on. For another task: 'kea \
+         task needs'. For an answer: 'kea task block'",
         wait,
     );
     all.add_work(
-        "task.done",
-        "End a task that somebody does, with a report. The pane that gave it gets one line, and a task that waits for it goes on by itself, so 'kea send' is not needed",
-        done,
+        "task.complete",
+        "End a task, with its result: what came out first, then the proof (a commit, a pull request, the command that \
+         shows it), what you did not try or are not sure of, and what the person must decide. About 15 lines. All who \
+         follow the task get one line, and a task that needs it goes on by itself, so 'kea send' is not needed",
+        complete,
     );
     all.add_work(
-        "task.give",
+        "task.assign",
         "Give a task to an agent that runs already. It gets one line, when it is at its prompt, and does the task from now on. Only for the pane that gave the task or does it, and for the person. To a new agent: 'kea split --task'",
         hand_over,
     );
     all.add_work(
-        "task.free",
+        "task.release",
         "Take a task back from the pane that does it, so that nobody does it and another one can. Its agent gets one line, and what runs in the pane goes on",
         free,
     );
     all.add_work(
         "task.cancel",
-        "Take a task away that is not done, for ever. Its agent gets one line, and what runs in the pane goes on",
+        "Take a task away that is not completed, for ever. Its agent gets one line, with the reason, and what runs in the pane goes on",
         cancel,
     );
+    all.add_work(
+        "task.follow",
+        "Follow a task that you neither gave nor do: from now on, each question, each answer, and the end wake you, and you can write in its thread",
+        follow,
+    );
+    all.add_work("task.unfollow", "Follow a task no more", unfollow);
+    // The names from before 28 December 2026.
+    all.add_work("task.new", "The old name of 'task create'", new);
+    all.add_wait("task.show", "The old name of 'task read'", show);
+    all.add_work("task.take", "The old name of 'task claim'", take);
+    all.add_work("task.done", "The old name of 'task complete'", done);
+    all.add_work("task.give", "The old name of 'task assign'", hand_over);
+    all.add_work("task.free", "The old name of 'task release'", free);
+    for name in ["new", "show", "take", "done", "give", "free"] {
+        all.old(&format!("task.{name}"));
+    }
 }
 
 fields! {
+    struct Create {
+        /// The title in one line of 100 characters at most, and below it what to do, 16 KiB at most. '-' reads it from the standard input
+        text: String,
+        /// How one sees that it is done, such as 'bun test prices passes'. A text of 1000 bytes at most: Kea never runs it
+        done_when: Option<String>,
+        /// The project. Without it: the one of your pane
+        project: Option<ProjectRef>,
+    }
+
     struct New {
         /// In a few words: one line, 100 characters at most
         title: String,
         /// What to do, and all that one must know for it, 16 KiB at most. '-' reads it from the standard input
         about: Option<String>,
+        /// How one sees that it is done
+        done_when: Option<String>,
         /// The project. Without it: the one of your pane
         project: Option<ProjectRef>,
     }
@@ -715,6 +877,13 @@ fields! {
     struct Number {
         /// The number of the task
         task: u64,
+    }
+
+    struct Cancel {
+        /// The number of the task
+        task: u64,
+        /// Why, in one line for its agent
+        reason: Option<String>,
     }
 
     struct Give {
@@ -725,7 +894,7 @@ fields! {
     }
 
     struct List {
-        /// Only those that your pane gave or does
+        /// Only those that your pane gave, does, or follows
         mine: Option<bool>,
         /// Only those of this project
         project: Option<ProjectRef>,
@@ -739,21 +908,70 @@ fields! {
     struct Show {
         /// The number of the task
         task: Option<u64>,
+        /// Only what came into the thread after the entry with this number
+        after: Option<u64>,
     }
 
     struct Shown {
         /// The task
         task: Task,
+        /// The thread begins after the entry with this number
+        after: Option<u64>,
+        /// What was written in its thread, the oldest first
+        thread: Vec<Entry>,
+        /// So many older entries fell out of the thread, because it has at most 100, and 64 KiB
+        gone: Option<u64>,
+    }
+
+    struct Reply {
+        /// The number of the task, for a note. Or of a question in a thread, for its answer
+        number: u64,
+        /// The text, 16 KiB at most. '-' reads it from the standard input
+        text: String,
+        /// Wakes all who follow the task with this note. Only when they must know it now, such as a new goal
+        wake: Option<bool>,
+    }
+
+    struct Ask {
+        /// The number of the task
+        task: u64,
+        /// The question, 16 KiB at most. '-' reads it from the standard input
+        text: String,
+    }
+
+    struct Block {
+        /// The number of the task
+        task: u64,
+        /// The question, 16 KiB at most. '-' reads it from the standard input
+        text: String,
+        /// Your task also goes on when this command ends with 0. As in 'kea task wait'
+        until: Option<String>,
+        /// Where 'until' runs. Without it: here
+        folder: Option<Text>,
+        /// When you hear once that 'until' still did not end with 0. Without it: 24h
+        limit: Option<Time>,
+    }
+
+    struct Wrote {
+        /// The number of what you wrote
+        entry: u64,
+    }
+
+    struct Needs {
+        /// The number of your task
+        task: u64,
+        /// The number of the other task
+        other: u64,
     }
 
     struct Wait {
         /// The number of the task
         task: u64,
-        /// 'person', when they must do something, such as a merge. 'outside', for all else that nobody here does. Or the number of another task. Not needed with 'until', 'at', or 'in'. A question to the agent that gave the task is no reason to wait: 'kea send' it
+        /// Old: see 'task block' and 'task needs'
         r#for: Option<String>,
-        /// What must happen, in a few words. Needed for 'person' and 'outside', but not with 'until', 'at', or 'in'
+        /// What must happen, in a few words. Not needed with 'until', 'at', or 'in'
         title: Option<String>,
-        /// More about it. '-' reads it from the standard input
+        /// Old: more about it
         about: Option<String>,
         /// A command for 'sh', in one line. The server runs it now and then, less often with the time, from 15 seconds to 10 minutes apart. When it ends with 0, the task goes on. It gets the environment of your login shell, runs for 60 seconds at most, and must change nothing. It is saved, so no secrets in it
         until: Option<String>,
@@ -765,6 +983,13 @@ fields! {
         at: Option<String>,
         /// So long from now on, such as 30m
         r#in: Option<Time>,
+    }
+
+    struct Complete {
+        /// The number of the task
+        task: u64,
+        /// The result, 16 KiB at most. '-' reads it from the standard input. Who does the task must give one
+        result: Option<String>,
     }
 
     struct Done {
@@ -867,6 +1092,16 @@ pub fn changed_there(
         }
         _ => None,
     };
+    let went_on = matches!(before.state, TaskState::Waits { .. })
+        && matches!(after.state, TaskState::Working { .. });
+    // With a question, its answer comes too.
+    if went_on
+        && before.blocked_by().is_none()
+        && let Some(pane) = after.pane().filter(|pane| Some(*pane) == before.pane())
+    {
+        let what = format!("task {id} {:?} goes on", after.title);
+        let _ = line(saved, model, pane, id, &what);
+    }
     // The person hears of it from the server where it happened.
     if let Some(news) = news
         && after.giver.pane().is_some()
@@ -874,6 +1109,7 @@ pub fn changed_there(
         unheard.extend(tell(saved, model, id, news, None)?);
     }
     if news == Some(News::Done) {
+        tell_followers(saved, model, id, None)?;
         let wait = saved
             .tasks
             .iter()
@@ -891,7 +1127,7 @@ pub fn title(title: String) -> Result<String, Refusal> {
     if fits && title.trim() == title && harmless(&title) == title {
         return Ok(title);
     }
-    let why = "a title is one line of 1 to 100 characters, with no space at its ends. The rest goes into 'about'";
+    let why = "a title is one line of 1 to 100 characters, with no space at its ends. What to do comes in the lines below it";
     refuse(Reason::InvalidParams, why)
 }
 
@@ -930,19 +1166,21 @@ fn own(saved: &mut Saved, id: u64, caller: Option<PaneId>) -> Result<&mut Task, 
     };
     let how = match task.pane() {
         Some(PaneId(pane)) if !task.no_agent => {
-            format!("and pane {pane} does it. Tell them: kea send")
+            format!(
+                "and pane {pane} does it. Tell them: kea send {pane}. Or follow it: kea task follow {id}"
+            )
         }
         None if let Some(there) = &task.does_there => {
             format!("and an agent on {} does it", there.host)
         }
-        _ => format!("and nobody does it now. To do it yourself: kea task take {id}"),
+        _ => format!("and nobody does it now. To do it yourself: kea task claim {id}"),
     };
     let why = format!("task {id} is not yours: {gave} gave it, {how}");
     refuse(Reason::NotYourTask, why)
 }
 
 fn is_over<T>(id: u64) -> Result<T, Refusal> {
-    let why = format!("task {id} is done, and stays so. For more work: kea task new");
+    let why = format!("task {id} is completed, and stays so. For more work: kea task create");
     refuse(Reason::TaskState, why)
 }
 
@@ -950,8 +1188,12 @@ fn is_over<T>(id: u64) -> Result<T, Refusal> {
 enum Way {
     Take(PaneId),
     Wait(WaitsFor),
+    /// It waits no more. Who does it stays, also on another computer.
+    GoOn,
     Free,
-    End { report: Option<String> },
+    End {
+        report: Option<String>,
+    },
 }
 
 /// Each way from one state to another one.
@@ -961,9 +1203,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
     let comes_here = matches!(way, Way::Take(_) | Way::Free) && task.does_there.is_some();
     let next = match (&task.state, way) {
         (TaskState::Done { .. }, _) => return is_over(id),
-        (TaskState::Next, Way::Wait(_) | Way::Free | Way::End { .. }) => {
+        (TaskState::Next, Way::Wait(_) | Way::GoOn | Way::Free | Way::End { .. }) => {
             let why = format!(
-                "nobody does task {id} yet. Take it first: kea task take {id}. Or: kea task cancel {id}"
+                "nobody does task {id} yet. Take it first: kea task claim {id}. Or: kea task cancel {id}"
             );
             return refuse(Reason::TaskState, why);
         }
@@ -981,6 +1223,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             return refuse(Reason::TaskState, why);
         }
         (_, Way::Take(pane)) => TaskState::Working { pane },
+        (TaskState::Working { pane } | TaskState::Waits { pane, .. }, Way::GoOn) => {
+            TaskState::Working { pane: *pane }
+        }
         (TaskState::Working { .. } | TaskState::Waits { .. }, Way::Free) => TaskState::Next,
         (TaskState::Working { pane } | TaskState::Waits { pane, .. }, Way::Wait(on)) => {
             TaskState::Waits { pane: *pane, on }
@@ -1019,12 +1264,49 @@ fn step(
     if task.state != old || was_there != task.does_there.is_some() {
         let panes = [task.giver.pane(), before, task.pane()];
         saved.forget(id, &panes);
+        close(saved, id, &old);
     }
     Ok(old)
 }
 
+/// The question that blocked the task blocks it no more. Without an answer it would be open for ever.
+fn close(saved: &mut Saved, id: u64, old: &TaskState) {
+    let TaskState::Waits {
+        on: WaitsFor::Person(what) | WaitsFor::Outside(what),
+        ..
+    } = old
+    else {
+        return;
+    };
+    let task = saved.tasks.iter().find(|task| task.id == id);
+    if let Some(question) = what.question
+        && task.is_some_and(|task| task.blocked_by() != Some(question))
+    {
+        threads::close(saved, id, question);
+    }
+}
+
+async fn create(core: Arc<Core>, args: Create) -> Result<Answer<Number>, Refusal> {
+    let text = args.text.trim();
+    let (title, about) = text.split_once('\n').unwrap_or((text, ""));
+    let new_task = New {
+        title: title.trim().to_owned(),
+        about: Some(about.trim_matches('\n').to_owned()),
+        done_when: args.done_when,
+        project: args.project,
+    };
+    new(core, new_task).await
+}
+
 async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
     let (title, about) = (title(args.title)?, text(args.about)?);
+    let done_when = text(args.done_when)?;
+    if done_when
+        .as_ref()
+        .is_some_and(|text| text.len() > LONGEST_DONE_WHEN)
+    {
+        return refuse(Reason::InvalidParams, "'done-when' has 1000 bytes at most");
+    }
     let there = Caller::there().filter(|there| there.pane.is_some());
     // Without a project, a pane of another machine means the place for its own.
     let place = match (&args.project, Caller::guest()) {
@@ -1045,7 +1327,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             }
         };
         if saved.tasks.iter().filter(|task| !is_done(task)).count() >= MOST_OPEN {
-            let why = "300 tasks are open already. End or cancel some: kea task list";
+            let why = "300 tasks are open already. End or cancel some: kea tasks";
             return refuse(Reason::NoRoom, why);
         }
         let giver = match (there, from) {
@@ -1064,6 +1346,10 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             does_there: None,
             no_agent: false,
             about,
+            done_when,
+            entries: 0,
+            questions: 0,
+            last: None,
             output: None,
             told: Told::Nothing,
         });
@@ -1079,7 +1365,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     let chain = Caller::chain();
     let tasks = core.look(|model| {
-        let mut tasks = without_long_texts(&core.messages.read(model).tasks);
+        let mut tasks = without_long_texts(&core.messages.read(model));
         settle(&mut tasks, model);
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
@@ -1095,7 +1381,14 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
                     "this runs in no pane of Kea, so no task is its own",
                 );
             };
-            tasks.retain(|task| [task.giver.pane(), task.pane()].contains(&Some(own)));
+            let saved = core.messages.read(model);
+            let follows = |id: u64| {
+                let thread = saved.threads.get(&id);
+                thread.is_some_and(|thread| thread.followers.contains(&own))
+            };
+            tasks.retain(|task| {
+                [task.giver.pane(), task.pane()].contains(&Some(own)) || follows(task.id)
+            });
         }
         Ok(tasks)
     })?;
@@ -1108,14 +1401,19 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
 
 async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     let chain = Caller::chain();
-    let task = core.look(|model| {
+    let (task, thread, gone) = core.look(|model| {
         let saved = core.messages.read(model);
         let settled = |task: &Task| {
             let mut one = vec![task.clone()];
             settle(&mut one, model);
             one.iter_mut().for_each(|task| core.watches.add_to(task));
             let gone = || Refusal::new(Reason::InvalidParams, "the project of this task is gone");
-            one.pop().ok_or_else(gone)
+            let task = one.pop().ok_or_else(gone)?;
+            let Some(thread) = saved.threads.get(&task.id) else {
+                return Ok((task, Vec::new(), None));
+            };
+            let gone = Some(thread.gone).filter(|gone| *gone > 0);
+            Ok((task, thread.read(args.after), gone))
         };
         if let Some(id) = args.task {
             return settled(&saved.tasks[at(&saved, id)?]);
@@ -1129,7 +1427,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         }
         let all: Vec<_> = own.iter().map(|task| task.id.to_string()).collect();
         let why = match all.is_empty() {
-            true => "your pane does no task. To see all: kea task list".to_owned(),
+            true => "your pane does no task. To see all: kea tasks".to_owned(),
             false => format!(
                 "your pane does more than one task, so say which: {}",
                 all.join(", ")
@@ -1137,7 +1435,14 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         };
         refuse(Reason::InvalidParams, why)
     })?;
-    Ok(Shown { task }.into())
+    let after = args.after;
+    let shown = Shown {
+        task,
+        after,
+        thread,
+        gone,
+    };
+    Ok(shown.into())
 }
 
 /// The new pane of `kea split --task` does it.
@@ -1157,7 +1462,7 @@ async fn hand_over(core: Arc<Core>, args: Give) -> Result<Answer<Nothing>, Refus
     let (id, pane) = (args.task, core.look(|model| model.resolve(&args.pane))?);
     change_task(&core, id, move |saved, model, caller| {
         if caller == Some(pane) {
-            let why = format!("this is your own pane. To do the task here: kea task take {id}");
+            let why = format!("this is your own pane. To do the task here: kea task claim {id}");
             return refuse(Reason::OwnPane, why);
         }
         let before = own(saved, id, caller)?.clone();
@@ -1287,16 +1592,18 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
     let who = args
         .r#for
         .as_deref()
-        .or(watch.is_some().then_some("outside"));
+        .or((watch.is_some() || what.is_some()).then_some("outside"));
     let on = match (who.unwrap_or_default(), what) {
         ("person", Some(title)) => WaitsFor::Person(Wanted {
             title,
             about,
+            question: None,
             watch,
         }),
         ("outside", Some(title)) => WaitsFor::Outside(Wanted {
             title,
             about,
+            question: None,
             watch,
         }),
         (number, None)
@@ -1306,20 +1613,28 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
             WaitsFor::Task { task }
         }
         _ => {
-            let why = "'for' is 'person' or 'outside', each with a 'title', or only the number of another task. Or give 'until', 'at', or 'in'";
+            let why = "say what the task waits for: kea task wait <task> '<title>', or with 'until', 'at', or 'in'. For another task: kea task needs. For an answer: kea task block";
             return refuse(Reason::InvalidParams, why);
         }
     };
-    let unheard = change_task(&core, args.task, move |saved, model, caller| {
+    waits_on(&core, args.task, on).await
+}
+
+async fn needs(core: Arc<Core>, args: Needs) -> Result<Answer<Nothing>, Refusal> {
+    waits_on(&core, args.task, WaitsFor::Task { task: args.other }).await
+}
+
+async fn waits_on(core: &Arc<Core>, id: u64, on: WaitsFor) -> Result<Answer<Nothing>, Refusal> {
+    let unheard = change_task(core, id, move |saved, model, caller| {
         if let WaitsFor::Task { task } = on {
             if is_done(&saved.tasks[at(saved, task)?]) {
-                let why = format!("task {task} is done, so there is nothing to wait for");
+                let why = format!("task {task} is completed, so there is nothing to wait for");
                 return refuse(Reason::InvalidParams, why);
             }
             let mut next = Some(task);
             // No more steps than tasks, whatever the file has.
             for _ in 0..saved.tasks.len() {
-                if next == Some(args.task) {
+                if next == Some(id) {
                     let why = format!(
                         "task {task} is the same one, or it waits for this one itself, so both would wait for ever"
                     );
@@ -1329,23 +1644,42 @@ async fn wait(core: Arc<Core>, args: Wait) -> Result<Answer<Nothing>, Refusal> {
                 next = found.and_then(waits_for);
             }
         }
-        own(saved, args.task, caller)?;
-        let old = step(saved, args.task, Way::Wait(on), caller)?;
-        let wanted = for_person(&saved.tasks[at(saved, args.task)?].state);
+        own(saved, id, caller)?;
+        let old = step(saved, id, Way::Wait(on), caller)?;
+        let wanted = for_person(&saved.tasks[at(saved, id)?].state);
         match wanted.is_some() && wanted != for_person(&old) {
-            true => tell_others(saved, model, args.task, News::Person, caller),
+            true => tell_others(saved, model, id, News::Person, caller),
             false => Ok(None),
         }
     })
     .await?;
-    tell_person(&core, unheard).await;
+    tell_person(core, unheard).await;
     Ok(Nothing {}.into())
 }
 
 async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
-    let report = text(args.report)?;
+    let Done { task, report } = args;
+    let result = report;
+    complete(core, Complete { task, result }).await
+}
+
+async fn complete(core: Arc<Core>, args: Complete) -> Result<Answer<Nothing>, Refusal> {
+    let report = text(args.result)?;
     let unheard = change_task(&core, args.task, move |saved, model, caller| {
-        let from = own(saved, args.task, caller)?.giver.pane();
+        let task = own(saved, args.task, caller)?;
+        let from = task.giver.pane();
+        // Not a program in no pane: the button of the window and the person need none.
+        if report.is_none() && caller.is_some() && caller == task.pane() {
+            let id = task.id;
+            let done_when = task.done_when.as_ref();
+            let done_when = done_when.map_or(String::new(), |text| {
+                format!(" It is done when: {}.", harmless(text))
+            });
+            let why = format!(
+                "task {id} needs a result from you: who gave it reads only that.{done_when} So: kea task complete {id} - <<'END'. What came out first, then its proof"
+            );
+            return refuse(Reason::InvalidParams, why);
+        }
         step(saved, args.task, Way::End { report }, caller)?;
         let wait = saved
             .tasks
@@ -1357,6 +1691,7 @@ async fn done(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal> {
         if from.is_none() || wait.iter().all(|(_, pane)| *pane != from) {
             unheard.extend(tell_others(saved, model, args.task, News::Done, caller)?);
         }
+        tell_followers(saved, model, args.task, caller)?;
         for (task, _) in wait {
             unheard.extend(hear(saved, model, task, Event::Done(args.task), caller)?);
         }
@@ -1433,20 +1768,322 @@ pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refu
     Ok(())
 }
 
-async fn cancel(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
+async fn cancel(core: Arc<Core>, args: Cancel) -> Result<Answer<Nothing>, Refusal> {
+    let reason = args.reason.map(title).transpose()?;
+    let why = reason.map_or("is cancelled".to_owned(), |reason| {
+        format!("is cancelled, because of {reason:?}")
+    });
     change_task(&core, args.task, move |saved, model, caller| {
         let id = args.task;
         let before = own(saved, id, caller)?.clone();
         if let Some(other) = saved.tasks.iter().find(|task| waits_for(task) == Some(id)) {
             let other = other.id;
             let why = format!(
-                "task {other} waits for task {id}. First end or cancel it, or say what else it waits for: kea task wait {other}"
+                "task {other} waits for task {id}. First end or cancel it, or say what else it waits for: kea task wait {other} '…'"
             );
             return refuse(Reason::TaskState, why);
         }
         Arc::make_mut(&mut saved.tasks).retain(|task| task.id != id);
         saved.forget(id, &[before.giver.pane(), before.pane()]);
-        stop(saved, model, &before, "is cancelled", caller);
+        stop(saved, model, &before, &why, caller);
+        Ok(())
+    })
+    .await?;
+    Ok(Nothing {}.into())
+}
+
+/// Who writes in a thread: a pane of this machine, or of another one, or the person.
+fn author(caller: Option<PaneId>, there: Option<There>) -> Giver {
+    match (there, caller) {
+        (Some(from_there), _) => Giver::There { from_there },
+        (None, Some(from)) => Giver::Pane { from },
+        (None, None) => Giver::Nobody {},
+    }
+}
+
+/// The task, for those who may write in its thread, also when it is completed.
+fn thread_of(saved: &Saved, id: u64, by: &Giver) -> Result<Task, Refusal> {
+    let task = saved.tasks[at(saved, id)?].clone();
+    if threads::may_write(saved, &task, by) {
+        return Ok(task);
+    }
+    let why = format!(
+        "you neither gave task {id}, nor do it, nor follow it. To follow it and write in its thread: kea task follow {id}"
+    );
+    refuse(Reason::NotYourTask, why)
+}
+
+fn entry_text(text: String) -> Result<String, Refusal> {
+    match text.trim().is_empty() || text.len() > LONGEST {
+        true => refuse(Reason::InvalidParams, "a text has 1 byte to 16 KiB"),
+        false => Ok(text),
+    }
+}
+
+/// What a command tells of an entry that somebody wrote.
+struct Written {
+    number: u64,
+    unheard: Vec<Unheard>,
+    notices: Vec<String>,
+}
+
+/// The person hears what nobody else can hear, but not of their own doing: then the command says it.
+async fn wrote(core: &Arc<Core>, task: u64, wakes: bool, written: Written) -> Answer<Wrote> {
+    let Written {
+        number,
+        unheard,
+        mut notices,
+    } = written;
+    if !unheard.is_empty() {
+        notices.push("no agent that it is for can hear it now, so the person gets it".to_owned());
+    }
+    tell_person(core, unheard).await;
+    let is_shared = core.look(|model| work::wish(&core.messages.read(model), task).is_some());
+    if wakes && is_shared && core.cloud.has_no_threads() {
+        let why = "your other computers get this only when the Worker in the account is updated ('kea cloud login'). \
+                   Until then, to an agent there: kea send --on";
+        notices.push(why.to_owned());
+    }
+    Answer {
+        result: Wrote { entry: number },
+        notices,
+    }
+}
+
+async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
+    let text = entry_text(args.text)?;
+    let (number, wakes) = (args.number, args.wake == Some(true));
+    let there = Caller::there();
+    let (task, wakes, written) = change_by(&core, move |saved, model, caller| {
+        let by = author(caller, there);
+        if at(saved, number).is_ok() {
+            let task = thread_of(saved, number, &by)?;
+            let thread = saved.threads.get(&number);
+            let open = thread.map(|thread| thread.open()).unwrap_or_default();
+            let for_you = open.iter().find(|one| {
+                let to = threads::is_for(saved, &task, &one.by, one.kind);
+                to.is_some_and(|to| threads::is_same(&to, &by))
+            });
+            let notices = for_you.map(|question| {
+                let question = question.number;
+                format!(
+                    "this is a note, and question {question} to you is still open. To answer it: kea task reply {question}"
+                )
+            });
+            let notices = notices.into_iter().collect();
+            let (entry, unheard) =
+                threads::write(saved, model, &task, (by, EntryKind::Note, text), wakes)?;
+            let unheard = unheard.filter(|_| caller.is_some()).into_iter().collect();
+            let written = Written {
+                number: entry,
+                unheard,
+                notices,
+            };
+            return Ok((number, wakes, written));
+        }
+        let mut threads = saved.threads.iter();
+        let found = threads.find_map(|(id, thread)| Some((*id, thread.find(number)?.clone())));
+        let Some((id, question)) = found else {
+            let why = format!("there is no task and no question {number}");
+            return refuse(Reason::InvalidParams, why);
+        };
+        if question.kind != EntryKind::Question {
+            let why = format!(
+                "{number} is no question. For a note in the thread of its task: kea task reply {id}"
+            );
+            return refuse(Reason::InvalidParams, why);
+        }
+        let task = thread_of(saved, id, &by)?;
+        let blocks = task.blocked_by() == Some(number);
+        let may = by == (Giver::Nobody {})
+            || threads::is_same(&by, &task.giver)
+            || threads::is_same(&by, &question.by);
+        if blocks && !may {
+            let why = format!(
+                "question {number} blocks task {id}, so only who gave the task can answer it. For a note: kea task reply {id} --wake"
+            );
+            return refuse(Reason::NotYourTask, why);
+        }
+        let kind = EntryKind::Answer { to: number };
+        let (entry, unheard) = threads::write(saved, model, &task, (by, kind, text), true)?;
+        if blocks {
+            step(saved, id, Way::GoOn, caller)?;
+        }
+        let unheard = unheard.into_iter().collect();
+        let written = Written {
+            number: entry,
+            unheard,
+            notices: Vec::new(),
+        };
+        Ok((id, true, written))
+    })
+    .await?;
+    Ok(wrote(&core, task, wakes, written).await)
+}
+
+async fn ask(core: Arc<Core>, args: Ask) -> Result<Answer<Wrote>, Refusal> {
+    let text = entry_text(args.text)?;
+    let (id, there) = (args.task, Caller::there());
+    let written = change_by(&core, move |saved, model, caller| {
+        let by = author(caller, there);
+        let task = thread_of(saved, id, &by)?;
+        question(saved, model, &task, (by, text), caller)
+    })
+    .await?;
+    Ok(wrote(&core, id, true, written).await)
+}
+
+fn question(
+    saved: &mut Saved,
+    model: &Model,
+    task: &Task,
+    (by, text): (Giver, String),
+    caller: Option<PaneId>,
+) -> Result<Written, Refusal> {
+    if threads::is_for(saved, task, &by, EntryKind::Question).is_none() {
+        let why = format!(
+            "nobody else gave or does task {}, so nobody can answer",
+            task.id
+        );
+        return refuse(Reason::TaskState, why);
+    }
+    let asks = (by, EntryKind::Question, text);
+    let (number, unheard) = threads::write(saved, model, task, asks, true)?;
+    let notices = match unheard.is_some() && caller.is_none() {
+        true => vec!["no agent that it is for can hear it now. It is in the thread".to_owned()],
+        false => Vec::new(),
+    };
+    Ok(Written {
+        number,
+        unheard: unheard.filter(|_| caller.is_some()).into_iter().collect(),
+        notices,
+    })
+}
+
+async fn block(core: Arc<Core>, args: Block) -> Result<Answer<Wrote>, Refusal> {
+    let Block {
+        task: id,
+        text,
+        until,
+        folder,
+        limit,
+    } = args;
+    let text = entry_text(text)?;
+    let wait = Wait {
+        task: id,
+        r#for: None,
+        title: None,
+        about: None,
+        until,
+        folder,
+        limit,
+        at: None,
+        r#in: None,
+    };
+    let watch = watch(&core, &wait)?.map(|(watch, _)| watch);
+    // Its first words are what a list shows.
+    let title = first_line(&text, LONGEST_TITLE);
+    let written = change_task(&core, id, move |saved, model, caller| {
+        let task = saved.tasks[at(saved, id)?].clone();
+        if caller.is_none() || task.pane() != caller {
+            let why = format!(
+                "only the pane that does task {id} can block it with a question. To ask: kea task ask {id}"
+            );
+            return refuse(Reason::NotYourTask, why);
+        }
+        let by = author(caller, None);
+        let written = question(saved, model, &task, (by, text), caller)?;
+        let wanted = Wanted {
+            title,
+            about: None,
+            question: Some(written.number),
+            watch,
+        };
+        let on = match task.giver {
+            Giver::Nobody {} => WaitsFor::Person(wanted),
+            Giver::Pane { .. } | Giver::There { .. } => WaitsFor::Outside(wanted),
+        };
+        step(saved, id, Way::Wait(on), caller)?;
+        Ok(written)
+    })
+    .await?;
+    Ok(wrote(&core, id, true, written).await)
+}
+
+async fn unblock(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
+    let (id, there) = (args.task, Caller::there());
+    let (was_blocked, unheard) = change_task(&core, id, move |saved, model, caller| {
+        let task = own(saved, id, caller)?.clone();
+        if !matches!(task.state, TaskState::Waits { .. }) {
+            return Ok((false, None));
+        }
+        let by = author(caller, there);
+        let is_doer = caller.is_some() && caller == task.pane();
+        let mut unheard = None;
+        if let (Some(to), false) = (task.blocked_by(), is_doer) {
+            let answer = (by, EntryKind::Answer { to }, threads::NO_ANSWER.to_owned());
+            unheard = threads::write(saved, model, &task, answer, true)?.1;
+        }
+        step(saved, id, Way::GoOn, caller)?;
+        if task.blocked_by().is_none()
+            && let Some(pane) = task.pane().filter(|_| !is_doer)
+            && saved.count(caller, pane, now()).is_ok()
+        {
+            let _ = line(
+                saved,
+                model,
+                pane,
+                id,
+                &format!("task {id} {:?} goes on", task.title),
+            );
+        }
+        Ok((true, unheard.filter(|_| caller.is_some())))
+    })
+    .await?;
+    tell_person(&core, unheard).await;
+    let notices = match was_blocked {
+        true => Vec::new(),
+        false => vec![format!("task {id} was not blocked, and waited for nothing")],
+    };
+    Ok(Answer {
+        result: Nothing {},
+        notices,
+    })
+}
+
+async fn follow(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
+    follows(core, args.task, true).await
+}
+
+async fn unfollow(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refusal> {
+    follows(core, args.task, false).await
+}
+
+async fn follows(core: Arc<Core>, id: u64, is_on: bool) -> Result<Answer<Nothing>, Refusal> {
+    if Caller::there().is_some() {
+        let why = "a task is followed only on the computer of your pane, so without '--on'. There it is when its \
+                   project is not local";
+        return refuse(Reason::InvalidParams, why);
+    }
+    change_by(&core, move |saved, model, caller| {
+        let task = saved.tasks[at(saved, id)?].clone();
+        let Some(pane) = caller else {
+            let why = "this runs in no pane of Kea, and only an agent in one can follow a task";
+            return refuse(Reason::NoSuchPane, why);
+        };
+        let is_part = [task.giver.pane(), task.by()].contains(&Some(pane));
+        if is_part && !is_on {
+            let why = format!("you gave task {id} or do it, so you follow it");
+            return refuse(Reason::TaskState, why);
+        }
+        let thread = Arc::make_mut(&mut saved.threads).entry(id).or_default();
+        // The panes that are gone go too.
+        thread
+            .followers
+            .retain(|one| *one != pane && model.look(*one).is_ok());
+        if is_on && !is_part {
+            thread.followers.push(pane);
+        }
         Ok(())
     })
     .await?;

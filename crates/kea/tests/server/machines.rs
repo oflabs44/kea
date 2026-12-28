@@ -289,10 +289,10 @@ fn the_command_of_a_task_that_waits_has_the_level_of_its_pane() {
     allow(&far, &id_of(&near), "message");
     let folder = near.path.display();
     // The task is of this machine.
-    let (code, task, errors) = near_asks(&near, pane, "new", "task new Prices");
+    let (code, task, errors) = near_asks(&near, pane, "new", "task create Prices");
     assert_eq!(code, 0, "{errors}");
     let task = task["task"].to_string();
-    let (code, _, errors) = near_asks(&near, pane, "take", &format!("task take {task}"));
+    let (code, _, errors) = near_asks(&near, pane, "take", &format!("task claim {task}"));
     assert_eq!(code, 0, "{errors}");
     // As a script in the background would: without `KEA_PANE`, and only the server knows whose it is.
     let run = format!(
@@ -510,7 +510,7 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let task = ran("task", task_new.to_owned())["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
     let tab_new = fill(tab_new, &[("7", &task)])
-        .replace("claude 'Run \"$KEA_BIN\" task show, and do it'", &program)
+        .replace("claude 'Run \"$KEA_BIN\" task read, and do it'", &program)
         .replace("--on pc", "--on pc --json");
     let worker = ran("tab", tab_new)["pane"].as_u64().unwrap();
 
@@ -523,10 +523,10 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     assert!(text.ends_with("\n> And tell me"), "{text}");
 
     let near_takes = near_next(near, pane);
-    let done = format!("\"$KEA_BIN\" task done {task}");
+    let done = format!("\"$KEA_BIN\" task complete {task} ok");
     in_far_pane(&far, worker, "done", &done);
     let text = near_takes();
-    let said = format!("task {task} \"Prices\" is done");
+    let said = format!("task {task} \"Prices\" is completed");
     assert!(
         text.contains("of the machine pc") && text.contains(&said),
         "{text}"
@@ -1113,13 +1113,13 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
     let near_takes = near_next(near, pane);
     let (_, list, _) = near_asks(near, pane, "list", "project list --on pc");
     let new = format!(
-        "task new Prices --project {} --on pc",
+        "task create Prices --project {} --on pc",
         list["projects"][0]["id"]
     );
     let (code, task, errors) = near_asks(near, pane, "new", &new);
     assert_eq!(code, 0, "{errors}");
     let task = task["task"].clone();
-    let shown = far.run(&["task", "show", &task.to_string()]);
+    let shown = far.run(&["task", "read", &task.to_string()]);
     assert_eq!(shown["task"]["from_there"]["pane"], pane, "{shown}");
 
     near.host("pc", "exit 255");
@@ -1128,12 +1128,12 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
         near.end_every_ssh();
         list().contains("away")
     });
-    let done = format!("\"$KEA_BIN\" task take {task} && \"$KEA_BIN\" task done {task}");
+    let done = format!("\"$KEA_BIN\" task claim {task} && \"$KEA_BIN\" task complete {task} ok");
     in_far_pane(&far, worker, "done", &done);
     let _server = without_ssh(&far, server);
     fs::remove_file(near.path.join("hosts/pc")).unwrap();
     let text = near_takes();
-    assert!(text.contains("is done"), "{text}");
+    assert!(text.contains("is completed"), "{text}");
     // Its address is only what it said itself.
     let dialled = far.path.join("no-ssh-of-the-server/dialled");
     assert!(!dialled.exists(), "{:?}", fs::read_to_string(dialled));
@@ -1165,7 +1165,7 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
             .clone()
     };
     let before = projects().len();
-    let (code, task, errors) = near_asks(near, pane, "task", "task new Prices --on pc");
+    let (code, task, errors) = near_asks(near, pane, "task", "task create Prices --on pc");
     assert_eq!(code, 0, "{errors}");
     let new = format!("tab new --task {} --on pc", task["task"]);
     let (code, first, errors) = near_asks(near, pane, "first", &new);
@@ -1194,8 +1194,9 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
         "{heard}"
     );
     assert!(heard.contains(&gave), "{heard}");
-    let send = format!("send --on {} {pane} ", back.host);
-    assert!(heard.contains(&send), "{heard}");
+    // The task is here, and so is its thread: Kea brings the note to the other machine.
+    let tells = format!("task reply {} --wake ", task["task"]);
+    assert!(heard.contains(&tells), "{heard}");
     let first_pane = first["pane"].to_string();
     let why = far.fails(&["pane", "orchestrator", &first_pane]).2;
     assert!(why.contains("its orchestrator is there"), "{why}");
@@ -1246,7 +1247,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
     let near = &back.near;
     let pane = back.near_pane();
     far.run(&["project", "new", "--local", "here"]);
-    let (code, task, errors) = near_asks(near, pane, "task", "task new Prices --on pc");
+    let (code, task, errors) = near_asks(near, pane, "task", "task create Prices --on pc");
     assert_eq!(code, 0, "{errors}");
     let task = &task["task"];
     let new = format!("tab new --task {task} --on pc");
@@ -1262,7 +1263,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
 
     let worker = tab["pane"].as_u64().unwrap();
     let does = format!(
-        "\"$KEA_BIN\" guide hello; \"$KEA_BIN\" task take {task}; \"$KEA_BIN\" task done {task} --report 'All of them are right'"
+        "\"$KEA_BIN\" guide hello; \"$KEA_BIN\" task claim {task}; \"$KEA_BIN\" task complete {task} 'All of them are right'"
     );
     let heard = in_far_pane(&far, worker, "done", &does);
     assert!(heard.contains("You help \"here\", a project"), "{heard}");
@@ -1270,7 +1271,7 @@ fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
     eventually("the pane is gone", || {
         !far.kea(&["capture", &worker.to_string()]).status.success()
     });
-    let show = format!("task show {task} --on pc");
+    let show = format!("task read {task} --on pc");
     let (code, shown, errors) = near_asks(near, pane, "show", &show);
     assert_eq!(code, 0, "{errors}");
     assert!(
@@ -1301,4 +1302,37 @@ fn a_helper_starts_work_back_in_the_project_itself() {
         panic!("{list}")
     };
     assert_eq!(project["tabs"].as_array().unwrap().len(), 2, "{said}");
+}
+
+/// The task and its thread are only on the far machine, and its giver works on the near one.
+#[test]
+fn a_giver_on_another_machine_answers_the_question_that_blocks_its_task() {
+    let (far, _server) = home();
+    let back = Back::new(&far);
+    let near = &back.near;
+    let pane = back.near_pane();
+    let worker = tab(&far, DOES);
+    let near_takes = near_next(near, pane);
+    let (code, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let id = &task["task"];
+    let asks =
+        format!("\"$KEA_BIN\" task claim {id}; \"$KEA_BIN\" task block {id} 'May I deploy?'");
+    in_far_pane(&far, worker, "asks", &asks);
+    let state = || far.run(&["task", "read", &id.to_string()])["task"].clone();
+    let question = state()["on"]["question"].clone();
+    let text = near_takes();
+    let how = format!("Answer it: \"$KEA_BIN\" task reply {question} -, with --on and");
+    assert!(
+        text.contains("May I deploy?") && text.contains(&how),
+        "{text}"
+    );
+    let yes = format!("task reply {question} Yes --on pc");
+    let (code, _, errors) = near_asks(near, pane, "yes", &yes);
+    assert_eq!(code, 0, "{errors}");
+    assert_eq!(state()["state"], "working");
+    let shown = far.run(&["task", "read", &id.to_string()]);
+    let answer = &shown["thread"][1];
+    assert_eq!(answer["from_there"]["pane"], pane, "{shown}");
+    assert_eq!((&answer["to"], &answer["text"]), (&question, &json!("Yes")));
 }

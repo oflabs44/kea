@@ -3,6 +3,7 @@
 //! The account has one row for each task. It takes a change only when that was made on the newest row, so of two
 //! computers that take the same task, one gets it. Here, a task that differs from what both sides last had is a change
 //! of this computer: it is sent, now or when the account can be reached again. What the account has always wins.
+//! An entry in the thread of a task is only added, so none can be made on an old state: each has an ID, which counts once.
 //! A message stays here until the account has it, and there until the other computer has it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +13,8 @@ use std::time::Duration;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Giver, Message, MessageState, PaneId, Task, TaskState, There, Told, WaitsFor, Wanted,
+    Entry, EntryKind, Giver, Message, MessageState, PaneId, Task, TaskState, There, Told, WaitsFor,
+    Wanted,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +25,8 @@ use crate::core::Core;
 use crate::messages::{self, Saved, change};
 use crate::model::{Model, Refusal, refuse};
 use crate::tasks::Silence;
-use crate::{file, sys, tasks};
+use crate::threads::Kept;
+use crate::{file, sys, tasks, threads};
 
 /// So long a command waits to hear whether its change of a task counts. After it, the change is sent later.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -43,6 +46,12 @@ pub struct Shared {
     seq: u64,
     /// The same of the messages.
     mail_seq: u64,
+    /// The same of the entries of threads.
+    #[serde(default)]
+    entry_seq: u64,
+    /// Those of them that this Kea cannot read, such as of a newer one. They are asked for again.
+    #[serde(default)]
+    skipped: BTreeSet<u64>,
     /// By the number of the task here.
     tasks: BTreeMap<u64, Row>,
     /// What the account does not have yet.
@@ -75,6 +84,8 @@ struct Body {
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     about: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    done_when: Option<String>,
     since: u64,
     from: Option<There>,
     /// Who does it, or did it.
@@ -93,13 +104,43 @@ enum State {
     WaitsForPerson {
         title: String,
         about: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
     },
     WaitsOutside {
         title: String,
         about: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
     },
     Done {
         report: Option<String>,
+    },
+}
+
+/// An entry in the thread of a task, as the account has it.
+#[derive(Clone, Serialize, Deserialize)]
+struct EntryBody {
+    number: u64,
+    /// `None`: the person.
+    from: Option<There>,
+    since: u64,
+    #[serde(flatten)]
+    kind: EntryIs,
+    text: String,
+    /// It wakes nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+enum EntryIs {
+    Note,
+    Question,
+    Answer {
+        /// The ID of the question.
+        to: String,
     },
 }
 
@@ -160,18 +201,26 @@ impl Shared {
 
     fn body(&self, task: &Task, all: &[Task], own: &MachineId) -> Body {
         let known = self.tasks.get(&task.id).and_then(|row| row.agreed.as_ref());
-        let outside = |what: &Wanted| (what.title.clone(), what.about.clone());
+        let outside = |what: &Wanted| (what.title.clone(), what.about.clone(), what.question);
         let state = match &task.state {
             TaskState::Next => State::Next,
             TaskState::Working { .. } => State::Working,
             TaskState::Waits { on, .. } => match on {
                 WaitsFor::Person(what) => {
-                    let (title, about) = outside(what);
-                    State::WaitsForPerson { title, about }
+                    let (title, about, question) = outside(what);
+                    State::WaitsForPerson {
+                        title,
+                        about,
+                        question,
+                    }
                 }
                 WaitsFor::Outside(what) => {
-                    let (title, about) = outside(what);
-                    State::WaitsOutside { title, about }
+                    let (title, about, question) = outside(what);
+                    State::WaitsOutside {
+                        title,
+                        about,
+                        question,
+                    }
                 }
                 WaitsFor::Task { task } => match self.tasks.get(task) {
                     Some(row) => State::WaitsForTask { id: row.id.clone() },
@@ -180,7 +229,11 @@ impl Shared {
                         let found = all.iter().find(|one| one.id == *task);
                         let title =
                             found.map_or("another task".to_owned(), |one| one.title.clone());
-                        State::WaitsOutside { title, about: None }
+                        State::WaitsOutside {
+                            title,
+                            about: None,
+                            question: None,
+                        }
                     }
                 },
             },
@@ -193,6 +246,7 @@ impl Shared {
             number: known.map_or(task.id, |known| known.number),
             title: task.title.clone(),
             about: task.about.clone(),
+            done_when: task.done_when.clone(),
             since: task.since,
             from: match &task.giver {
                 Giver::There { from_there } => Some(from_there.clone()),
@@ -213,13 +267,14 @@ impl Body {
         };
         let what = match &self.state {
             State::Next | State::Working | State::WaitsForTask { .. } => &None,
-            State::WaitsForPerson { title, about } | State::WaitsOutside { title, about } => {
+            State::WaitsForPerson { title, about, .. }
+            | State::WaitsOutside { title, about, .. } => {
                 tasks::title(title.clone()).ok()?;
                 about
             }
             State::Done { report } => report,
         };
-        if !is_short(what) || !is_short(&self.about) {
+        if !is_short(what) || !is_short(&self.about) || !is_short(&self.done_when) {
             return None;
         }
         self.title = tasks::title(self.title).ok()?;
@@ -242,9 +297,10 @@ impl Body {
         let does_there = by.filter(|there| !is_here(there)).cloned();
         // A number for the old form of a state. With `does_there`, nobody takes it for a pane of this computer.
         let pane = by.and_then(|there| there.pane).unwrap_or(PaneId(0));
-        let wanted = |title: &String, about: &Option<String>| Wanted {
+        let wanted = |title: &String, about: &Option<String>, question| Wanted {
             title: title.clone(),
             about: about.clone(),
+            question,
             watch: None,
         };
         let state = match &self.state {
@@ -254,16 +310,24 @@ impl Body {
                 pane,
                 on: match saved.cloud.number_of(id) {
                     Some(task) => WaitsFor::Task { task },
-                    None => WaitsFor::Outside(wanted(&"another task".to_owned(), &None)),
+                    None => WaitsFor::Outside(wanted(&"another task".to_owned(), &None, None)),
                 },
             },
-            State::WaitsForPerson { title, about } => TaskState::Waits {
+            State::WaitsForPerson {
+                title,
+                about,
+                question,
+            } => TaskState::Waits {
                 pane,
-                on: WaitsFor::Person(wanted(title, about)),
+                on: WaitsFor::Person(wanted(title, about, *question)),
             },
-            State::WaitsOutside { title, about } => TaskState::Waits {
+            State::WaitsOutside {
+                title,
+                about,
+                question,
+            } => TaskState::Waits {
                 pane,
-                on: WaitsFor::Outside(wanted(title, about)),
+                on: WaitsFor::Outside(wanted(title, about, *question)),
             },
             State::Done { report } => TaskState::Done {
                 pane: by.and_then(|there| there.pane),
@@ -288,6 +352,10 @@ impl Body {
             does_there: does_there.filter(|_| !matches!(self.state, State::Next)),
             no_agent: false,
             about: self.about.clone(),
+            done_when: self.done_when.clone(),
+            entries: 0,
+            questions: 0,
+            last: None,
             output: None,
             told: Told::Nothing,
         }
@@ -363,8 +431,20 @@ pub async fn send(core: &Arc<Core>, known: BTreeSet<String>, again: bool) -> Res
         let has_work = !(sends.is_empty() && gone.is_empty() && new.is_empty());
         (has_work, saved.cloud.mail)
     });
+    let entries = match core.cloud.has_no_threads() {
+        true => Vec::new(),
+        false => core.look(|model| unsent_entries(&core.messages.read(model), &own, &known)),
+    };
     let mut sent = core.cloud.lock().mailed.clone();
-    sent.retain(|id| mail.iter().any(|one| one.id == *id));
+    sent.retain(|id| {
+        mail.iter().any(|one| one.id == *id) || entries.iter().any(|(entry, _)| entry == id)
+    });
+    for (id, entry) in entries {
+        if again || !sent.contains(&id) {
+            core.cloud.tell(&entry);
+            sent.insert(id);
+        }
+    }
     for one in &mail {
         if again || !sent.contains(&one.id) {
             core.cloud
@@ -381,6 +461,12 @@ pub async fn send(core: &Arc<Core>, known: BTreeSet<String>, again: bool) -> Res
         let projects = projects(model);
         for id in unsent(saved, model, &own, &known, again).gone {
             saved.cloud.tasks.remove(&id);
+            // In the account again, it is another task, and nobody hears the old words twice.
+            if let Some(thread) = Arc::make_mut(&mut saved.threads).get_mut(&id) {
+                for one in thread.kept_mut() {
+                    (one.id, one.seq, one.is_quiet) = (None, None, true);
+                }
+            }
         }
         let new = unsent(saved, model, &own, &known, again).new;
         for task in new {
@@ -418,6 +504,10 @@ pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
         let begun = change(core, move |saved, _| {
             let shared = &mut saved.cloud;
             (shared.account, shared.seq, shared.mail_seq) = (account, 0, 0);
+            (shared.entry_seq, shared.skipped) = (0, BTreeSet::new());
+            for thread in Arc::make_mut(&mut saved.threads).values_mut() {
+                thread.kept_mut().iter_mut().for_each(|one| one.seq = None);
+            }
             for row in shared.tasks.values_mut() {
                 (row.seq, row.agreed, row.sent, row.theirs) = (0, None, None, 0);
             }
@@ -429,6 +519,7 @@ pub async fn hello(core: &Arc<Core>, account: String) -> Result<(), String> {
     core.cloud.tell(&json!({
         "t": "hello", "machine": core.machine, "host": sys::host_name(),
         "after": shared.seq, "mail": shared.mail_seq,
+        "entries": shared.skipped.first().map_or(shared.entry_seq, |first| first - 1),
     }));
     Ok(())
 }
@@ -447,6 +538,166 @@ pub async fn learn_computers(core: &Arc<Core>, all: &[Computer]) -> Result<(), S
         Ok(())
     });
     learnt.await.map_err(|refusal| refusal.why)
+}
+
+/// The ID of an entry in the account. It is the same after a crash, so none goes there twice.
+fn id_of(row: &Row, own: &MachineId, one: &Kept) -> String {
+    let new = || {
+        format!(
+            "{}:{}:{}",
+            row.id,
+            String::from(own.clone()),
+            one.entry.number
+        )
+    };
+    one.id.clone().unwrap_or_else(new)
+}
+
+/// What the account does not have of the threads, with the ID of each. An entry goes after its task.
+fn unsent_entries(
+    saved: &Saved,
+    own: &MachineId,
+    known: &BTreeSet<String>,
+) -> Vec<(String, Value)> {
+    let mut all = Vec::new();
+    for (task, thread) in saved.threads.iter() {
+        let row = saved.cloud.tasks.get(task);
+        let Some(row) = row.filter(|row| row.agreed.is_some() && known.contains(&row.project))
+        else {
+            continue;
+        };
+        for one in thread.kept().iter().filter(|one| one.seq.is_none()) {
+            let entry = &one.entry;
+            let kind = match entry.kind {
+                EntryKind::Note => EntryIs::Note,
+                EntryKind::Question => EntryIs::Question,
+                EntryKind::Answer { to } => {
+                    let mut all = thread.kept().iter();
+                    match all.find(|one| one.entry.number == to) {
+                        Some(question) => EntryIs::Answer {
+                            to: id_of(row, own, question),
+                        },
+                        None => EntryIs::Note,
+                    }
+                }
+            };
+            let body = EntryBody {
+                number: entry.number,
+                from: match &entry.by {
+                    Giver::There { from_there } => Some(from_there.clone()),
+                    Giver::Pane { from } => Some(there(own, Some(*from))),
+                    Giver::Nobody {} => None,
+                },
+                since: entry.since,
+                kind,
+                text: entry.text.clone(),
+                quiet: one.is_quiet,
+            };
+            let id = id_of(row, own, one);
+            let said = json!({
+                "t": "entry", "id": id, "task": row.id, "project": row.project, "body": body,
+            });
+            all.push((id, said));
+        }
+    }
+    all
+}
+
+#[derive(Deserialize)]
+pub struct FromEntry {
+    id: String,
+    /// The ID of the task in the account.
+    task: String,
+    seq: u64,
+    body: Value,
+}
+
+/// An entry that the account has now. It can come more than once, and counts once.
+pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String> {
+    let body = serde_json::from_value::<EntryBody>(told.body).ok();
+    let body = body.filter(|body| body.text.len() <= messages::LONGEST);
+    let own = core.machine.clone();
+    let has_skipped = core.cloud.lock().has_skipped;
+    let taken = change(core, move |saved, model| {
+        let shared = &mut saved.cloud;
+        let is_new = told.seq > shared.entry_seq;
+        let was_skipped = shared.skipped.remove(&told.seq);
+        shared.entry_seq = shared.entry_seq.max(told.seq);
+        let Some(id) = shared.number_of(&told.task) else {
+            // Only a newer Kea can read its task. Else the task is gone here.
+            if has_skipped {
+                shared.skipped.insert(told.seq);
+            }
+            return Ok(None);
+        };
+        let row = shared.tasks[&id].clone();
+        let threads = Arc::make_mut(&mut saved.threads);
+        let thread = threads.entry(id).or_default();
+        let mut kept = thread.kept_mut().iter_mut();
+        if let Some(one) = kept.find(|one| id_of(&row, &own, one) == told.id) {
+            (one.id, one.seq) = (Some(told.id), Some(told.seq));
+            return Ok(None);
+        }
+        // It fell out of the thread.
+        if !is_new && !was_skipped {
+            return Ok(None);
+        }
+        let Some(body) = body else {
+            saved.cloud.skipped.insert(told.seq);
+            return Ok(None);
+        };
+        let kind = match body.kind {
+            EntryIs::Note => EntryKind::Note,
+            EntryIs::Question => EntryKind::Question,
+            EntryIs::Answer { to } => {
+                let question = thread.kept().iter();
+                let mut question = question.filter(|one| id_of(&row, &own, one) == to);
+                match question.next() {
+                    Some(question) => EntryKind::Answer {
+                        to: question.entry.number,
+                    },
+                    None => EntryKind::Note,
+                }
+            }
+        };
+        let by = match body.from.map(messages::checked).transpose()? {
+            None => Giver::Nobody {},
+            Some(There {
+                machine,
+                pane: Some(from),
+                ..
+            }) if machine == own => Giver::Pane { from },
+            Some(from_there) => Giver::There { from_there },
+        };
+        let number = match saved.is_free(body.number) {
+            true => body.number,
+            false => saved.number(),
+        };
+        saved.go_past(number);
+        let entry = Entry {
+            number,
+            by,
+            since: body.since,
+            kind,
+            text: body.text,
+        };
+        let kept = Kept {
+            id: Some(told.id),
+            seq: Some(told.seq),
+            is_quiet: body.quiet,
+            entry: entry.clone(),
+        };
+        let thread = Arc::make_mut(&mut saved.threads).entry(id).or_default();
+        thread.add(kept);
+        let task = saved.tasks.iter().find(|task| task.id == id).cloned();
+        match task.filter(|_| is_new && !body.quiet) {
+            Some(task) => threads::wake(saved, model, &task, &entry, false),
+            None => Ok(None),
+        }
+    });
+    let unheard = taken.await.map_err(|refusal| refusal.why)?;
+    tasks::tell_person(core, unheard).await;
+    Ok(())
 }
 
 /// A row of the account.
@@ -535,7 +786,11 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
             theirs: told.seq,
         };
         saved.cloud.tasks.insert(id, row);
-        let after = body.task(id, *project, saved, &own);
+        let mut after = body.task(id, *project, saved, &own);
+        // It never changes. An older Kea does not know it, and drops it with each change that it makes.
+        if let Some(before) = &before {
+            after.done_when = after.done_when.or(before.done_when.clone());
+        }
         let list = Arc::make_mut(&mut saved.tasks);
         match list.iter_mut().find(|task| task.id == id) {
             Some(task) => *task = after.clone(),
@@ -598,6 +853,7 @@ fn save_result(
         to,
         answers: None,
         task: None,
+        entry: None,
         about_role: false,
         there: None,
         since: tasks::now(),
@@ -640,7 +896,7 @@ pub async fn counts(core: &Core, wish: Wish) -> Result<(), Refusal> {
         Ok(false) => {
             let id = wish.task;
             let why = format!(
-                "another computer changed task {id} just before, and that counts. See: kea task show {id}"
+                "another computer changed task {id} just before, and that counts. See: kea task read {id}"
             );
             refuse(Reason::TaskState, why)
         }
@@ -739,6 +995,7 @@ pub async fn receive(core: &Arc<Core>, seq: u64, mail: Value) -> Result<(), Stri
                 to: pane,
                 answers,
                 task: None,
+                entry: None,
                 about_role: false,
                 there: Some(from),
                 since,

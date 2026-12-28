@@ -58,7 +58,7 @@ fn an_agent_hears_its_role_at_each_start_and_keeps_it() {
     assert!(!hears(&home, other, "startup").contains("You are "));
 
     // It gives work to a new agent, which hears whose helper it is, also when the work is done.
-    let task = asks(&home, page, "task", "task new Prices")()["task"].clone();
+    let task = asks(&home, page, "task", "task create Prices")()["task"].clone();
     let does = home.path.join("does");
     fs::write(&does, DOES).unwrap();
     let split = format!(
@@ -72,8 +72,13 @@ fn an_agent_hears_its_role_at_each_start_and_keeps_it() {
     let heard = hears(&home, helper, "startup");
     let from = format!("You are a helper: your task {task} ");
     assert!(heard.contains(&from), "{heard}");
-    assert!(heard.contains(&format!("send {page} ")), "{heard}");
-    asks(&home, helper, "done", &format!("task done {task}"))();
+    assert!(
+        heard.contains(&format!("is from the agent in pane {page}")),
+        "{heard}"
+    );
+    let tells = format!("task reply {task} --wake ");
+    assert!(heard.contains(&tells), "{heard}");
+    asks(&home, helper, "done", &format!("task complete {task} ok"))();
     server.kill();
     let _server = home.serve();
     eventually("the panes are back", || {
@@ -89,12 +94,12 @@ fn an_agent_hears_its_role_at_each_start_and_keeps_it() {
     assert!(hears(&home, page, "clear").contains(LEADS));
 
     // An orchestrator can have a task of another one, and hears both while it is open.
-    let task = asks(&home, other, "more", "task new Socks")()["task"].clone();
-    asks(&home, page, "took", &format!("task take {task}"))();
+    let task = asks(&home, other, "more", "task create Socks")()["task"].clone();
+    asks(&home, page, "took", &format!("task claim {task}"))();
     let heard = hears(&home, page, "compact");
     let both = format!("Also, your task {task} ");
     assert!(heard.contains(LEADS) && heard.contains(&both), "{heard}");
-    asks(&home, page, "ended", &format!("task done {task}"))();
+    asks(&home, page, "ended", &format!("task complete {task} ok"))();
     assert!(!hears(&home, page, "compact").contains("Also"));
 
     // It goes with its pane, and hiding that one is no end.

@@ -892,6 +892,9 @@ pub struct Command {
     /// A plugin says that this one changes something. Kea's own commands do not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changes: bool,
+    /// The old name of another one. It goes on to work, and no help shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_old: bool,
     pub args: Vec<Field>,
     pub result: Vec<Field>,
 }
@@ -914,6 +917,13 @@ pub struct Field {
     #[serde(rename = "type")]
     pub kind: Kind,
     pub optional: bool,
+}
+
+impl Field {
+    /// An argument from before that goes on to work, and that no help shows.
+    pub fn is_old(&self) -> bool {
+        self.about.starts_with("Old: ")
+    }
 }
 
 /// What a value can be.
@@ -959,6 +969,8 @@ pub enum Kind {
     Action,
     /// A piece of work: [`crate::state::Task`].
     Task,
+    /// A text in the thread of a task: [`crate::state::Entry`].
+    Entry,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

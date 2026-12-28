@@ -251,6 +251,7 @@ pub fn described(manifest: Manifest) -> Vec<Command> {
         name: format!("{}.{}", manifest.name, does.name),
         short: None,
         about: does.about,
+        is_old: false,
         changes: does.changes,
         args: does.args.into_iter().map(field).collect(),
         result: vec![result.clone()],

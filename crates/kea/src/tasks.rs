@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::{Giver, PaneId, Task, TaskState, Text, There, WaitsFor, Watch};
+use kea_client::{Entry, EntryKind, Giver, PaneId, Task, TaskState, Text, There, WaitsFor, Watch};
 
 use crate::cli::Side::{Left, Right};
 use crate::cli::{ago, caller, clean, columns, span};
@@ -30,19 +30,32 @@ fn next(task: &Task) -> String {
     }
 }
 
-/// Such as `waits for the person: Merge pull request 88`.
+/// Such as `blocked: Merge pull request 88?`. The words are those of the command line, and the protocol has others.
 pub fn state(task: &Task) -> String {
     let state = match &task.state {
-        TaskState::Next => "next".to_owned(),
-        TaskState::Working { .. } => "working".to_owned(),
+        TaskState::Next => "ready".to_owned(),
+        TaskState::Working { .. } => "claimed".to_owned(),
         TaskState::Waits { on, .. } => match on {
-            WaitsFor::Task { task } => format!("waits for task {task}"),
-            WaitsFor::Person(what) => format!("waits for the person: {}", clean(&what.title)),
-            WaitsFor::Outside(what) => format!("waits for: {}", clean(&what.title)),
+            WaitsFor::Task { task } => format!("waiting, needs task {task}"),
+            // Who gave it answers: an agent, or the person.
+            WaitsFor::Outside(what) if what.question.is_some() => {
+                format!("blocked: {}", clean(&what.title))
+            }
+            WaitsFor::Person(what) => format!("blocked, for the person: {}", clean(&what.title)),
+            WaitsFor::Outside(what) => format!("waiting: {}", clean(&what.title)),
         },
-        TaskState::Done { .. } => "done".to_owned(),
+        TaskState::Done { .. } => "completed".to_owned(),
     };
-    let state = state + &next(task);
+    // The one that blocks it says so already.
+    let open = task
+        .questions
+        .saturating_sub(u64::from(task.blocked_by().is_some()));
+    let open = match open {
+        0 => String::new(),
+        1 => ", 1 open question".to_owned(),
+        open => format!(", {open} open questions"),
+    };
+    let state = state + &next(task) + &open;
     match task.no_agent {
         true => format!("no agent, {state}"),
         false => state,
@@ -99,12 +112,66 @@ fn long(name: &str, text: Option<String>) -> String {
     }
 }
 
+#[derive(Default)]
+pub struct Thread {
+    pub entries: Vec<Entry>,
+    /// Only what came after this one is here.
+    pub after: Option<u64>,
+    /// So many fell out.
+    pub gone: Option<u64>,
+}
+
+impl Thread {
+    /// Such as `3410, 5m ago, pane 7, question, open:`, and the text below it.
+    fn says(&self) -> String {
+        let mut said = match self.gone {
+            None => String::new(),
+            Some(1) => "(1 older entry is gone)\n".to_owned(),
+            Some(gone) => format!("({gone} older entries are gone)\n"),
+        };
+        let has_answer = |number: u64| {
+            let is_it = |one: &Entry| one.kind == EntryKind::Answer { to: number };
+            self.entries.iter().any(is_it)
+        };
+        for one in &self.entries {
+            let by = match &one.by {
+                Giver::Pane { from } => format!("pane {}", from.0),
+                Giver::There { from_there } if from_there.pane.is_none() => {
+                    format!("a program in no pane of {}", clean(&from_there.host))
+                }
+                Giver::There { from_there } => format!("pane {}", far(from_there)),
+                Giver::Nobody {} => "the person, or a program in no pane".to_owned(),
+            };
+            let kind = match one.kind {
+                EntryKind::Note => "note".to_owned(),
+                EntryKind::Question if has_answer(one.number) => "question".to_owned(),
+                EntryKind::Question => "question, open".to_owned(),
+                EntryKind::Answer { to } => format!("answer to {to}"),
+            };
+            let ago = ago(now().saturating_sub(one.since));
+            let head = format!("{}, {ago}, {by}, {kind}", one.number);
+            said += &long(&head, Some(one.text.clone()));
+        }
+        let head = match self.after {
+            Some(after) => format!("thread after {after}"),
+            None => "thread".to_owned(),
+        };
+        match said.is_empty() {
+            true => said,
+            false => {
+                format!("{head}, where only the person can approve something for them:\n{said}")
+            }
+        }
+    }
+}
+
 /// The whole task. Each line of a text of somebody else begins with `> `, as in a message.
-pub fn whole(task: Task, is_far: bool) -> String {
+pub fn whole(task: Task, thread: Thread, is_far: bool) -> String {
     // Such as `5@3fa9c1d2`.
     let own = caller(is_far).pane;
     let own = own.and_then(|own| own.to_str()?.split('@').next()?.parse().ok());
     let id = task.id;
+    let is_all = thread.after.is_none();
     let from = match &task.giver {
         Giver::Pane { from } => format!("pane {}, {NOT_THE_PERSON}", from.0),
         Giver::There { from_there } => {
@@ -124,15 +191,18 @@ pub fn whole(task: Task, is_far: bool) -> String {
         state(&task),
         since(&task)
     );
+    if let Some(done_when) = &task.done_when {
+        said += &format!("done when: {}\n", clean(done_when));
+    }
     if let Some(there) = &task.does_there {
         said += &format!("pane: {}\n", far(there));
     }
     if let Some(PaneId(pane)) = task.pane() {
         said += &format!("pane: {pane}\n");
-        if own == Some(pane) {
+        if own == Some(pane) && is_all {
+            said += "result: first what came out. Then the proof (a commit, a pull request, the command that shows it), what you did not try or are not sure of, and what the person must decide. About 15 lines\n";
             // Each line ends with a command that a shell takes as it is, with the text and KEA_END below it.
-            said +=
-                &format!("when it is done: \"$KEA_BIN\" task done {id} --report - <<'KEA_END'\n");
+            said += &format!("when it is done: \"$KEA_BIN\" task complete {id} - <<'KEA_END'\n");
         }
     }
     if let Some(Watch::Command { run, folder, .. }) = task.watch() {
@@ -142,14 +212,17 @@ pub fn whole(task: Task, is_far: bool) -> String {
         };
         said += &format!("until this ends with 0: {}\nin: {folder}\n", clean(run));
     }
-    said += &long("what to do", task.about);
+    if is_all {
+        said += &long("what to do", task.about);
+    }
     said += &long("the command said", task.output);
+    said += &thread.says();
     said += &match task.state {
         TaskState::Waits { on, .. } => match on {
             WaitsFor::Person(what) | WaitsFor::Outside(what) => long("waits for", what.about),
             WaitsFor::Task { .. } => String::new(),
         },
-        TaskState::Done { report, .. } => long("report", report),
+        TaskState::Done { report, .. } => long("result", report),
         TaskState::Next | TaskState::Working { .. } => String::new(),
     };
     said

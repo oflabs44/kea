@@ -55,6 +55,7 @@ mod streams;
 )]
 mod sys;
 mod tasks;
+mod threads;
 mod watch;
 
 use kea_protocol::client::Level;

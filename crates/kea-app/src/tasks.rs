@@ -605,7 +605,7 @@ impl Window {
         let body = if groups.is_empty() {
             let says = match page.of {
                 Of::All => {
-                    "No tasks yet. An agent writes one down with “kea task new”, and it shows here."
+                    "No tasks yet. An agent writes one down with “kea task create”, and it shows here."
                 }
                 Of::Project => "No tasks in this project.",
             };

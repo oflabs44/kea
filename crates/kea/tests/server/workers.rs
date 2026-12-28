@@ -430,7 +430,7 @@ fn a_worker_of_another_kea_is_left_alone(way: Way) {
         Reason::NoWorker
     );
     // Nothing of it can end, so its project stays, with its tasks.
-    home.run(&["task", "new", "Prices", "--project", "shop"]);
+    home.run(&["task", "create", "Prices", "--project", "shop"]);
     let (_, reason, _) = home.fails(&["project", "remove", "shop", "--open", "end"]);
     assert_eq!(reason, "no_worker");
     let tasks = home.run(&["task", "list"])["tasks"].take();

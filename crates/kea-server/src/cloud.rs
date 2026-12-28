@@ -37,7 +37,9 @@ use crate::tasks;
 
 const NAME: &str = "cloud.json";
 /// Of `worker.js`, which says the same. Raise both when that file changes.
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
+/// The first one that takes the entries of threads.
+const HAS_THREADS: u64 = 4;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
@@ -87,7 +89,7 @@ struct Inner {
     /// The keeper of the files of each project here.
     keepers: BTreeMap<String, Keeper>,
     computers: Vec<Computer>,
-    /// The messages that went over this connection.
+    /// The messages and the entries of threads that went over this connection.
     mailed: BTreeSet<String>,
     /// A task that came over this connection made no sense.
     has_skipped: bool,
@@ -133,6 +135,8 @@ enum FromAccount {
     },
     /// What another computer did with a task, or that a change of this one counts, or does not.
     Task(work::FromRow),
+    /// An entry in the thread of a task, also one of this computer: then the account has it now.
+    Entry(work::FromEntry),
     Mail {
         seq: u64,
         body: Value,
@@ -211,6 +215,13 @@ impl Cloud {
             return None;
         }
         timeout(PATIENCE, answered).await.ok()?.ok()
+    }
+
+    /// The Worker in the account is from before the threads of tasks: what somebody writes there waits here.
+    pub fn has_no_threads(&self) -> bool {
+        self.lock()
+            .worker
+            .is_some_and(|version| version < HAS_THREADS)
     }
 
     fn answers(&self, answer: FromAccount) {
@@ -363,6 +374,12 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                     }
                     FromAccount::Task(row) => {
                         if let Err(why) = work::take(core, row).await {
+                            return why;
+                        }
+                        continue;
+                    }
+                    FromAccount::Entry(entry) => {
+                        if let Err(why) = work::take_entry(core, entry).await {
                             return why;
                         }
                         continue;
