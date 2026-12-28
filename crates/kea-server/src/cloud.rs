@@ -37,12 +37,14 @@ use crate::tasks;
 
 const NAME: &str = "cloud.json";
 /// Of `worker.js`, which says the same. Raise both when that file changes.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
 const PING: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(30);
+/// A new Worker is not everywhere at once, and until then the account says that it does not know this computer.
+const SPREADS: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -151,6 +153,11 @@ enum FromAccount {
         /// In seconds.
         lives: u64,
     },
+    /// It gives no access to the repository.
+    Failed {
+        id: String,
+        why: String,
+    },
 }
 
 impl FromAccount {
@@ -158,7 +165,7 @@ impl FromAccount {
     fn key(&self) -> Option<&str> {
         match self {
             FromAccount::Joined { hash } => Some(hash),
-            FromAccount::Git { id, .. } => Some(id),
+            FromAccount::Git { id, .. } | FromAccount::Failed { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -194,11 +201,24 @@ impl Cloud {
 
     async fn ask(&self, key: &str, message: Value) -> Option<FromAccount> {
         let (answer, answered) = oneshot::channel();
-        self.lock().asked.push((key.to_owned(), answer));
+        {
+            let mut inner = self.lock();
+            // An answer is for the first one with its key, so nobody who gave up may be before this one.
+            inner.asked.retain(|(_, answer)| !answer.is_closed());
+            inner.asked.push((key.to_owned(), answer));
+        }
         if !self.tell(&message) {
             return None;
         }
         timeout(PATIENCE, answered).await.ok()?.ok()
+    }
+
+    fn answers(&self, answer: FromAccount) {
+        let mut inner = self.lock();
+        let mut asked = inner.asked.iter();
+        if let Some(at) = asked.position(|(key, _)| Some(&**key) == answer.key()) {
+            let _ = inner.asked.remove(at).1.send(answer);
+        }
     }
 
     /// The computer with this name in the settings here, or else this host name.
@@ -355,12 +375,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                     }
                     FromAccount::Synced {} => (is_synced, has_work, again) = (true, true, true),
                     answer => {
-                        let mut inner = core.cloud.lock();
-                        let asked = &inner.asked;
-                        let at = asked.iter().position(|(key, _)| Some(&**key) == answer.key());
-                        if let Some(at) = at {
-                            let _ = inner.asked.remove(at).1.send(answer);
-                        }
+                        core.cloud.answers(answer);
                         continue;
                     }
                 }
@@ -674,8 +689,16 @@ async fn join(core: Arc<Core>, args: Join) -> Result<Answer<Shown>, Refusal> {
     saved.or_else(|why| refuse(Reason::System, why))?;
     core.cloud.says(Link::Connecting);
     core.cloud.joined.notify_one();
-    let until = Instant::now() + PATIENCE;
-    while matches!(core.cloud.lock().link, Link::Connecting) && Instant::now() < until {
+    let begin = Instant::now();
+    loop {
+        let longest = match core.cloud.lock().link {
+            Link::Connecting => PATIENCE,
+            Link::Refused => SPREADS,
+            _ => break,
+        };
+        if begin.elapsed() >= longest {
+            break;
+        }
         sleep(Duration::from_millis(50)).await;
     }
     Ok(shown(&core).into())
@@ -730,5 +753,28 @@ fn shown(core: &Core) -> Shown {
         why,
         update: is_old.then(|| update.to_owned()),
         waits: waits.collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_goes_to_who_still_waits() {
+        let cloud = Cloud::default();
+        let (to, _out) = mpsc::unbounded_channel();
+        cloud.says(Link::Connected(to));
+        // Its answer was lost, and it gave up.
+        assert!(
+            timeout(Duration::ZERO, cloud.ask("a", json!({})))
+                .await
+                .is_err()
+        );
+        let answer = FromAccount::Joined {
+            hash: "a".to_owned(),
+        };
+        let (got, ()) = tokio::join!(cloud.ask("a", json!({})), async { cloud.answers(answer) });
+        assert!(got.is_some());
     }
 }

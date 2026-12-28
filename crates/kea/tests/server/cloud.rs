@@ -30,6 +30,8 @@ struct Account {
     computers: BTreeSet<String>,
     /// The first one gets no new connection.
     is_first_away: bool,
+    /// Why the next one that asks for a repository gets none.
+    fails: Option<String>,
     /// The ID, the name, the newest commit, and the origin.
     projects: Vec<(String, String, Option<String>, String)>,
     sockets: Vec<mpsc::Sender<String>>,
@@ -53,7 +55,7 @@ impl Account {
         let machines = self.machines.iter();
         let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
         json!({
-            "t": "projects", "version": 2, "account": "a", "all": all.collect::<Vec<_>>(),
+            "t": "projects", "version": 3, "account": "a", "all": all.collect::<Vec<_>>(),
             "computers": computers.collect::<Vec<_>>(),
         })
         .to_string()
@@ -156,6 +158,11 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                 continue;
             }
             ("git", _) => {
+                if let Some(why) = account.fails.take() {
+                    let failed = json!({ "t": "failed", "id": id, "why": why });
+                    to.send(failed.to_string()).unwrap();
+                    continue;
+                }
                 let place = repositories.join(&id);
                 if !place.exists() {
                     git(repositories, &["init", "-q", "--bare", "-b", "main", &id]);
@@ -328,6 +335,40 @@ fn a_project_that_is_not_local_has_the_same_files_on_each_computer() {
     eventually("both have the same", || {
         let text = fs::read_to_string(here.join("a *.md")).unwrap();
         text.contains("TWO here") && text.contains("TWO there") && has(&there, "a *.md", &text)
+    });
+}
+
+#[test]
+fn two_computers_ask_for_a_repository_that_is_just_being_made() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, _second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    // As right after a login: the new Worker is not everywhere yet.
+    cloud.account.lock().unwrap().is_first_away = true;
+    let account = cloud.account.clone();
+    let comes = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        account.lock().unwrap().is_first_away = false;
+    });
+    let joined = one.call(&["cloud", "join", &cloud.code()]);
+    assert_eq!(joined["connection"], "connected", "{joined}");
+    comes.join().unwrap();
+    joins(&one, &two);
+
+    // Only the first of the two that asks hears this.
+    cloud.account.lock().unwrap().fails = Some("CREATE_IN_PROGRESS: wait".to_owned());
+    one.call(&["project", "new", "shop"]);
+    eventually("one of them says the reason of the account", || {
+        [&one, &two].iter().any(|home| {
+            let waits = home.call(&["cloud", "show"])["waits"].to_string();
+            waits.contains("shop: ") && waits.contains("CREATE_IN_PROGRESS: wait")
+        })
+    });
+    let (here, there) = (folder(&one, "shop"), folder(&two, "shop"));
+    fs::write(here.join("here.md"), "here").unwrap();
+    fs::write(there.join("there.md"), "there").unwrap();
+    eventually("the files go both ways", || {
+        has(&there, "here.md", "here") && has(&here, "there.md", "there")
     });
 }
 
