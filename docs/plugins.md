@@ -11,7 +11,7 @@ kea plugin add plugins/claude-week     once on each machine
 kea claude-week left                   how much is left, and when the new week begins
 ```
 
-Each Claude Code that starts in a new pane then tells it how much of the week is used, and a small ring in the foot of the sidebar shows it. The mouse over the ring shows the percent that is used, when the new week begins, and the age of the number when that is over an hour. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When no ring comes after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there.
+Each Claude Code that starts in a new pane then tells it how much of the week is used, and a small ring in the foot of the sidebar shows it. The mouse over the ring shows the percent that is used, when the new week begins, and the age of the number when that is over an hour. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When no ring comes after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there. On Linux, you can also add a copy in `~/.local/opt/kea/plugins/claude-week`: each `just install` brings that copy up to date and loads it.
 
 ## Make one
 
