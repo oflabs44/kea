@@ -505,6 +505,16 @@ pub async fn of_task(
     let _ = added.await;
 }
 
+/// For a machine that the person limited: Kea says in these what somebody wrote about a task, or to an agent. That there
+/// is one may be seen.
+pub fn hide_texts(all: &mut [Notification]) {
+    for one in all {
+        if matches!(one.from, Sender::Kea { pane: None, .. }) {
+            one.text = None;
+        }
+    }
+}
+
 /// Something that no agent hears, and that is about no task here. A long text is in the details as a whole.
 pub async fn of_kea(core: &Arc<Core>, title: &str, text: String) {
     let is_long = text.chars().nth(LONGEST_TEXT).is_some();

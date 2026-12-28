@@ -13,8 +13,8 @@ use kea_protocol::agent::Harness;
 use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Action, Agent, Asked, Comment, Diagnosis, EditorView, Label, Message, Notified, PaneId, Places,
-    Project, ProjectId, ProjectKey, TabId, Task, Worker, WorkerId, with_worker,
+    Action, Agent, Asked, Comment, Diagnosis, EditorView, Entry, Label, Message, Notified, PaneId,
+    Places, Project, ProjectId, ProjectKey, TabId, Task, Worker, WorkerId, with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -107,6 +107,7 @@ impl Registry {
             short: None,
             about: about.to_owned(),
             changes: false,
+            is_old: false,
             args: A::describe(),
             result: R::describe(),
         };
@@ -117,6 +118,23 @@ impl Registry {
     pub fn short(&mut self, name: &str, short: &str) {
         if let Some((command, _)) = self.commands.get_mut(name) {
             command.short = Some(short.to_owned());
+        }
+    }
+
+    /// The name that this command had before.
+    pub fn old(&mut self, name: &str) {
+        if let Some((command, _)) = self.commands.get_mut(name) {
+            command.is_old = true;
+        }
+    }
+
+    /// An argument from before.
+    pub fn old_argument(&mut self, name: &str, argument: &str) {
+        if let Some((command, _)) = self.commands.get_mut(name) {
+            let mut all = command.args.iter_mut();
+            if let Some(field) = all.find(|field| field.name == argument) {
+                field.is_old = true;
+            }
         }
     }
 
@@ -218,6 +236,7 @@ pub fn describe<T: Argument>(name: &str, about: &str) -> Field {
         about: about.trim().to_owned(),
         kind: T::kind(),
         optional: T::OPTIONAL,
+        is_old: false,
     }
 }
 
@@ -636,6 +655,7 @@ arguments! {
     Vec<Message> => Kind::List(Box::new(Kind::Message)),
     Task => Kind::Task,
     Vec<Task> => Kind::List(Box::new(Kind::Task)),
+    Vec<Entry> => Kind::List(Box::new(Kind::Entry)),
     Exit => Kind::Exit,
     EditorView => Kind::EditorView,
     Asked => Kind::Asked,

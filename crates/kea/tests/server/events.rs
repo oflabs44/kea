@@ -160,7 +160,7 @@ fn events_say_what_another_client_changes() {
     let args = json!({"project": "shop", "title": "Write it"});
     agent.call("task.new", args).unwrap();
     let said = line(&mut lines);
-    assert!(said.ends_with("  task 1: next, Write it\n"), "{said}");
+    assert!(said.ends_with("  task 1: ready, Write it\n"), "{said}");
     agent.call("task.cancel", json!({"task": 1})).unwrap();
     let said = line(&mut lines);
     assert!(said.ends_with("  task 1 is gone\n"), "{said}");

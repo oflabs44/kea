@@ -48,11 +48,11 @@ machine in the settings of the one that it calls, by the ID of its Kea:
 A worker on another machine, from a pane here. 'pc' is a NAME of
 '\"$KEA_BIN\" machine list', and the numbers are what the commands print:
 
-  \"$KEA_BIN\" task new 'Prices' --on pc
-  \"$KEA_BIN\" tab new --task 7 --on pc -- claude 'Run \"$KEA_BIN\" task show, and do it'
+  \"$KEA_BIN\" task create 'Prices' --on pc
+  \"$KEA_BIN\" tab new --task 7 --on pc -- claude 'Run \"$KEA_BIN\" task read, and do it'
   \"$KEA_BIN\" send --on pc 14 '<more work>'
   \"$KEA_BIN\" capture 14 --on pc
-  \"$KEA_BIN\" task show 7 --on pc
+  \"$KEA_BIN\" task read 7 --on pc
 
 They go to a place there for your own project, and stand below it in the window.
 Name the folder of the work with '--folder <whole path>' of 'tab new': without
