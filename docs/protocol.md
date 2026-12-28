@@ -501,7 +501,7 @@ The server closes the connection when the first frame is no good hello, when non
 
 #### Who calls
 
-A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane`, `name`, and `project` (its `id` and `name`, of which the server keeps 100 characters that are safe to show), all optional. In a place for guests it says `guest_of` (`machine`, `host`, and `project` of the owner) in the place of `project`. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` or `KEA_STARTED` is set (the server sets the second for every program that it starts), it says so without a pane. A server that does not know `pane.own` is older: then a program without these two is a person, and another one is told to restart it. For an answer from `tmux` in a pane, `pane.own` takes `KEA_PANE` as `own`. An older `kea` sends no caller, so it is a person: a limit holds when both machines have this version. A client that says nothing is a person, and may do all.
+A command with `--on` that runs in a pane says so first on each connection, also after a reconnect, with `connection.caller`: `machine` (the ID of its Kea), `host` (letters, digits, `-`, and `_`), and `pane`, `name`, and `project` (its `id` and `name`, of which the server keeps 100 characters that are safe to show, and `cloud`, its ID in the account when it is not local), all optional. In a place for guests it says `guest_of` (`machine`, `host`, and `project` of the owner) in the place of `project`. The client asks the server of its own machine for them (`pane.own`), which finds the pane by the process. When it finds none and `KEA_PANE` or `KEA_STARTED` is set (the server sets the second for every program that it starts), it says so without a pane. A server that does not know `pane.own` is older: then a program without these two is a person, and another one is told to restart it. For an answer from `tmux` in a pane, `pane.own` takes `KEA_PANE` as `own`. An older `kea` sends no caller, so it is a person: a limit holds when both machines have this version. A client that says nothing is a person, and may do all.
 
 - **From then on, this connection has the level** that the settings of the called machine give that ID: `control`, and so everything, unless the person limited it to `message` or `read`. What needs more is refused with `not_allowed`, and the text has the line that limits it. Input, a paste, and a new size need `control`. The table is in `kea-server/src/levels.rs`: what it does not name needs `control`.
 - **It is a new method**, because a server that skips it would let the pane do everything. An older server refuses it, and then the command asks nothing more.
@@ -865,7 +865,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, and `footer`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `order`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, and `footer`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -895,8 +895,9 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **`questions`**, left out when there is none, has [each question that waits for the person](#questions), the oldest first: `id`, `pane`, and `typed`, optional (true: the person typed the command that asks). What it asks is not here.
 - **A project** that is not local has `"local": false`, and `cloud`: its ID in the Cloudflare account of the person, the same on each computer. The number of the project is not the same. A local one has neither, as each project of an older server.
 - **A task** of such a project that a pane of another computer does has `does_there`, in the form of `from_there`. Its `pane` is then the number there, and none of this machine.
-- **A project** has `guest_of` when it is a place for guests: `machine`, `host`, and `project` with `id` and `name`, those of its owner. An older client reads it as a project like the others.
+- **A project** has `guest_of` when it is a place for guests: `machine`, `host`, and `project` with `id`, `name`, and `cloud` when it is not local, those of its owner. An older client reads it as a project like the others.
 - **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), or in its place `from_there` for a pane of another machine (`machine`, `host`, `pane`, `name`; an older client reads it as neither), `since`, `no_agent`, optional (true: nothing runs in the pane that does it, or only a shell in the place of the agent that ended), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`. Long texts are not here.
+- **`order`**, left out when nobody ordered them, has the keys of the projects as the sidebar shows them, also of other machines. The key of a project is its ID in the account (`cloud`), or for a local one `<machine>:<id>`. Only compare them. A project that is not in it comes after the others, and a key can name a project that is gone or away. `project.move` changes it. A window takes the order of the server of its own machine.
 - **`footer`**, left out when there is none, has what plugins say in the header of the pane that has the keys, by their names: `plugin`, `text` (at most 30 characters, safe to show), `level` (`info`, `warning`, `error`), and `project`, optional. A plugin has one at most for the machine, and one for each project. A window shows the one for the project in front, or else the one for the machine. It is not saved. It changes once a second at most.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
 - **`was` is the place that a hidden pane left**, and only a hint: its tab and panes can be gone. `beside` is the first and the last pane of the part that got its space, `direction` is the side of that part where the pane was, and `share` is its own part of the space of both, in 1/10,000. The server leaves `was` out when the pane was alone in its tab, or when the state would get too large. `stale` is true when a pane that was hidden before this one came back into the tab since: the space of that one can be in `share`, so it does not count any more.
@@ -1262,6 +1263,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | --- | --- |
 | `run`, `revision` | The state that the client has after this event |
 | `projects` | The ID of every project, in order |
+| `order` | The keys of projects in the order of the sidebar, always all of them, as in the state. Left out when there is none. |
 | `changed` | Each project that is new or different, whole |
 | `workers` | Every worker, whole. Left out when there is none. |
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
@@ -1271,7 +1273,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `tasks` | [The tasks](#tasks), all of them, as in the state, also when there is none. Left out when they are as before, because they are many and change seldom. |
 | `footer` | What plugins say in the header of the pane that has the keys, all of it, as in the state. Left out when there is nothing. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `workers`, `statuses`, `seen`, `questions`, and `footer` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `order`, `workers`, `statuses`, `seen`, `questions`, and `footer` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.

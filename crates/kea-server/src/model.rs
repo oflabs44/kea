@@ -254,13 +254,11 @@ impl Model {
         id
     }
 
-    /// The key of one here, or a key as it is.
+    /// The key of one here, or a key as it is. Only the order knows whether there is such a project.
     fn key(&self, wanted: &ProjectRef, machine: &MachineId) -> Result<ProjectKey, Refusal> {
         match (self.position(wanted), wanted) {
             (Ok(at), _) => Ok(self.projects[at].key(machine)),
-            (Err(refusal), ProjectRef::Name(name)) => {
-                ProjectKey::try_from(name.clone()).or(Err(refusal))
-            }
+            (Err(_), ProjectRef::Name(key)) => Ok(ProjectKey::from(key.clone())),
             (Err(refusal), ProjectRef::Id(_)) => Err(refusal),
         }
     }
@@ -315,10 +313,15 @@ impl Model {
 
     /// Where a pane of another machine starts something without a word of a project. For a guest of a project of this
     /// machine (`here`), that is the project itself. For any other, it is the place for its project, made when there
-    /// is none.
+    /// is none. A project that is not local can be here too, and then it is that one.
     pub fn guest_place(&mut self, of: Guest, here: &MachineId) -> ProjectId {
         if of.machine == *here {
             return of.project.id;
+        }
+        let cloud = of.project.cloud.as_deref();
+        let is_same = |project: &&Arc<Project>| cloud.is_some() && project.place.id() == cloud;
+        if let Some(found) = self.projects.iter().find(is_same) {
+            return found.id;
         }
         let is_theirs = |project: &&Arc<Project>| {
             matches!(&project.owner, Owner::Guest { guest_of }

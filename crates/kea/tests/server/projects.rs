@@ -286,10 +286,21 @@ fn projects_stand_in_the_order_of_the_person_also_after_a_restart() {
         let order = server.client().state().order;
         order.into_iter().map(String::from).collect()
     };
-    assert_eq!(order(&server), [key("c"), key("b"), d, far.clone(), a]);
+    assert_eq!(
+        order(&server),
+        [key("c"), key("b"), d, far.clone(), a.clone()]
+    );
+
+    // The ID of a project in the account can be any text, and the next server still reads the state.
+    let odd = "Not a \"key\"";
+    let args = json!({ "project": odd, "after": a, "among": [odd] });
+    window.call("project.move", args).unwrap();
+    server.kill();
+    let server = home.serve();
+    assert_eq!(order(&server).last().unwrap(), odd);
 
     // One that is gone keeps no place.
     home.call(&["project", "remove", "b"]);
-    assert_eq!(order(&server).len(), 4);
+    assert_eq!(order(&server).len(), 5);
     assert_eq!(names(&home), ["c", "d", "a"]);
 }

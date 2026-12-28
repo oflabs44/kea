@@ -83,7 +83,7 @@ pub struct There {
     pub project: Option<FarProject>,
     /// Whose that project is, when it is a place for guests. Then `project` is not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest_of: Option<Guest>,
+    pub guest_of: Option<Box<Guest>>,
 }
 
 /// A project of another machine, as that one says it.
@@ -91,6 +91,9 @@ pub struct There {
 pub struct FarProject {
     pub id: ProjectId,
     pub name: String,
+    /// Its ID in the account, when it is not local. The machine that hears this can have the same project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
 }
 
 /// Whose a project is. In a message it is the field `guest_of`, or nothing: an older program reads each one as its
@@ -767,9 +770,9 @@ pub struct Project {
 }
 
 /// Which project it is on all machines of the person: its ID in their Cloudflare account, or for a local one
-/// `<machine>:<number>`.
+/// `<machine>:<number>`. Only compare it: the account can have any text as an ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(transparent)]
 pub struct ProjectKey(String);
 
 impl ProjectKey {
@@ -784,21 +787,9 @@ impl ProjectKey {
     }
 }
 
-impl TryFrom<String> for ProjectKey {
-    type Error = &'static str;
-
-    fn try_from(key: String) -> Result<ProjectKey, Self::Error> {
-        let (id, number) = match key.split_once(':') {
-            Some((machine, number)) => (machine, Some(number)),
-            None => (&key[..], None),
-        };
-        let is_id = MachineId::try_from(id.to_owned()).is_ok();
-        match is_id && number.is_none_or(|number| number.parse::<u64>().is_ok()) {
-            true => Ok(ProjectKey(key)),
-            false => {
-                Err("the key of a project is its ID in the account, or its machine and its number")
-            }
-        }
+impl From<String> for ProjectKey {
+    fn from(key: String) -> ProjectKey {
+        ProjectKey(key)
     }
 }
 
