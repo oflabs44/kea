@@ -133,7 +133,7 @@ impl Landing {
     }
 }
 
-static CLOUD: Icon = Icon::svg(
+pub static CLOUD: Icon = Icon::svg(
     "cloud",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 12.75a3 3 0 0 1-.4-5.97 4 4 0 0 1 7.8-.03 3 3 0 0 1-.4 6z"/></svg>"#,
 );
@@ -1629,7 +1629,7 @@ pub mod tests {
     }
 
     /// `from`: the pane that gave it, or 0 for the person.
-    fn task(id: u64, from: u64, state: serde_json::Value) -> Task {
+    pub fn task(id: u64, from: u64, state: serde_json::Value) -> Task {
         let mut task = state;
         for (name, value) in [("id", id), ("project", 1), ("since", 0)] {
             task[name] = json!(value);
@@ -1641,7 +1641,7 @@ pub mod tests {
         serde_json::from_value(task).unwrap()
     }
 
-    fn works(pane: u64) -> serde_json::Value {
+    pub fn works(pane: u64) -> serde_json::Value {
         json!({ "state": "working", "pane": pane })
     }
 
