@@ -13,7 +13,7 @@ use rune::{
 use crate::draw::{self, Cursor, Look, Selected, rgb};
 use crate::editor::talk::Said;
 use crate::glide::{Glide, NOTCH, Step};
-use crate::layout::{Rect, TERMINAL as ROOM, TITLE};
+use crate::layout::{ROOM, Rect, TITLE};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Seen, Shown, Tell};

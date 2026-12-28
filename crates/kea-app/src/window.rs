@@ -773,7 +773,7 @@ pub fn bar(buttons: (f32, f32), theme: &Theme) -> El {
         .h(TITLE)
         .pl(title_left(buttons))
         // The cross ends at the edge, and not its box.
-        .pr(EDGE - 8.0 + buttons.1)
+        .pr(layout::INNER - 8.0 + buttons.1)
         // The line is not a part of the room.
         .pb(layout::LINE)
         .items_center()
@@ -4016,7 +4016,7 @@ impl Window {
             let running = self.running.iter_mut().find(|t| t.id == pane);
             match running.map(|running| &mut running.what) {
                 Some(What::Terminal(terminal)) => {
-                    terminal.fit(layout::size(at, layout::TERMINAL, mono, scale))
+                    terminal.fit(layout::size(at, layout::ROOM, mono, scale))
                 }
                 Some(What::Editor(editor)) => {
                     let Size { cols, rows, .. } = layout::size(at, layout::ROOM, text, scale);
@@ -4532,7 +4532,7 @@ impl Window {
         // Between the sign and what is right of the name.
         let room = {
             let zoomed = zoomed.as_ref().map_or(0.0, |(width, _)| ZOOMED + width);
-            let ends = 2.0 * 24.0 + STEP + EDGE - 8.0 + buttons.1;
+            let ends = 2.0 * 24.0 + STEP + layout::INNER - 8.0 + buttons.1;
             size.0 - (left + 20.0 + STEP - OVER) - zoomed - ends
         };
         let room_for_field = room - files.width();
@@ -4694,7 +4694,7 @@ impl Window {
                 let wide = |(key, does): &(String, &str)| {
                     KEYS + advance(key, theme.key) + KEY + advance(does, theme.font)
                 };
-                if says + keys.iter().map(wide).sum::<f32>() > size.0 - 2.0 * EDGE {
+                if says + keys.iter().map(wide).sum::<f32>() > size.0 - 2.0 * layout::INNER {
                     keys.truncate(1);
                 }
                 keys
@@ -4715,7 +4715,7 @@ impl Window {
                 .color(rgb(theme.ink));
             row()
                 .w_full()
-                .px(EDGE)
+                .px(layout::INNER)
                 .py(NOTICE)
                 .fill(rgb(theme.surface))
                 .border_sides([layout::LINE, 0.0, 0.0, 0.0], rgb(theme.line))
@@ -6022,7 +6022,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let begins = place("Tasks", SIDE).0;
         assert_eq!(place("Next", SIDE).0, begins);
         assert_eq!(place("t", SIDE).0, begins);
-        assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - EDGE);
+        assert_eq!(place("Task 1", SIDE).1, SIDE + 1000.0 - layout::INNER);
     }
 
     /// Its top and its bottom.
@@ -6671,7 +6671,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let mut fake = Fake::new(1, nested());
         let (w, h) = cell(fake.window.state.theme.mono);
         let fits = |width: f32, height: f32| {
-            let (cols, rows) = ((width - 64.0) / w, (height - TITLE - 18.0) / h);
+            let [top, right, bottom, left] = layout::ROOM;
+            let (cols, rows) = (
+                (width - left - right) / w,
+                (height - TITLE - top - bottom) / h,
+            );
             (cols as u16, rows as u16)
         };
         let sizes = |fake: &mut Fake| {

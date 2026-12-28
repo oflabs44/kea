@@ -35,12 +35,13 @@ pub mod icon {
     /// Beside small words, and a logo, which fills its box.
     pub const TINY: f32 = 12.0;
 }
-/// The room around the rows of an editor: top, right, bottom, left. Above that is [`rest`].
-pub const ROOM: [f32; 4] = [10.0, EDGE, 8.0, EDGE];
-/// Around those of a terminal. Programs write from edge to edge, so it has more at the sides.
-pub const TERMINAL: [f32; 4] = [10.0, INNER, 8.0, INNER];
-/// From the edge of the content to its words: those of a terminal, of a page, and of the headers above them.
-pub const INNER: f32 = 32.0;
+/// The room around the rows of a terminal and of an editor: top, right, bottom, left. Above that is [`rest`].
+pub const ROOM: [f32; 4] = [10.0, SIDE, 8.0, SIDE];
+/// What is free at each side of them, so that no letter touches the line between two panes. What is left of a column is
+/// at the right.
+const SIDE: f32 = 4.0;
+/// From the edge of a page or a header to what is in it, on both sides: its words, its cards, and the cross.
+pub const INNER: f32 = 16.0;
 /// The corners, by what has them. What lies in something else has smaller ones.
 pub mod round {
     /// What floats, and a card of a page.
@@ -440,7 +441,7 @@ pub mod tests {
             let size = size(Rect { w, h, ..AREA }, ROOM, (8.0, 20.0), 1.5);
             (size.cols.get(), size.rows.get(), size.cell_width)
         };
-        let (w, h) = (80.0 * 8.0 + 28.0, 24.0 * 20.0 + TITLE + 18.0);
+        let (w, h) = (80.0 * 8.0 + ROOM[1] + ROOM[3], 24.0 * 20.0 + TITLE + 18.0);
         assert_eq!(size(w, h), (80, 24, 12));
         assert_eq!(size(w - 0.5, h - 0.5), (79, 23, 12));
         assert_eq!(size(3.0, 3.0), (1, 1, 12));
