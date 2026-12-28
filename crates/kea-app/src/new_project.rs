@@ -196,7 +196,7 @@ impl NewProject {
     }
 
     pub fn view(&self, (w, h): (f32, f32), s: &Window) -> El {
-        let theme = &ground::on_cards(&s.theme, s.theme.floats);
+        let theme = &s.theme.on(&s.theme.grounds.floats);
         let width = WIDEST.min(w - 2.0 * AIR).max(200.0).floor();
         let name = &s.machines[self.machine.0].name;
         // With one machine, its name tells nothing.
@@ -228,7 +228,7 @@ impl NewProject {
                 .color(rgb(theme.ink))
                 .caret_color(rgb(theme.ink))
                 .caret_blink(false)
-                .selection_color(rgb(theme.selected))
+                .selection_color(rgb(theme.selection))
                 .no_focus_ring()
         };
         let name = input("new-name", &self.words.name)
@@ -268,7 +268,7 @@ impl NewProject {
                 .center()
                 .cursor(rune::Cursor::Pointer)
                 .radius(round::SMALL)
-                .hover_fill(ground::wash(theme, ground::HOVER))
+                .hover_fill(ground::hover(theme))
                 .on_press(move |s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Folder(at), tx))
                 .child(icon(&CROSS, layout::icon::SMALL).color(rgb(if is_at {
                     theme.ink
@@ -305,12 +305,12 @@ impl NewProject {
             .pr(EDGE - LINE)
             .cursor(rune::Cursor::Pointer)
             .radius(round::PART)
-            .hover_fill(ground::wash(theme, ground::HOVER))
+            .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Add, tx))
             .child(sign(icon(&PLUS, SIGN).color(rgb(theme.quiet))))
             .child(quiet(says).truncate());
         let add = if is_at {
-            add.fill(ground::wash(theme, ground::CHOSEN))
+            add.fill(ground::chosen(theme))
         } else {
             add
         };
@@ -380,7 +380,7 @@ impl NewProject {
             .items_center()
             .border(LINE, rgb(edge(Spot::Local)))
             .cursor(rune::Cursor::Pointer)
-            .hover_fill(rgb(theme.selected))
+            .hover_fill(ground::hover(theme))
             .on_press(|s: &mut Window, tx: &mut Tx| s.act_in_new(Spot::Local, tx))
             .child(tick)
             .child(text("Local").font(theme.font).color(rgb(theme.ink)))

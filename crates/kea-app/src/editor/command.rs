@@ -10,7 +10,6 @@ use crate::draw::{self, Cursor, Look, floating, rgb};
 use crate::layout::{LINE, TITLE};
 use crate::panel::PAD;
 use crate::terminal::{Shows, unfinished};
-use crate::theme::Theme;
 
 /// The small field: its height, and its width at most.
 const HEIGHT: f32 = 28.0;
@@ -121,7 +120,7 @@ fn count(Matches { count, has_more }: Matches) -> String {
 /// A small field at the right of the title of a pane, so it covers none of the text. `width`: of the pane. `right`:
 /// where what stays free at the right of the title begins.
 pub fn small(line: &CommandLine, width: f32, right: f32, shows: &Shows) -> El {
-    let theme: &Theme = shows.theme;
+    let theme = &shows.theme.on(&shows.theme.grounds.floats);
     let own = WIDTH.min(width - right - 8.0).max(0.0);
     let (x, width) = (width - right - own, own);
     let room = width - 2.0 * (PAD + LINE);

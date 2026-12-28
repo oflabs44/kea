@@ -469,7 +469,8 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
         return Ok(None);
     }
     let project = own.remove("project").zip(own.remove("project_name"));
-    let project = project.map(|(id, name)| json!({ "id": id, "name": name }));
+    let cloud = own.remove("project_cloud");
+    let project = project.map(|(id, name)| json!({ "id": id, "name": name, "cloud": cloud }));
     let owner = own
         .remove("project_machine")
         .zip(own.remove("project_host"));

@@ -448,7 +448,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         if let Ok(settings) = &settings {
             name.clone_from(&settings.theme);
         }
-        let (colours, files) = theme::read(&themes, &name);
+        let theme::Read { colours, files, .. } = theme::read(&themes, &name);
         ((settings, colours), files)
     };
     let ((read, colours), settings) = follow::follow(profile.settings()?, read, wake.clone());
@@ -764,7 +764,7 @@ pub fn cross(label: String, is_active: bool, theme: &Theme) -> El {
         .center()
         .hover_group()
         .radius(round::SMALL)
-        .hover_fill(rgb(theme.selected))
+        .hover_fill(ground::hover(theme))
         // Under the mouse, or when it is the active one.
         .group_opacity(if is_active { 1.0 } else { 0.0 }, 1.0)
         .child(
@@ -784,7 +784,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     // On a Mac, the system draws it.
     cx.help_look(
         HelpLook::system(true)
-            .fill(rgb(theme.selected))
+            .fill(rgb(theme.floats))
             .ink(rgb(theme.ink))
             .font(theme.font)
             .radius(round::SMALL)
@@ -811,8 +811,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             h,
             ..Rect::default()
         };
-        let own = ground::of_sidebar(theme);
-        at(place).fill(rgb(own.surface)).child(sidebar.view(&own))
+        let own = theme.on(&theme.grounds.sidebar);
+        at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own))
     });
     let shows = Shows {
         pane: None,
@@ -836,7 +836,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, h), theme))
         }
         Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
-        Hears::Panel(panel) => Some(panel.view((w, h), &ground::on_cards(theme, theme.floats))),
+        Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
         Hears::Closing(asks) => Some(asks.view((w, h), theme)),
     };
@@ -890,7 +890,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         buttons.leading = first + layout::BUTTON;
         buttons.trailing += end;
         let toggle = el().absolute(first, (TITLE - layout::BUTTON) / 2.0);
-        let all = tools::view(&all, left, w, Names::Below, &ground::of_sidebar(theme));
+        let all = tools::view(
+            &all,
+            left,
+            w,
+            Names::Below,
+            &theme.on(&theme.grounds.sidebar),
+        );
         let all = el().absolute(left, (TITLE - tools::SIZE) / 2.0).child(all);
         let both = el().absolute(0.0, 0.0).size(0.0, 0.0);
         both.child(toggle.child(tools::toggle(theme))).child(all)
@@ -1291,7 +1297,7 @@ impl Window {
         if area.x > 0.0 {
             return None;
         }
-        let wrong = footer::wrong(self.trouble()?, &ground::in_header(&self.theme));
+        let wrong = footer::wrong(self.trouble()?, &self.theme.on(&self.theme.grounds.content));
         let wrong = row().gap(STEP).items_center().children(wrong);
         Some(wrong.ml(BESIDE).min_w(0.0).max_w(room.max(0.0)))
     }
@@ -1902,7 +1908,7 @@ impl Window {
     /// Opens the panel with the themes. One that is wrong is not among them.
     pub fn find_theme(&mut self, tx: &mut Tx) {
         let folder = self.changes.profile.themes().unwrap_or_default();
-        let colours = |name: String| Some((theme::read(&folder, &name).0.ok()?, name));
+        let colours = |name: String| Some((theme::read(&folder, &name).colours.ok()?, name));
         let all = theme::names(&folder).into_iter().filter_map(colours);
         let all = all.map(|(colours, name)| (name, colours)).collect();
         self.composed.clear();
@@ -3576,13 +3582,7 @@ impl Window {
                 let Some(project) = self.project().map(|(project, _)| project) else {
                     return;
                 };
-                let machine = project.machine;
-                let args = [
-                    ("project".to_owned(), json!(project.id.id)),
-                    ("app".to_owned(), json!("empty")),
-                ];
-                let answer = self.call("tab.new", machine, focus, Map::from_iter(args));
-                self.wait(To::NewTab, machine, answer, tx);
+                self.new_tab(project.machine.on(project.id.id), tx);
             }
             Action::OpenFolder => self.open_folder(self.shown.machine(), tx),
             // The command panel has it for the others.
@@ -4205,6 +4205,20 @@ impl Window {
         self.call("pane.resize", pane.machine, Some(pane), args)
     }
 
+    pub fn new_tab(&mut self, project: On<kea_client::ProjectId>, tx: &mut Tx) {
+        let args = [
+            ("project".to_owned(), json!(project.id)),
+            ("app".to_owned(), json!("empty")),
+        ];
+        let answer = self.call(
+            "tab.new",
+            project.machine,
+            self.focus(),
+            Map::from_iter(args),
+        );
+        self.wait(To::NewTab, project.machine, answer, tx);
+    }
+
     /// `machine`: whose server does it. `pane`: it says what went wrong. `None`: there is no connection any
     /// more.
     pub fn call(
@@ -4300,7 +4314,7 @@ impl Window {
             Some(status) => sign.role("img").label(agent::word(status)),
             None => sign,
         };
-        let in_header = ground::in_header(theme);
+        let in_header = theme.on(&theme.grounds.content);
         let (font, color) = match is_awake {
             true => (theme.medium, in_header.ink),
             false => (theme.medium, in_header.quiet),
@@ -4335,7 +4349,7 @@ impl Window {
         let bar = bar(buttons, theme);
         // An only pane is the active one without a sign.
         let bar = match is_active && self.count() > 1 {
-            true => bar.fill(ground::active(theme)),
+            true => bar.fill(rgb(theme.grounds.header)),
             false => bar,
         };
         let bar = bar
@@ -5823,6 +5837,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(ends(&all, "tasks-done").0, TITLE);
         let foot = ["find", "bell", "page-Tasks", "page-Settings"].map(|key| ends(&all, key));
         assert_eq!(foot, [(620.0, 652.0); 4]);
+    }
+
+    #[test]
+    fn the_plus_of_a_project_opens_a_tab_there_and_folds_nothing() {
+        let mut fake = Fake::new(1, pane(1));
+        let two = [(1000, "shop", 1), (1001, "bar", 2)]
+            .map(|(id, name, pane)| project(id, name, vec![tab(id, &[pane])]));
+        fake.has(two.into());
+        fake.called();
+        // The other project than the one in front.
+        fake.press("new-tab-0-1001");
+        let args = json!({ "project": 1001, "app": "empty" });
+        assert_eq!(fake.called(), [("tab.new", args)]);
+        assert_eq!(fake.window.state.folded, Folded::default());
     }
 
     #[test]
@@ -9135,6 +9163,14 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             (2, json!({ "state": "next" }), 0),
         ]);
         fake.called();
+        // A click for a new tab never lands on the cross beside it.
+        let all = fake.window.elements();
+        let rect = |key: &str| {
+            let one = all.iter().find(|one| one.key.as_deref() == Some(key));
+            one.unwrap().rect
+        };
+        let ([plus, _, wide, _], [cross, ..]) = (rect("new-tab-0-2"), rect("close-project-0-2"));
+        assert!(plus + wide <= cross);
         fake.press("close-project-0-2");
         assert_eq!(fake.called(), [("project.remove", json!({ "project": 2 }))]);
         fake.did(json!({}));

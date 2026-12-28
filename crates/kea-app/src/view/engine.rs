@@ -451,7 +451,7 @@ export const render = () => <row pad={16} gap="edge" align="start">
     <text size={32} weight="bold" color="done" tabular>{42}</text>
     <text color="#ff8800">open pulls</text>
   </col>
-  <box grow={1} fill="done/15"><row hover="selected" onPress={() => call("second")}><text>Go</text></row></box>
+  <box grow={1} fill="done/15"><row hover="hover" onPress={() => call("second")}><text>Go</text></row></box>
   <col><List><Item key="a" onPress={() => call("third")}><Text>Ada</Text></Item></List></col>
   <rich size={13}>See {{ text: "the page", href: "https://a.test/x", bold: true }}</rich>
   <rich items={["and ", { text: "more", color: "failed" }]} />

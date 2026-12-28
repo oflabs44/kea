@@ -233,6 +233,7 @@ const BESIDE: f32 = 8.0;
 
 /// The title, in the middle under it the question and the rows, and under them what is to say.
 pub fn show(shown: Shown, theme: &Theme) -> El {
+    let theme = &theme.on(&theme.grounds.content);
     let Shown {
         pane,
         is_active,
@@ -377,10 +378,10 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
         .center()
         .radius(round::SMALL)
         .child(written);
-    let share = if chosen == Some(key) {
-        ground::CHOSEN
+    let ground = if chosen == Some(key) {
+        ground::chosen(theme)
     } else {
-        ground::CARD
+        ground::card(theme)
     };
     let card = row()
         .w_full()
@@ -390,12 +391,12 @@ fn line(pane: On<PaneId>, opens: &Opens, chosen: Option<char>, theme: &Theme) ->
         .gap(GAP)
         .items_center()
         .radius(round::GROUP)
-        .fill(ground::wash(theme, share))
-        .hover_fill(ground::wash(theme, ground::HOVER))
+        .fill(ground)
+        .hover_fill(ground::hover(theme))
         .child(Sign::opens(&opens.runs).view(None, true, theme))
         .child(name.color(rgb(theme.ink)))
         .child(spacer())
-        .child(written.fill(ground::wash(theme, ground::CONTROL)));
+        .child(written.fill(ground::control(theme)));
     el().h(TALL)
         .key(format!("opens-{key}"))
         .role("menuitem")

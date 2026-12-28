@@ -120,6 +120,7 @@ pub fn after(keys: &Keys, before: &[Key]) -> Vec<Hint> {
 
 /// The hints of the leader, and those of a half-typed command in an editor. In the corner at the right of the window.
 pub fn hints(hints: &[Hint], (w, h): (f32, f32), theme: &Theme) -> El {
+    let theme = &theme.on(&theme.grounds.floats);
     let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
     // All words start at the same place, also beside a long key.
     let of_keys = widest(&mut hints.iter().map(|hint| advance(&hint.keys, theme.key)));
