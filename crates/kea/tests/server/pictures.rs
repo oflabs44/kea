@@ -17,7 +17,7 @@ use kea_nvim::view::Follower;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout};
 
-use crate::client::eventually;
+use crate::client::{LIMIT, eventually};
 use crate::editor::{Editors, SETUP, neovims, rows, setup_folder};
 use crate::streams::{block_on, open};
 
@@ -100,7 +100,7 @@ impl Window {
     }
 
     pub async fn until(&mut self, what: &str, so: impl Fn(&Screen) -> bool) {
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + LIMIT;
         loop {
             let news = tokio::time::timeout_at(until, self.next()).await;
             match news {

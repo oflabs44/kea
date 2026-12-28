@@ -19,7 +19,7 @@ use kea_protocol::state::PaneId;
 use kea_protocol::worker::ProgramId;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, Way, eventually};
+use crate::client::{Client, Home, LIMIT, Server, Way, copy_program, eventually};
 use crate::screens::{capture, home, shows, signal};
 use crate::streams::{View, block_on, earlier, numbers, open, size};
 use crate::workers::tab;
@@ -88,7 +88,7 @@ impl Near<'_> {
         for folder in ["bin", "hosts"] {
             fs::create_dir_all(back.join(folder)).unwrap();
         }
-        fs::copy(self.path.join("bin/ssh"), back.join("bin/ssh")).unwrap();
+        copy_program(self.path.join("bin/ssh"), &back.join("bin/ssh"));
         let places = self.path.join(".local/bin");
         fs::create_dir_all(&places).unwrap();
         symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();
@@ -634,7 +634,7 @@ const AWAY: &str = "Not connected to pc. The program goes on there.";
 /// It lets the client work meanwhile.
 async fn typed(far: &Home, is: &str) {
     let path = far.path.join("typed");
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + LIMIT;
     loop {
         let typed = fs::read_to_string(&path).unwrap_or_default();
         if typed == is {

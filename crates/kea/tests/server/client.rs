@@ -17,10 +17,10 @@ use kea_protocol::frame;
 use kea_protocol::hello::{MachineId, Versions};
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{Position, State};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::guard::Guard;
-use crate::room::Room;
+use crate::room::{self, Room};
 
 /// Far more than anything here takes. A test that needs it has failed.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -121,11 +121,9 @@ impl Home {
     fn with(room: Room, way: Way, state: &'static str, profile: impl Fn(u32) -> String) -> Home {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         // Short, because the path of a socket has at most 103 bytes on macOS. A run that was
-        // stopped can have left a folder with the same process ID. `KEA_TEST_FOLDER` is for a
-        // machine whose `/tmp` is full, and must be as short.
-        let root = std::env::var("KEA_TEST_FOLDER").unwrap_or_else(|_| "/tmp".to_owned());
+        // stopped can have left a folder with the same process ID.
         // Neovim says a file by its real path, and on macOS `/tmp` is a link.
-        let root = fs::canonicalize(root).unwrap();
+        let root = fs::canonicalize(room::root()).unwrap();
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("kea-s{}-{count}", std::process::id()));
@@ -363,6 +361,19 @@ impl Server {
         server
     }
 
+    /// Waits until the server asked the login shell, and gives whether it got its environment. On a
+    /// busy machine, the shell can take longer than the 5 seconds that it has.
+    pub fn has_login(&self) -> bool {
+        let mut client = self.client();
+        let mut environment = Value::Null;
+        eventually("the login shell was asked", || {
+            let shown = client.call("server.show", Value::Object(Map::new()));
+            environment = shown.unwrap().result["environment"].take();
+            environment != "not_read"
+        });
+        environment == "login"
+    }
+
     /// With `SIGKILL`, at any moment.
     pub fn kill(mut self) {
         self.process.kill().unwrap();
@@ -491,6 +502,13 @@ impl Client {
             other => panic!("no change: {other:?}"),
         }
     }
+}
+
+/// By a process of its own. Another test can fork while this one has the file open to write, and then
+/// nobody can run it for a moment: "Text file busy".
+pub fn copy_program(from: impl AsRef<Path>, to: &Path) {
+    let copied = Command::new("cp").arg(from.as_ref()).arg(to).status();
+    assert!(copied.unwrap().success());
 }
 
 /// Asks until it is so. Only for what nothing tells.

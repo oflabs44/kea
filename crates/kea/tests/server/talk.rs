@@ -476,7 +476,8 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
             assert_eq!(window.screen().question(), None);
 
             let says = "a.txt changed on the disk, and your text is not saved.";
-            window.press(&["i", "m", "i", "n", "e", "space"]).await;
+            // Taken before the file changes, or Neovim reads the new one first.
+            window.does(&["i", "m", "i", "n", "e", "space"]).await;
             fs::write(&file, "agent\n").unwrap();
             // Not in the middle of a word.
             window.settle().await;
@@ -502,7 +503,7 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
                 fs::read_to_string(&file).unwrap() == "mine new\ntwo\n"
             });
 
-            window.press(&["i", "x", "escape"]).await;
+            window.does(&["i", "x", "escape"]).await;
             fs::write(&file, "agent\n").unwrap();
             let open = asks(&mut window, says).await;
             answer(&mut window, &open, Some(1)).await;
@@ -514,7 +515,7 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
             sees(&mut window, "their text", |s| first_row(s).ends_with("new")).await;
 
             // They kept theirs over another file than the one that is there now.
-            window.press(&["i", "y", "escape"]).await;
+            window.does(&["i", "y", "escape"]).await;
             fs::write(&file, "agent\n").unwrap();
             let open = asks(&mut window, says).await;
             answer(&mut window, &open, Some(0)).await;

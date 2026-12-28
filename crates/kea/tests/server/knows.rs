@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -383,7 +384,12 @@ fn a_wait_holds_up_nobody_and_its_answer_is_for_the_last_text() {
         editors.edit("shop/a.mute", &[]);
         thread::scope(|all| {
             let late = all.spawn(|| editors.checks("a.late", &[]).0);
-            let mute = all.spawn(|| editors.checks("a.mute", &["--timeout", "4"]).0);
+            // It waits for longer than all of this takes, also on a busy machine, and then it is ended.
+            let file = ["--file", "shop/a.mute", "--timeout", "60s"];
+            let mut mute = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+            mute.args(["editor", "diagnostics", &editors.first])
+                .args(file);
+            let mut mute = mute.stdout(Stdio::null()).spawn().unwrap();
             thread::sleep(Duration::from_millis(500));
             for _ in 0..3 {
                 let begun = Instant::now();
@@ -393,7 +399,9 @@ fn a_wait_holds_up_nobody_and_its_answer_is_for_the_last_text() {
                 thread::sleep(Duration::from_millis(300));
             }
             assert_eq!(said(&late.join().unwrap()), is("settled", 4));
-            assert!(!mute.is_finished());
+            assert!(mute.try_wait().unwrap().is_none());
+            mute.kill().unwrap();
+            mute.wait().unwrap();
         });
     });
 }

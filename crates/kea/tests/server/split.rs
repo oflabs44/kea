@@ -9,7 +9,7 @@ use kea_protocol::state::{Axis, Content, Layout, Life, Pane, PaneId, Project, Ta
 use serde_json::json;
 use tokio::time::timeout;
 
-use crate::client::eventually;
+use crate::client::{LIMIT, eventually};
 use crate::editor::{Editors, neovims, rows};
 use crate::pictures::{Window, room};
 use crate::remote::Near;
@@ -123,7 +123,7 @@ fn types(editors: &Editors, tab: usize, typed: &str) {
 fn becomes(editors: &Editors, typed: &str, wanted: &[&str]) {
     let mut now = Vec::new();
     let what = |now: &[String]| format!("{typed}: {wanted:?}, but {now:?}");
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let until = std::time::Instant::now() + LIMIT;
     while now != wanted {
         if std::time::Instant::now() > until {
             let pane = focus(&project(editors).tabs[0]).0.to_string();
@@ -271,7 +271,7 @@ fn tabs_and_the_window_follow_what_a_person_types() {
                 types(&editors, at, typed);
                 becomes(&editors, typed, wanted);
                 if tab != at {
-                    let shown = timeout(Duration::from_secs(10), shows.changed()).await;
+                    let shown = timeout(LIMIT, shows.changed()).await;
                     shown.expect(typed).unwrap();
                     let shown = shows.borrow_and_update().unwrap();
                     assert_eq!(shown, project(&editors).tabs[tab].id, "{typed}");
@@ -289,7 +289,7 @@ fn tabs_and_the_window_follow_what_a_person_types() {
             let own = Some(room((60, 20), (120, 20)));
             let mut typing = Window::attach(&other, &pane, own).await;
             typing.press(&["g", "t"]).await;
-            let shown = timeout(Duration::from_secs(10), other_shows.changed()).await;
+            let shown = timeout(LIMIT, other_shows.changed()).await;
             shown.expect("the other window goes").unwrap();
             let shown = other_shows.borrow_and_update().unwrap();
             assert_eq!(shown, project(&editors).tabs[1].id);

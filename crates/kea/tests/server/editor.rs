@@ -13,7 +13,7 @@ use kea_protocol::state::{Content, Life, PaneId};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, Server, Way, eventually};
+use crate::client::{Client, Home, Server, Way, copy_program, eventually};
 use crate::screens::signal;
 
 /// What makes a row hard to draw again: numbers that change with the cursor, signs, and a line of
@@ -109,9 +109,16 @@ impl Editors {
     }
 
     pub fn serve(&mut self, binary: impl AsRef<std::ffi::OsStr>) {
-        let mut kea = self.home.command(binary);
-        kea.arg("serve").env("SHELL", self.home.path.join("login"));
-        self.server = Some(Server::start(kea, self.home.socket()));
+        // Without the environment of the login shell, each new pane gives a notice, and these tests are
+        // about something else. A server asks again only when a program starts, so this takes another one.
+        eventually("a server has the login environment", || {
+            let mut kea = self.home.command(&binary);
+            kea.arg("serve").env("SHELL", self.home.path.join("login"));
+            let server = Server::start(kea, self.home.socket());
+            let has_login = server.has_login();
+            self.server = has_login.then_some(server);
+            has_login
+        });
     }
 
     /// The login shell of the next server hangs once, and then waits for the file `go`. Then it has `more` too.
@@ -283,7 +290,7 @@ fn unsaved_text_outlives_the_server_and_its_update() {
         // An update puts another file in the place of the old one.
         let newer = editors.home.path.join("newer/kea");
         fs::create_dir(newer.parent().unwrap()).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_kea"), &newer).unwrap();
+        copy_program(env!("CARGO_BIN_EXE_kea"), &newer);
         editors.home.call(&["server", "stop"]);
         editors.server.take().unwrap().process.wait().unwrap();
         editors.serve(&newer);

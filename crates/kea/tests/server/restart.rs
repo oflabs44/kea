@@ -289,7 +289,8 @@ fn text_that_came_as_it_refused_to_end_is_not_lost_with_the_next_try() {
 fn what_somebody_types_while_it_ends_goes_to_the_next_one() {
     on_each(|editors| {
         let setup = setup_folder(&editors.home).join("init.vim");
-        fs::write(setup, "autocmd VimLeavePre * sleep 700m\n").unwrap();
+        let ends = "autocmd VimLeavePre * call writefile([], $HOME .. '/ends') | sleep 700m\n";
+        fs::write(setup, ends).unwrap();
         let pane = editors.edit("shop/a.txt", &[]);
         block_on(async {
             let connection = open(&editors.home).await;
@@ -298,7 +299,10 @@ fn what_somebody_types_while_it_ends_goes_to_the_next_one() {
             window.settle().await;
             let mut restarts = editors.home.command(env!("CARGO_BIN_EXE_kea"));
             let mut restarts = restarts.args(["editor", "restart"]).spawn().unwrap();
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // Keys that come before it can keep Neovim from its end.
+            while !editors.home.path.join("ends").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             window.press(&["i", "m", "i", "n", "e", "escape"]).await;
             assert_eq!(window.ends().await, Reason::Restarting);
             assert!(restarts.wait().unwrap().success());
