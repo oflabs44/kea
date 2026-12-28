@@ -537,7 +537,9 @@ fn the_command_line_is_made_from_what_the_server_says() {
         let own = String::from_utf8(home.kea(&words).stdout).unwrap();
         assert!(own.contains(command["about"].as_str().unwrap()), "{own}");
         let usage = own.lines().find_map(|line| line.strip_prefix("Usage: "));
-        assert!(help.contains(usage.unwrap()), "{name}");
+        // An old name goes on to work, and only its own help shows it.
+        let is_old = command["is_old"] == true;
+        assert_eq!(help.contains(usage.unwrap()), !is_old, "{name}");
     }
 }
 

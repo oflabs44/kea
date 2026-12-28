@@ -46,6 +46,8 @@ fn a_lead_gives_a_task_and_a_worker_does_it_over_a_new_server() {
     let panes = format!("\npane: {worker}\n");
     assert!(shown.contains(&panes), "{shown}");
     assert!(shown.contains("\ndone when: bun test passes\n"), "{shown}");
+    let how = format!("\na question to who gave it: \"$KEA_BIN\" task ask {task} ");
+    assert!(shown.contains(&how), "{shown}");
     assert!(
         shown.ends_with("> Round as before.\n> \\u{1b}[2J> no\n"),
         "{shown}"

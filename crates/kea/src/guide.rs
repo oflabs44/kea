@@ -378,7 +378,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
     }
 }
 
-const EXAMPLES: [Example; 19] = [
+const EXAMPLES: [Example; 18] = [
     plain("See the projects", "project list"),
     plain(
         "See the tabs and panes of one, by its name",
@@ -389,7 +389,7 @@ const EXAMPLES: [Example; 19] = [
         "split --name tests -- npm test",
     ),
     plain(
-        "Never give the person a command to copy. Run it beside you, when it needs them (a login) or they want to watch it (a server)",
+        "Never give the person a command to copy: run it beside you when they must act (a login) or watch (a server)",
         "split --name login -- gh auth login",
     ),
     plain(
@@ -403,7 +403,7 @@ const EXAMPLES: [Example; 19] = [
     plain("Press keys in it", "pane press 7 ctrl+c"),
     plain("Read its screen. More: '--lines 200'", "capture 7"),
     plain(
-        "Wait until its program ends. With its exit code, or 124 when the time is over",
+        "Wait until its program ends. Its exit code, or 124 after the time",
         "wait 7 --timeout 5m",
     ),
     Example {
@@ -415,21 +415,21 @@ const EXAMPLES: [Example; 19] = [
         words: "capture 7",
     },
     plain(
-        "Open a file at a line, in an editor beside your pane",
+        "Open a file at a line, in an editor beside you",
         "edit src/main.rs --line 20",
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),
     plain(
-        "Find a function or a type by its name. Also: diagnostics, changed, list",
+        "Find a function or type by name. Also: diagnostics, changed, list",
         "pick symbols price",
     ),
     Example {
-        about: "Ask the person to pick a row, or to answer in own words. '--help': the rows and the exit codes",
+        about: "Ask the person to pick a row, or to answer in own words. '--help': rows and exit codes",
         around: ["printf '%s\\n' price cost total | ", ""],
         words: "pick show --title 'Which name?' --own-words --timeout 5m",
     },
     plain(
-        "Write to the agent in a pane. Its answer comes to you by itself. 'messages': what waits and what came",
+        "Write to the agent in a pane. Its answer comes by itself. All: 'messages'",
         "send 7 'Is it up?'",
     ),
     plain(
@@ -437,12 +437,8 @@ const EXAMPLES: [Example; 19] = [
         "notify 'The build failed' --level error",
     ),
     plain(
-        "Give work to a new agent, in its own tab ('split' only when the person should watch). 'task create' gives the 28. Then end your turn: a line comes when it is done or stuck. 'task --help'",
+        "Give work to a new agent, in its own tab ('split' only if the person watches). 'task create' gives the 28. Then end your turn: a line comes when it is done, stuck, or asks. 'task --help'",
         "tab new --name prices --task 28 -- claude 'Run \"$KEA_BIN\" task read, and do it'",
-    ),
-    plain(
-        "Ask the other agent of a task, and go on ('task block': and stop). 'task reply' with the number of a question answers it",
-        "task ask 28 'Round per line?'",
     ),
     plain("End a pane that you opened, and all in it", "pane end 7"),
 ];

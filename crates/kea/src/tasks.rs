@@ -201,6 +201,9 @@ pub fn whole(task: Task, thread: Thread, is_far: bool) -> String {
         said += &format!("pane: {pane}\n");
         if own == Some(pane) && is_all {
             said += "result: first what came out. Then the proof (a commit, a pull request, the command that shows it), what you did not try or are not sure of, and what the person must decide. About 15 lines\n";
+            said += &format!(
+                "a question to who gave it: \"$KEA_BIN\" task ask {id} '…', and go on. Or 'task block', and stop until the answer\n"
+            );
             // Each line ends with a command that a shell takes as it is, with the text and KEA_END below it.
             said += &format!("when it is done: \"$KEA_BIN\" task complete {id} - <<'KEA_END'\n");
         }
