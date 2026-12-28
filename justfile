@@ -7,7 +7,7 @@ default:
 # Every check that CI runs: format, lint, tests, and which crate may depend on which
 check: lint test timing
 
-lint: lint-macos
+lint: lint-macos lint-worker
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo clippy -p kea-app --features timing --all-targets --locked -- -D warnings
@@ -28,6 +28,22 @@ lint-macos:
 [macos]
 [private]
 lint-macos:
+
+# Makes the settings of Kea's Worker for 'cf', after a change of crates/kea/src/cloud/cloudflare.config.ts
+worker:
+    cd crates/kea/src/cloud && pnpm install --frozen-lockfile --ignore-scripts --no-optional --silent && node build.ts
+
+[private]
+lint-worker:
+    #!/bin/sh
+    set -eu
+    made() { cat crates/kea/src/cloud/.cloudflare/output/v1/config.json crates/kea/src/cloud/.cloudflare/output/v1/workers/default/worker.config.json; }
+    before=$(made)
+    just worker
+    if [ "$before" != "$(made)" ]; then
+        echo "The settings of the Worker were older than cloudflare.config.ts. They are new now: commit them." >&2
+        exit 1
+    fi
 
 # macOS: Kea.app in target/bundle, with the window and `kea` inside
 [macos]
