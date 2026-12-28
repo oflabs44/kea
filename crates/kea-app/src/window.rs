@@ -2374,20 +2374,14 @@ impl Window {
             }
             (Life::Ended(Exit::Unknown), After::Nothing) => "Ended, and nobody saw how.".to_owned(),
             (Life::Lost, _) if self.starts_with(id.machine, "again") => {
-                let command = OsString::from(terminal.command.clone());
-                let name = Path::new(&command).file_name().unwrap_or(&command);
                 match running.contact() {
-                    Contact::Gone(None) => "Lost in a restart.".to_owned(),
                     Contact::Gone(Some(_)) => {
                         enter = Enter::Again;
                         "Lost in a restart.".to_owned()
                     }
-                    // Its server is too old to say more.
-                    _ => {
-                        enter = Enter::Again;
-                        let name = name.to_string_lossy();
-                        format!("Lost in a restart: {name}, with arguments that Kea cannot show.")
-                    }
+                    Contact::Gone(None) => "Lost in a restart.".to_owned(),
+                    // Such as an older server. Nothing starts that the person did not see.
+                    _ => "Lost in a restart. Kea cannot show the command.".to_owned(),
                 }
             }
             (Life::Lost, _) => "Lost: what held this program is gone.".to_owned(),
@@ -9254,12 +9248,9 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.gets(rune::Key::Enter, true);
         assert_eq!(fake.called(), []);
 
-        // What a restart took away starts again, where the server can do it.
+        // What a restart took away starts again only when the pane shows its command.
         let lost = json!({ "program": 5, "command": "/usr/bin/just", "state": "lost" });
-        for (knows, starts) in [
-            (true, json!({ "pane": 1, "again": true })),
-            (false, json!({ "pane": 1 })),
-        ] {
+        for knows in [true, false] {
             let mut fake = Fake::empty();
             fills_ended(&mut fake);
             if knows {
@@ -9268,7 +9259,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             has_program(&mut fake, lost.clone(), true);
             fake.waits_for(1.0);
             fake.key(ENTER);
-            assert_eq!(fake.called(), [("pane.start", starts)]);
+            assert_eq!(fake.called(), [("pane.start", json!({ "pane": 1 }))]);
         }
 
         // With nothing known of it, the shell opens.

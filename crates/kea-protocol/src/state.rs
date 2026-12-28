@@ -205,6 +205,9 @@ pub struct Message {
     /// It is from Kea itself, about this task: what it waited for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// With `task`: it is no line of Kea, but the text of this entry in the thread of that task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Wakes>,
     /// It is from Kea itself, about who is the orchestrator.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub about_role: bool,
@@ -220,8 +223,45 @@ pub struct Message {
 
 impl Message {
     pub fn is_of_kea(&self) -> bool {
-        self.task.is_some() || self.about_role
+        self.task.is_some() && self.entry.is_none() || self.about_role
     }
+}
+
+/// The entry of a thread that a message brings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wakes {
+    pub number: u64,
+    #[serde(flatten)]
+    pub kind: EntryKind,
+    /// The agent that gets it is the one that it is for, and not one that only follows.
+    pub for_you: bool,
+}
+
+/// One text in the thread of a task. It never changes. `task.show` gives them, and the state has only their count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Of the same row as the numbers of tasks and messages.
+    pub number: u64,
+    /// Who wrote it, in the form of who gave a task.
+    #[serde(flatten)]
+    pub by: Giver,
+    /// In seconds since 1970.
+    pub since: u64,
+    #[serde(flatten)]
+    pub kind: EntryKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryKind {
+    Note,
+    /// It is open until an answer to it is there.
+    Question,
+    Answer {
+        /// The number of the question.
+        to: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,12 +421,28 @@ pub struct Task {
     /// What to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// How one sees that it is done. A text: Kea never runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    /// How many entries its thread ever had, also those that fell out. It only grows.
+    #[serde(default, skip_serializing_if = "no_count")]
+    pub entries: u64,
+    /// How many questions in its thread have no answer yet.
+    #[serde(default, skip_serializing_if = "no_count")]
+    pub questions: u64,
+    /// The first line of its report, or else of the newest entry in its thread, cut. Only `task.list` gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
     /// The end of what the command of its last [`Watch`] printed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// What the server said of an agent that is silent. The state has it not.
     #[serde(default, skip_serializing_if = "Told::is_nothing")]
     pub told: Told,
+}
+
+fn no_count(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Who gave a task. In a message it is the field `from`, or `from_there`, or neither: an older program reads the
@@ -528,6 +584,17 @@ impl Task {
         matches!(self.state, TaskState::Done { .. })
     }
 
+    /// The question that blocks it.
+    pub fn blocked_by(&self) -> Option<u64> {
+        match &self.state {
+            TaskState::Waits {
+                on: WaitsFor::Person(what) | WaitsFor::Outside(what),
+                ..
+            } => what.question,
+            _ => None,
+        }
+    }
+
     pub fn watch(&self) -> Option<&Watch> {
         match &self.state {
             TaskState::Waits { on, .. } => match on {
@@ -594,6 +661,9 @@ pub struct Wanted {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// The question in the thread of the task that must have an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<u64>,
     /// How the server sees that it happened. `None`: somebody says it. The state has it not: `task.list` gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,

@@ -87,7 +87,7 @@ pub fn find<'a, 'w>(
     let first = first.unwrap_or_default();
     let group = format!("{first}.");
     let near: Vec<_> = (commands.iter())
-        .filter(|command| command.name.starts_with(&group))
+        .filter(|command| command.name.starts_with(&group) && !command.is_old)
         .collect();
     if near.is_empty() {
         let why = "no command starts with it. See 'kea --help'";
@@ -152,7 +152,7 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
         let field = (command
             .args
             .iter()
-            .find(|field| option_name(field) == name && is_typed(field)))
+            .find(|field| option_name(field) == name && field.kind != Kind::Program))
         .ok_or_else(|| format!("unknown option '--{name}'"))?;
         if field.kind == Kind::Flag {
             if joined.is_some() {
@@ -214,11 +214,11 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
         }
         set(&mut args, field, word, caller)?;
     }
-    // `kea tab new shop`: the project need not be there, only for a pane of another machine, and still comes by
-    // position.
-    if command.name == "tab.new"
-        && !args.contains_key("project")
-        && let Some(field) = command.args.iter().find(|field| field.name == "project")
+    if let Some(field) = command
+        .args
+        .iter()
+        .find(|field| comes_by_position(command, field))
+        && !args.contains_key(&field.name)
         && let Some(word) = positions.next()
     {
         set(&mut args, field, word, caller)?;
@@ -264,6 +264,18 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
     Ok(Parsed::Args(args))
 }
 
+/// `kea tab new shop`, `kea task complete 28 '…'`: these need not be there, and still come by position.
+fn comes_by_position(command: &Command, field: &Field) -> bool {
+    let all = [
+        ("tab.new", "project"),
+        ("task.cancel", "reason"),
+        ("task.complete", "result"),
+        ("task.read", "task"),
+        ("task.wait", "title"),
+    ];
+    all.contains(&(&*command.name, &*field.name))
+}
+
 fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> String {
     let choices = command.args.iter().filter_map(|field| match &field.kind {
         Kind::Choice(values) if field.optional => {
@@ -281,7 +293,7 @@ fn unknown_word(command: &Command, program: Option<&Field>, word: &OsString) -> 
 
 /// Whether somebody types it as an option.
 pub fn is_typed(field: &Field) -> bool {
-    field.kind != Kind::Program
+    field.kind != Kind::Program && !field.is_old
 }
 
 /// The name of an argument as an option.
@@ -419,6 +431,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         | Kind::Message
         | Kind::Notification
         | Kind::Task
+        | Kind::Entry
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -458,6 +471,10 @@ pub fn usage(command: &Command) -> String {
     }
     for field in optional {
         let (name, kind) = (option_name(field), &field.kind);
+        if comes_by_position(command, field) {
+            usage += &format!(" [<{name}>]");
+            continue;
+        }
         if *kind == Kind::Flag {
             usage += &format!(" [--{name}]");
             continue;
@@ -498,6 +515,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Notification => "notification".to_owned(),
         Kind::Action => "label = command".to_owned(),
         Kind::Task => "task".to_owned(),
+        Kind::Entry => "entry".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
