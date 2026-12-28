@@ -6,7 +6,7 @@ use std::path::Path;
 
 use kea_client::{Content, Editor, Need, Pane, ProgramStatus, Reported, Terminal};
 use kea_nvim::talk::Level;
-use rune::{El, Icon, LineCap, LoopSpec, Shape, canvas, el, icon};
+use rune::{El, Icon, LineCap, Shape, canvas, el, icon};
 
 use crate::draw::rgb;
 use crate::editor::talk;
@@ -269,13 +269,8 @@ pub const DOT: f32 = 8.0;
 /// Across the ring of an agent that works.
 const RING: f32 = 14.0;
 
-/// The seconds for one turn of that ring, and how often a second it is drawn meanwhile. More costs more, and
-/// eight or more agents often work at the same time.
-const TURN: (f64, f32) = (3.0, 10.0);
-
-/// The sign of an agent that works: a ring of dashes. It turns, so that one sees that something goes on.
-/// With less motion it stands still, and the dashes alone say it.
-pub fn working(turns: bool, theme: &Theme) -> El {
+/// The sign of an agent that works: a ring of dashes, which stands still. In the sidebar, its name moves.
+pub fn working(theme: &Theme) -> El {
     const DASHES: u8 = 8;
     const WIDTH: f32 = 1.5;
     /// Of the circle, what one dash takes without its two round ends.
@@ -292,11 +287,7 @@ pub fn working(turns: bool, theme: &Theme) -> El {
         let points: Vec<_> = (0..=3).map(point).collect();
         shape.stroke_with(points, false, WIDTH, LineCap::Round, rgb(theme.active))
     };
-    let ring = canvas((0..DASHES).fold(Shape::new(), dash)).size(RING, RING);
-    match turns {
-        true => ring.looping(LoopSpec::rotation(TURN.0).fps(TURN.1)),
-        false => ring,
-    }
+    canvas((0..DASHES).fold(Shape::new(), dash)).size(RING, RING)
 }
 
 /// At the right end of the row of an agent that needs a person, is done, or has failed.

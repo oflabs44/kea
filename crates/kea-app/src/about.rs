@@ -414,14 +414,14 @@ impl Card<'_> {
         let mut lines = Vec::new();
         if needs > 0 {
             let status = ProgramStatus::Blocked { kind: None };
-            lines.extend(sidebar::state(status, false, theme).map(|sign| Line {
+            lines.extend(sidebar::state(status, theme).map(|sign| Line {
                 sign,
                 says: needs_you(needs),
             }));
         }
         if working > 0 {
             lines.extend(
-                sidebar::state(ProgramStatus::Working, false, theme).map(|sign| Line {
+                sidebar::state(ProgramStatus::Working, theme).map(|sign| Line {
                     sign,
                     says: format!("{working} working"),
                 }),
@@ -474,7 +474,7 @@ impl Card<'_> {
             let since = reported.and_then(|reported| reported.since);
             // One that only rests has no dot, and its ring is quiet.
             let sign = row.status.unwrap_or(status);
-            let sign = sidebar::state(sign, row.is_old, theme).unwrap_or_else(|| {
+            let sign = sidebar::state(sign, theme).unwrap_or_else(|| {
                 let ring = el().size(8.0, 8.0).radius(4.0);
                 ring.border(1.5, rgb(theme.quiet))
             });
