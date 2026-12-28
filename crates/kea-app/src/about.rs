@@ -484,9 +484,11 @@ impl Card<'_> {
             });
         }
         let app = reported.and_then(|reported| reported.app.as_deref());
-        let kind = app.map(agent::name).filter(|kind| *kind != title);
-        lines.extend(kind.map(|kind| Line {
-            sign: Sign::of(&pane.content, reported).view(None, false, theme),
+        // The row shows the logo of its agent. Only one with the sign of any agent says which it is.
+        let sign = Sign::of(&pane.content, reported);
+        let kind = app.filter(|_| sign == Sign::Agent).map(agent::name);
+        lines.extend(kind.filter(|kind| *kind != title).map(|kind| Line {
+            sign: sign.view(None, false, theme),
             says: kind.to_owned(),
         }));
         // Of a tab: for which agent it is.
@@ -583,17 +585,13 @@ mod tests {
         helper.name = Some("prices".to_owned());
         let mut shop = project(1, "shop", vec![tab(1, &[1]), helper]);
         shop.orchestrator = Some(PaneId(1));
-        let claude = |pane, state| {
-            status(
-                pane,
-                json!({"state": state, "app": "claude-code", "since": 0}),
-            )
-        };
+        // The row has the logo of Pi, so the card does not name it.
+        let pi = |pane, state| status(pane, json!({"state": state, "app": "pi", "since": 0}));
         let mut shows = task(1, 1, works(2));
         shows.title = "Show prices with tax".to_owned();
         let work = Work {
             projects: vec![shop],
-            statuses: vec![claude(1, "idle"), claude(2, "working")],
+            statuses: vec![pi(1, "idle"), pi(2, "working")],
             tasks: vec![shows],
             ..Work::default()
         };
@@ -615,7 +613,7 @@ mod tests {
         assert_eq!(says.title, "prices");
         assert_eq!(says.subtitle.as_deref(), Some("Show prices with tax"));
         let lines: Vec<_> = says.lines.iter().map(|line| &line.says[..]).collect();
-        assert_eq!(lines, ["Working, 14 min", "Claude", "pc", "/", "main"]);
+        assert_eq!(lines, ["Working, 14 min", "pc", "/", "main"]);
     }
 
     #[test]
