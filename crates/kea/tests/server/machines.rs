@@ -7,6 +7,7 @@ use std::os::unix::net::UnixListener;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use kea_client::{Error, Machine, Profile, Role, StateCopy, Status};
 use kea_protocol::client::{Ask, FromClient};
 use kea_protocol::frame;
 use kea_protocol::rpc::{Reason, Refused};
@@ -14,6 +15,7 @@ use kea_protocol::state::There;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home, Server, eventually};
+use crate::events::block_on;
 use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::home;
@@ -524,6 +526,119 @@ fn whoever_comes_backwards_has_the_level_of_its_machine() {
         "{why}"
     );
     assert!(back.there(&["agents"]).status.success());
+}
+
+/// The window has no line for it in any settings, and no address.
+#[test]
+fn a_window_has_of_a_computer_of_the_account_only_what_that_one_allows() {
+    let (far, _server) = home();
+    let mut back = Back::new(&far);
+    let list = back.near.kea(&["--json", "machine", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let id = list["machines"][0]["identity"].as_str().unwrap().to_owned();
+    let allows = |back: &Back, level: &str| {
+        back.near.settings(&format!(
+            "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n[allow]\n\"{id}\" = \"{level}\"\n",
+            far.profile()
+        ));
+    };
+    let near = id_of(&back.near);
+    let near = kea_client::MachineId::try_from(near).ok().unwrap();
+    let profile = Profile::choose(Some(far.profile().into())).unwrap();
+    let mut machine = Machine::of_account(&profile, &back.host).unwrap().unwrap();
+    machine.through(far.socket());
+    let refused = |error| match error {
+        Err(Error::Refused(refused)) => refused.reason,
+        _ => panic!("it is allowed"),
+    };
+
+    // It is away first, and that is no end.
+    allows(&back, "read");
+    back.server.take().unwrap().kill();
+    let mut near_server = None;
+    block_on(async {
+        let mut tries = 0;
+        let comes = machine.wait_for(&near, Role::App, |status| {
+            if matches!(status, Status::Waiting { .. }) {
+                tries += 1;
+                if tries == 1 {
+                    near_server = Some(back.near.serve_again());
+                }
+            }
+        });
+        let comes = tokio::time::timeout(Duration::from_secs(30), comes).await;
+        let link = comes.expect("it comes back").unwrap();
+        let connection = link.connection();
+        let mut changes = connection.subscribe_account(None).await.unwrap();
+        let mut copy = StateCopy::default();
+        copy.apply(changes.next().await.unwrap()).unwrap();
+        // The one there is local, so nothing says that it exists.
+        assert!(copy.projects().is_empty());
+        let args = json!({ "name": "new", "local": true });
+        let new = connection.call("project.new".to_owned(), args.as_object().unwrap().clone());
+        assert_eq!(refused(new.await.map(drop)), Reason::NotAllowed);
+    });
+
+    allows(&back, "message");
+    block_on(async {
+        let link = machine.wait_for(&near, Role::App, |_| {}).await.unwrap();
+        let changes = link.connection().subscribe_account(None).await;
+        assert_eq!(refused(changes.map(drop)), Reason::NotAllowed);
+    });
+    drop(near_server);
+}
+
+/// Else the person loses sight of an agent that they started. No other computer hears of it.
+#[test]
+fn work_for_a_local_project_shows_on_its_own_computer_and_on_no_other() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let third = Home::new();
+    let _third = third.serve();
+    back.near.leads_to("studio", &third);
+    let entry = |name: &str, profile: &str| {
+        format!("[machines.{name}]\naddresses = [\"{name}\"]\nprofile = {profile:?}\n")
+    };
+    let both = entry("pc", far.profile()) + &entry("studio", third.profile());
+    back.near.settings(&both);
+    eventually("the third one is connected too", || {
+        back.near.kea(&["machine", "list"]);
+        third.run(&["machine", "list"])["machines"][0]["connection"] == "connected from there"
+    });
+
+    let new = format!(
+        "\"$KEA_BIN\" tab new --on {} --name prices -- sh -c '{DOES}'",
+        back.host
+    );
+    let lead = tab(&far, DOES);
+    let said = in_far_pane(&far, lead, "starts", &new);
+    let near = kea_client::MachineId::try_from(id_of(&back.near))
+        .ok()
+        .unwrap();
+    let hears = |home: &Home| {
+        let profile = Profile::choose(Some(home.profile().into())).unwrap();
+        let mut machine = Machine::named(&profile, &back.host).unwrap().unwrap();
+        machine.through(home.socket());
+        block_on(async {
+            let connection = machine.connect_to(Role::App, &near).await.unwrap();
+            let mut changes = connection.subscribe_account(None).await.unwrap();
+            changes.next().await.unwrap()
+        })
+    };
+    let own = hears(&far);
+    let [project] = &own.changed[..] else {
+        panic!("{said} {own:?}");
+    };
+    assert_eq!(project.name, "shop");
+    assert_eq!(project.tabs[0].name.as_deref(), Some("prices"));
+    let other = hears(&third);
+    assert!(
+        other.projects.is_empty() && other.changed.is_empty(),
+        "{other:?}"
+    );
+    let all = serde_json::to_string(&other).unwrap();
+    assert!(!all.contains("shop") && !all.contains("prices"), "{all}");
 }
 
 /// The whole way of an orchestrator here with a worker there, with no line in any settings, by the lines of the guide.

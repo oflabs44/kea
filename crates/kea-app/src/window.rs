@@ -16,9 +16,9 @@ use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
     After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Label, Layout, Life, Look,
-    Notification, NotificationState, PaneId, PickSource, Profile, ProgramId, ProgramStatus,
-    Project, ProjectKey, Question, QuestionId, Reason, Register, Reported, Sender, Settings, Size,
-    Tab, TabId, Text, look::ReduceMotion,
+    MachineId, Notification, NotificationState, PaneId, PickSource, Profile, ProgramId,
+    ProgramStatus, Project, ProjectKey, Question, QuestionId, Reason, Register, Reported, Sender,
+    Settings, Size, Tab, TabId, Text, look::ReduceMotion,
 };
 use kea_nvim::hints::Hint;
 use kea_nvim::talk::Note;
@@ -54,7 +54,7 @@ use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, h
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
 use crate::logos;
-use crate::machine::{self, At, HERE, Machine, On, Others, works};
+use crate::machine::{self, At, HERE, Machine, On, Others, Whence, works};
 use crate::naming::{self, Naming, Renamed};
 use crate::needs::{self, Needs};
 use crate::new_project::{NewProject, Wrote};
@@ -183,6 +183,8 @@ pub struct Window {
     /// This one first.
     pub machines: Vec<Machine>,
     others: Others,
+    /// Those whose files of what they had stay.
+    kept_of: Vec<MachineId>,
     pub theme: Theme,
     shown: Shown,
     pub folded: Folded,
@@ -375,7 +377,7 @@ fn tabs(work: &Work) -> impl Iterator<Item = &Tab> {
 /// The first tab, in the order of the sidebar. A machine that still connects can have one before it.
 fn first(machines: &[Machine]) -> Option<On<TabId>> {
     for (at, machine) in machines.iter().enumerate() {
-        if machine.server == Server::Connecting {
+        if matches!(machine.server, Server::Connecting(_)) {
             return None;
         }
         let tab = machine.server.now().and_then(|work| tabs(work).next());
@@ -670,9 +672,14 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
             server.has_changed().then(|| server.clone())
         };
         is_new |= server.is_some();
+        // The last words of a link that the window closed.
+        let server = server.filter(|_| s.machines[at.0].server != Server::Left);
         if let Some(server) = server {
             s.follow(at, server, now);
         }
+    }
+    if is_new {
+        s.meet_computers(now);
     }
     if s.glides {
         // Else only what an input changed moves.
@@ -743,7 +750,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(MINUTE, now + left as f64);
     }
     let mut servers = s.machines.iter().map(|machine| &machine.server);
-    let connects = servers.any(|server| *server == Server::Connecting);
+    let connects = servers.any(|server| matches!(server, Server::Connecting(_)));
     if connects && now < SLOW {
         tx.wake_at(SLOW);
     }
@@ -1289,6 +1296,7 @@ impl Window {
             notices: Notices::default(),
             machines,
             others,
+            kept_of: Vec::new(),
             theme: Theme::new(&settings.now, colours.now.clone()),
             colours,
             shown,
@@ -1902,7 +1910,8 @@ impl Window {
             Server::Away { why, .. } | Server::Over { why, .. } => {
                 return Some(format!("Not connected: {why}"));
             }
-            Server::Connecting => return self.is_slow.then(|| "Connecting…".to_owned()),
+            Server::Left => return Some("This computer left your account.".to_owned()),
+            Server::Connecting(_) => return self.is_slow.then(|| "Connecting…".to_owned()),
         };
         let mut hidden = work.projects.iter().flat_map(|project| &project.hidden);
         Some(match self.shown {
@@ -2142,6 +2151,79 @@ impl Window {
     fn check_keys(&mut self) {
         let commands = self.machines[HERE.0].link.commands.borrow().clone();
         self.wrong_key = commands.and_then(|all| self.shortcuts.now.check(&all));
+    }
+
+    /// The window has each computer of the account that was ever connected with this one, and no other. One that is in
+    /// the settings too is there once, as the settings say.
+    fn meet_computers(&mut self, now: f64) {
+        let Some(work) = self.machines[HERE.0].server.now().cloned() else {
+            return;
+        };
+        let Some(here) = &work.machine else {
+            return;
+        };
+        for at in (1..self.machines.len()).map(At) {
+            let Whence::Account(id) = &self.machines[at.0].whence else {
+                continue;
+            };
+            let is_known = work.computers.iter().any(|one| one.machine == *id);
+            let is_twice =
+                |one: &Machine| one.whence == Whence::Settings && one.id().as_ref() == Some(id);
+            let stays = is_known && !self.machines.iter().any(is_twice);
+            if !stays && self.machines[at.0].server != Server::Left {
+                self.machines[at.0].link.close();
+                self.follow(at, Server::Left, now);
+            }
+        }
+        for computer in work.computers.iter().filter(|one| one.seen.is_some()) {
+            let old = self.machines.iter().position(|one| one.is(computer));
+            if old.is_some_and(|at| self.machines[at].server != Server::Left) {
+                continue;
+            }
+            let Changes {
+                profile,
+                wake,
+                look,
+                ..
+            } = &self.changes;
+            match machine::of_account(profile, computer, here, &look.subscribe(), wake) {
+                // An `At` is a place in this list, so none ever moves.
+                Ok(new) => match old {
+                    Some(at) => self.machines[at] = new,
+                    None => self.machines.push(new),
+                },
+                Err(why) => self.complain(&why, now),
+            }
+        }
+        for computer in &work.computers {
+            let Some(machine) = self.machines.iter_mut().find(|one| one.is(computer)) else {
+                continue;
+            };
+            // It can be there again, and the pause between two tries is long by then.
+            let is_news = machine.seen != computer.seen;
+            machine.seen = computer.seen;
+            if is_news && matches!(machine.server, Server::Away { .. }) {
+                machine.link.want(Want::Connect);
+            }
+        }
+        // Without the settings, nobody knows which other ones there are.
+        if self.others == Others::Open {
+            let settings = self
+                .machines
+                .iter()
+                .filter(|one| one.whence == Whence::Settings);
+            let own = settings.filter_map(Machine::id);
+            let all: Vec<_> = work
+                .computers
+                .iter()
+                .map(|one| one.machine.clone())
+                .chain(own)
+                .collect();
+            if self.kept_of != all {
+                machine::keep_only(&self.changes.profile, &all);
+                self.kept_of = all;
+            }
+        }
     }
 
     /// Takes what the server of this machine says.
@@ -5020,7 +5102,7 @@ pub mod tests {
     use crate::pane::Half;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
-    use kea_client::{Axis, Cause, HiddenPane, Level, ProjectId, Reason, Refused};
+    use kea_client::{Axis, Cause, Computer, HiddenPane, Level, ProjectId, Reason, Refused};
     use tokio::sync::{mpsc, watch};
 
     fn no() -> Refused {
@@ -8614,6 +8696,82 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             choice: Some(0),
         };
         assert_eq!(fake.editors[0].1.heard(), [answer]);
+    }
+
+    #[test]
+    fn a_computer_of_the_account_is_there_once_and_goes_with_it() {
+        let mut fake = Fake::with(2);
+        let id = |c: char| MachineId::try_from(c.to_string().repeat(32)).ok().unwrap();
+        let computer = |c, host: &str, seen| Computer {
+            machine: id(c),
+            host: host.to_owned(),
+            seen,
+        };
+        let own = |fake: &mut Fake, computers| {
+            let work = Work {
+                machine: Some(id('a')),
+                computers,
+                ..Work::default()
+            };
+            fake.server.send_replace(Server::Known(Arc::new(work)));
+            fake.frame();
+        };
+        let names = |fake: &Fake| {
+            let there = fake.window.state.machines.iter();
+            let there = there.filter(|one| one.server != Server::Left);
+            there.map(|one| one.name.clone()).collect::<Vec<_>>()
+        };
+        // Nobody met the one of the settings yet, so its name says that it is the same. One that never came has nothing
+        // to show.
+        let all = || {
+            vec![
+                computer('b', "pc", Some(1)),
+                computer('c', "studio", Some(1)),
+                computer('d', "new", None),
+            ]
+        };
+        own(&mut fake, all());
+        assert_eq!(names(&fake), ["mac", "pc", "studio"]);
+        own(&mut fake, all());
+        assert_eq!(names(&fake), ["mac", "pc", "studio"]);
+        // It is not the one that the name said, so that one is there too.
+        let meets = |fake: &mut Fake, c| {
+            fake.other_is(Server::Known(Arc::new(Work {
+                machine: Some(id(c)),
+                ..Work::default()
+            })));
+            fake.frame();
+        };
+        meets(&mut fake, 'e');
+        assert_eq!(names(&fake), ["mac", "pc", "studio", "pc"]);
+        // The one of the settings is the studio itself.
+        meets(&mut fake, 'c');
+        assert_eq!(names(&fake), ["mac", "pc", "pc"]);
+        // Away, it is tried again as soon as the server here saw it.
+        fake.other_is(Server::Away {
+            since: 1,
+            why: "no route".to_owned(),
+            work: Some(Arc::new(Work {
+                machine: Some(id('c')),
+                ..Work::default()
+            })),
+            is_hurried: false,
+        });
+        fake.frame();
+        own(&mut fake, all());
+        fake.other_called();
+        let mut came = all();
+        came[1].seen = Some(2);
+        own(&mut fake, came.clone());
+        assert_eq!(fake.other_called().1, ["connect"]);
+        own(&mut fake, came);
+        assert!(fake.other_called().1.is_empty());
+        // One that left, and one that is there again in its old place.
+        own(&mut fake, Vec::new());
+        assert_eq!(names(&fake), ["mac", "pc"]);
+        own(&mut fake, all());
+        assert_eq!(names(&fake), ["mac", "pc", "pc"]);
+        assert_eq!(fake.window.state.machines.len(), 4);
     }
 
     #[test]

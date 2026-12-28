@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kea_protocol::client::{Ask, Changed};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Client, Home, Server, eventually};
 use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
 use crate::screens;
@@ -1281,6 +1282,86 @@ fn a_giver_that_was_away_hears_a_question_that_blocks_its_task_once() {
     assert_eq!(hears(&one, lead, "May I deploy?"), 1);
     assert_eq!(hears(&one, lead, "is blocked"), 0);
     assert_eq!(hears(&two, worker, "goes on"), 0);
+}
+
+/// There can be work on it that has no place on the other computers.
+#[test]
+fn a_window_that_knows_a_computer_only_from_the_account_hears_nothing_of_a_local_project() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = Cloud::start(&home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    let mut heard = vec![window.changed()];
+
+    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "secret", "--local"]);
+    for (project, name) in [("shop", "prices"), ("secret", "secret-tab")] {
+        let says = format!(
+            r"printf '\033]7501;state=blocked:app={name}\033\\'; {} notify send {name}; exec sleep 1000",
+            env!("CARGO_BIN_EXE_kea")
+        );
+        home.call(&[
+            "tab", "new", project, "--name", name, "--", "sh", "-c", &says,
+        ]);
+        home.call(&["task", "create", name, "--project", project]);
+    }
+    let state = || server.client().state();
+    eventually("both tabs say all", || {
+        let state = state();
+        state.notifications.len() == 2
+            && (state.statuses.iter())
+                .filter(|one| one.reported.app.is_some())
+                .count()
+                == 2
+    });
+    let id = |name: &str| {
+        let projects = state().projects;
+        projects.iter().find(|one| one.name == name).unwrap().id
+    };
+    let (shop, secret) = (id("shop"), id("secret"));
+    // Until it has all that there is.
+    let until_now = |window: &mut Client, heard: &mut Vec<Changed>| {
+        let now = state().position.revision;
+        while heard.last().unwrap().position.revision < now {
+            heard.push(window.changed());
+        }
+    };
+    until_now(&mut window, &mut heard);
+    let all = serde_json::to_string(&heard).unwrap();
+    assert!(!all.contains("secret"), "{all}");
+    let last = heard.last().unwrap();
+    assert_eq!(last.projects, [shop]);
+    assert_eq!((last.statuses.len(), last.workers.len()), (1, 1));
+    for own in ["prices", "blocked"] {
+        assert!(all.contains(own), "{own}: {all}");
+    }
+
+    // In the account, it is there with all that it has, and local again, all of it goes.
+    home.call(&["project", "local", "secret", "--off"]);
+    until_now(&mut window, &mut heard);
+    let with = |heard: &[Changed]| {
+        let tasks = heard
+            .iter()
+            .rev()
+            .find_map(|one| one.tasks.clone())
+            .unwrap();
+        let notifications = heard.iter().rev().find_map(|one| one.notifications.clone());
+        let last = heard.last().unwrap();
+        (
+            last.projects.contains(&secret),
+            tasks.iter().any(|task| task.project == secret),
+            notifications
+                .unwrap()
+                .iter()
+                .any(|one| one.project == Some(secret)),
+        )
+    };
+    assert_eq!(with(&heard), (true, true, true));
+    home.call(&["project", "local", "secret"]);
+    until_now(&mut window, &mut heard);
+    assert_eq!(with(&heard), (false, false, false));
 }
 
 #[test]

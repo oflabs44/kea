@@ -251,6 +251,15 @@ fn saw(core: &Arc<Core>, machine: &MachineId) {
     });
 }
 
+/// This server stops, and the next one says since when the others are away.
+pub fn leaves(core: &Arc<Core>) {
+    let there: Vec<_> = (core.far.lock().lenders.iter())
+        .filter(|(_, lender)| lender.is_there())
+        .map(|(machine, _)| machine.clone())
+        .collect();
+    there.iter().for_each(|machine| saw(core, machine));
+}
+
 pub fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.map_or(0, |now| now.as_secs())
@@ -539,8 +548,6 @@ pub async fn keep(core: &Arc<Core>, mut stream: UnixStream, buffer: Vec<u8>, the
                 lender.last = Last::Lost(now());
             }
             saw(core, &machine);
-            // Also when this server stops: the next one says since when the other is away.
-            core.settled().await;
         }
     }
 }

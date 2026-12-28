@@ -570,6 +570,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `commands.call` | `command`, `args`: an object | `revision`, `saved`, `result` |
 | `state.get` | | The [state](#the-state) |
 | `events.subscribe` | `after`: `run` and `revision`, optional | `{}`, and then [events](#events) |
+| `events.subscribe_account` | The same | The same, with only the projects of the account and of the computer that asks. See [events](#events) |
 | `stream.attach` | `stream`, `pane`, `size` and `from`, both optional | `{}`, and then a [stream](#streams) |
 | `stream.earlier` | `stream`, `picture`, `part`, `rows` | [Earlier rows](#earlier-rows): `cols`, `rows`, `output`, `more`, `goes_on` |
 | `editor.attach` | `stream`, `pane`, `room`, and `draws`, the last two optional | `{}`, and then a [stream of an editor](#streams-of-editors) |
@@ -1317,6 +1318,8 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 - `kea-client` has this rule as `StateCopy`, and `kea events` prints the events. While nobody takes them, the client keeps one event, and joins each new one into it.
 - An event can come before the change is on disk. Only the answer to `commands.call` says that it is.
 - A second `events.subscribe` takes the place of the first.
+- **`events.subscribe_account`** is for a window that knows this computer only from the account of the person. It has the projects of the account, and the work that runs here for a project of the computer that asks, also of a local one. Which computer that is, the server knows from the connection that it lent, and not from what the other one says. Of every other local project it says nothing: not that there is one, and nothing of its panes, tasks, notifications, or workers. What has no project counts as local.
+- **It is no lock.** It only keeps such a window from showing what has no place there. With the level `read` or `control`, a computer can still ask for all, with `events.subscribe` or `state.get`. The level `message` in `[allow]` is the lock for the content: no state, no screens, no files, and no tasks. But no level hides the names: also with `message`, `kea project list --on` and `kea agents --on` name the local projects and their agents. Only without a connection does nobody see them (`connect = false`, and no way in over SSH). See [who calls](#who-calls).
 - **Do not put something into the project only to get it sent.** What changes often stays beside it, as `statuses` do, and is not saved. What is a moment (a bell) gets an event of its own. A client skips an event that it does not know.
 
 ### Reasons on this link
