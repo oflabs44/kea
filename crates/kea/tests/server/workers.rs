@@ -664,8 +664,9 @@ fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
     home.run(&["pane", "close", &pane.to_string(), "--busy", "end"]);
 
     // This one is still there, at its own prompt.
-    fs::copy("/bin/sleep", home.path.join("claude")).unwrap();
-    let rests = format!("{done}; ../claude 1000");
+    // A copy of `sleep` would not do: where one program is all of coreutils, it goes by the name that it is called.
+    fs::copy("/bin/bash", home.path.join("claude")).unwrap();
+    let rests = format!("{done}; ../claude -c \"read x\"");
     let (pane, pid) = typed(&home, &mut client, "rests", &once(&rests), &["bash"]);
     eventually("it runs", || processes_of(pid) > 1);
     eventually("the server knows the status", has_status);
@@ -673,7 +674,7 @@ fn a_person_hears_the_name_of_what_runs_in_a_shell_before_it_ends() {
     assert_eq!(closed, json!({"closed": "ended"}));
 
     // With a job of the shell behind it. `set -m`: as at a prompt, the job has a group of its own.
-    let job = format!("set -m; sleep 1000 & {done}; ../claude 1000");
+    let job = format!("set -m; sleep 1000 & {done}; ../claude -c \"read x\"");
     let (pane, pid) = typed(&home, &mut client, "job", &once(&job), &["bash"]);
     eventually("both run", || processes_of(pid) > 2);
     eventually("the server knows the status", has_status);
