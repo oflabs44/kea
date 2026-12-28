@@ -166,8 +166,13 @@ impl<'a> Teams<'a> {
         }
     }
 
+    /// Of its task.
+    pub fn task(&self, pane: On<PaneId>) -> Option<&'a str> {
+        Some(&self.agents.get(&pane)?.task.title)
+    }
+
     /// What its task wants from the person.
-    fn wanted(&self, pane: On<PaneId>) -> Option<&'a str> {
+    pub fn wanted(&self, pane: On<PaneId>) -> Option<&'a str> {
         match &self.agents.get(&pane)?.task.state {
             TaskState::Waits {
                 on: WaitsFor::Person(wanted),
