@@ -454,8 +454,11 @@ fn rows<'a>(
         };
         let head = Row {
             under,
-            is_old: matches!(block.owner, Owned::Here)
-                && block.members.iter().all(|(at, ..)| is_old(*at)),
+            is_old: match block.owner {
+                Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
+                Owned::Here => is_old(first),
+                Owned::Away(_) | Owned::Removed(..) => false,
+            },
             ..Row::new(Is::Open(id), name.into())
         };
         if folded.projects.contains(&id) {
