@@ -853,6 +853,21 @@ async fn once(
     {
         check_answer(profile, &line, &args).await?;
     }
+    let mut args = args;
+    if command.name == "pane.drop"
+        && args.remove("from_here").is_some()
+        && let Place::There(machine) = place
+    {
+        let failed = |e| Failure::Other(format!("cannot read what to drop: {e}"));
+        let pane = serde_json::from_value(args["pane"].take()).map_err(failed)?;
+        let files: Vec<Text> = serde_json::from_value(args["files"].take()).map_err(failed)?;
+        let files = files.into_iter().map(|file| OsString::from(file).into());
+        let (files, there) = (files.collect(), machine.name());
+        let copied =
+            kea_client::dropped::copy(line.connection(), (pane, None), files, there, |_| ());
+        copied.await.map_err(Failure::Other)?;
+        return Ok(Done::said(if json { "{}\n" } else { "" }));
+    }
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
         None => patiently(line.connection(), command, args, json).await,

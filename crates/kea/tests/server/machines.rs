@@ -181,6 +181,12 @@ fn a_machine_that_the_person_limited_does_only_that() {
         "{why}"
     );
 
+    let drops = format!("pane drop --on pc {agent} --from-here /etc/hosts");
+    let (_, _, errors) = near_asks(&near, pane, "drops", &drops);
+    let (_, why) = error(&errors);
+    assert!(why.contains("'control'"), "{why}");
+    assert!(!far.folder().join("dropped").exists());
+
     // A file that is wrong changes nothing: the last good one holds.
     let folder = far.path.join(format!(".config/kea-{}", far.profile()));
     fs::write(folder.join("settings.toml"), "[allow").unwrap();

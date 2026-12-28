@@ -3,6 +3,8 @@
 //!
 //! Adapted from Kea v1 (`src/term.rs`, `quoted_paths`).
 
+mod copied;
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
@@ -17,10 +19,12 @@ use tokio::time::timeout;
 
 use crate::commands::{encoded, terminal};
 use crate::core::Core;
-use crate::engine::Typed;
+use crate::engine::{Terminal, Typed};
 use crate::link::Trouble;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::registry::{Answer, Files, Registry, fields};
+
+pub use copied::{Copying, begin, clear_parts, piece, tidy};
 
 /// A disk of another machine that does not answer must not hold up the person.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -33,6 +37,8 @@ fields! {
         pane: PaneRef,
         /// The files or folders. When one of them cannot be read, nothing is pasted
         files: Files,
+        /// The files are on the machine where 'kea' runs, and not on that of '--on'. Kea copies them there first. Only on the command line
+        from_here: Option<bool>,
     }
 }
 
@@ -46,8 +52,33 @@ pub fn add(all: &mut Registry) {
 }
 
 async fn drop_files(core: Arc<Core>, args: Drops) -> Result<Answer<Nothing>, Refusal> {
+    // The command line copies them itself. Whoever sends this here has paths that mean something else.
+    if args.from_here == Some(true) {
+        let why =
+            "only the command line can do this, with '--on' or for a server of the same machine";
+        return refuse(Reason::InvalidParams, why);
+    }
     let meant = core.look(|model| terminal(model, &args.pane))?;
     let Files(files) = args.files;
+    paste(&core, &args.pane, meant, files, || ()).await?;
+    Ok(Nothing {}.into())
+}
+
+fn ended<T>() -> Result<T, Refusal> {
+    refuse(
+        Reason::Ended,
+        "the program that the files were for has ended",
+    )
+}
+
+/// Pastes the paths, when the pane still has this program. `arrives`: the program has them, or nobody knows.
+async fn paste(
+    core: &Core,
+    pane: &PaneRef,
+    meant: Terminal,
+    files: Vec<Text>,
+    arrives: impl FnOnce(),
+) -> Result<(), Refusal> {
     let words = spawn_blocking(move || words(files));
     let text = match timeout(PATIENCE, words).await {
         Ok(Ok(words)) => words.or_else(|why| refuse(Reason::InvalidParams, why))?,
@@ -55,14 +86,16 @@ async fn drop_files(core: Arc<Core>, args: Drops) -> Result<Answer<Nothing>, Ref
         Err(_) => return refuse(Reason::NoAnswer, "the disk with the files does not answer"),
     };
     let enter = false;
-    let (now, bytes) = encoded(&core, &args.pane, Typed::Text { text, enter }).await?;
+    let (now, bytes) = encoded(core, pane, Typed::Text { text, enter }).await?;
     if now != meant {
-        let why = "the program that the files were for has ended";
-        return refuse(Reason::Ended, why);
+        return ended();
     }
     let link = core.link(&now.0).ok_or(Trouble::Gone)?;
-    link.send(now.1, bytes).await?;
-    Ok(Nothing {}.into())
+    let sent = link.send(now.1, bytes).await;
+    if !matches!(sent, Err(Trouble::Refused(_) | Trouble::NoWorker(_))) {
+        arrives();
+    }
+    Ok(sent?)
 }
 
 /// The paths as words of a shell, or why one of them cannot be.

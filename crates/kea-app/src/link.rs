@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use kea_client::{
     Command, Connection, Error, FooterWord, Look, Machine, MachineId, Notification, PaneId,
-    PaneName, PaneStatus, PluginView, Project, Question, Refused, Role, StateCopy, Status, TabId,
-    Task, Text,
+    PaneName, PaneStatus, PluginView, ProgramId, Project, Question, Refused, Role, StateCopy,
+    Status, TabId, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -165,6 +165,7 @@ pub enum Want {
     Edit(PaneId, Box<editor::Reader>),
     /// Searches until the panel closes.
     Pick(Box<search::Reader>),
+    Copy(Copies),
     /// Calls a command. When the server refuses it, `failed` hears why.
     Call {
         command: Cow<'static, str>,
@@ -173,6 +174,20 @@ pub enum Want {
         /// Gets the result when the window has what the command did, or why the server refused it. Goes when the connection ends.
         done: oneshot::Sender<Result<Map<String, Value>, Refused>>,
     },
+}
+
+/// Files of this machine that a person dropped on a terminal of another one.
+pub struct Copies {
+    pub pane: PaneId,
+    /// The one that the pane had at the drop.
+    pub program: ProgramId,
+    pub files: Vec<PathBuf>,
+    /// The name of the other machine.
+    pub there: String,
+    /// How much is there. It goes at the end, also after a failure.
+    pub percent: watch::Sender<u64>,
+    /// Hears why, for the person.
+    pub failed: Box<dyn FnOnce(String) + Send>,
 }
 
 /// Of a command. When it is in, the window has the state from after it.
@@ -405,6 +420,11 @@ impl Follower {
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Pick(reader)) => self.pick(*reader),
                     Some(Want::Call { .. }) => (self.wake)(),
+                    Some(Want::Copy(Copies { there, failed, percent, .. })) => {
+                        failed(format!("{there} is not connected, so nothing was pasted."));
+                        drop(percent);
+                        (self.wake)();
+                    }
                 },
             }
         }
@@ -504,6 +524,9 @@ impl Follower {
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Pick(reader)) => self.pick(*reader),
+                    Some(Want::Copy(copies)) => {
+                        tokio::spawn(copy(connection.clone(), copies, self.wake.clone()));
+                    }
                     Some(Want::Call { command, args, failed, done }) => {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();
@@ -529,6 +552,28 @@ impl Follower {
             }
         }
     }
+}
+
+async fn copy(connection: Connection, copies: Copies, wake: Wake) {
+    let Copies {
+        pane,
+        program,
+        files,
+        there,
+        percent,
+        failed,
+    } = copies;
+    let says = |now| {
+        if percent.send_if_modified(|before| std::mem::replace(before, now) != now) {
+            wake();
+        }
+    };
+    let to = (PaneName::Id(pane), Some(program));
+    if let Err(why) = kea_client::dropped::copy(&connection, to, files, &there, says).await {
+        failed(why);
+    }
+    drop(percent);
+    wake();
 }
 
 /// `kea server start`, which does nothing when a server runs. `Some`: why there is none.
@@ -764,6 +809,41 @@ mod tests {
         eventually("it is dropped", || {
             pane.shown().trouble.as_deref() == Some(INPUT_DROPPED)
         });
+    }
+
+    #[test]
+    fn files_for_an_older_server_are_refused_in_plain_words() {
+        let fake = Fake::new("dropped");
+        let mut server = fake.starts('1');
+        follows(&mut server);
+        let file = std::env::temp_dir().join(format!("kea-drop-{}.png", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let (hears_why, said) = std::sync::mpsc::channel();
+        let copies = Copies {
+            pane: PaneId(1),
+            program: ProgramId(1),
+            files: vec![file.clone()],
+            there: "pc".to_owned(),
+            percent: watch::Sender::new(0),
+            failed: Box::new(move |why| hears_why.send(why).unwrap()),
+        };
+        assert!(fake.link.want(Want::Copy(copies)));
+        let no = r#""error":{"code":-32601,"message":"no such method","data":{"reason":"unknown_message"}}"#;
+        // The list of the commands and the home can be asked for before it.
+        let id = loop {
+            let asked: Value = serde_json::from_slice(&hears(&mut server).unwrap()).unwrap();
+            if asked["method"] == "drop.begin" {
+                break asked["id"].clone();
+            }
+        };
+        let no = format!(r#"{{"jsonrpc":"2.0","id":{id},{no}}}"#);
+        says(&mut server, 2, &no);
+        let why = said.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            why.contains("pc is too old") && why.contains("Nothing was pasted"),
+            "{why}"
+        );
+        std::fs::remove_file(file).unwrap();
     }
 
     /// Else the program believes for ever that the button is down.

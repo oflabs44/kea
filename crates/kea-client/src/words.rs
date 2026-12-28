@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::{Action, Command, Field, Kind, PaneId, PaneName, Text, with_worker};
 
 /// Who calls, and what the words mean there.
+#[derive(Clone)]
 pub struct Caller {
     /// Its own pane, as in `KEA_PANE`. `None`: it is in none, or in one of another machine than the server.
     pub pane: Option<OsString>,
@@ -199,12 +200,19 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
             continue;
         }
         let word = (positions.next()).ok_or_else(|| format!("<{}> is missing", field.name))?;
-        set(&mut args, field, word, caller)?;
         if is_paths(&field.kind) {
-            for word in positions.by_ref() {
+            // Of `pane.drop`: these paths are of this machine, also when the server is on another one.
+            let is_here = args.get("from_here") == Some(&json!(true));
+            let caller = &Caller {
+                is_far: caller.is_far && !is_here,
+                ..caller.clone()
+            };
+            for word in std::iter::once(word).chain(positions.by_ref()) {
                 set(&mut args, field, word, caller)?;
             }
+            continue;
         }
+        set(&mut args, field, word, caller)?;
     }
     // `kea tab new shop`: the project need not be there, only for a pane of another machine, and still comes by
     // position.
