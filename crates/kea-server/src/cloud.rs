@@ -395,11 +395,11 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
         });
         has_work |= now != shared;
         shared = now;
-        if is_synced
-            && has_work
-            && let Err(why) = work::send(core, again).await
-        {
-            return why;
+        if is_synced && has_work {
+            let known = list.iter().flatten().map(|one| one.id.clone()).collect();
+            if let Err(why) = work::send(core, known, again).await {
+                return why;
+            }
         }
     }
 }
