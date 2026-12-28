@@ -100,12 +100,16 @@ impl Model {
                     }
                     Is::Answered(_) => None,
                 },
+                model: None,
                 since: Some(asked.since),
             };
             match at {
                 Some(at) => statuses[at].reported = reported,
                 None => statuses.push(PaneStatus { pane, reported }),
             }
+        }
+        for status in &mut statuses {
+            status.reported.model = self.models.get(&status.pane).cloned();
         }
         statuses
     }

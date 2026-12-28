@@ -35,12 +35,33 @@ async function sees($: EngineInterface, known?: string): Promise<Sees> {
   return { label: said.label, file: said.file, line: said.line }
 }
 
+/** The model of the main loop, as the API names it. `undefined`: not in an interactive session. */
+let model: string | undefined
+
+/** Such as `Opus 5.6` for `claude-opus-5-6`, and `Haiku 4.5` for `claude-haiku-4-5-20251001`. Claude Code tells
+ *  a mod no other name. An ID of another form stays as it is. */
+function known_as(id: string): string {
+  const parts = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[1m\])?$/.exec(id)
+  if (parts === null) return id
+  const [, family = '', major, minor] = parts
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}${minor === undefined ? '' : `.${minor}`}`
+}
+
+/** Tells Kea, for the card of the pane. A Kea that does not know the command says no, and that is all. */
+async function say_model($: EngineInterface) {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined || model === undefined) return
+  await $.process.run([kea, 'agent', 'model', known_as(model)], { timeoutMs: 2_000 })
+}
+
 /** For as long as this module lives. */
 async function follow($: EngineInterface) {
   let wait = FIRST_WAIT
   for (;;) {
     try {
       const text = (await sees($, label.kind === 'plugin' ? label.text : '')).label
+      // Kea is back, and a new server does not know the model.
+      if (wait > FIRST_WAIT) void say_model($).catch(() => {})
       label = { kind: 'plugin', text }
       wait = FIRST_WAIT
       $.ui.invalidate('ui.render')
@@ -114,7 +135,30 @@ export const register: Register = on => {
       hears = true
       void messages($).catch(() => {})
     }
+    // Also after a reload of this module.
+    if (e.isInteractive) {
+      model = await $.session.model()
+      void say_model($).catch(() => {})
+    }
     return next(e)
+  })
+
+  // By `/model`, a resume, or a fallback that stays.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    if (model !== undefined) {
+      model = e.to_model
+      void say_model($).catch(() => {})
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Each turn says it again, because Kea forgets it with the status. A step can have a fallback's model.
+  on('turn.step', async function* ($, e, next) {
+    if (model !== undefined && e.agentId === undefined && (e.index === 0 || e.model !== model)) {
+      model = e.model
+      void say_model($).catch(() => {})
+    }
+    return yield* next(e)
   })
 
   // The place to the right of the input. A box of no width there takes no room, and what floats from it
