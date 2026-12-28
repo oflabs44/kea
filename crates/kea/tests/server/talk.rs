@@ -498,10 +498,12 @@ fn text_that_is_not_saved_and_a_new_file_on_the_disk_ask_once() {
             answer(&mut window, &open, Some(0)).await;
             // They said it once, so the write does not ask again.
             window.command("w").await;
-            window.settle().await;
-            eventually("their text", || {
-                fs::read_to_string(&file).unwrap() == "mine new\ntwo\n"
+            window.does(&[]).await;
+            // The file has the text a moment before Neovim is done with it, and takes keys again.
+            eventually("it is saved", || {
+                editors.capture_waiting(&pane)["unsaved"] != true
             });
+            assert_eq!(fs::read_to_string(&file).unwrap(), "mine new\ntwo\n");
 
             window.does(&["i", "x", "escape"]).await;
             fs::write(&file, "agent\n").unwrap();

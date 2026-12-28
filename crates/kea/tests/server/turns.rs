@@ -47,7 +47,7 @@ impl Window {
     }
 
     /// Lets Vim script run, and gives what it gives.
-    async fn value(&mut self, editors: &Editors, script: &str) -> String {
+    pub async fn value(&mut self, editors: &Editors, script: &str) -> String {
         let file = editors.home.path.join("value");
         let _ = fs::remove_file(&file);
         self.command(&format!(

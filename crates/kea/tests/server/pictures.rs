@@ -275,11 +275,15 @@ fn every_client_has_the_picture_of_the_server() {
                     }
                     _ => one.press(steps[dice(steps.len() as u32) as usize]).await,
                 }
+                // It takes what is there, or it gets a new picture for the old changes, as the slow one does.
+                while timeout(Duration::ZERO, one.next()).await.is_ok() {}
                 if step % 100 == 99 {
                     one.settle().await;
                     looks.settle().await;
                 }
             }
+            // It answers after all keys, however long they take.
+            one.value(&editors, "1").await;
             one.settle().await;
             looks.settle().await;
             let captured = layers(&editors, &pane);
