@@ -6480,6 +6480,40 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn an_answer_stands_below_its_question_and_a_long_brief_folds_above_the_thread() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, json!({ "state": "working", "pane": 1 }), 1)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.called();
+        let entry = |number: u64, kind: &str, text: &str| json!({ "number": number, "since": 1, "kind": kind, "text": text });
+        let mut answer = entry(4, "answer", "the answer");
+        answer["to"] = json!(2);
+        let Value::Object(result) = json!({
+            "task": { "id": 1, "project": 1000, "title": "t", "since": 1, "state": "working", "pane": 1, "about": "the start\n\nthe rest" },
+            "thread": [entry(2, "question", "the question"), entry(3, "note", "the note"), answer],
+        }) else {
+            unreachable!()
+        };
+        // The first question is that for the texts.
+        let _ = fake.waits.remove(0).send(Ok(result));
+        fake.frame();
+        let top = |fake: &Fake, says: &str| {
+            let all = fake.window.elements();
+            let one = all.iter().find(|one| one.text.as_deref() == Some(says));
+            one.map(|one| one.rect[1])
+        };
+        let tops = ["the start", "the question", "the answer", "the note"];
+        let tops = tops.map(|says| top(&fake, says).unwrap());
+        assert!(tops.is_sorted(), "{tops:?}");
+        assert_eq!(top(&fake, "the rest"), None);
+        fake.system_key(rune::Key::Right);
+        fake.frame();
+        assert!(top(&fake, "the rest").unwrap() < top(&fake, "the question").unwrap());
+    }
+
+    #[test]
     fn a_task_is_cancelled_only_after_a_yes() {
         let mut fake = Fake::new(1, pane(1));
         fake.has_tasks(&[

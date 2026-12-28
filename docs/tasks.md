@@ -74,7 +74,9 @@ The words are those of [Vercel's Board](https://vercel.com/docs/board), where Ke
 
 - **Now** has what works, then what waits, and then what is next. What waits or is next is quiet. **Finished** has the newest first. The second line of a row says what the task waits for, or the first line of its result or newest note (`last` of `kea tasks`, which has the last 10 finished ones), or else who does it.
 - **The words are for a person:** on the Board, Working is `claimed` in the commands, Waits is `blocked` or `waiting`, Next is `ready`, and Finished is `completed`.
-- **A finished task shows its result,** and "How it went" below it opens what there was to do, also with the right arrow key. The left one folds it.
+- **The chosen task has all that was written:** what it waits for, the brief, "Done when", and [the thread](#the-thread), the oldest entry first. An answer stands below its question, and a question without one says "No answer yet". A name stands above each entry, but not above the notes of the agent that does the task. The page only reads: one writes with `kea task reply`.
+- **A long brief shows its first paragraph** when a thread is below it. "More" opens the rest, also with the right arrow key, and the left one folds it.
+- **A finished task shows its result,** and "How it went" below it opens the brief and the thread, with the same keys.
 - **Enter goes to the pane,** and in a narrow window first to the whole task.
 - **The magnifier** (`tasks.find`) finds a task by its title, its agent, or its state.
 - **"…" has the rest,** and the panel has it too, so a key can have it: `task.free` takes the task back, so that it is next again, and `task.cancel` takes it away after a yes. Enter alone keeps it: `tab` or an arrow key goes to the other answer. When the machine of the task is not connected, a line in the place of the buttons says so.
