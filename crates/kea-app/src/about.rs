@@ -287,9 +287,7 @@ struct Says {
 
 fn line(sign: &'static Icon, says: impl Into<String>, theme: &Theme) -> Line {
     Line {
-        sign: icon(sign, layout::icon::SMALL)
-            .color(rgb(theme.quiet))
-            .into(),
+        sign: icon(sign, layout::icon::SMALL).color(rgb(theme.quiet)),
         says: says.into(),
     }
 }
