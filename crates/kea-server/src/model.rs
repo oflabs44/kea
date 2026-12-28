@@ -15,8 +15,8 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
     Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
-    ProjectKey, Reported, ScreenState, Seen, Tab, TabId, Task, Terminal, View, Was, Window, Worker,
-    WorkerId, WorkerState,
+    ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task, Terminal, View, Was, Window,
+    Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -712,13 +712,42 @@ impl Model {
         self.take_out(&[(pane, Closed::Hidden)])
     }
 
-    /// Lets panes go that a tab shows: all of them, or none. Gives those whose programs must be
+    /// Whether its agent does nothing, asks nothing, and has done its task.
+    pub fn rests(&self, pane: PaneId) -> bool {
+        let statuses = self.shown_statuses();
+        let mut own = statuses.iter().filter(|status| status.pane == pane);
+        let rests = own.any(|own| match own.reported.status {
+            Status::Done | Status::Idle | Status::Error => true,
+            Status::Working | Status::Blocked { .. } => false,
+        });
+        rests && !self.has_open_task(pane)
+    }
+
+    pub fn has_open_task(&self, pane: PaneId) -> bool {
+        let mut tasks = self.tasks.iter();
+        tasks.any(|task| task.pane() == Some(pane) && !tasks::is_done(task))
+    }
+
+    /// How many panes do a task that this one gave, apart from those of `with`.
+    pub fn helpers_of(&self, pane: PaneId, with: &[PaneId]) -> usize {
+        let goes_on = |helper: Option<PaneId>| helper.is_none_or(|one| !with.contains(&one));
+        let own = self.tasks.iter().filter(|task| {
+            task.giver.pane() == Some(pane) && goes_on(task.pane()) && !tasks::is_done(task)
+        });
+        // A helper can have several tasks.
+        let here: HashSet<_> = own.clone().filter_map(|task| task.pane()).collect();
+        let there = own.filter_map(|task| task.does_there.as_ref());
+        let there: HashSet<_> = there.map(|does| (&does.machine, does.pane)).collect();
+        here.len() + there.len()
+    }
+
+    /// Lets panes go: all of them, or none. Gives those whose programs must be
     /// ended first. They stay until then, as [`Life::Ending`].
     pub fn close(&mut self, leaving: &[(PaneId, Closed)]) -> Result<Vec<PaneId>, Refusal> {
         let mut ending = Vec::new();
         for (id, closed) in leaving {
-            self.find_shown(*id)?;
             match closed {
+                Closed::Hidden if matches!(self.find(*id)?.0, Place::Hidden(..)) => {}
                 Closed::Hidden => self.hide(*id)?,
                 Closed::Ended => ending.extend(self.end(*id)?),
             }

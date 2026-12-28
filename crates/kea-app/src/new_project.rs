@@ -664,12 +664,7 @@ impl Window {
     /// Whether the server of this machine can start an agent in a new project. `true` too while it did not say its
     /// commands yet: an older one refuses then.
     fn starts_agents(&self, machine: At) -> bool {
-        let commands = self.machines[machine.0].link.commands.borrow();
-        let Some(all) = commands.as_ref() else {
-            return true;
-        };
-        let mut new = all.iter().filter(|command| command.name == "project.new");
-        new.any(|command| command.args.iter().any(|field| field.name == "agent"))
+        self.takes(machine, "project.new", "agent")
     }
 
     /// A click, or Enter on the spot.

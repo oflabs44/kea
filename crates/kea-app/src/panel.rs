@@ -19,6 +19,7 @@ use rune::{
 
 use crate::agent::{self, Sign, word};
 use crate::call::Call;
+use crate::closing::Closes;
 use crate::command::{Action, COMMANDS, Command};
 use crate::draw::{floating, rgb};
 use crate::editor::command;
@@ -107,6 +108,8 @@ pub enum Choice {
     BringBack(On<PaneId>),
     /// The cross of this pane.
     Close(On<PaneId>),
+    /// The cross of a row in the sidebar.
+    CloseForGood(Closes),
     /// The entry with this letter, in this empty pane.
     Open(On<PaneId>, char),
     Edit(Edit),
