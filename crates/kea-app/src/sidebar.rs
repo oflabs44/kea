@@ -88,7 +88,7 @@ const STEM: f32 = PAD + BOX / 2.0 - LINE;
 const HELPER: f32 = PAD + SIGN + STEP;
 
 /// The projects that a person folded. They last as long as the window.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Folded {
     projects: HashSet<On<ProjectId>>,
 }
@@ -124,6 +124,8 @@ pub struct Row<'a> {
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
+    /// Of a project: where its plus opens a tab. `None`: nowhere, as its machine is not connected.
+    pub takes_tab: Option<On<ProjectId>>,
 }
 
 /// A machine, as a row names it.
@@ -352,7 +354,11 @@ fn rows<'a>(
             Owned::Removed(guest) => (&guest.project.name, Some("removed")),
         };
         let gone = gone.map(str::to_owned);
+        // On this machine, when the project is on several.
+        let there = block.members.iter().find(|(at, ..)| !is_old(*at));
+        let takes_tab = there.filter(|_| matches!(block.owner, Owned::Here));
         let head = Row {
+            takes_tab: takes_tab.map(|(at, _, project)| at.on(project.id)),
             beside: gone.clone(),
             is_old: match block.owner {
                 Owned::Here if is_everywhere => block.members.iter().all(|(at, ..)| is_old(*at)),
@@ -510,6 +516,7 @@ impl<'a> Row<'a> {
             short: None,
             under: None,
             is_old: false,
+            takes_tab: None,
         }
     }
 }
@@ -722,6 +729,7 @@ impl Sidebar<'_> {
             (
                 (row.is, &row.name, row.sign, row.is_current, row.leads),
                 (status, row.files, &row.beside, &row.under, row.is_old),
+                row.takes_tab,
             )
         });
         let rows: Vec<_> = rows.collect();
@@ -981,7 +989,8 @@ impl Row<'_> {
                     .on_press(move |s: &mut Window| s.folded.turn(id))
                     .child(self.aged(self.heading(theme)))
                     .children(self.ends(theme).into_iter().flatten())
-                    .child(chevron(is_open, theme).ml(STEP))
+                    .child(self.new_tab(theme))
+                    .child(chevron(is_open, theme))
             }
             Is::Tab { id, goes, has_team } => {
                 let sign = self.sign.map(|sign| sign.view(self.status, true, theme));
@@ -1053,12 +1062,33 @@ impl Row<'_> {
         }
     }
 
+    /// The plus of a project, under the mouse or with the keys on its row. Its room is always there, so nothing moves.
+    fn new_tab(&self, theme: &Theme) -> El {
+        let room = el().size(layout::SMALL_BUTTON, layout::SMALL_BUTTON);
+        let Some(project) = self.takes_tab else {
+            return room;
+        };
+        let sign = icon(&agent::PLUS, layout::icon::SMALL).color(rgb(theme.quiet));
+        room.key(format!("new-tab-{}-{}", project.machine.0, project.id.0))
+            .role("button")
+            .label("New tab")
+            .help(format!("New tab in {}", self.name))
+            .cursor(Cursor::Pointer)
+            .center()
+            .radius(round::SMALL)
+            .hover_fill(ground::wash(theme, ground::HOVER))
+            .group_opacity(0.0, 1.0)
+            .press_on_down()
+            .on_press(move |s: &mut Window, tx: &mut Tx| s.new_tab(project, tx))
+            .child(sign)
+    }
+
     /// The name of a project, and what one must know of its agents, as far as there is room.
     fn heading(&self, theme: &Theme) -> El {
         let (strong, font) = (sized(theme.strong, 0.5), sized(theme.font, -1.0));
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
-        // The sign of the state, and the arrow.
-        let ends = 2.0 * STEP + STATE + SIGN;
+        // The sign of the state, the plus, and the arrow.
+        let ends = STEP + STATE + layout::SMALL_BUTTON + SIGN;
         let room = WIDTH - 2.0 * SIDE - SIDE - 12.0 - ends - wide(&self.name, strong) - STEP;
         let says = [&self.beside, &self.short].into_iter().flatten();
         let says = says.into_iter().find(|says| wide(says, font) <= room);
