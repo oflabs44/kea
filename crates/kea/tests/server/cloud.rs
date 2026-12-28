@@ -1432,3 +1432,54 @@ fn a_number_from_the_account_that_leaves_no_next_one_stops_nothing() {
     let own = two.call(&["task", "create", "Own", "--project", "shop"])["task"].take();
     assert!(own.as_u64().unwrap() < 1000, "{own}");
 }
+
+#[test]
+fn a_high_number_from_the_account_uses_up_no_numbers() {
+    let ([one, two], [_first, second], cloud, _lead, _worker, id) = giver_and_doer(false);
+    second.kill();
+    let last = (1_u64 << 53) - 1;
+    {
+        let mut account = cloud.account.lock().unwrap();
+        let task = account.tasks[0].clone();
+        let mut high = task.clone();
+        (high["id"], high["body"]["number"]) = (json!("high"), json!(last - 1));
+        high["body"]["title"] = json!("High");
+        account.seq += 2;
+        let seq = account.seq;
+        high["seq"] = json!(seq - 1);
+        account.tasks.push(high);
+        account.entries.push(json!({
+            "t": "entry", "id": "high", "task": task["id"], "seq": seq,
+            "body": { "is": "note", "number": last, "since": 0, "text": "High", "from": null },
+        }));
+    }
+    let _second = two.serve();
+    eventually("both are there, with a number of this computer", || {
+        let is_high = |one: &Value| one["title"] == "High" && one["id"].as_u64() < Some(1000);
+        tasks(&two).iter().any(is_high) && texts(&two, id) == ["High"]
+    });
+    // The other one takes what this one writes after that.
+    let own = two.call(&["task", "create", "Own", "--project", "shop"])["task"].take();
+    let own = own.as_u64().unwrap();
+    assert!(own < 1000, "{own}");
+    two.call(&["task", "reply", &id.to_string(), "After it"]);
+    eventually("what comes after it arrives", || {
+        !task(&one, own).is_null() && texts(&one, id).contains(&"After it".to_owned())
+    });
+}
+
+#[test]
+fn the_command_that_a_task_waits_for_stays_on_its_computer() {
+    let ([one, two], _servers, cloud, _lead, worker, id) = giver_and_doer(false);
+    does(
+        &two,
+        worker,
+        &format!("task wait {id} --until 'test -e /secret'"),
+    );
+    eventually("the other one sees that it waits", || {
+        task(&one, id)["on"]["title"] == "a command"
+    });
+    assert_eq!(task(&two, id)["on"]["title"], "test -e /secret");
+    let account = cloud.account.lock().unwrap();
+    assert!(!json!(account.tasks).to_string().contains("secret"));
+}

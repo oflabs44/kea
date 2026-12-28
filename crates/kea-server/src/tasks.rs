@@ -82,30 +82,61 @@ pub fn settle(tasks: &mut Vec<Task>, model: &Model) {
     }
 }
 
-/// As the state has them. [`Model::shown_tasks`] is what every client gets with each change.
+/// As the model has them. [`Model::shown_tasks`] is what every client gets with each change, and then
+/// [`hide_watches`].
 pub fn without_texts(saved: &Saved) -> Vec<Task> {
     let mut tasks = without_long_texts(saved);
-    for task in &mut tasks {
-        if let TaskState::Waits { on, .. } = &mut task.state
-            && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
-        {
-            what.watch = None;
-        }
-        task.last = None;
-    }
+    tasks.iter_mut().for_each(|task| task.last = None);
     tasks
 }
 
-/// What was written in a thread: `task.read` gives it only to who may do everything.
+fn wanted_mut(task: &mut Task) -> Option<&mut Wanted> {
+    match &mut task.state {
+        TaskState::Waits {
+            on: WaitsFor::Person(what) | WaitsFor::Outside(what),
+            ..
+        } => Some(what),
+        _ => None,
+    }
+}
+
+/// The state has them not. After [`hide_texts`], which must know what the title is from.
+pub fn hide_watches(tasks: &mut [Task]) {
+    for what in tasks.iter_mut().filter_map(wanted_mut) {
+        what.watch = None;
+    }
+}
+
+/// What was written in a thread, and the command that a task waits for: only who may do everything gets it.
 pub fn hide_texts(tasks: &mut [Task]) {
     for task in tasks {
         task.last = None;
-        if let TaskState::Waits { on, .. } = &mut task.state
-            && let WaitsFor::Person(what) | WaitsFor::Outside(what) = on
-            && what.question.is_some()
-        {
+        let Some(what) = wanted_mut(task) else {
+            continue;
+        };
+        what.title = title_without_command(what);
+        what.watch
+            .take_if(|watch| matches!(watch, Watch::Command { .. }));
+        if what.question.is_some() {
             what.title = "an answer".to_owned();
         }
+    }
+}
+
+/// For who must not see the command that a task waits for.
+pub fn title_without_command(what: &Wanted) -> String {
+    match &what.watch {
+        Some(Watch::Command { run, .. }) if what.title == title_of(run) => "a command".to_owned(),
+        _ => what.title.clone(),
+    }
+}
+
+/// Of a wait for this command, when nobody gave one.
+fn title_of(run: &str) -> String {
+    let run = run.trim();
+    match run.char_indices().nth(LONGEST_TITLE - 1) {
+        Some((end, _)) => format!("{}…", &run[..end]),
+        None => run.to_owned(),
     }
 }
 
@@ -476,8 +507,16 @@ fn tell(
         ),
         News::Person => {
             let what = for_person(&task.state).unwrap_or_default();
+            // The giver can be on a machine that must not see the command.
+            let shown = match &task.state {
+                TaskState::Waits {
+                    on: WaitsFor::Person(what),
+                    ..
+                } => title_without_command(what),
+                _ => String::new(),
+            };
             (
-                format!("waits for the person: {what:?}"),
+                format!("waits for the person: {shown:?}"),
                 Some((Level::Warning, format!("It waits for you: {what}"))),
             )
         }
@@ -1639,12 +1678,7 @@ fn watch(core: &Core, args: &Wait) -> Result<Option<(Watch, String)>, Refusal> {
                 told: false,
                 next: None,
             };
-            let most = LONGEST_TITLE - 1;
-            let title = match run.trim().char_indices().nth(most) {
-                Some((end, _)) => format!("{}…", &run.trim()[..end]),
-                None => run.trim().to_owned(),
-            };
-            (watch, title)
+            (watch, title_of(run))
         }
         (None, Some(at), None) => match clock(at) {
             Some(time) => (Watch::Time { at: time }, at.clone()),
@@ -1753,9 +1787,10 @@ async fn end(
         let from = task.giver.pane();
         // Not a program in no pane: the button of the window and the person need none.
         if needs_result && report.is_none() && caller.is_some() && caller == task.pane() {
+            // Not the text itself: somebody else wrote it, and this is Kea's line.
             let done_when = task.done_when.as_ref();
-            let done_when = done_when.map_or(String::new(), |text| {
-                format!(" It is done when: {}.", harmless(text))
+            let done_when = done_when.map_or(String::new(), |_| {
+                format!(" 'kea task read {id}' has their words for when it is done.")
             });
             let why = format!(
                 "task {id} needs a result from you: who gave it reads only that.{done_when} So: kea task complete {id} - <<'END'. What came out first, then its proof"

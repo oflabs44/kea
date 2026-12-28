@@ -13,8 +13,8 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
-    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource, Piece,
-    RequestId, StreamId, Tell, Tries, encode_answer,
+    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource,
+    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -67,8 +67,8 @@ const MOST_DROPS: usize = 16;
 /// What the client gets without asking.
 enum Subscription {
     None,
-    /// It has everything up to here.
-    From(Which, Position),
+    /// It has everything up to here that this level may see.
+    From(Which, Position, Level),
 }
 
 /// Of which projects a client hears.
@@ -402,8 +402,19 @@ impl Connection {
         loop {
             // Answers never wait for the output of a terminal, except for one frame.
             if self.out.waits() == 0
-                && let Some(picked) = self.pick.as_ref().and_then(Pick::take)
+                && let Some(mut picked) = self.pick.as_ref().and_then(Pick::take)
             {
+                if self.allowed(Level::Control).is_err() {
+                    self.pick = None;
+                    picked = Picked {
+                        number: picked.number,
+                        state: PickState::Failed,
+                        total: 0,
+                        rows: Vec::new(),
+                        missing: Vec::new(),
+                        says: None,
+                    };
+                }
                 self.write(Event::Picked(picked).encode())?;
             }
             let pause = match self.out.waits() {
@@ -480,6 +491,10 @@ impl Connection {
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                     if waits == 0 {
+                        // Nothing else tells of a change of the settings.
+                        if self.is_behind() {
+                            self.tell_changes()?;
+                        }
                         self.write(Event::Alive {}.encode())?;
                     }
                     continue;
@@ -532,6 +547,23 @@ impl Connection {
 
     /// Takes one frame from the streams. When none has one, this can give the moment to ask again.
     fn take_turns(&mut self) -> io::Result<Option<Instant>> {
+        if !self.streams.turns.is_empty()
+            && let Err(Refusal { reason, why, .. }) = self.allowed(Level::Read)
+        {
+            while let Some(stream) = self.streams.turns.front().map(|stream| stream.id) {
+                self.detach(stream);
+                let why = why.clone();
+                self.write(
+                    Event::Over {
+                        stream,
+                        reason,
+                        why,
+                    }
+                    .encode(),
+                )?;
+            }
+            return Ok(None);
+        }
         let typed = self
             .streams
             .typed
@@ -935,6 +967,14 @@ impl Connection {
         }
     }
 
+    /// By the settings of now. One of this machine may do everything.
+    fn level(&self) -> Level {
+        match &self.caller {
+            Caller::Machine(there, _) => level_of(&self.core, there).0,
+            Caller::Unknown | Caller::Process { .. } => Level::Control,
+        }
+    }
+
     /// Whether this client may do what needs this level. One of this machine may do everything.
     fn allowed(&self, needed: Level) -> Result<(), Refusal> {
         let Caller::Machine(there, _) = &self.caller else {
@@ -958,27 +998,6 @@ impl Connection {
             ),
         };
         Err(Refusal::new(Reason::NotAllowed, why))
-    }
-
-    /// Comments quote lines of files, what an agent asks can quote a command, and a task can have a text of its thread.
-    /// By the settings of now: the person can lower the level while the other machine only listens.
-    fn hide(
-        &self,
-        projects: &mut [Project],
-        statuses: &mut [PaneStatus],
-        tasks: &mut [Task],
-        notifications: &mut [Notification],
-    ) {
-        if self.allowed(Level::Control).is_err() {
-            projects
-                .iter_mut()
-                .for_each(|project| project.comments.clear());
-            statuses
-                .iter_mut()
-                .for_each(|status| status.reported.asks = None);
-            crate::tasks::hide_texts(tasks);
-            crate::notify::hide_texts(notifications);
-        }
     }
 
     fn says_caller(&mut self, there: There) -> Result<Done, Refusal> {
@@ -1082,7 +1101,8 @@ impl Connection {
             }
             Ask::GetState {} => {
                 let mut state = core.state();
-                self.hide(
+                hide(
+                    self.level(),
                     &mut state.projects,
                     &mut state.statuses,
                     &mut state.tasks,
@@ -1245,15 +1265,32 @@ impl Connection {
         self.write(refused.encode())
     }
 
+    /// Whether the level of now lets the client see more than it got.
+    fn is_behind(&self) -> bool {
+        let Subscription::From(_, after, had) = &self.subscription else {
+            return false;
+        };
+        let level = self.level();
+        level >= Level::Read && (level > *had || *self.revisions.borrow() > after.revision)
+    }
+
     fn tell_changes(&mut self) -> io::Result<()> {
         self.revisions.borrow_and_update();
-        match std::mem::replace(&mut self.subscription, Subscription::None) {
-            Subscription::From(which, after) => self.tell(which, Some(after)),
-            Subscription::None => Ok(()),
+        let Subscription::From(which, after, had) = &self.subscription else {
+            return Ok(());
+        };
+        let level = self.level();
+        // It stays subscribed, and gets what it missed when the level goes up again.
+        if level < Level::Read {
+            return Ok(());
         }
+        // Without a place it gets everything, also what was hidden before.
+        let (which, after) = (*which, (level <= *had).then(|| after.clone()));
+        self.tell(which, after)
     }
 
     fn tell(&mut self, which: Which, after: Option<Position>) -> io::Result<()> {
+        let level = self.level();
         let mut changed = match which {
             Which::All => self.core.since(after.as_ref()),
             // Only what this server knows by itself, and never what a caller says that it is.
@@ -1261,13 +1298,14 @@ impl Connection {
         };
         let tasks = changed.tasks.as_deref_mut().unwrap_or_default();
         let notifications = changed.notifications.as_deref_mut().unwrap_or_default();
-        self.hide(
+        hide(
+            level,
             &mut changed.changed,
             &mut changed.statuses,
             tasks,
             notifications,
         );
-        self.subscription = Subscription::From(which, changed.position.clone());
+        self.subscription = Subscription::From(which, changed.position.clone(), level);
         self.write(Event::Changed(Box::new(changed)).encode())
     }
 
@@ -1277,6 +1315,27 @@ impl Connection {
         self.out.push(frame);
         Ok(())
     }
+}
+
+/// Comments quote lines of files, what an agent asks can quote a command, and a task can have a text of its thread.
+fn hide(
+    level: Level,
+    projects: &mut [Project],
+    statuses: &mut [PaneStatus],
+    tasks: &mut [Task],
+    notifications: &mut [Notification],
+) {
+    if level < Level::Control {
+        projects
+            .iter_mut()
+            .for_each(|project| project.comments.clear());
+        statuses
+            .iter_mut()
+            .for_each(|status| status.reported.asks = None);
+        crate::tasks::hide_texts(tasks);
+        crate::notify::hide_texts(notifications);
+    }
+    crate::tasks::hide_watches(tasks);
 }
 
 /// What a pane of this other machine may do, and what is wrong with the settings that say it.
