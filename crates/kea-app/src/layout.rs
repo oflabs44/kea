@@ -21,8 +21,8 @@ pub const SIGN: f32 = 16.0;
 pub const OVER: f32 = 2.0;
 /// The height of a row of one line.
 pub const ROW: f32 = 32.0;
-/// The room around the rows of a terminal: top, right, bottom, left.
-pub const ROOM: [f32; 4] = [10.0, EDGE, 12.0, EDGE];
+/// The room around the rows of a terminal: top, right, bottom, left. Above that is [`rest`].
+pub const ROOM: [f32; 4] = [10.0, EDGE, STEP, EDGE];
 /// The width of a line, and of what one can grab to move it.
 pub const LINE: f32 = 1.0;
 const GRAB: f32 = 7.0;
@@ -228,6 +228,26 @@ pub fn size(pane: Rect, cell: (f32, f32), scale: f32) -> Size {
     }
 }
 
+/// What a pane has free above its first row, besides [`ROOM`]: the part of its height that makes no whole row. So the
+/// room below the last row stays the same. The first lines of panes beside each other are level, so the least of theirs
+/// counts, and the others have more below. Each pane has the height of its rows, and is one of `all`.
+pub fn rest(pane: (Rect, f32), all: &[(Rect, f32)]) -> f32 {
+    let own = |(at, height): (Rect, f32)| {
+        let (_, room) = at.rows();
+        // The one row that is always there can be higher than the room.
+        if room > height {
+            (room % height).floor()
+        } else {
+            0.0
+        }
+    };
+    let beside = || all.iter().filter(|other| other.0.y == pane.0.y);
+    let least = beside().map(|other| own(*other)).fold(f32::MAX, f32::min);
+    let highest = beside().map(|(_, height)| *height).fold(0.0, f32::max);
+    // The words stand in the middle of a row, and the rows of an editor are higher.
+    (least + ((highest - pane.1) / 2.0).floor()).min(own(pane))
+}
+
 /// What fits over the whole tab, with the room around it that a pane has.
 pub fn cells(area: Rect, cell: (f32, f32)) -> Cells {
     let below_title = Rect {
@@ -407,9 +427,30 @@ pub mod tests {
             let size = size(Rect { w, h, ..AREA }, (8.0, 20.0), 1.5);
             (size.cols.get(), size.rows.get(), size.cell_width)
         };
-        let (w, h) = (80.0 * 8.0 + 28.0, 24.0 * 20.0 + 60.0);
+        let (w, h) = (80.0 * 8.0 + 28.0, 24.0 * 20.0 + 56.0);
         assert_eq!(size(w, h), (80, 24, 12));
         assert_eq!(size(w - 0.5, h - 0.5), (79, 23, 12));
         assert_eq!(size(3.0, 3.0), (1, 1, 12));
+    }
+
+    #[test]
+    fn the_height_that_makes_no_whole_row_is_above_the_first_one() {
+        let at = |y, h| Rect { y, h, ..AREA };
+        let rests = |all: &[_]| all.iter().map(|one| rest(*one, all)).collect::<Vec<_>>();
+        // 24 rows of 20, and the room around them.
+        let whole = 24.0 * 20.0 + 56.0;
+        for more in [0.0, 1.0, 7.5, 19.0] {
+            assert_eq!(rests(&[(at(0.0, whole + more), 20.0)]), [more.floor()]);
+        }
+        assert_eq!(rests(&[(at(0.0, whole + 20.0), 20.0)]), [0.0]);
+        assert_eq!(rests(&[(at(0.0, 3.0), 20.0)]), [0.0]);
+        // Beside a split, the first lines are level, and the pane below has its own.
+        let split = [
+            (0.0, whole + 15.0),
+            (0.0, whole + 4.0),
+            (whole, whole + 9.0),
+        ];
+        let split = split.map(|(y, h)| (at(y, h), 20.0));
+        assert_eq!(rests(&split), [4.0, 4.0, 9.0]);
     }
 }

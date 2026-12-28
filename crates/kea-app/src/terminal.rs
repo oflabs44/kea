@@ -108,6 +108,8 @@ struct Drawn {
     up: usize,
     seen: Seen,
     glide: Glide<Row>,
+    /// [`Shows::rest`]. The mouse is on what one sees.
+    rest: f32,
 }
 
 #[derive(Clone)]
@@ -163,6 +165,8 @@ pub struct Shows<'a> {
     pub shimmer: Shimmer,
     /// The system wants little motion.
     pub is_calm: bool,
+    /// What is free above the first row, besides [`ROOM`].
+    pub rest: f32,
 }
 
 /// The pane hides or closes. A program that still runs must not think that the button is down for ever.
@@ -262,7 +266,7 @@ impl Terminal {
         let (w, h) = shows.cell;
         let cursor = self.drawn.borrow().cursor.map(|at| Rect {
             x: ROOM[3] + f32::from(at.col) * w,
-            y: TITLE + ROOM[0] + f32::from(at.row) * h,
+            y: TITLE + ROOM[0] + shows.rest + f32::from(at.row) * h,
             w,
             h,
         });
@@ -340,9 +344,14 @@ impl Terminal {
             && shown.is_at_end()
     }
 
+    /// Where the first cell is, in points from the corner of the pane.
+    fn corner(&self) -> (f32, f32) {
+        (ROOM[3], ROOM[0] + self.drawn.borrow().rest)
+    }
+
     /// Tells the program what the mouse did here, in points from the corner of the pane.
     fn report(&mut self, actions: Vec<MouseAction>, (x, y): (f32, f32), held: Mods) {
-        let [top, _, _, left] = ROOM;
+        let (left, top) = self.corner();
         let (w, h) = self.cell;
         let at = (
             (x - left) / w,
@@ -387,7 +396,8 @@ impl Terminal {
     /// pane leaves the rest of this one empty.
     fn is_on_screen(&mut self, (x, y): (f32, f32)) -> bool {
         let (cols, rows) = self.drawn.get_mut().size;
-        let [top, right, bottom, left] = ROOM;
+        let [_, right, bottom, _] = ROOM;
+        let (left, top) = self.corner();
         let (w, h) = self.cell;
         x < left + f32::from(cols + 1) * w + right && y < top + f32::from(rows + 1) * h + bottom
     }
@@ -437,7 +447,7 @@ impl Terminal {
         if mouse.button != PointerButton::Primary {
             return (Step::default(), None);
         }
-        let [top, _, _, left] = ROOM;
+        let (left, top) = self.corner();
         let [at, from] = [mouse.at, mouse.from].map(|(x, y)| (x - left, y - top));
         let did = match mouse.phase {
             Phase::Down => self.press(mouse, at).map(|()| None),
@@ -688,6 +698,7 @@ impl Terminal {
         let theme = shows.theme;
         let mut drawn = self.drawn.borrow_mut();
         let drawn = &mut *drawn;
+        drawn.rest = shows.rest;
         let look = Look {
             font: theme.mono,
             cell: shows.cell,
@@ -740,7 +751,7 @@ impl Terminal {
             }
         });
         let mut cells = grid(cols, w, h, rows.collect()).color(rgb(theme.ink));
-        let [top, _, _, left] = ROOM;
+        let (left, top) = (ROOM[3], ROOM[0] + shows.rest);
         let y = (first - i64::from(from)) as f32 * h;
         let mut composed = None;
         if let Some(c) = cursor.filter(|_| shows.has_keys) {

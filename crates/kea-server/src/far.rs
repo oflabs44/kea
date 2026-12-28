@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::state::There;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::futures::Notified;
 use tokio::sync::{Notify, Semaphore, broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout, timeout_at};
@@ -30,6 +32,8 @@ use crate::{Lent, NoLend, sys};
 
 /// The longest pause between two tries.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// So often a pause looks whether the network changed.
+const LOOKS: Duration = Duration::from_secs(5);
 /// A connection that lived this long was a good one: the pauses begin anew.
 const LIVES: Duration = Duration::from_secs(10);
 /// So many uses of one machine at the same time.
@@ -297,8 +301,10 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                     core.far.says(&name, MachineLink::Away { since, why }, None);
                 }
                 let pause = Duration::from_millis(500).saturating_mul(1 << tried.min(10));
-                let _ = timeout(pause.min(LONGEST_PAUSE), woken).await;
-                tried = tried.saturating_add(1);
+                tried = match rest(pause.min(LONGEST_PAUSE), woken).await {
+                    Rest::Over => tried.saturating_add(1),
+                    Rest::Changed => 0,
+                };
                 continue;
             }
             NoLend::SignInRefused(why) => MachineLink::SignInRefused { why },
@@ -306,6 +312,30 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
         };
         core.far.says(&name, link, None);
         let _ = timeout(QUIET, woken).await;
+    }
+}
+
+enum Rest {
+    /// The time is over, or somebody wants a try now.
+    Over,
+    /// The computer woke up, or has another network. That can take a moment to work, so the pauses begin anew.
+    Changed,
+}
+
+/// The pause after a loss. No system tells this in the same way as the others, so it looks now and then, and only while
+/// a machine is away.
+async fn rest(pause: Duration, mut woken: Pin<&mut Notified<'_>>) -> Rest {
+    let (began, clock, network) = (Instant::now(), SystemTime::now(), sys::network());
+    loop {
+        let left = pause.saturating_sub(began.elapsed());
+        if left.is_zero() || timeout(left.min(LOOKS), woken.as_mut()).await.is_ok() {
+            return Rest::Over;
+        }
+        // Only the clock goes on while the computer sleeps.
+        let slept = clock.elapsed().unwrap_or_default();
+        if slept > began.elapsed() + LOOKS || sys::network() != network {
+            return Rest::Changed;
+        }
     }
 }
 

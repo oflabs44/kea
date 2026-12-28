@@ -29,7 +29,7 @@ use crate::folders::{Folders, HOME};
 use crate::footer;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{EDGE, LINE, Rect, TITLE, place};
-use crate::link::Work;
+use crate::link::{Server, Work};
 use crate::machine::{At, Machine, On, works};
 use crate::new_project::NewProject;
 use crate::notices;
@@ -108,6 +108,8 @@ pub enum Choice {
     /// Opens the panel with the folders of this machine.
     Folders(At),
     NewProject(At),
+    /// Connects with this machine now.
+    Connect(At),
     /// Looks into this folder: the panel stays, with this in its field.
     Into(String),
     /// Opens this folder, by its whole path, as a project of the machine.
@@ -193,6 +195,19 @@ fn lines(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
         let (place, finds) = (keys.ways(command.action), command.says.to_owned());
         lines.push(line(command, place, finds, Choice::Act(command.action)));
     }
+    let others = machines.iter().enumerate().skip(1);
+    let others = others.filter(|(_, machine)| !matches!(machine.server, Server::Over { .. }));
+    lines.extend(others.map(|(at, machine)| {
+        let name = format!("Connect to {} again", machine.name);
+        Line {
+            sign: None,
+            finds: name.clone(),
+            name,
+            status: None,
+            place: machine.server.trouble().unwrap_or("Connected").to_owned(),
+            does: Choice::Connect(At(at)),
+        }
+    }));
     lines
 }
 

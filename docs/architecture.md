@@ -405,7 +405,7 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 ## 9. Several machines
 
-- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end.
+- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
 - When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the machine of their pane.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.
