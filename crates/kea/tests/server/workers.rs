@@ -1167,6 +1167,8 @@ fn a_shell_goes_on_below_the_agent_that_ended(way: Way) {
     eventually("it ended", || {
         matches!(in_pane(&mut client, next).1, Some(Life::Ended(_)))
     });
+    // Kea says the end, and then looks who waits for a shell. The same worker answers this only after that.
+    home.run(&["pane", "send", id, "true", "--enter"]);
     client.call("pane.show", json!({"pane": next})).unwrap();
     thread::sleep(Duration::from_millis(300));
     assert_eq!(in_pane(&mut client, next).0, agent);
