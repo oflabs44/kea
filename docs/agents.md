@@ -85,7 +85,7 @@ kea pane orchestrator 7          # this one, in the place of the one before. In 
 kea pane orchestrator 7 --off    # the project has none
 ```
 
-In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. The orchestrator has a small sign behind its name in the sidebar. `kea project show` names its pane, and `kea agents` has the role of each agent.
+In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. In the sidebar, a line goes from the orchestrator down to its agents. `kea project show` names its pane, and `kea agents` has the role of each agent.
 
 - **The pane has the role.** So `claude --resume` in the same pane has it again, also after a restart of Kea. It goes when the pane goes.
 - **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.

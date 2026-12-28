@@ -160,7 +160,6 @@ pub struct Shows<'a> {
     pub is_lit: bool,
     /// Text that an input method has not finished, when it goes here.
     pub composed: &'a str,
-    /// For the name of an agent that works.
     /// The system wants little motion.
     pub is_calm: bool,
     /// What is free above the first row, besides [`ROOM`].
