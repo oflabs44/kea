@@ -236,7 +236,7 @@ pub fn topic(word: &str) -> Option<String> {
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and
 /// not the text: the plugin stays when Kea changes.
-const PLUGIN: [(&str, &str); 4] = [
+const PLUGIN: [(&str, &str); 5] = [
     (
         ".claude-plugin/plugin.json",
         include_str!("../claude-plugin/.claude-plugin/plugin.json"),
@@ -248,6 +248,10 @@ const PLUGIN: [(&str, &str); 4] = [
     (
         "hooks/hooks.json",
         include_str!("../claude-plugin/hooks/hooks.json"),
+    ),
+    (
+        "types/index.d.ts",
+        include_str!("../claude-plugin/types/index.d.ts"),
     ),
     (SKILL_FILE, SKILL),
 ];

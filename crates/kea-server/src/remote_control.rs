@@ -4,18 +4,20 @@
 //! The link says with each `message next` how it is, and gets there what to change, in the place of a message. Kea makes
 //! it so once in each conversation, and not again: the person can end it there too.
 
+use std::ffi::OsString;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use kea_protocol::client::Kind;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Owner, PaneId, RemoteControl};
+use kea_protocol::state::{Content, Life, Owner, PaneId, RemoteControl};
 use serde_json::Value;
 use tokio::time::timeout;
 
 use crate::core::Core;
+use crate::ending;
 use crate::messages::Link;
-use crate::model::{ProjectRef, Refusal, refuse};
+use crate::model::{Model, ProjectRef, Refusal, refuse};
 use crate::opening::{FETCHES, busy};
 use crate::pick::harmless;
 use crate::registry::{Answer, Argument, Registry, fields};
@@ -31,7 +33,9 @@ const ENDS_IT: &str = "To end it, choose \"Disconnect this session\" in /remote-
 
 const NO_LINK: &str = "Kea cannot see it: only Claude Code has remote control, and only with the link of this Kea, from its next start after 'kea guide claude'";
 
-const NOT_SAID: &str = "its link did not say it yet, or is older than this Kea, and then a new start of that Claude helps";
+const NOT_SAID: &str = "a Claude there did not say it. Its link is older than this Kea, or it has none, and then a new start of that Claude helps";
+
+const NOT_SEEN: &str = "Kea cannot see what runs there";
 
 /// How it is in one agent, as its link says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,15 +133,22 @@ enum Step {
 }
 
 impl Step {
-    /// Whether the link gets now that the project wants it `to`.
-    fn is_due(&mut self, says: Connection, to: RemoteControl, now: Instant) -> bool {
-        if matches!(self, Step::New) && says.is(to) {
+    /// Also while the agent works: when the person ends it in the first turn, that counts.
+    fn sees(&mut self, says: Connection, wants: Option<RemoteControl>, now: Instant) {
+        if matches!(self, Step::New) && wants.is_some_and(|to| says.is(to)) {
             *self = Step::Settles(now);
         }
+    }
+
+    /// Whether the link gets now that the project wants it `to`.
+    fn is_due(&self, says: Connection, to: RemoteControl, now: Instant) -> bool {
         match self {
             Step::Asked => true,
             Step::New => says.needs(to),
-            Step::Settles(since) => says.needs(to) && now.duration_since(*since) < SETTLES,
+            // `Off` after it was on: the person ended it.
+            Step::Settles(since) => {
+                says != Connection::Off && says.needs(to) && now.duration_since(*since) < SETTLES
+            }
             Step::Done { to: before, .. } => *before != to && says.needs(to),
             Step::Given(_) => false,
         }
@@ -156,17 +167,27 @@ fn in_pane<R>(core: &Core, pane: PaneId, look: impl FnOnce(&mut Linked) -> R) ->
     })
 }
 
+/// What the project wants of the agent in this pane, and its name.
+fn wish(model: &Model, pane: PaneId) -> Option<(RemoteControl, &str)> {
+    let mut all = model.projects.iter();
+    let project = all.find(|project| project.orchestrator == Some(pane))?;
+    Some((project.remote_control?, &project.name))
+}
+
 /// The link says how it is. `is_done`: it does one after the other, so it is done with what it got.
 pub fn hear(core: &Core, link: &Link, says: Connection, why: Option<&str>, is_done: bool) {
+    let wants = core.look(|model| wish(model, link.pane).map(|(to, _)| to));
     with(core, |all| {
         all.retain(|one| one.link.lives() && (one.link.pane != link.pane || one.is_of(link)));
         let now = Instant::now();
         let Some(one) = all.iter_mut().find(|one| one.is_of(link)) else {
+            let mut step = Step::New;
+            step.sees(says, wants, now);
             all.push(Linked {
                 link: link.clone(),
                 says,
                 said: now,
-                step: Step::New,
+                step,
             });
             return;
         };
@@ -191,6 +212,7 @@ pub fn hear(core: &Core, link: &Link, says: Connection, why: Option<&str>, is_do
             Step::Settles(_) | Step::Done { .. } if is_other => one.step = Step::New,
             _ => {}
         }
+        one.step.sees(says, wants, now);
     });
     core.messages.wake();
 }
@@ -199,15 +221,13 @@ pub fn hear(core: &Core, link: &Link, says: Connection, why: Option<&str>, is_do
 pub fn take(core: &Core, link: &Link) -> Option<(RemoteControl, String)> {
     // Under one look, so that nobody takes the wish back between the two.
     core.look(|model| {
-        let mut all = model.projects.iter();
-        let project = all.find(|project| project.orchestrator == Some(link.pane))?;
-        let to = project.remote_control?;
+        let (to, name) = wish(model, link.pane)?;
         with(core, |all| {
             let one = all.iter_mut().find(|one| one.is_of(link))?;
             let is_due = one.step.is_due(one.says, to, Instant::now());
             is_due.then(|| one.step = Step::Given(to))
         })?;
-        Some((to, project.name.clone()))
+        Some((to, name.to_owned()))
     })
 }
 
@@ -219,28 +239,52 @@ fn not_off(PaneId(pane): PaneId, says: Option<Connection>, why: &str) -> String 
     }
 }
 
-/// The agents of the project that are connected, or can still become it, but not its orchestrator: one that was it
-/// before stays connected.
-fn others(core: &Core, project: &ProjectRef) -> Result<Vec<String>, Refusal> {
-    core.look(|model| {
+/// Why it is not off in the other agents of the project, each in a sentence. One that was the orchestrator before stays
+/// connected, and a person can connect each Claude.
+async fn others(core: &Core, project: &ProjectRef) -> Result<Vec<String>, Refusal> {
+    let mut open = Vec::new();
+    let (worker, unseen) = core.look(|model| {
         let project = &model.projects[model.position(project)?];
         let saved = core.messages.read(model);
-        let panes = project.panes().map(|pane| pane.id);
-        // One whose link names no conversation has no remote control, such as Pi.
-        let panes = panes.filter(|pane| {
-            project.orchestrator != Some(*pane) && saved.conversation_in(*pane).is_some()
-        });
-        let open = panes.filter_map(|pane| {
-            let says = in_pane(core, pane, |one| match one.step {
+        let mut unseen = Vec::new();
+        for pane in project.panes() {
+            let Content::Terminal(terminal) = &pane.content else {
+                continue;
+            };
+            if project.orchestrator == Some(pane.id) || matches!(terminal.state, Life::Ended(_)) {
+                continue;
+            }
+            let says = in_pane(core, pane.id, |one| match one.step {
                 // It can be about to run it.
                 Step::Given(RemoteControl::On) if one.says == Connection::Off => Connection::Asked,
                 _ => one.says,
             });
-            let why = says.map_or(Some(NOT_SAID), Connection::why)?;
-            Some(not_off(pane, says, why))
-        });
-        Ok(open.collect())
-    })
+            if says.is_none() && saved.conversation_in(pane.id).is_none() {
+                unseen.push((pane.id, terminal.program));
+            } else if let Some(why) = says.map_or(Some(NOT_SAID), Connection::why) {
+                open.push(not_off(pane.id, says, why));
+            }
+        }
+        Ok::<_, Refusal>((project.worker.clone(), unseen))
+    })?;
+    let link = worker.and_then(|worker| core.link(&worker));
+    for (pane, program) in unseen {
+        let found = match &link {
+            Some(link) => ending::inspect(link, program).await.ok(),
+            None => None,
+        };
+        let why = match found {
+            // At least the program itself is there.
+            Some(found) if !found.processes.is_empty() => {
+                let mut all = found.processes.into_iter();
+                let is_there = all.any(|one| OsString::from(one.name) == "claude");
+                is_there.then_some(NOT_SAID)
+            }
+            _ => Some(NOT_SEEN),
+        };
+        open.extend(why.map(|why| not_off(pane, None, why)));
+    }
+    Ok(open)
 }
 
 impl Linked {
@@ -302,10 +346,10 @@ async fn switch(core: Arc<Core>, args: Switches) -> Result<Answer<Is>, Refusal> 
         })?;
         make_it_so(&core, &project, to).await?;
     }
-    Ok(is(&core, &project)?.into())
+    Ok(is(&core, &project).await?.into())
 }
 
-fn is(core: &Core, project: &ProjectRef) -> Result<Is, Refusal> {
+async fn is(core: &Core, project: &ProjectRef) -> Result<Is, Refusal> {
     let (wants, pane) = core.look(|model| {
         let project = &model.projects[model.position(project)?];
         Ok::<_, Refusal>((project.remote_control, project.orchestrator))
@@ -337,7 +381,7 @@ fn is(core: &Core, project: &ProjectRef) -> Result<Is, Refusal> {
     };
     let mut all: Vec<String> = why.into_iter().collect();
     if wants == Some(RemoteControl::Off) {
-        all.extend(others(core, project)?);
+        all.extend(others(core, project).await?);
     }
     Ok(Is {
         wants,
@@ -368,7 +412,7 @@ async fn make_it_so(core: &Core, project: &ProjectRef, to: RemoteControl) -> Res
         );
         return refuse(reason, why);
     }
-    let others = others(core, project)?;
+    let others = others(core, project).await?;
     let reason = match &failed {
         Some((reason, ..)) => *reason,
         None if others.is_empty() => return Ok(()),
@@ -452,10 +496,12 @@ mod tests {
         assert!(Step::New.is_due(Connection::Off, on, after(600)));
         // Another conversation opened, and Claude Code ends the connection a moment later.
         let mut step = Step::New;
+        step.sees(Connection::On, Some(on), after(600));
         assert!(!step.is_due(Connection::On, on, after(600)));
         assert!(step.is_due(Connection::Unknown, on, after(660)));
+        assert!(!step.is_due(Connection::Unknown, on, after(700)));
         // The person ended it.
-        assert!(!step.is_due(Connection::Off, on, after(700)));
+        assert!(!step.is_due(Connection::Off, on, after(660)));
         // Without a command, `off` says only that somebody is connected.
         assert!(!Step::New.is_due(Connection::Unknown, RemoteControl::Off, now));
         assert!(Step::New.is_due(Connection::On, RemoteControl::Off, now));

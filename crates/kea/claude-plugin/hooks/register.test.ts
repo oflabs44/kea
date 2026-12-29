@@ -124,6 +124,17 @@ test('off is sure only a minute after the start', async ($, on) => {
   }
 })
 
+test('a reload of the link does not make it off', async ($, on) => {
+  // As the link before the reload kept it.
+  on('state.get', (_, e) => ({ value: { value: e.key === 'connects', version: 1 } as never }))
+  const { clock, heard, starts } = play($, on, [])
+  await starts()
+  await clock.advance(120_000)
+  await $.classic.SessionStart({ source: 'clear' })
+  await clock.settle()
+  expect(heard.at(-1)).toBe('unknown')
+})
+
 test('off ends no connection, and the dialog of the person does', async ($, on) => {
   const { clock, heard, ran, shown, claude, starts } = play($, on, [OFF], { connected: true, status: 'idle' })
   await starts()

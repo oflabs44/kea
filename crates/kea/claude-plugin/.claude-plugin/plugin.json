@@ -1,4 +1,5 @@
 {
   "name": "kea",
-  "description": "Tells Claude Code in a pane of Kea where it runs, and shows the file of the editor above its input"
+  "description": "Tells Claude Code in a pane of Kea where it runs, and shows the file of the editor above its input",
+  "types": "./types/index.d.ts"
 }

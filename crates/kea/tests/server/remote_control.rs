@@ -206,3 +206,35 @@ fn an_agent_that_began_to_work_gets_it_again_and_an_open_command_is_not_off() {
     let why = String::from_utf8(off.stderr).unwrap();
     assert!(why.contains("can still connect"), "{why}");
 }
+
+#[test]
+fn what_the_person_ended_in_the_first_turn_stays_so() {
+    let (home, _server, pane) = leads();
+    assert_eq!(
+        home.fails(&["project", "remote-control", "shop", "on"]).1,
+        "no_link"
+    );
+    // It works, so it says how it is and fetches nothing.
+    says(&home, pane, "one", "on", "");
+    says(&home, pane, "one", "off", "");
+    assert_eq!(next(&home, pane, "one", "off", "0.3"), json!(NOTHING));
+}
+
+#[test]
+fn off_is_not_sure_beside_a_claude_without_a_link() {
+    let (home, _server, pane) = leads();
+    home.run(&["pane", "orchestrator", &pane.to_string(), "--off"]);
+    let off = ["project", "remote-control", "shop", "off"];
+    home.run(&off);
+    let claude = home.path.join("claude");
+    std::os::unix::fs::symlink("/bin/sleep", &claude).unwrap();
+    let other = tab(&home, &format!("'{}' 1000; :", claude.display()));
+    crate::client::eventually("Kea sees it", || !home.kea(&off).status.success());
+    let (_, reason, why) = home.fails(&off);
+    assert_eq!(reason, "no_answer");
+    assert!(
+        why.contains(&format!("does not know if pane {other}")),
+        "{why}"
+    );
+    assert!(why.contains("a Claude there"), "{why}");
+}

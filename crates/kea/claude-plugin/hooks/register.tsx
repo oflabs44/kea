@@ -151,6 +151,21 @@ type Remote =
 let remote: Remote = 'new'
 let began: number | undefined
 
+const CONNECTS = { plugin: 'kea', key: 'connects' } as const
+let kept: boolean | undefined
+
+/** A reload of this module forgets `remote`, and must not make it `off`. */
+async function keep($: EngineInterface) {
+  if (kept === undefined) {
+    kept = (await $.state.get(CONNECTS)).value === true
+    if (kept && remote === 'new') remote = 'unknown'
+  }
+  const connects = remote !== 'new' && remote !== 'off'
+  if (connects === kept) return
+  await $.state.set(CONNECTS, connects)
+  kept = connects
+}
+
 const LONGEST_START = 60_000
 const LONGEST_SWITCH = 15_000
 /** What `/remote-control` answers after "Disconnect this session". With other words, `off` stays unsure. */
@@ -158,6 +173,7 @@ const DISCONNECTED = 'Remote Control disconnected'
 
 /** Looks how it is now. */
 async function look($: EngineInterface): Promise<Remote> {
+  await keep($)
   const now = await $.clock.now()
   began ??= now
   // Claude Code says `true` too when it cannot tell.
@@ -167,6 +183,7 @@ async function look($: EngineInterface): Promise<Remote> {
   else if (remote === 'ending') remote = 'off'
   else if (remote === 'on') remote = 'unknown'
   else if (remote === 'new' && now - began >= LONGEST_START) remote = 'off'
+  await keep($)
   return remote
 }
 
