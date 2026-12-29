@@ -840,8 +840,8 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.reply",
-        "Write in the thread of a task. With the number of the task: a note, such as a step that is done, which wakes \
-         nobody. With the number of a question: its answer, which wakes all who follow the task",
+        "Write in the thread of a task, in Markdown. With the number of the task: a note, such as a step that is done, \
+         which wakes nobody. With the number of a question: its answer, which wakes all who follow the task",
         reply,
     );
     all.add_work(
@@ -882,9 +882,10 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.complete",
-        "End a task, with its result: what came out first, then the proof (a commit, a pull request, the command that \
-         shows it), what you did not try or are not sure of, and what the person must decide. About 15 lines. All who \
-         follow the task get one line, and a task that needs it goes on by itself, so 'kea send' is not needed",
+        "End a task, with its result in Markdown, about 15 lines: one sentence first with what came out. Then a list: the \
+         proof (a commit, a pull request, the command that shows it), what you did not try or are not sure of, and what \
+         the person must decide. Code, paths, and commands in backticks. All who follow the task get one line, and a \
+         task that needs it goes on by itself, so 'kea send' is not needed",
         complete,
     );
     all.add_work(

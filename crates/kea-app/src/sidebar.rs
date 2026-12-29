@@ -1630,11 +1630,6 @@ pub fn named(name: &str, font: TextStyle, color: Rgb) -> El {
     name.min_w(0.0).truncate_fade()
 }
 
-pub fn chevron(is_open: bool, theme: &Theme) -> El {
-    let sign = if is_open { &OPEN } else { &FOLDED };
-    icon(sign, layout::icon::FULL).color(rgb(theme.quiet))
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;

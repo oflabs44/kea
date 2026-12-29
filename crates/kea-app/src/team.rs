@@ -308,6 +308,15 @@ impl<'a> Teams<'a> {
         Some(self.name(all.find(|agent| agent.id() == pane)?))
     }
 
+    /// What runs in this pane, as the sidebar shows it, if it is still there.
+    pub fn sign(&self, pane: On<PaneId>) -> Option<agent::Sign> {
+        let work = self.machines[pane.machine.0].server.last()?;
+        let mut all = (work.projects.iter()).flat_map(|project| panes(pane.machine, project));
+        let agent = all.find(|agent| agent.id() == pane)?;
+        let reported = self.reported(pane).map(|agent| &agent.reported);
+        Some(agent::Sign::of(&agent.pane.content, reported))
+    }
+
     /// Its own name, or that of a tab that has only this pane, or its role, or what runs in it.
     pub fn name(&self, agent: Agent) -> String {
         let of_tab = agent.tab.filter(|tab| shown(tab).count() == 1);
