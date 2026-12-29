@@ -2,6 +2,8 @@
 
 Decided by Oladayo on 28 December 2026: "just buld the projects in artifacts! do not make any rule!" And: "we could only have a checkbox for local and if it is not local then it is then done in cloudflare".
 
+**Added by [decision 20](20-project-owns-conversations.md):** the conversations of a project live where the project lives. That is not built.
+
 ## Decision
 
 1. **A project is in your own Cloudflare account, unless you make it local.** "New project" has one checkbox, "Local", and it is not ticked. On the command line it is `--local`. Kea has no other rule about it, and moves nothing by itself: `kea project local shop` makes a project of today local, and with `--off` it goes to the account. A folder that you open as a project is local.
