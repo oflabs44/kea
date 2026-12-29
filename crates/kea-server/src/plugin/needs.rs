@@ -136,9 +136,7 @@ impl Needs {
         command.current_dir(if folder.is_dir() { &folder } else { &core.home });
         let mut child = (tokio::process::Command::from(command).spawn())
             .map_err(|e| format!("cannot run '{}': {e}", words[0]))?;
-        if let Some(id) = child.id() {
-            core.plugins.runs_program(id, name);
-        }
+        let running = (child.id()).map(|process| core.plugins.runs_program(process, name));
         let watch = child.stdin.take();
         let output = read(child.stdout.take().expect("it is a pipe"));
         let errors = read(child.stderr.take().expect("it is a pipe"));
@@ -146,6 +144,8 @@ impl Needs {
             let status = child.wait().await;
             // Ends what it left behind, which can hold the pipes open.
             drop(watch);
+            // Not after the output: something in a session of its own can hold that open, and the number is free now.
+            drop(running);
             status
         };
         let (status, output, errors) = tokio::join!(ends, output, errors);

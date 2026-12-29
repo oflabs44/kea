@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{Command, Kind, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
@@ -61,6 +61,9 @@ const MOST_LINES: usize = 4;
 const LONGEST_LINE: usize = 40;
 /// Windows hear of new words only so often, and then of the last ones.
 const WORDS_EACH: Duration = Duration::from_secs(1);
+/// So long after the end of a program, a command that it sent just before still has the name of its plugin. Later, the
+/// system can have given its number to another one.
+const COUNTS_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 struct Added {
@@ -71,6 +74,35 @@ struct Added {
     off: Vec<ProjectId>,
 }
 
+struct Program {
+    /// See [`sys::Process::started`].
+    started: u64,
+    plugin: String,
+    /// `None`: it runs. Its group is killed when it ends.
+    ended: Option<Instant>,
+}
+
+impl Program {
+    fn counts(&self) -> bool {
+        self.ended.is_none_or(|ended| ended.elapsed() < COUNTS_FOR)
+    }
+}
+
+/// Of a program that runs for a plugin: it ended when this is dropped.
+struct Running<'a> {
+    all: &'a Plugins,
+    process: u32,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut programs = (self.all.programs.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(program) = programs.get_mut(&self.process) {
+            program.ended = Some(Instant::now());
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Plugins {
     all: watch::Sender<BTreeMap<String, Plugin>>,
@@ -79,8 +111,8 @@ pub struct Plugins {
     /// Held while Kea gets Node.
     node: Arc<Mutex<()>>,
     turns: AtomicU64,
-    /// The programs that run for plugins, by the process that leads the group: when it started, and the plugin.
-    programs: std::sync::Mutex<BTreeMap<u32, (u64, String)>>,
+    /// The programs that run for plugins, or did a moment ago, by the process that leads the group.
+    programs: std::sync::Mutex<BTreeMap<u32, Program>>,
     /// Whether the server knows the commands of all that it started with, or waited long enough.
     known: watch::Sender<bool>,
     /// What the windows show of the views, by the pane.
@@ -1003,12 +1035,18 @@ impl Plugins {
         version.is_none_or(|version| version.turn != turn)
     }
 
-    fn runs_program(&self, process: u32, name: &str) {
+    /// It runs until the answer is dropped.
+    fn runs_program(&self, process: u32, name: &str) -> Running<'_> {
         let started = sys::process(process).map_or(0, |found| found.started);
+        let program = Program {
+            started,
+            plugin: name.to_owned(),
+            ended: None,
+        };
         let mut programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
-        // Not when it ends: what it started can live a moment longer, and the system gives its number to nobody then.
-        programs.retain(|process, _| sys::group_lives(*process));
-        programs.insert(process, (started, name.to_owned()));
+        programs.retain(|_, program| program.counts());
+        programs.insert(process, program);
+        Running { all: self, process }
     }
 
     /// The plugin that a command comes from through a program of its list. `chain`: [`Caller::chain`], which has the
@@ -1016,10 +1054,10 @@ impl Plugins {
     pub fn of_program(&self, chain: &[u32]) -> Option<String> {
         let programs = self.programs.lock().unwrap_or_else(PoisonError::into_inner);
         chain.iter().find_map(|process| {
-            let (started, name) = programs.get(process)?;
+            let program = programs.get(process).filter(|program| program.counts())?;
             // Else the system gave its number to another one.
-            let is_it = sys::process(*process).is_none_or(|found| found.started == *started);
-            is_it.then(|| name.clone())
+            let is_it = sys::process(*process).is_none_or(|found| found.started == program.started);
+            is_it.then(|| program.plugin.clone())
         })
     }
 
@@ -1136,5 +1174,38 @@ pub fn is_on(core: &Core, name: &str, project: &Project) -> Result<(), Refusal> 
             refuse(Reason::Plugin, why)
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stranger that gets the number and ends is in the chain of its child, and nothing says when it started.
+    #[test]
+    fn the_number_of_a_program_says_its_plugin_only_until_a_moment_after_its_end() {
+        let plugins = Plugins::default();
+        let mut program = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = program.id();
+        let of = || plugins.of_program(&[process]);
+        let running = plugins.runs_program(process, "tool");
+        assert_eq!(of().as_deref(), Some("tool"));
+        program.kill().unwrap();
+        program.wait().unwrap();
+        drop(running);
+        // What it sent just before can come now.
+        assert_eq!(of().as_deref(), Some("tool"));
+        let long_ago = Instant::now().checked_sub(COUNTS_FOR);
+        plugins
+            .programs
+            .lock()
+            .unwrap()
+            .get_mut(&process)
+            .unwrap()
+            .ended = long_ago;
+        assert_eq!(of(), None);
     }
 }

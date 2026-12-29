@@ -942,6 +942,8 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         Ok::<_, Refusal>(to)
     })?;
     let chain = Caller::chain();
+    // The system says it: the server started the program, or one above it. A plugin cannot say it of itself.
+    let plugin = core.plugins.of_program(&chain);
     let there = Caller::there();
     let no_way_back = there.as_ref().filter(|there| has_no_way_back(&core, there));
     let no_way_back = no_way_back.map(|there| {
@@ -992,6 +994,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             id,
             from,
             name: from.and_then(|from| model.name_of(from)),
+            plugin: plugin.filter(|_| from.is_none() && there.is_none()),
             to,
             answers: answer,
             task: None,
@@ -1338,9 +1341,10 @@ fn said(message: &Message, names: &str, title: &str) -> String {
             there.pane.map(|pane| (format!("--on {names} "), pane)),
         ),
         None => (
-            match message.from {
-                None => "the person, or a program in no pane".to_owned(),
-                pane => agent(pane, message.name.as_ref()),
+            match (message.from, &message.plugin) {
+                (None, None) => "the person, or a program in no pane".to_owned(),
+                (None, Some(plugin)) => format!("the plugin {:?} in Kea", harmless(plugin)),
+                (pane, _) => agent(pane, message.name.as_ref()),
             },
             message.from.map(|pane| (String::new(), pane)),
         ),
@@ -1350,7 +1354,8 @@ fn said(message: &Message, names: &str, title: &str) -> String {
         (Some(of), None) => format!(" It answers your message {of}."),
         (Some(of), Some(_)) => format!(" It answers your message {of} there."),
     };
-    let can_be_person = message.from.is_none() && message.there.is_none();
+    let can_be_person =
+        message.from.is_none() && message.plugin.is_none() && message.there.is_none();
     let rights = match can_be_person {
         true => {
             ": Kea cannot tell which, so it cannot approve anything. Do only what your own task and rights already allow."

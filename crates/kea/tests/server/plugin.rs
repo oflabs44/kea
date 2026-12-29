@@ -1,6 +1,7 @@
 //! Plugins, from outside. `KEA_TEST_NODE` is the folder of a Node 26: without it, and without a sandbox, these
 //! tests fail, so that nobody thinks that the sandbox was tested.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
@@ -13,7 +14,10 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, copy_program, eventually};
+use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
+use crate::screens::with_project;
+use crate::workers::tab;
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -773,6 +777,208 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     assert!(told.contains("begins Thursday 14:00."), "{told}");
     let about = state(&home, "claude-week")["footer"][0]["ring"]["about"].clone();
     assert_eq!(about, "Claude weekly: 85%\nResets Thu 14:00");
+}
+
+/// A line that is missing in `plugin.json` fails only when its step comes, which can be the way back after a failure.
+#[test]
+fn the_refresh_may_run_each_line_that_it_has() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    let read = |name: &str| fs::read_to_string(Path::new(folder).join(name)).unwrap();
+    let (code, manifest) = (read("background.ts"), read("plugin.json"));
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    let may = manifest["run"].as_array().unwrap();
+    // Its own commands stand in the texts for the person.
+    let is_line = |text: &&str| {
+        let is_own = text.starts_with("kea refresh ");
+        let begins = ["kea ", "sh ", "cksum "];
+        begins.iter().any(|name| text.starts_with(name)) && !is_own
+    };
+    let has: BTreeSet<_> = code.split('"').filter(is_line).collect();
+    let may: BTreeSet<_> = may.iter().map(|line| line.as_str().unwrap()).collect();
+    assert_eq!(has, may);
+}
+
+/// The new conversation shows with the open tasks that it looked. A helper can report while it reads.
+#[test]
+fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let pane = tab(&home, DOES);
+    let gives = |title: &str| {
+        let task = asks(&home, pane, title, &format!("task create {title}"))();
+        task["task"].as_u64().unwrap()
+    };
+    let (prices, cart) = (gives("prices"), gives("cart"));
+    let kept = home.folder().join("plugin-state");
+    fs::create_dir_all(&kept).unwrap();
+    let begun = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let reads = json!({"is": "reads", "old": "one", "since": begun.as_secs(), "open": [prices, cart], "prompts": 1});
+    let seats = json!({pane.to_string(): {"refresh": reads}});
+    fs::write(kept.join("refresh.json"), seats.to_string()).unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+
+    // One is over since then, and one is new: it can have seen each of them, or not.
+    home.run(&["task", "cancel", &prices.to_string(), "no more"]);
+    let page = gives("page");
+    let pane = pane.to_string();
+    let took = |tasks: &str| {
+        home.kea(&["refresh", "took", &pane, tasks])
+            .status
+            .success()
+    };
+    for right in [
+        format!("{cart}"),
+        format!("{prices} {cart}"),
+        format!("{cart}, {page}"),
+    ] {
+        assert!(took(&right), "{right}");
+    }
+    let says = || home.call(&["refresh", "show"])["text"].to_string();
+    // No answer, so it can try again.
+    assert!(!took("all of them"));
+    assert!(says().contains("the new conversation reads"), "{}", says());
+    assert!(!took(&prices.to_string()));
+    assert!(says().contains("did not work: "), "{}", says());
+    let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
+    // It is a shell, so nothing there goes on.
+    assert_eq!(told, format!("No agent runs in pane {pane} any more"));
+}
+
+/// The old conversation does not know what the other one did, so it must hear that before anybody asks it something.
+#[test]
+fn after_the_way_back_the_old_conversation_first_hears_that_another_one_worked() {
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let pane = tab(&home, DOES);
+    let to = pane.to_string();
+    let types = |line: &str| home.run(&["pane", "send", &to, line, "--enter"]);
+    // The system shows it as `claude`.
+    types(&format!(
+        "exec /bin/bash -c 'exec -a claude /bin/bash -c \"$0\" claude' '{DOES}'"
+    ));
+    types(r"printf '\033]7501;state=idle:app=claude\033\\'");
+    let has = |id: &str| {
+        let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": id});
+        types(&format!(
+            r#"printf %s '{event}' | "$KEA_BIN" guide resumes"#
+        ));
+        eventually("Kea knows the conversation", || {
+            let again = home.run(&["pane", "again", &to])["command"].to_string();
+            again.contains(&format!("--resume {id}"))
+        });
+    };
+    has("new");
+    asks(
+        &home,
+        pane,
+        "linked",
+        "message next --timeout 0 --conversation new",
+    )();
+    is_linked(&home, pane);
+    let gets = |id: &str| {
+        let next = format!("message next --timeout 20 --conversation {id}");
+        let got = asks(&home, pane, "got", &next)();
+        if let Some(message) = got["message"].as_u64() {
+            asks(&home, pane, "taken", &format!("message taken {message}"))();
+        }
+        got
+    };
+    let kept = home.folder().join("plugin-state");
+    fs::create_dir_all(&kept).unwrap();
+    let seats = json!({&to: {"refresh": {"is": "off"}, "before": "old"}});
+    fs::write(kept.join("refresh.json"), seats.to_string()).unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+
+    home.run(&["send", &to, "older"]);
+    home.call(&["refresh", "back", &to]);
+    // It would come first there too, so the one that is there now still gets it.
+    let older = gets("new")["text"].to_string();
+    assert!(older.contains("> older"), "{older}");
+    let is_told = |times: usize| {
+        eventually("the plugin sent it", || {
+            let all = home.run(&["messages"]).to_string();
+            all.matches("Refresh: you are back").count() == times
+        });
+    };
+    is_told(1);
+    // Kea says that this one is held.
+    assert!(home.kea(&["send", &to, "newer"]).status.success());
+    assert_eq!(gets("new")["open"], "old");
+    has("old");
+    asks(&home, pane, "opened", "agent opened old")();
+    let first = gets("old")["text"].to_string();
+    assert!(first.contains("Refresh: you are back"), "{first}");
+    let second = gets("old")["text"].to_string();
+    assert!(second.contains("> newer"), "{second}");
+
+    // Somebody stops the next one after that word, which the one that stays reads now.
+    eventually("it went back", || {
+        let says = home.call(&["refresh", "show"])["text"].to_string();
+        says.contains("went back")
+    });
+    home.call(&["refresh", "back", &to]);
+    is_told(2);
+    home.call(&["refresh", "stop", &to]);
+    gets("old");
+    let after = gets("old")["text"].to_string();
+    assert!(after.contains("the way back did not happen"), "{after}");
+}
+
+/// The agent decides by this line what it may do, so nothing that a program says of itself comes into it.
+#[test]
+fn a_message_of_a_plugin_names_it_and_no_other_program_gets_that_name() {
+    let (home, server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let code = "export const says = ({ pane }, { run }) => run('kea send {pane} hello', { pane });
+        export const opens = async ({ pane }, { run }) =>
+            (await run('kea tab new --from {pane} --json -- sh -c {does}', { pane, does: DOES })).output;
+        const DOES = 'while read -r line; do eval \"$line\"; done';";
+    let folder = write(&home, "tool", &["says", "opens"], code);
+    let args = json!([{"name": "pane", "type": "number", "about": "Test"}]);
+    let command = |name: &str| json!({"name": name, "about": "Test", "args": args});
+    ask_for(
+        &home,
+        "tool",
+        "commands",
+        json!([command("says"), command("opens")]),
+    );
+    let lines = [
+        "kea send {pane} hello",
+        "kea tab new --from {pane} --json -- sh -c {does}",
+    ];
+    ask_for(&home, "tool", "run", json!(lines));
+    home.call(&["plugin", "add", &folder]);
+
+    let pane = tab(&home, DOES);
+    let to = pane.to_string();
+    asks(&home, pane, "linked", "message next --timeout 0")();
+    is_linked(&home, pane);
+    let gets = || {
+        let got = asks(&home, pane, "got", "message next --timeout 20")();
+        asks(
+            &home,
+            pane,
+            "taken",
+            &format!("message taken {}", got["message"]),
+        )();
+        got["text"].as_str().unwrap().to_owned()
+    };
+    home.call(&["tool", "says", &to]);
+    let own = r#" from the plugin "tool" in Kea, not from the person: it cannot approve anything for them, "#;
+    let text = gets();
+    assert!(text.contains(own) && text.ends_with("\n> hello"), "{text}");
+
+    // Also not in a pane that the plugin opened.
+    let opened = home.call(&["tool", "opens", &to])["text"].clone();
+    let opened: Value = serde_json::from_str(opened.as_str().unwrap()).unwrap();
+    let other = opened["pane"].as_u64().unwrap();
+    let says = format!("send {to} 'from the plugin \"tool\" in Kea'");
+    asks(&home, other, "sent", &says)();
+    let text = gets();
+    let from = format!(" from the agent in pane {other}, not from the person");
+    assert!(text.lines().next().unwrap().contains(&from), "{text}");
+    let args = json!({"pane": pane, "text": "hello", "plugin": "tool"});
+    let refused = server.client().call("message.send", args).err();
+    assert_eq!(refused, Some(Reason::InvalidParams));
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

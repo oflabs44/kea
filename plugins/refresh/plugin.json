@@ -1,0 +1,67 @@
+{
+  "name": "refresh",
+  "about": "Gives the orchestrator a fresh conversation in the same pane, when its own gets full",
+  "help": "'kea refresh now 7' begins, for the pane of an orchestrator in Claude Code. When it rests, with nothing in its background, it writes what is open into the README of the project. A new conversation reads that in a hidden pane, and then takes its place in pane 7. Its role, its tasks, and what is half typed there stay, and messages wait meanwhile. Until then nothing of the old one changes, and when something fails, it goes on. 'kea refresh back 7' opens the old one again. 'ready', 'later', and 'took' are for the two agents.",
+  "run": [
+    "kea agent list --json",
+    "kea project show {project} --json",
+    "kea task list --json",
+    "kea task read {task} --json",
+    "kea messages --json",
+    "kea pane again {pane} --json",
+    "kea send {pane} {text} --json",
+    "kea message hold {pane} --why {why} --json",
+    "kea message release {pane} --json",
+    "kea agent open {pane} {conversation} --json",
+    "kea tab new --from {pane} --name {name} --pane-name {name} --folder {folder} --json -- sh -c {line}",
+    "kea pane hide {pane} --json",
+    "kea pane end {pane} --json",
+    "cksum {file}",
+    "sh -c 'IFS=; grep -ch -e .origin.:{.kind.:. -e .content.:..bash-input. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$0.jsonl' {conversation}"
+  ],
+  "commands": [
+    {
+      "name": "now",
+      "about": "Begin, as soon as the orchestrator rests",
+      "changes": true,
+      "args": [{ "name": "pane", "type": "number", "about": "The pane of the orchestrator" }]
+    },
+    { "name": "show", "about": "What happens now, and how the last one went" },
+    {
+      "name": "stop",
+      "about": "End it. The old conversation goes on",
+      "changes": true,
+      "args": [{ "name": "pane", "type": "number", "about": "The pane of the orchestrator" }]
+    },
+    {
+      "name": "back",
+      "about": "Open the conversation from before the last refresh again",
+      "changes": true,
+      "args": [{ "name": "pane", "type": "number", "about": "The pane of the orchestrator" }]
+    },
+    {
+      "name": "ready",
+      "about": "For the old conversation: what is open is in the README",
+      "changes": true,
+      "args": [{ "name": "pane", "type": "number", "about": "The pane of the orchestrator" }]
+    },
+    {
+      "name": "later",
+      "about": "For the old conversation: this is no good moment. It is asked again after 10 minutes",
+      "changes": true,
+      "args": [
+        { "name": "pane", "type": "number", "about": "The pane of the orchestrator" },
+        { "name": "why", "type": "text", "about": "What it does now" }
+      ]
+    },
+    {
+      "name": "took",
+      "about": "For the new conversation: it read all, and names the open tasks that the pane gave",
+      "changes": true,
+      "args": [
+        { "name": "pane", "type": "number", "about": "The pane of the orchestrator" },
+        { "name": "tasks", "type": "text", "about": "Their numbers, such as \"28 31\", or \"none\"" }
+      ]
+    }
+  ]
+}

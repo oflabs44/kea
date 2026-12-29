@@ -211,6 +211,9 @@ pub struct Message {
     /// The name that this pane had then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Label>,
+    /// The plugin whose line in `run` sent it: the server started that program. `from` is not there then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     pub to: PaneId,
     /// The message that this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]

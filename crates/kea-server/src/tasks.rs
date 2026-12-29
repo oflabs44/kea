@@ -262,6 +262,7 @@ fn line(
         task: Some(task),
         entry: None,
         about_role: false,
+        plugin: None,
         since: now(),
         state: MessageState::Waiting,
         delay: None,
