@@ -45,6 +45,7 @@ const FAILS_FOR = 60;
 const HOLD = "the orchestrator gets a fresh conversation";
 const ASKS = "Refresh: a fresh conversation takes over this pane.";
 const BACK = "Refresh: you are back in this pane.";
+const NOT_BACK = "Refresh: the way back did not happen.";
 
 const now = () => Math.floor(Date.now() / 1000);
 const isOver = (since: number) => now() - since > ANSWERS_IN;
@@ -170,7 +171,7 @@ function says(refresh: Refresh): string {
 		case "reads":
 			return "the new conversation reads, and messages wait";
 		case "swaps":
-			return `opens the ${refresh.prompts === undefined ? "old" : "new"} conversation, and messages wait${refresh.why === undefined ? "" : `: ${refresh.why}`}`;
+			return `opens the ${refresh.prompts === undefined ? "old conversation" : "new conversation, and messages wait"}${refresh.why === undefined ? "" : `: ${refresh.why}`}`;
 	}
 }
 
@@ -206,7 +207,17 @@ async function off(kea: Kea, pane: number, refresh: Refresh, how: string, seat: 
 	await keep(kea, pane, { ...seat, refresh: { is: "off" }, last: { at: now(), how } });
 }
 
+/** The word that it is back waits already, and now the one that is there reads it. */
+async function takeBack(kea: Kea, pane: number, refresh: Refresh) {
+	if (refresh.is !== "swaps" || refresh.prompts !== undefined) return;
+	const isTold = (await sent(kea, pane, BACK, refresh.since))?.state === "waiting";
+	if (!isTold || (await sent(kea, pane, NOT_BACK, refresh.since))) return;
+	const text = `${NOT_BACK} The message before, that you are back, is not true: no other conversation worked here since your last turn. Go on as before.`;
+	await ask(kea, "kea send {pane} {text} --json", { pane, text });
+}
+
 async function fail(kea: Kea, pane: number, refresh: Refresh, why: string) {
+	await takeBack(kea, pane, refresh);
 	await clean(kea, pane, refresh);
 	const text = `The refresh did not work: ${why}`;
 	const isThere = (await agents(kea)).some((agent) => agent.pane === pane);
@@ -237,6 +248,11 @@ async function sent(kea: Kea, pane: number, begins: string, since: number, id?: 
 	const messages: Message[] = (await ask(kea, "kea messages --json")).messages;
 	const isIt = (one: Message) => one.to === pane && one.since >= since && one.text.startsWith(begins);
 	return messages.find((one) => one.id === id || isIt(one));
+}
+
+async function waitsAny(kea: Kea, pane: number) {
+	const messages: Message[] = (await ask(kea, "kea messages --json")).messages;
+	return messages.some((one) => one.to === pane && one.state === "waiting");
 }
 
 /** One step of one seat. */
@@ -305,13 +321,19 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 		case "swaps": {
 			const { old, to, beside } = refresh;
 			const { id } = await known(kea, pane);
-			if (id === to && refresh.prompts === undefined && !(await sent(kea, pane, BACK, refresh.since))) {
-				const text = returns(pane, await readmeOf(kea, seat.project));
-				await ask(kea, "kea send {pane} {text} --json", { pane, text });
-			}
 			if (id === to) return off(kea, pane, refresh, refresh.prompts === undefined ? "went back" : "worked", { before: old });
 			if (id !== old) return fail(kea, pane, refresh, "somebody opened another conversation there");
 			if (refresh.prompts !== undefined && (await promptsIn(kea, old)) !== refresh.prompts) return again(kea, pane, refresh);
+			if (refresh.prompts === undefined && !(await sent(kea, pane, BACK, refresh.since))) {
+				// They arrive in the order in which they came, and this must be the first that the old one reads.
+				if (await waitsAny(kea, pane)) {
+					if (isOver(refresh.since)) await fail(kea, pane, refresh, "older messages still wait for the conversation there");
+					return;
+				}
+				await ask(kea, "kea message hold {pane} --why {why} --json", { pane, why: HOLD });
+				const text = returns(pane, await readmeOf(kea, seat.project));
+				await ask(kea, "kea send {pane} {text} --json", { pane, text });
+			}
 			// Two panes must not have it.
 			if (beside !== undefined) {
 				await ask(kea, "kea pane end {pane} --json", { pane: beside }).catch(gone);
@@ -408,6 +430,7 @@ export async function stop({ pane }: { pane: number }, kea: Kea) {
 			await step(kea, pane, refresh);
 			return `Pane ${pane} has the other conversation already. "kea refresh back ${pane}" goes back`;
 		}
+		await takeBack(kea, pane, refresh);
 		await off(kea, pane, refresh, "stopped");
 		return `Pane ${pane}: stopped. Its conversation goes on`;
 	});
@@ -419,7 +442,6 @@ export async function back({ pane }: { pane: number }, kea: Kea) {
 		if (refresh.is !== "off") throw new Error(`pane ${pane} ${says(refresh)}. "kea refresh stop ${pane}" ends that`);
 		if (before === undefined) throw new Error(`pane ${pane} had no refresh that worked`);
 		const { id } = await known(kea, pane);
-		await ask(kea, "kea message hold {pane} --why {why} --json", { pane, why: HOLD });
 		await go(kea, pane, { is: "swaps", old: id, to: before, since: now() });
 		void wake();
 		return `Pane ${pane} opens its old conversation when it rests`;

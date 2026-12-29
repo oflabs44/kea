@@ -32,7 +32,7 @@ kea refresh back 7                 opens the conversation from before the last r
 - **Say in your [rules for an orchestrator](agents.md#who-leads-the-work) that you want it,** such as: `The plugin "refresh" of Kea asks you to write down what is open, and a fresh conversation takes over your pane. Do it each time, without asking me.` The request comes from a plugin and not from you, so a careful agent can refuse it otherwise. Then the old conversation goes on.
 - **Until the third step nothing of the old one changes.** When something fails, it goes on, you get a notification that says why, and the messages arrive there. You get none when it worked.
 - **What you type goes to the old one,** which answers. Then the round begins again when it rests, so that the new one knows of it.
-- **After `back`,** the old conversation gets a message that another one worked meanwhile, and that it must read the README and the tasks again.
+- **After `back`,** the old conversation first gets a message that another one worked meanwhile, and that it must read the README and the tasks again. Messages that waited already go to the conversation that is there, before the change.
 - **It waits as long as the agent does not rest for 20 seconds.** A command in its background counts as work. After an Esc, Claude Code hears nothing until somebody types to it, and so the refresh waits too.
 - **A new start of the server ends nothing.** After a restart of the computer, the pane has the conversation that it had last.
 - **When the plugin itself is killed,** Kea does not start it again. Then messages wait for 10 minutes at most, and the hidden pane stays, until `kea plugin load refresh`: the refresh goes on from there.
