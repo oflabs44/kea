@@ -6,6 +6,8 @@
 -- - `kept.servers`: by the ID of the client, see `follow`. It outlives the server of Kea, as all in `kea_kept`.
 -- - `kept.ended`: by buffer, the names of the servers that ended while they had it.
 -- - `kept.disk`: by buffer, what its file was when Neovim read or wrote it last.
+-- - `kept.cut`: by buffer, where its windows were (`wanted`) when its text became too short for that, and where their
+--   cursors went (`cursors`).
 -- - `kept.named`: the files that an agent asked about, see `tell`.
 -- - `kept.failed`: by name, `ran` for a server that had a file, and `told` when the person knows that it ended.
 -- - `kept.quit`: by name, how it ended (`how`) and the words of its program (`details`).
@@ -17,6 +19,7 @@ local api = vim.api
 kept.servers = kept.servers or {}
 kept.ended = kept.ended or {}
 kept.disk = kept.disk or {}
+kept.cut = kept.cut or {}
 kept.named = kept.named or {}
 kept.failed = kept.failed or {}
 kept.quit = kept.quit or {}
@@ -366,7 +369,7 @@ api.nvim_create_autocmd('FileChangedShellPost', {
 api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, {
   group = group,
   callback = function(event)
-    kept.disk[event.buf], kept.ended[event.buf] = nil, nil
+    kept.disk[event.buf], kept.ended[event.buf], kept.cut[event.buf] = nil, nil, nil
     for _, server in pairs(kept.servers) do
       server.sent[event.buf], server.told[event.buf], server.asked[event.buf] = nil, nil, nil
     end
@@ -392,6 +395,37 @@ function M.read_over(buf)
   tell_saved(buf)
 end
 
+-- Where the windows of a buffer are.
+local function places_in(buf)
+  local views = {}
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    views[win] = api.nvim_win_call(win, vim.fn.winsaveview)
+  end
+  return { views = views, paused = M.paused_places(buf) }
+end
+
+-- Without the rows in view, which Neovim can still change when it draws.
+local function cursors_of(places)
+  local at = vim.tbl_map(function(view)
+    return { view.lnum, view.col }
+  end, places.views)
+  return { at, places.paused }
+end
+
+-- Puts them back after the file was read again. Whoever writes a file empties it first, and Neovim can read it before
+-- all of it is there. So a place that the text is too short for is kept for the next time, until somebody moves.
+local function put_back(buf, wanted)
+  local lines, is_cut = api.nvim_buf_line_count(buf), false
+  for win, view in pairs(wanted.views) do
+    is_cut = is_cut or view.lnum > lines
+    pcall(api.nvim_win_call, win, function()
+      vim.fn.winrestview(view)
+    end)
+  end
+  M.put_places(buf, wanted.paused)
+  kept.cut[buf] = is_cut and { wanted = wanted, cursors = cursors_of(places_in(buf)) } or nil
+end
+
 -- Reads a file again that somebody changed, when that loses nothing. This is the only place that does it: for the
 -- questions of agents, and as soon as the file changes (`editor.lua`). Neovim does it, with all that belongs to it
 -- (undo, marks, the servers). Gives how the text stands to the disk: `same`, `newer` (the disk has another text, and
@@ -405,11 +439,10 @@ function M.read_again(buf)
   elseif vim.bo[buf].modified or not M.can_read(buf) or is_asking() then
     return 'newer'
   end
-  local views = {}
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    views[win] = api.nvim_win_call(win, vim.fn.winsaveview)
+  local places, cut = places_in(buf), kept.cut[buf]
+  if cut and vim.deep_equal(cursors_of(places), cut.cursors) then
+    places = cut.wanted
   end
-  local paused = M.paused_places(buf)
   -- Without it, Neovim would ask the person.
   local autoread = vim.bo[buf].autoread
   vim.bo[buf].autoread = true
@@ -421,12 +454,7 @@ function M.read_again(buf)
   if autoread ~= vim.bo[buf].autoread then
     vim.bo[buf].autoread = autoread
   end
-  for win, view in pairs(views) do
-    pcall(api.nvim_win_call, win, function()
-      vim.fn.winrestview(view)
-    end)
-  end
-  M.put_places(buf, paused)
+  put_back(buf, places)
   if kept.disk[buf] ~= is then
     return 'newer'
   end

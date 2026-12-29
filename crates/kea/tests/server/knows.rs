@@ -497,6 +497,22 @@ fn a_file_that_is_read_again_leaves_the_person_where_they_are() {
         fs::write(&path, lines("good")).unwrap();
         assert_eq!(said(&editors.checks("a.pull", &[]).0), is("fresh", 0));
         assert_eq!([view(&one), view(&two)], before);
+        // Whoever writes a file empties it first, and Neovim can read it before all is there.
+        editors.press(&two, &["escape"]);
+        let before = [view(&one), view(&two)];
+        let all = lines("good");
+        let half = &all[..all.find("line 20").unwrap()];
+        for part in ["", half, &all] {
+            fs::write(&path, part).unwrap();
+            eventually("it is read", || {
+                // Neovim can be busy, and then there is no text.
+                let read = ["editor", "read", "--file", "shop/a.pull", "--json"];
+                let read = editors.home.kea(&read).stdout;
+                serde_json::from_slice::<Value>(&read)
+                    .is_ok_and(|read| read["text"] == part.trim_end())
+            });
+        }
+        assert_eq!([view(&one), view(&two)], before);
         editors.press(&one, &["X"]);
         assert!(editors.text("a.pull").contains("\nXline 70\n"));
     });
