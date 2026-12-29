@@ -26,7 +26,7 @@ use crate::knows::editors;
 use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
 use crate::screens;
-use crate::tasks::{agent, does, lines, serve_faster};
+use crate::tasks::{agent, called, does, lines, serve_faster};
 use crate::turns::on_each;
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -881,6 +881,8 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     folder(&two, "shop");
     let (lead, worker) = (agent(&one), agent(&two));
     assert_eq!(lead, worker, "another pane with the same number");
+    called(&one, lead, "checkout", "claude-code");
+    called(&two, worker, "taxes", "pi");
     let new = does(&one, lead, "task create 'Prices with tax'");
     let id = new["task"].as_u64().unwrap();
     eventually("the task is there", || task(&two, id)["state"] == "next");
@@ -888,6 +890,19 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     eventually("the first one sees who does it", || {
         task(&one, id)["does_there"]["pane"] == worker
     });
+    // Each knows the other one by its name and its kind, and its own one still when the task came back.
+    let who = |of: &Value| (of["name"].clone(), of["app"].clone());
+    let (checkout, taxes) = (
+        (json!("checkout"), json!("claude-code")),
+        (json!("taxes"), json!("pi")),
+    );
+    assert_eq!(who(&task(&one, id)["does_there"]), taxes);
+    assert_eq!(who(&task(&two, id)["from_there"]), checkout);
+    assert_eq!(who(&task(&one, id)["gave"]), checkout);
+    does(&two, worker, &format!("task reply {id} 'My plan'"));
+    let wrote = |home: &Home| home.call(&["task", "read", &id.to_string()])["thread"][0].clone();
+    eventually("the note arrives", || !wrote(&one).is_null());
+    assert_eq!(who(&wrote(&one)["from_there"]), taxes);
     let takes = format!("task claim {id}");
     let other = agent(&one);
     let refused = does(&one, other, &takes).to_string();

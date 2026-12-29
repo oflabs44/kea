@@ -486,6 +486,7 @@ async fn lend(
         host: sys::host_name(),
         pane: None,
         name: None,
+        app: None,
         project: None,
         guest_of: None,
     };

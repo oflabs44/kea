@@ -16,7 +16,7 @@ use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FooterWord,
     Guest, HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView,
     Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Status, Tab, TabId, Task,
-    Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
+    Terminal, View, Was, Who, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -25,11 +25,15 @@ use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
 use crate::hears::Hears;
+use crate::messages;
 use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
 use crate::tasks;
+
+/// What the tab of an orchestrator is called, and the orchestrator itself without a name.
+pub const LEAD: &str = "Orchestrator";
 
 /// The whole of a split.
 const WHOLE: u16 = 10_000;
@@ -1800,6 +1804,28 @@ impl Model {
             Content::Terminal(terminal) if has_status(terminal.state) => Some(terminal.program),
             _ => None,
         }
+    }
+
+    /// As the sidebar shows it. `None`: the pane is gone.
+    pub fn who_in(&self, pane: PaneId) -> Option<Who> {
+        let (place, found) = self.find(pane).ok()?;
+        let project = &self.projects[place.project()];
+        let tab = match place {
+            Place::Tab(_, tab) => Some(&project.tabs[tab]),
+            Place::Hidden(..) => None,
+        };
+        let of_tab = tab.filter(|tab| panes(&tab.layout).len() == 1);
+        let of_tab = of_tab.and_then(|tab| tab.name.as_deref());
+        // That of a tab can be longer.
+        let of_tab = of_tab.map(|name| name.chars().take(Label::LONGEST).collect::<String>());
+        let leads = (project.orchestrator == Some(pane)).then(|| LEAD.to_owned());
+        let mut names = [of_tab, leads].into_iter().flatten();
+        let says = self.statuses.iter().find(|says| says.pane == pane);
+        Some(Who {
+            name: (found.name.clone())
+                .or_else(|| names.find_map(|name| name.trim().to_owned().try_into().ok())),
+            app: says.and_then(|says| Some(messages::short_app(says.reported.app.as_deref()?))),
+        })
     }
 
     pub fn name_of(&self, pane: PaneId) -> Option<Label> {

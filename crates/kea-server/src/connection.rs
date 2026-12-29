@@ -286,6 +286,7 @@ pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId,
         host: name,
         pane: None,
         name: None,
+        app: None,
         project: None,
         guest_of: None,
     };

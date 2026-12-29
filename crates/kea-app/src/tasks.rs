@@ -4,7 +4,9 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 
-use kea_client::{Entry, EntryKind, Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
+use kea_client::{
+    Entry, EntryKind, Giver, Label, Owner, ProjectId, Task, TaskState, WaitsFor, Who,
+};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
 
@@ -876,7 +878,8 @@ impl Window {
                 None => name,
             }
         });
-        let giver = wrote(&teams, &self.machines, id.machine, &task.giver);
+        let whom = (&task.giver, &task.gave);
+        let (giver, _) = somebody(&teams, &self.machines, id.machine, whom, task.is_done());
         let facts = [
             Some(word(task).to_owned()),
             does,
@@ -1009,31 +1012,28 @@ impl Window {
         if let Some(state) = state {
             said.insert(now, state);
         }
-        let count = match said.len() {
-            0 => return None,
-            1 => "1 entry".to_owned(),
-            count => format!("{count} entries"),
-        };
+        if said.is_empty() {
+            return None;
+        }
+        let times: Vec<_> = (said.iter())
+            .map(|said| match said {
+                Said::Entry(entry) => clock::here(entry.since),
+                Said::Result(_) | Said::Awaited { .. } => clock::here(task.since),
+            })
+            .collect();
         let gone = (whole.gone > 0).then(|| {
             let gone = format!("{} older entries are gone", whole.gone);
             quiet(&gone, theme).ml(side).mt(STEP)
         });
 
-        let doer = match (task.by(), &task.does_there) {
-            (_, Some(there)) => Giver::There {
-                from_there: there.clone(),
-            },
-            (Some(pane), None) => Giver::Pane { from: pane },
-            (None, None) => Giver::Nobody {},
-        };
+        let doer = doer(task).unwrap_or_default();
         let room = width - PICTURE - GAP;
         // Quieter than the name above it.
         let mut words = theme.clone();
         words.colours.ink = resting(theme);
         let today = clock::here(self.time);
-        let mut day = None;
-        let parts = said.iter().map(|said| {
-            let (by, since, word, says) = match said {
+        let parts = said.iter().enumerate().map(|(nth, said)| {
+            let (by, word, says) = match said {
                 Said::Entry(entry) => {
                     let key = format!("task-entry-{}", entry.number);
                     let says = written(&key, &entry.text, room, &words);
@@ -1045,41 +1045,47 @@ impl Window {
                         _ => None,
                     };
                     let says = col().w(room).child(says).children(open);
-                    (&entry.by, entry.since, word, says)
+                    ((&entry.by, known(entry, task)), word, says)
                 }
                 Said::Result(report) => {
                     let says = written("task-result", report, room, &words);
-                    (&doer, task.since, Some("Result"), says)
+                    ((&doer, task.does.clone()), Some("Result"), says)
                 }
                 Said::Awaited { what, why } => {
                     let why = why.map(|why| written("task-why", why, room, &words));
                     let what = quiet(what, theme).wrap().w_full();
                     (
-                        &doer,
-                        task.since,
+                        (&doer, task.does.clone()),
                         None,
                         col().w(room).child(what).children(why),
                     )
                 }
             };
-            let at = clock::here(since);
-            let name = wrote(&teams, &self.machines, id.machine, by);
+            let at = times[nth];
+            let by = (by.0, &by.1);
+            let (name, sign) = somebody(&teams, &self.machines, id.machine, by, true);
             let name = text(name).font(theme.title).color(rgb(theme.ink));
             let head = row().w_full().h(HEAD).gap(STEP).items_center();
             let head = head
                 .child(name.min_w(0.0).truncate())
                 .children(word.map(|word| kind(word, theme)))
                 .child(quiet(&at.time(is_24), theme).nowrap());
-            let sign = self.sign_of(&teams, id.machine, by, theme);
+            let sign = match sign {
+                Some(sign) => sign.picture(theme),
+                None => agent::pictured(rune::icon(&YOU, 22.0).color(rgb(theme.ink)), theme),
+            };
             let message = col().w(room).gap(2.0).child(head).child(says);
             let entry = row().w_full().px(side).pt(ABOVE).pb(BELOW).gap(GAP);
             let entry = entry.hover_fill(ground::hover(theme));
-            let line = match day.replace(at.day) {
-                Some(before) if before == at.day => between(1.0, theme).w(width),
-                None => day_line(&at.date(&today), Some(&count), theme).w(width),
-                Some(_) => day_line(&at.date(&today), None, theme).w(width),
+            let is_new_day = nth == 0 || times[nth - 1].day != at.day;
+            let line = match is_new_day {
+                true => {
+                    let own = times[nth..].iter().take_while(|one| one.day == at.day);
+                    day_line(&at.date(&today), own.count(), side, theme)
+                }
+                false => between(1.0, theme).w_full(),
             };
-            let part = col().w_full().child(line.ml(side));
+            let part = col().w_full().child(line);
             part.child(entry.child(sign).child(message))
         });
         let mut parts: Vec<_> = parts.collect();
@@ -1104,20 +1110,6 @@ impl Window {
             why: wanted.and_then(|wanted| wanted.about.as_deref()),
         })
     }
-
-    /// The sign of who wrote something: of the agent in that pane, or of the person.
-    fn sign_of(&self, teams: &Teams, at: At, by: &Giver, theme: &Theme) -> El {
-        let sign = match by {
-            Giver::Nobody {} => {
-                let you = rune::icon(&YOU, 22.0).color(rgb(theme.ink));
-                return agent::pictured(you, theme);
-            }
-            Giver::Pane { .. } | Giver::There { .. } => team::giver(&self.machines, at, by)
-                .and_then(|pane| teams.sign(pane))
-                .filter(|sign| sign.is_agent()),
-        };
-        sign.unwrap_or(Sign::Agent).picture(theme)
-    }
 }
 
 /// One part of a thread as the page shows it.
@@ -1140,12 +1132,14 @@ fn between(times: f32, theme: &Theme) -> El {
     el().h(LINE).fill(rgb(line.color).alpha(share))
 }
 
-/// Where a day begins: its name, in the middle of a line that is stronger than the one between two entries. `count`:
-/// what stands at its left.
-fn day_line(day: &str, count: Option<&str>, theme: &Theme) -> El {
-    let half = || row().w(0.0).grow(1.0).items_center();
-    let line = || between(2.0, theme).grow(1.0);
-    let count = count.map(|count| quiet(count, theme).nowrap().mr(GAP));
+/// Where a day begins: its name at the edge of the entries, in a line that is stronger than the one between two of them.
+/// `count`: how many entries it has. `side`: how far the entries are from the edge of the page.
+fn day_line(day: &str, count: usize, side: f32, theme: &Theme) -> El {
+    let line = || between(2.0, theme);
+    let count = match count {
+        1 => "1 entry".to_owned(),
+        count => format!("{count} entries"),
+    };
     let name = text(day.to_owned()).font(theme.strong);
     let name = row()
         .h(layout::BUTTON)
@@ -1154,12 +1148,14 @@ fn day_line(day: &str, count: Option<&str>, theme: &Theme) -> El {
         .radius(layout::BUTTON / 2.0)
         .child(name.color(rgb(theme.ink)).nowrap());
     row()
+        .w_full()
         .items_center()
         // The ground under the mouse does not touch the name.
         .py(STEP)
-        .child(half().children(count).child(line()))
+        .child(line().w(side))
         .child(ground::outlined(name, theme))
-        .child(half().child(line()))
+        .child(quiet(&count, theme).nowrap().mx(GAP))
+        .child(line().grow(1.0))
 }
 
 /// Which kind of entry it is, when it is more than a note.
@@ -1264,19 +1260,69 @@ impl Tasks {
     }
 }
 
-/// The name of a pane, as the sidebar has it.
-fn called(teams: &Teams, pane: On<kea_client::PaneId>) -> String {
-    let name = teams.called(pane);
-    name.unwrap_or_else(|| "a closed pane".to_owned())
+/// Who gave a task, does it, or wrote: the name and the sign. Without a sign, it is the person. `is_over`: as they were
+/// then, and else as the sidebar has them now. Their pane can be gone, or on a machine that the window does not have.
+fn somebody(
+    teams: &Teams,
+    machines: &[Machine],
+    at: At,
+    (by, who): (&Giver, &Who),
+    is_over: bool,
+) -> (String, Option<Sign>) {
+    if let Giver::Nobody {} = by {
+        return ("you".to_owned(), None);
+    }
+    let who = all_of(by, who);
+    let pane = team::giver(machines, at, by);
+    let app = who.app.as_deref();
+    let then = (who.name.as_ref().map(Label::as_str)).or(app.map(agent::name));
+    let then = then.map(str::to_owned);
+    let now = pane.and_then(|pane| teams.called(pane));
+    let name = if is_over { then.or(now) } else { now.or(then) };
+    let name = name.unwrap_or_else(|| match by {
+        Giver::There { from_there } => format!("an agent on {}", from_there.host),
+        Giver::Pane { .. } | Giver::Nobody {} => "an agent".to_owned(),
+    });
+    let now = pane.and_then(|pane| teams.sign(pane));
+    let sign = app
+        .map(Sign::of_agent)
+        .or(now.filter(|sign| sign.is_agent()));
+    (name, Some(sign.unwrap_or(Sign::Agent)))
 }
 
-/// Who gave a task, or wrote in its thread: as the sidebar calls it, also on another machine that the window has.
-fn wrote(teams: &Teams, machines: &[Machine], at: At, by: &Giver) -> String {
-    match (team::giver(machines, at, by), by) {
-        (Some(pane), _) => called(teams, pane),
-        (None, Giver::There { from_there }) => format!("an agent on {}", from_there.host),
-        (None, Giver::Pane { .. } | Giver::Nobody {}) => "you".to_owned(),
+/// One on another machine has it with itself.
+fn all_of(by: &Giver, who: &Who) -> Who {
+    match by {
+        Giver::There { from_there } => from_there.who().or(who),
+        Giver::Pane { .. } | Giver::Nobody {} => who.clone(),
     }
+}
+
+/// Who was in the pane that wrote this. An older Kea did not keep it, but the task can know the same pane.
+fn known(entry: &Entry, task: &Task) -> Who {
+    let who = all_of(&entry.by, &entry.who);
+    if !who.is_unknown() {
+        return who;
+    }
+    let place = |by: &Giver| match by {
+        Giver::There { from_there } => Some((Some(from_there.machine.clone()), from_there.pane?)),
+        Giver::Pane { from } => Some((None, *from)),
+        Giver::Nobody {} => None,
+    };
+    let own = place(&entry.by);
+    let is_it = |by: &Giver| own.is_some() && place(by) == own;
+    match doer(task) {
+        Some(by) if is_it(&by) => all_of(&by, &task.does),
+        _ if is_it(&task.giver) => all_of(&task.giver, &task.gave),
+        _ => who,
+    }
+}
+
+/// Who does it, or did it. `None`: nobody yet, or it was done before Kea kept this.
+fn doer(task: &Task) -> Option<Giver> {
+    let there = task.does_there.clone();
+    let there = there.map(|from_there| Giver::There { from_there });
+    there.or_else(|| task.by().map(|from| Giver::Pane { from }))
 }
 
 /// Of a long text the first paragraph, and a title before it, when more comes below that.
@@ -1293,17 +1339,20 @@ fn beginning(source: &str) -> Option<&str> {
     Some(&source[..end?])
 }
 
-/// Who does it, or did it. `None`: nobody yet.
+/// The name of who does it, or did it. `None`: nobody yet.
 pub fn who(teams: &Teams, machines: &[Machine], at: At, task: &Task) -> Option<String> {
-    if let Some(there) = &task.does_there {
-        let known = team::doer(machines, at, task).and_then(|pane| teams.called(pane));
-        return Some(known.unwrap_or_else(|| format!("an agent on {}", there.host)));
-    }
-    Some(match task.by() {
-        Some(pane) if task.no_agent => format!("{}, no agent", called(teams, at.on(pane))),
-        Some(pane) => called(teams, at.on(pane)),
-        None if Group::of(task) == Group::Finished => "a closed pane".to_owned(),
-        None => return None,
+    let Some(by) = doer(task) else {
+        return task.is_done().then(|| "an agent".to_owned());
+    };
+    let (name, _) = somebody(teams, machines, at, (&by, &task.does), task.is_done());
+    let is_here =
+        || team::doer(machines, at, task).is_some_and(|pane| teams.called(pane).is_some());
+    Some(match &task.does_there {
+        Some(there) if !there.who().is_unknown() && !is_here() => {
+            format!("{name} on {}", there.host)
+        }
+        None if task.no_agent => format!("{name}, no agent"),
+        _ => name,
     })
 }
 

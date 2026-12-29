@@ -47,7 +47,7 @@ pub use kea_protocol::state::{
     PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId, Reported, Ring,
     ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
-    Wanted, Watch, Worker, WorkerState, with_worker,
+    Wanted, Watch, Who, Worker, WorkerState, with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;

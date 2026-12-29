@@ -14,7 +14,7 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Entry, EntryKind, Giver, Message, MessageState, PaneId, Task, TaskState, There, Told, WaitsFor,
-    Wanted,
+    Wanted, Who,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,12 +188,13 @@ enum What {
     Silent { task: String, silence: Silence },
 }
 
-fn there(core_machine: &MachineId, pane: Option<PaneId>) -> There {
+fn there(core_machine: &MachineId, pane: Option<PaneId>, who: Who) -> There {
     There {
         machine: core_machine.clone(),
         host: sys::host_name(),
         pane,
-        name: None,
+        name: who.name,
+        app: who.app,
         project: None,
         guest_of: None,
     }
@@ -286,7 +287,10 @@ impl Shared {
                 report: report.clone(),
             },
         };
-        let on = |pane: Option<PaneId>| pane.map(|pane| there(own, Some(pane)));
+        let on = |pane: Option<PaneId>, who: &Who| {
+            let pane = pane?;
+            Some(there(own, Some(pane), who.clone()))
+        };
         // Each computer of the account gets it.
         let without_local = |mut there: There| {
             there.hide_local(None);
@@ -300,11 +304,11 @@ impl Shared {
             since: task.since,
             from: match &task.giver {
                 Giver::There { from_there } => Some(from_there.clone()),
-                giver => on(giver.pane()),
+                giver => on(giver.pane(), &task.gave),
             }
             .map(without_local),
             by: (task.does_there.clone())
-                .or_else(|| on(task.by()))
+                .or_else(|| on(task.by(), &task.does))
                 .map(without_local),
             state,
         }
@@ -360,6 +364,10 @@ impl Body {
         question: Option<u64>,
     ) -> Task {
         let is_here = |there: &There| there.machine == *own;
+        let who = |there: &Option<There>| {
+            let here = there.as_ref().filter(|there| is_here(there));
+            here.map(There::who).unwrap_or_default()
+        };
         let by = self.by.as_ref();
         let does_there = by.filter(|there| !is_here(there)).cloned();
         // A number for the old form of a state. With `does_there`, nobody takes it for a pane of this computer.
@@ -406,6 +414,8 @@ impl Body {
                 },
                 None => Giver::Nobody {},
             },
+            gave: who(&self.from),
+            does: who(&self.by),
             since: self.since,
             state,
             does_there: does_there.filter(|_| !matches!(self.state, State::Next)),
@@ -689,7 +699,7 @@ fn unsent_entries(
                 number: entry.number,
                 from: match by {
                     Giver::There { from_there } => Some(from_there),
-                    Giver::Pane { from } => Some(there(own, Some(from))),
+                    Giver::Pane { from } => Some(there(own, Some(from), entry.who.clone())),
                     Giver::Nobody {} => None,
                 },
                 since: entry.since,
@@ -769,6 +779,8 @@ pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String>
                 }
             }
         };
+        let who = body.from.as_ref().filter(|there| there.machine == own);
+        let who = who.map(There::who).unwrap_or_default();
         let by = match body.from {
             None => Giver::Nobody {},
             Some(There {
@@ -783,6 +795,7 @@ pub async fn take_entry(core: &Arc<Core>, told: FromEntry) -> Result<(), String>
         let entry = Entry {
             number,
             by,
+            who,
             since: body.since,
             kind,
             text: body.text,
@@ -890,9 +903,15 @@ pub async fn take(core: &Arc<Core>, told: FromRow) -> Result<(), String> {
         saved.cloud.tasks.insert(id, row);
         let question = (body.asked()).map(|asked| number_here(saved, id, asked, &own));
         let mut after = body.task(id, *project, saved, &own, question);
-        // It never changes. An older Kea does not know it, and drops it with each change that it makes.
+        // An older Kea does not know these, and drops them with each change that it makes.
         if let Some(before) = &before {
             after.done_when = after.done_when.or(before.done_when.clone());
+            if after.giver == before.giver {
+                after.gave = after.gave.or(&before.gave);
+            }
+            if after.by() == before.by() {
+                after.does = after.does.or(&before.does);
+            }
         }
         let list = Arc::make_mut(&mut saved.tasks);
         match list.iter_mut().find(|task| task.id == id) {
@@ -945,7 +964,7 @@ fn save_result(
         && let Some(pane) = to.pane
         && saved.cloud.is_heard_by(task.id, to)
     {
-        let from = there(own, from);
+        let from = there(own, from, task.does.clone());
         post_text(saved, from, (to.machine.clone(), pane), text, None)?;
         return Ok(None);
     }

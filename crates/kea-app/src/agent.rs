@@ -159,7 +159,7 @@ impl Sign {
     }
 
     /// `app`: as it calls itself. The file of the person counts first.
-    fn of_agent(app: &str) -> Self {
+    pub fn of_agent(app: &str) -> Self {
         match logos::of(app) {
             Some(logo) => Self::Own(logo),
             None if app == "pi" => Self::Pi,

@@ -1148,3 +1148,43 @@ fn what_waits_for_a_giver_that_is_gone_arrives_once_at_the_orchestrator_also_whe
     assert_eq!(all.matches("Per line?").count(), 2, "{all}");
     assert_eq!(list(&home), Vec::<Value>::new());
 }
+
+/// Says which agent it is, as a real one does at its start. The tab has the name.
+pub fn called(home: &Home, pane: u64, name: &str, app: &str) {
+    home.run(&["pane", "rename", &pane.to_string(), name]);
+    says(home, pane, &format!("idle:app={app}"));
+    eventually("it says which agent it is", || {
+        let agents = home.run(&["agent", "list"])["agents"].clone();
+        let mut agents = agents.as_array().unwrap().iter();
+        agents.any(|agent| agent["pane"] == pane && agent["app"] == app)
+    });
+}
+
+#[test]
+fn a_task_and_its_thread_know_who_it_was_when_the_panes_are_gone() {
+    let (home, server) = home();
+    let (lead, worker, other) = (agent(&home), agent(&home), agent(&home));
+    called(&home, lead, "checkout", "claude-code");
+    called(&home, worker, "taxes", "pi");
+    called(&home, other, "mail", "codex");
+    let task = between(&home, lead, worker, "Taxes");
+    does(&home, worker, &format!("task reply {task} 'My plan'"));
+    // Another one goes on with it, so the first one wrote but did not do it.
+    does(&home, lead, &format!("task give {task} {other}"));
+    does(&home, other, &format!("task complete {task} 'Done'"));
+    // Of a task that is done, a new name changes nothing.
+    home.run(&["pane", "rename", &other.to_string(), "stamps"]);
+    does(&home, lead, &format!("task reply {task} 'Thanks'"));
+    for pane in [lead, worker, other] {
+        home.run(&["pane", "end", &pane.to_string()]);
+    }
+    server.kill();
+    let _server = home.serve();
+    let shown = home.run(&["task", "read", &task.to_string()]);
+    let who = |name: &str, app: &str| json!({ "name": name, "app": app });
+    let checkout = who("checkout", "claude-code");
+    assert_eq!(shown["task"]["gave"], checkout);
+    assert_eq!(shown["task"]["does"], who("mail", "codex"));
+    let wrote = |nth: usize| &shown["thread"][nth]["who"];
+    assert_eq!([wrote(0), wrote(1)], [&who("taxes", "pi"), &checkout]);
+}

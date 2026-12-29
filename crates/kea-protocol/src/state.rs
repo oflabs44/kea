@@ -78,6 +78,9 @@ pub struct There {
     /// The name of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Label>,
+    /// The agent in it, as [`Reported::app`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// The project of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
@@ -87,6 +90,13 @@ pub struct There {
 }
 
 impl There {
+    pub fn who(&self) -> Who {
+        Who {
+            name: self.name.clone(),
+            app: self.app.clone(),
+        }
+    }
+
     /// Takes the name of a local project out, for each computer but its own. `None`: for all.
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
         let is_shown = |machine: &MachineId, project: &FarProject| {
@@ -96,6 +106,32 @@ impl There {
         self.project.take_if(|project| !is_shown(machine, project));
         self.guest_of
             .take_if(|guest| !is_shown(&guest.machine, &guest.project));
+    }
+}
+
+/// Who was in a pane, so that everybody can still see it when the pane is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    /// The name of the pane, or of a tab that had only this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
+    /// The agent in it, as [`Reported::app`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+impl Who {
+    /// Such as in what an older Kea wrote.
+    pub fn is_unknown(&self) -> bool {
+        *self == Who::default()
+    }
+
+    /// With what only `other` knows.
+    pub fn or(self, other: &Who) -> Who {
+        Who {
+            name: self.name.or_else(|| other.name.clone()),
+            app: self.app.or_else(|| other.app.clone()),
+        }
     }
 }
 
@@ -264,6 +300,9 @@ pub struct Entry {
     /// Who wrote it, in the form of who gave a task.
     #[serde(flatten)]
     pub by: Giver,
+    /// Who was in that pane of this machine then.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub who: Who,
     /// In seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
@@ -427,6 +466,12 @@ pub struct Task {
     pub title: String,
     #[serde(flatten)]
     pub giver: Giver,
+    /// Who is in the pane of this machine that gave it. When the task is done, who was.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub gave: Who,
+    /// The same of the pane that does it.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub does: Who,
     /// When its state began, in seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
