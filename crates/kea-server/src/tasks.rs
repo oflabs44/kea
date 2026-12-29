@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, ProjectId, Status, Task,
-    TaskState, There, Told, WaitsFor, Wanted, Watch,
+    Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, Project, ProjectId, Status,
+    Task, TaskState, There, Told, WaitsFor, Wanted, Watch,
 };
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,23 @@ fn for_person(state: &TaskState) -> Option<&str> {
             ..
         } => Some(&what.title),
         _ => None,
+    }
+}
+
+/// The tasks of a pane that is gone are those of the orchestrator of their project from now on, so that it hears of
+/// them and not the person. Without one, and for its own task, they stay, and one that comes later takes them.
+pub fn hand_over_from_gone(tasks: &mut Arc<Vec<Task>>, projects: &[Arc<Project>]) {
+    let heir = |task: &Task| {
+        let from = task.giver.pane()?;
+        let project = projects.iter().find(|one| one.id == task.project)?;
+        let to = project.orchestrator.filter(|to| task.pane() != Some(*to))?;
+        let mut panes = projects.iter().flat_map(|one| one.panes());
+        panes.all(|pane| pane.id != from).then_some(to)
+    };
+    for at in 0..tasks.len() {
+        if let Some(from) = heir(&tasks[at]) {
+            Arc::make_mut(tasks)[at].giver = Giver::Pane { from };
+        }
     }
 }
 
@@ -518,7 +535,7 @@ fn tell(
             };
             (
                 format!("waits for the person: {shown:?}"),
-                Some((Level::Warning, format!("It waits for you: {what}"))),
+                Some((Level::Warning, format!("It waits for you: {}", notify::gist(what)))),
             )
         }
         News::Blocked => {
@@ -531,7 +548,7 @@ fn tell(
             };
             (
                 format!("is blocked: {what:?}. Its answer cannot go through the thread yet. To let it go on: \"$KEA_BIN\" task unblock {id}"),
-                Some((Level::Warning, format!("It is blocked: {what}"))),
+                Some((Level::Warning, format!("It is blocked: {}", notify::gist(what)))),
             )
         }
         News::Free => {

@@ -173,6 +173,7 @@ impl Core {
             Cow::from(bytes)
         })?;
         model.tasks = Arc::new(messages.tasks());
+        crate::tasks::hand_over_from_gone(&mut model.tasks, &model.projects);
         model.notifications = Arc::new(notify::load(folder));
         let notified = model.notifications.revision;
         let notifications = Saver::start(folder, notify::NAME, notified, notify::encode)?;
@@ -428,6 +429,7 @@ impl Core {
             model.forget_statuses();
             model.forget_panes();
             model.forget_orchestrators();
+            crate::tasks::hand_over_from_gone(&mut model.tasks, &model.projects);
             model.forget_questions();
             model.forget_words();
         }
