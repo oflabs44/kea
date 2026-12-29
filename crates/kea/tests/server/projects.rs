@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use kea_protocol::state::ProjectKey;
 use serde_json::json;
 
 use crate::client::{Home, NO_AGENT, Server};
@@ -367,4 +368,51 @@ fn projects_stand_in_the_order_of_the_person_also_after_a_restart() {
     home.call(&["project", "remove", "b"]);
     assert_eq!(order(&server).len(), 5);
     assert_eq!(names(&home), ["c", "d", "a"]);
+}
+
+#[test]
+fn a_project_stays_at_the_bottom_until_the_person_brings_it_back() {
+    let home = Home::new();
+    let server = home.serve();
+    for name in ["a", "b", "c", "d"] {
+        home.call(&["project", "new", "--local", name]);
+    }
+    let bottom = |server: &Server| {
+        let state = server.client().state();
+        let name = |key: &ProjectKey| {
+            let mut all = state.projects.iter();
+            let project = all.find(|one| one.key(&state.machine) == *key);
+            project.unwrap().name.clone()
+        };
+        let both = state.order.iter().filter(|key| state.bottom.contains(key));
+        assert_eq!(both.count(), 0);
+        state.bottom.iter().map(name).collect::<Vec<_>>()
+    };
+    home.call(&["project", "move", "a", "--bottom"]);
+    home.call(&["project", "move", "b", "--bottom"]);
+    // It is there already.
+    home.call(&["project", "move", "a", "--bottom"]);
+    assert_eq!(names(&home), ["c", "d", "a", "b"]);
+    home.call(&["project", "move", "b", "--before", "a"]);
+    assert_eq!(bottom(&server), ["b", "a"]);
+    for wrong in [&["--bottom", "--top"][..], &["--bottom", "--before", "c"]] {
+        let all = [&["project", "move", "a"], wrong].concat();
+        assert_eq!(home.fails(&all).1, "invalid_params");
+    }
+
+    server.kill();
+    let server = home.serve();
+    home.call(&["project", "new", "--local", "e"]);
+    assert_eq!(names(&home), ["c", "d", "e", "b", "a"]);
+    assert_eq!(bottom(&server), ["b", "a"]);
+
+    home.call(&["project", "move", "a", "--after", "c"]);
+    assert_eq!(names(&home), ["c", "a", "d", "e", "b"]);
+    home.call(&["project", "move", "b", "--top"]);
+    assert_eq!(names(&home), ["b", "c", "a", "d", "e"]);
+    assert_eq!(bottom(&server), [] as [&str; 0]);
+    // One that is gone leaves nothing.
+    home.call(&["project", "move", "d", "--bottom"]);
+    home.call(&["project", "remove", "d"]);
+    assert_eq!(server.client().state().bottom, []);
 }

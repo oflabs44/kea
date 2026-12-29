@@ -819,6 +819,9 @@ pub struct State {
     /// in it comes after them. It can name some that are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<ProjectKey>,
+    /// Those that the person fixed to the bottom of the sidebar, in their order there. None of them is in `order`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bottom: Vec<ProjectKey>,
     /// Every worker that the server knows of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
@@ -948,11 +951,24 @@ impl ProjectKey {
         ProjectKey(format!("{}:{}", String::from(machine.clone()), id.0))
     }
 
-    /// Where it is in this order. Those that are not in it are last, and stay as they are among each other.
-    pub fn rank(&self, order: &[ProjectKey]) -> usize {
-        let at = order.iter().position(|key| key == self);
-        at.unwrap_or(usize::MAX)
+    /// Where the sidebar has it, by [`State::order`] and [`State::bottom`]. Those that are in none of them are the last
+    /// ones of the list, and stay as they are among each other.
+    pub fn place(&self, order: &[ProjectKey], bottom: &[ProjectKey]) -> (Section, usize) {
+        let at = |keys: &[ProjectKey]| keys.iter().position(|key| key == self);
+        match at(bottom) {
+            Some(at) => (Section::Bottom, at),
+            None => (Section::List, at(order).unwrap_or(usize::MAX)),
+        }
     }
+}
+
+/// The two sections of the sidebar, from the top on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Section {
+    /// All that the person did not put away.
+    List,
+    /// Fixed above the foot.
+    Bottom,
 }
 
 impl From<String> for ProjectKey {

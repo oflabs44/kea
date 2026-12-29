@@ -15,6 +15,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         position,
         projects,
         order,
+        bottom,
         mut changed,
         workers,
         statuses,
@@ -35,6 +36,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         position,
         projects,
         order,
+        bottom,
         changed,
         workers,
         statuses,
@@ -55,6 +57,7 @@ pub struct StateCopy {
     position: Option<Position>,
     projects: Vec<Project>,
     order: Vec<ProjectKey>,
+    bottom: Vec<ProjectKey>,
     workers: Vec<Worker>,
     statuses: Vec<PaneStatus>,
     seen: Option<Seen>,
@@ -79,6 +82,11 @@ impl StateCopy {
     /// The order of the sidebar.
     pub fn order(&self) -> &[ProjectKey] {
         &self.order
+    }
+
+    /// The projects at the bottom of it.
+    pub fn bottom(&self) -> &[ProjectKey] {
+        &self.bottom
     }
 
     pub fn workers(&self) -> &[Worker] {
@@ -130,6 +138,7 @@ impl StateCopy {
             position,
             projects,
             order,
+            bottom,
             changed,
             workers,
             statuses,
@@ -151,6 +160,7 @@ impl StateCopy {
         self.position = Some(position);
         self.projects = projects;
         self.order = order;
+        self.bottom = bottom;
         self.workers = workers;
         self.statuses = statuses;
         self.seen = seen.map(|seen| *seen);

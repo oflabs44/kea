@@ -878,7 +878,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 
 ### The state
 
-`machine`, `run`, `revision`, `projects`, `order`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, `footer`, and `computers`. The words are those of the [architecture](architecture.md#2-the-model).
+`machine`, `run`, `revision`, `projects`, `order`, `bottom`, `workers`, `statuses`, `seen`, `questions`, `tasks`, `notifications`, `footer`, and `computers`. The words are those of the [architecture](architecture.md#2-the-model).
 
 | | Fields |
 | --- | --- |
@@ -911,6 +911,7 @@ Normal output (text, colours, random bytes) takes the terminal library 5 to 40 n
 - **A project** has `guest_of` when it is a place for guests, which [will go](decisions/20-project-owns-conversations.md): `machine`, `host`, and `project` with `id`, `name`, and `cloud` when it is not local, those of its owner. An older client reads it as a project like the others.
 - **`tasks`**, left out when there is none, has [each task](#tasks), the oldest first: `id`, `project`, `title`, `from`, optional (the pane that gave it), or in its place `from_there` for a pane of another machine (`machine`, `host`, `pane`, `name`; an older client reads it as neither), `since`, `no_agent`, optional (true: nothing runs in the pane that does it, or only a shell in the place of the agent that ended), and `state`: `next`, `working` with `pane`, `waits` with `pane` and `on`, or `done` with `pane`, optional (the one that did it). `on` has `for`: `task` with the number `task`, or `person` or `outside` with `title`, and with `question` when an answer in the thread lets it go on. `entries` and `questions`, both left out at 0, are how many entries its [thread](#the-thread-of-a-task) ever had, and how many questions in it are open. Long texts are not here.
 - **`order`**, left out when nobody ordered them, has the keys of the projects as the sidebar shows them, also of other machines. The key of a project is its ID in the account (`cloud`), or for a local one `<machine>:<id>`. Only compare them. A project that is not in it comes after the others, and a key can name a project that is gone or away. `project.move` changes it. A window takes the order of the server of its own machine.
+- **`bottom`**, left out when there is none, has the keys of the projects that the person fixed to the bottom of the sidebar, in their order there. None of them is in `order`, so an older window shows them last. `project.move` with `bottom` puts one there, and one that is not local any more, or is from now on, stays there with its new key.
 - **`footer`**, left out when there is none, has what plugins say in the header of the pane that has the keys, by their names: `plugin`, `text` (at most 30 characters, safe to show), `level` (`info`, `warning`, `error`), `project`, optional, and `ring`, optional. With `ring`, a window draws a ring in the foot of its sidebar in the place of the text: `share` is how much of it is full, in 1/10,000, and `about`, optional, is what shows over it, with at most 4 lines of 40 characters. An older client shows the text. A plugin has one at most for the machine, and one for each project. A window shows the one for the project in front, or else the one for the machine. It is not saved. It changes once a second at most.
 - **`computers`**, left out when there is none, has the other computers of the person's Cloudflare account: `machine`, `host`, and `seen`, left out when it was never connected with this one: when it last was, in seconds since 1970. While it is connected, `seen` can be the beginning of that. It is saved, so it is there after a restart and without a network.
 - `axis` is `row` (from left to right) or `column` (from top to bottom). A split has at least two parts, and none of them is a split along the same axis. Splits are at most 16 deep, and a tab has at most 256 panes.
@@ -1427,6 +1428,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `run`, `revision` | The state that the client has after this event |
 | `projects` | The ID of every project, in order |
 | `order` | The keys of projects in the order of the sidebar, always all of them, as in the state. Left out when there is none. |
+| `bottom` | The keys of the projects at the bottom of the sidebar, always all of them, as in the state. Left out when there is none. |
 | `changed` | Each project that is new or different, whole |
 | `workers` | Every worker, whole. Left out when there is none. |
 | `statuses` | The [status](#the-status-of-a-program) of every pane that has one. Left out when there is none. |
@@ -1437,7 +1439,7 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 | `footer` | What plugins say in the header of the pane that has the keys, all of it, as in the state. Left out when there is nothing. |
 | `computers` | The other computers of the account, all of them, as in the state. Left out when there is none. |
 
-**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `order`, `workers`, `statuses`, `seen`, `questions`, `footer`, and `computers` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
+**What a client does with it:** put the projects of `changed` in the place of its old ones, forget each project that is not in `projects`, take `order`, `bottom`, `workers`, `statuses`, `seen`, `questions`, `footer`, and `computers` as they are, and `tasks` and `notifications` when they are there, and keep `run` and `revision`.
 
 - **To come back**, a client gives the last `run` and `revision` in `after`. It gets what is different since then, however long ago that was. Without `after`, or after a new start of the server, `changed` has every project, and `tasks` is there.
 - **`run`** is random for each start of the server. A revision has a meaning only within one run: a crash can lose the last ones, and their numbers then come again for something else.

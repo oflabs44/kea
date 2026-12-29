@@ -112,6 +112,8 @@ pub struct Work {
     pub projects: Vec<Project>,
     /// How the person ordered the projects. The window follows that of its own machine.
     pub order: Vec<ProjectKey>,
+    /// Those at the bottom of the sidebar, in their order there.
+    pub bottom: Vec<ProjectKey>,
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
     pub questions: Vec<Question>,
@@ -622,6 +624,7 @@ impl Follower {
                         machine: Some(connection.identity().clone()),
                         projects: shown(self.copy.projects()),
                         order: self.copy.order().to_vec(),
+                        bottom: self.copy.bottom().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),

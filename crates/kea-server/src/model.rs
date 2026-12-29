@@ -15,7 +15,7 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FooterWord,
     Guest, HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView,
-    Project, ProjectId, ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task,
+    Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Status, Tab, TabId, Task,
     Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
@@ -105,6 +105,17 @@ pub enum ProjectRef {
 pub enum Side {
     Before,
     After,
+}
+
+/// Where a project goes in the sidebar.
+#[derive(Clone, Copy)]
+pub enum NewPlace<T> {
+    /// To the top of the list.
+    First,
+    /// Below the others at the bottom. One that is there already stays where it is.
+    Bottom,
+    /// Into the section that the other one is in.
+    Beside(Side, T),
 }
 
 /// Which pane a command means.
@@ -202,6 +213,8 @@ pub struct Model {
     pub projects: Vec<Arc<Project>>,
     /// As the person sees the projects of all machines: see [`kea_protocol::state::State::order`].
     pub order: Vec<ProjectKey>,
+    /// Those at the bottom of the sidebar. A key is in one of the two at most.
+    pub bottom: Vec<ProjectKey>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
     /// What programs say that they do. It is never saved: the next server reads it again from what
@@ -287,15 +300,20 @@ impl Model {
         }
     }
 
-    /// Puts a project before or after another one in the sidebar. `among`: the keys as the person sees them, with those
-    /// of other machines, which this one does not know.
+    /// Gives a project another place in the sidebar. `among`: the keys as the person sees them, with those of other
+    /// machines, which this one does not know.
     pub fn move_project(
         &mut self,
-        (project, side, other): (&ProjectRef, Side, &ProjectRef),
+        (project, to): (&ProjectRef, NewPlace<&ProjectRef>),
         among: Vec<ProjectKey>,
         machine: &MachineId,
     ) -> Result<(), Refusal> {
-        let [project, other] = [self.key(project, machine)?, self.key(other, machine)?];
+        let project = self.key(project, machine)?;
+        let to = match to {
+            NewPlace::First => NewPlace::First,
+            NewPlace::Bottom => NewPlace::Bottom,
+            NewPlace::Beside(side, other) => NewPlace::Beside(side, self.key(other, machine)?),
+        };
         // Those without a place get the one that the person sees now, so that only one project moves.
         let own = self
             .projects
@@ -303,27 +321,71 @@ impl Model {
             .filter(|one| one.owner == Owner::Here {});
         let own: Vec<_> = own.map(|one| one.key(machine)).collect();
         for key in among.into_iter().chain(own) {
-            if !self.order.contains(&key) {
+            if !self.has_place(&key) {
                 self.order.push(key);
             }
         }
-        if ![&project, &other]
-            .iter()
-            .all(|key| self.order.contains(key))
-        {
+        let is_known = match &to {
+            NewPlace::First | NewPlace::Bottom => true,
+            NewPlace::Beside(_, other) => self.has_place(other),
+        };
+        if !is_known || !self.has_place(&project) {
             return refuse(Reason::NoSuchProject, "there is no such project");
         }
-        if project == other {
+        let stays = match &to {
+            NewPlace::First => false,
+            NewPlace::Bottom => self.bottom.contains(&project),
+            NewPlace::Beside(_, other) => *other == project,
+        };
+        if stays {
             return Ok(());
         }
-        self.order.retain(|key| *key != project);
-        let at = other.rank(&self.order);
-        let at = match side {
-            Side::Before => at,
-            Side::After => at + 1,
+        self.forget_place(&project);
+        let (section, at) = match to {
+            NewPlace::First => (Section::List, 0),
+            NewPlace::Bottom => (Section::Bottom, self.bottom.len()),
+            NewPlace::Beside(side, other) => {
+                let (section, at) = other.place(&self.order, &self.bottom);
+                match side {
+                    Side::Before => (section, at),
+                    Side::After => (section, at + 1),
+                }
+            }
         };
-        self.order.insert(at, project);
+        match section {
+            Section::List => self.order.insert(at, project),
+            Section::Bottom => self.bottom.insert(at, project),
+        }
         Ok(())
+    }
+
+    /// Takes a project into the account of the person, or out of it. Its key is another one then, and it stays where
+    /// it is in the sidebar. The result is the ID that it had in the account before.
+    pub fn keep_in(
+        &mut self,
+        project: &ProjectRef,
+        place: kea_protocol::state::Place,
+        machine: &MachineId,
+    ) -> Result<Option<String>, Refusal> {
+        let project = self.project(project)?;
+        let old = project.key(machine);
+        let before = std::mem::replace(&mut project.place, place);
+        let new = project.key(machine);
+        for key in self.order.iter_mut().chain(&mut self.bottom) {
+            if *key == old {
+                *key = new.clone();
+            }
+        }
+        Ok(before.id().map(str::to_owned))
+    }
+
+    fn has_place(&self, key: &ProjectKey) -> bool {
+        self.order.contains(key) || self.bottom.contains(key)
+    }
+
+    pub fn forget_place(&mut self, gone: &ProjectKey) {
+        self.order.retain(|key| key != gone);
+        self.bottom.retain(|key| key != gone);
     }
 
     /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
@@ -2866,6 +2928,7 @@ mod tests {
                 place: Default::default(),
             })],
             order: Vec::new(),
+            bottom: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             linked: BTreeMap::new(),
@@ -2906,6 +2969,7 @@ mod tests {
                 next_id: 1,
                 projects: Vec::new(),
                 order: Vec::new(),
+                bottom: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 linked: BTreeMap::new(),
@@ -2942,6 +3006,7 @@ mod tests {
             next_id: 1,
             projects: Vec::new(),
             order: Vec::new(),
+            bottom: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             linked: BTreeMap::new(),

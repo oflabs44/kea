@@ -43,8 +43,8 @@ use crate::link::{Link, Trouble};
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
-    Closed, GoesTo, Linked, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Side, Sizing,
-    Toward, refuse,
+    Closed, GoesTo, Linked, Model, NewPlace, PaneRef, Percent, ProjectRef, Refusal, Runs, Side,
+    Sizing, Toward, refuse,
 };
 use crate::notes;
 use crate::nvim::Nvim;
@@ -90,8 +90,9 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.move",
-        "Put a project before or after another one in the sidebar. With a key as `kea events` has it in `order`, also one \
-         of another computer. It is for the window of this computer, and `project list` has the same order",
+        "Give a project another place in the sidebar: before or after another one, or fixed to the bottom, where it is \
+         one row. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
+         window of this computer, and `project list` has the same order",
         project_move,
     );
     all.add_work(
@@ -595,6 +596,10 @@ fields! {
         before: Option<ProjectRef>,
         /// The one that comes before it then
         after: Option<ProjectRef>,
+        /// To the bottom of the sidebar. Beside a project of the list, or with `top`, it comes back up
+        bottom: Option<bool>,
+        /// To the top of the list
+        top: Option<bool>,
         /// For the window: the keys of all projects that it shows, in their order
         among: ProjectKeys,
     }
@@ -2875,7 +2880,10 @@ fn path_of(folder: &Text) -> PathBuf {
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
     let all = draft.model.projects.iter();
     let mut projects: Vec<_> = all.filter(|project| Hears::caller_of(project)).collect();
-    projects.sort_by_key(|project| project.key(&draft.machine).rank(&draft.model.order));
+    projects.sort_by_key(|project| {
+        let key = project.key(&draft.machine);
+        key.place(&draft.model.order, &draft.model.bottom)
+    });
     let projects = projects.into_iter().map(|p| shown((**p).clone()));
     Ok(Projects {
         projects: projects.collect(),
@@ -2948,15 +2956,23 @@ fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Ref
 }
 
 fn project_move(draft: &mut Draft, args: ProjectMove) -> Result<Nothing, Refusal> {
-    let (side, other) = match (&args.before, &args.after) {
-        (Some(other), None) => (Side::Before, other),
-        (None, Some(other)) => (Side::After, other),
+    let is_set = |flag: Option<bool>| flag == Some(true);
+    let to = match (
+        &args.before,
+        &args.after,
+        is_set(args.bottom),
+        is_set(args.top),
+    ) {
+        (Some(other), None, false, false) => NewPlace::Beside(Side::Before, other),
+        (None, Some(other), false, false) => NewPlace::Beside(Side::After, other),
+        (None, None, true, false) => NewPlace::Bottom,
+        (None, None, false, true) => NewPlace::First,
         _ => {
-            let why = "say where it goes: before another project, or after one";
+            let why = "say one place: before another project, after one, the bottom, or the top";
             return refuse(Reason::InvalidParams, why);
         }
     };
-    let what = (&args.project, side, other);
+    let what = (&args.project, to);
     (draft.model).move_project(what, args.among.0, &draft.machine)?;
     Ok(Nothing {})
 }
@@ -3063,7 +3079,7 @@ fn remove_project(draft: &mut Draft, project: &ProjectRef) -> Result<(), Refusal
         return refuse(Reason::NotEmpty, why);
     }
     let gone = draft.model.projects.remove(at).key(&draft.machine);
-    draft.model.order.retain(|key| *key != gone);
+    draft.model.forget_place(&gone);
     Ok(())
 }
 
