@@ -1,6 +1,7 @@
 //! The saved conversations on this disk: `conversations/<project>/<agent>-<ID>/` in the folder of the profile. The
 //! protocol describes the files, because they stay for years and other computers get the same ones.
 //!
+//! - `project.json` beside them has the names of the project that stay, because its number does not.
 //! - `parts/000001.gz` and so on: each is written once, and never changed.
 //! - `conversation.json` says which parts make which file. It is swapped last, so a save counts as a whole or not at all.
 //!   A part that it does not name is of a save that did not finish, or of an older form: nobody reads it.
@@ -15,17 +16,20 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use kea_protocol::state::ProjectId;
+use kea_protocol::hello::MachineId;
+use kea_protocol::state::{Owner, Place, Project, ProjectId, ProjectKey};
 use kea_protocol::text::Text;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::claude::{self, Index, Unreadable};
+use super::claude::{self, Index, MOST_OUTPUT, Unreadable};
 use crate::file;
 use crate::resume::{KEEPS, Keeps};
 
@@ -33,6 +37,9 @@ use crate::resume::{KEEPS, Keeps};
 const FOLDER: &str = "conversations";
 const LIST: &str = "conversation.json";
 const PARTS: &str = "parts";
+const PROJECT: &str = "project.json";
+/// Behind the ID in the name of a folder, for a second conversation with the same one. Nobody makes one yet.
+const SECOND: char = '+';
 /// Raise it when an older Kea would do something wrong with the files, also when it would drop a new field.
 const VERSION: u32 = 1;
 /// Of a part, before it is packed. A connection to the account takes 32 MiB in one message, and to read from the middle,
@@ -54,12 +61,57 @@ pub struct Which {
     pub id: String,
 }
 
+/// A project, and how its conversations are found when it left this computer and came back with another number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub id: ProjectId,
+    pub name: String,
+    /// No other project of the person has one of these: its ID in the account, and where it was made.
+    pub names: Vec<String>,
+    /// Only the account knows where one in it was made. Until it says so, this is a guess.
+    pub is_guess: bool,
+}
+
+impl Named {
+    pub fn of(project: &Project, machine: &MachineId) -> Named {
+        let key = String::from(project.key(machine));
+        let names = match (&project.owner, &project.place) {
+            (Owner::Guest { guest_of }, _) => {
+                (guest_of.project.cloud.clone().into_iter().chain([key])).collect()
+            }
+            (Owner::Here {}, Place::Cloud { .. }) => {
+                vec![key, ProjectKey::local(machine, project.id).into()]
+            }
+            // Only this one: what is said in a local project must not come to one in the account.
+            (Owner::Here {}, Place::Local) => vec![key],
+        };
+        Named {
+            id: project.id,
+            name: project.name.clone(),
+            names,
+            is_guess: !project.place.is_local(),
+        }
+    }
+}
+
+/// What `project.json` has.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct OfProject {
+    /// The version.
+    saved: u32,
+    names: Vec<String>,
+    /// At the last save, for a person who finds these files.
+    name: String,
+}
+
 /// What `conversation.json` has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     /// The version.
     saved: u32,
-    pub project: Of,
+    /// Its folder.
+    #[serde(skip)]
+    place: PathBuf,
     pub agent: String,
     pub id: String,
     /// The one of `files` with the conversation itself. Others can have the same ID in another folder of the agent.
@@ -76,13 +128,28 @@ pub struct Saved {
     /// What a file of the agent was, when its beginning is not the same any more. Nothing else has it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<Before>,
+    /// Files of the agent that Kea could not read at the last save, and why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    without: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Of {
-    pub id: ProjectId,
-    /// At the last save, for a person who finds these files.
-    pub name: String,
+/// One that is there, and cannot be read.
+#[derive(Debug)]
+pub struct Unread {
+    place: PathBuf,
+    pub agent: String,
+    pub id: String,
+    /// When its list was written, in seconds since 1970.
+    pub at: u64,
+    pub why: Trouble,
+}
+
+/// What a save did.
+#[derive(Debug, Default, PartialEq)]
+pub struct Done {
+    pub is_new: bool,
+    /// So many parts are found lost now, and nothing has them any more.
+    pub lost: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -100,10 +167,22 @@ struct Part {
     part: u64,
     /// Where it ends in the file.
     until: u64,
-    /// Of the packed part.
+    /// Of the packed part, as the hash is.
     size: u64,
-    /// Of the file from its beginning until there.
     sha256: String,
+    /// The hash of the file from its beginning until there.
+    file_sha256: String,
+    /// The disk does not have it any more, and neither does the agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lost: bool,
+}
+
+impl Part {
+    /// Whether the disk still has it. To read all of them takes too long, so only the size counts.
+    fn is_in(&self, parts: &Path) -> bool {
+        let about = fs::symlink_metadata(parts.join(name_of(self.part)));
+        about.is_ok_and(|about| about.is_file() && about.len() == self.size)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -127,6 +206,10 @@ impl Kept {
     fn len(&self) -> u64 {
         self.parts.last().map_or(0, |part| part.until)
     }
+
+    fn is_in(&self, parts: &Path) -> bool {
+        self.parts.iter().all(|part| part.is_in(parts))
+    }
 }
 
 impl Saved {
@@ -136,12 +219,41 @@ impl Saved {
             .files
             .iter()
             .filter(|(name, _)| name.starts_with(OF_AGENT));
-        let before = self.before.iter().flat_map(|before| &before.parts);
-        let parts = self.files.values().flat_map(|kept| &kept.parts);
         (
             own.map(|(_, kept)| kept.len()).sum(),
-            parts.chain(before).map(|part| part.size).sum(),
+            self.parts().map(|part| part.size).sum(),
         )
+    }
+
+    fn parts(&self) -> impl Iterator<Item = &Part> {
+        let before = self.before.iter().flat_map(|before| &before.parts);
+        (self.files.values().flat_map(|kept| &kept.parts)).chain(before)
+    }
+
+    /// Whether a part went away that nobody knows of yet.
+    pub fn has_lost(&self) -> bool {
+        let folder = self.place.join(PARTS);
+        self.parts().any(|part| !part.lost && !part.is_in(&folder))
+    }
+
+    /// What of the agent's conversation is not here.
+    pub fn lacks(&self) -> Option<String> {
+        let lost = self.parts().any(|part| part.lost);
+        let lost = lost.then(|| "the disk lost a part of it".to_owned());
+        let form = self.form.missing.as_ref();
+        let form = form.map(|why| format!("'show' does not have all of it: {why}"));
+        let without = self.without.iter().map(|(name, why)| {
+            let name = name.rsplit('/').next().unwrap_or(name);
+            format!("the file {name} is not saved: {why}")
+        });
+        let all: Vec<_> = lost.into_iter().chain(form).chain(without).collect();
+        (!all.is_empty()).then(|| all.join(". "))
+    }
+
+    /// Whether another one has this ID too, and came first.
+    pub fn is_second(&self) -> bool {
+        let name = self.place.file_name().unwrap_or_default();
+        name.to_string_lossy().contains(SECOND)
     }
 
     /// Where the agent has the file. `None`: this Kea does not know the agent.
@@ -159,12 +271,27 @@ impl Saved {
     }
 
     pub fn which(&self) -> Option<Which> {
-        Some(Which {
-            project: self.project.id,
-            agent: keeps(&self.agent)?.agent,
-            id: self.id.clone(),
-        })
+        which(&self.place, &self.agent, &self.id)
     }
+}
+
+impl Unread {
+    pub fn which(&self) -> Option<Which> {
+        which(&self.place, &self.agent, &self.id)
+    }
+}
+
+fn which(place: &Path, agent: &str, id: &str) -> Option<Which> {
+    Some(Which {
+        project: ProjectId(number_of(place.parent()?)?),
+        agent: keeps(agent)?.agent,
+        id: id.to_owned(),
+    })
+}
+
+/// Of the folder of a project.
+fn number_of(folder: &Path) -> Option<u64> {
+    folder.file_name()?.to_str()?.parse().ok()
 }
 
 /// Why something is not saved, or cannot be read. No text of a conversation is in it.
@@ -207,92 +334,199 @@ pub struct Mark {
 #[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
+    /// Two at the same time could write one file: the names of a project, or what comes back to an agent.
+    alone: Arc<Mutex<()>>,
 }
 
 impl Store {
     pub fn new(profile: &Path) -> Store {
         let folder = profile.join(FOLDER);
-        Store { folder }
+        Store {
+            folder,
+            alone: Arc::default(),
+        }
     }
 
     /// The highest number of a project that has something here. When the state is lost, a new project must not get the
     /// conversations of an old one.
     pub fn highest_project(&self) -> u64 {
-        self.projects().into_iter().max().unwrap_or(0)
+        let folders = self.projects().into_iter();
+        folders.filter_map(|one| number_of(&one)).max().unwrap_or(0)
     }
 
-    fn projects(&self) -> Vec<u64> {
+    /// The folder of each project.
+    fn projects(&self) -> Vec<PathBuf> {
         let folders = fs::read_dir(&self.folder).into_iter().flatten().flatten();
-        folders
-            .filter_map(|folder| folder.file_name().to_str()?.parse().ok())
-            .collect()
+        let folders = folders.map(|folder| folder.path());
+        folders.filter(|one| number_of(one).is_some()).collect()
     }
 
-    fn folder_of(&self, project: ProjectId, agent: &str, id: &str) -> PathBuf {
-        let project = self.folder.join(project.0.to_string());
-        project.join(format!("{agent}-{id}"))
+    fn own(&self, project: ProjectId) -> PathBuf {
+        self.folder.join(project.0.to_string())
     }
 
-    /// Of one project, or of all of them. What cannot be read is left out.
-    pub fn all(&self, project: Option<ProjectId>) -> Vec<Saved> {
-        let projects = project.map_or_else(|| self.projects(), |project| vec![project.0]);
-        let folders = projects.into_iter().flat_map(|project| {
-            let folder = self.folder.join(project.to_string());
-            fs::read_dir(folder).into_iter().flatten().flatten()
-        });
-        folders
-            .filter_map(|folder| read(&folder.path()).ok()?)
-            .collect()
+    /// The names of a project now. Those that the account said before are better than a guess.
+    fn names_of(&self, project: &Named) -> Vec<String> {
+        let known = names_in(&self.own(project.id));
+        let is_known = project.is_guess && known.contains(&project.names[0]);
+        match is_known {
+            true => known,
+            false => project.names.clone(),
+        }
+    }
+
+    /// Its folder, and those that it had with another number.
+    fn folders_of(&self, project: &Named) -> Vec<PathBuf> {
+        let (own, names) = (self.own(project.id), self.names_of(project));
+        let is_it = |one: &PathBuf| *one != own && share(&names_in(one), &names);
+        let others: Vec<_> = self.projects().into_iter().filter(is_it).collect();
+        [vec![own], others].concat()
+    }
+
+    pub fn has_folder(&self, project: ProjectId) -> bool {
+        self.own(project).is_dir()
+    }
+
+    /// Writes down which project it is, before something of it is saved, and when that changes.
+    pub fn name(&self, project: &Named) -> Result<(), Trouble> {
+        let _alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = self.own(project.id);
+        let now = OfProject {
+            saved: VERSION,
+            names: self.names_of(project),
+            name: project.name.clone(),
+        };
+        let old = match json::<OfProject>(&own.join(PROJECT)) {
+            Ok(old) => old,
+            Err(Trouble::Damaged(_)) => None,
+            Err(why) => return Err(why),
+        };
+        if old.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        make(&own)?;
+        // Those that it had with another number go with it. Its own is last: until then, the next time does it again.
+        let old = old.map_or_else(Vec::new, |old| old.names);
+        let is_other = |one: &PathBuf| *one != own && share(&names_in(one), &old);
+        let others = self.projects().into_iter().filter(is_other);
+        let bytes = serde_json::to_vec(&now).expect("it has only string keys");
+        for folder in others.chain([own.clone()]) {
+            file::swap(&folder, PROJECT, &bytes)?;
+            wrote();
+        }
+        Ok(())
+    }
+
+    /// The one of these projects that a saved conversation belongs to.
+    pub fn project_with(&self, saved: &Saved, all: &[Named]) -> Option<ProjectId> {
+        let folder = saved.place.parent()?;
+        let is_own = |project: &&Named| self.own(project.id) == folder;
+        let is_it = |project: &&Named| self.folders_of(project).iter().any(|one| one == folder);
+        let found = all.iter().find(is_own).or_else(|| all.iter().find(is_it));
+        found.map(|project| project.id)
+    }
+
+    /// Of one project, or of all of them.
+    pub fn all(&self, project: Option<&Named>) -> Vec<Result<Saved, Unread>> {
+        let projects = project.map_or_else(|| self.projects(), |one| self.folders_of(one));
+        let folders = projects.into_iter();
+        let folders = folders.flat_map(|one| fs::read_dir(one).into_iter().flatten().flatten());
+        let one = |place: PathBuf| {
+            let why = match read(&place) {
+                Ok(saved) => return saved.map(Ok),
+                Err(why) => why,
+            };
+            let (agent, id) = place.file_name()?.to_str()?.split_once('-')?;
+            let written = place.join(LIST).metadata().ok();
+            Some(Err(Unread {
+                agent: agent.to_owned(),
+                id: id.split(SECOND).next()?.to_owned(),
+                at: written
+                    .and_then(|about| modified(&about))
+                    .map_or(0, |(at, _)| at),
+                why,
+                place,
+            }))
+        };
+        folders.filter_map(|folder| one(folder.path())).collect()
     }
 
     /// The conversation with this ID that was saved last, in one project or in any.
-    pub fn find(&self, project: Option<ProjectId>, id: &str) -> Result<Option<Saved>, Trouble> {
-        let projects = project.map_or_else(|| self.projects(), |project| vec![project.0]);
-        let mut newest: Option<Saved> = None;
+    pub fn find(&self, project: Option<&Named>, id: &str) -> Result<Option<Saved>, Trouble> {
+        let projects = project.map_or_else(|| self.projects(), |one| self.folders_of(one));
+        let (mut newest, mut trouble) = (None::<Saved>, None);
         for project in projects {
             for keeps in &KEEPS {
-                let found = read(&self.folder_of(ProjectId(project), keeps.agent, id))?;
-                if let Some(found) = found
-                    && newest.as_ref().is_none_or(|newest| newest.at < found.at)
-                {
-                    newest = Some(found);
+                match read(&project.join(format!("{}-{id}", keeps.agent))) {
+                    Ok(Some(found)) => {
+                        if newest.as_ref().is_none_or(|newest| newest.at < found.at) {
+                            newest = Some(found);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(why) => trouble = Some(why),
                 }
             }
         }
-        Ok(newest)
+        match (newest, trouble) {
+            (None, Some(why)) => Err(why),
+            (newest, _) => Ok(newest),
+        }
     }
 
-    /// Saves what is new since the last time. `file`: the one of the agent, in the folder where it keeps them. Whether
-    /// there was something new.
+    /// Where this conversation is, or will be. One that the project had with another number goes on there.
+    fn folder_for(&self, which: &Which, project: Option<&Named>) -> PathBuf {
+        let name = format!("{}-{}", which.agent, which.id);
+        let own = self.own(which.project).join(&name);
+        let folders = project.map_or_else(Vec::new, |project| self.folders_of(project));
+        let mut folders = folders.into_iter().map(|folder| folder.join(&name));
+        folders
+            .find(|folder| folder.join(LIST).exists())
+            .unwrap_or(own)
+    }
+
+    /// Saves what is new since the last time, and looks if all from before is still there. `project`: `None` when it is
+    /// not in Kea any more. `file`: the one of the agent, in the folder where it keeps them. `None`: it has none.
     pub fn save(
         &self,
         which: &Which,
-        name: Option<&str>,
+        project: Option<&Named>,
         home: &Path,
-        file: &Path,
-    ) -> Result<bool, Trouble> {
+        file: Option<&Path>,
+    ) -> Result<Done, Trouble> {
+        let Some(file) = file else {
+            let folder = self.folder_for(which, project);
+            return match read(&folder) {
+                Ok(Some(before)) => finish(&before.clone(), before, &folder),
+                Err(why @ Trouble::Disk(_)) => Err(why),
+                // Whoever looks at the list sees it.
+                Ok(None) | Err(Trouble::Newer | Trouble::Damaged(_)) => Ok(Done::default()),
+            };
+        };
         let keeps = keeps(which.agent).ok_or(Trouble::Damaged("an unknown agent"))?;
         let own = file.strip_prefix(home.join(keeps.folder)).ok();
         let own = own.and_then(|own| Some(format!("{OF_AGENT}{}", own.to_str()?)));
         let own = own.ok_or_else(|| io::Error::other("the file is in no folder of the agent"))?;
         // Before anything is written: without it, there is nothing to save.
         let main = claude::open(file, 0)?;
-        let folder = self.folder_of(which.project, which.agent, &which.id);
+        // Before it looks for the folder: with other names, the older ones of the project would not be found.
+        if let Some(project) = project {
+            self.name(project)?;
+        }
+        let folder = self.folder_for(which, project);
         let before = match read(&folder) {
             Ok(Some(saved)) => saved,
             Ok(None) => begin(&folder, which, &own, 1)?,
             Err(Trouble::Damaged(_)) => {
-                let aside = format!("{LIST}.broken-{}", seconds());
-                fs::rename(folder.join(LIST), folder.join(aside))?;
+                // Until the new one takes its place, the damaged one stays there too.
+                let aside = format!("{LIST}.broken-{}", file::random()?);
+                fs::hard_link(folder.join(LIST), folder.join(aside))?;
                 begin(&folder, which, &own, highest_part(&folder) + 1)?
             }
             Err(why) => return Err(why),
         };
         let mut now = before.clone();
         now.file = own;
-        if let Some(name) = name {
-            now.project.name = name.to_owned();
-        }
         let mut writes = Writes {
             folder: folder.join(PARTS),
             next: now.next,
@@ -302,14 +536,12 @@ impl Store {
             return Err(why);
         }
         now.next = writes.next;
-        if now == before {
-            return Ok(false);
+        if now != before {
+            now.at = seconds();
         }
-        now.at = seconds();
         file::sync(&File::open(&writes.folder)?)?;
         wrote();
-        write(&folder, &now)?;
-        Ok(true)
+        finish(&before, now, &folder)
     }
 
     /// A part of the common form as it was saved, of `most` bytes at most, and where the next one begins.
@@ -329,11 +561,14 @@ impl Store {
                 (is_there.then_some(from.at)).ok_or(Trouble::Damaged("this part of it changed"))?
             }
         };
-        let folder = self.folder_of(saved.project.id, &saved.agent, &saved.id);
         let mut bytes = Vec::new();
-        Content::of(&folder, parts, at)
+        let read = Content::of(&saved.place, parts, at)
             .take(most as u64)
-            .read_to_end(&mut bytes)?;
+            .read_to_end(&mut bytes);
+        read.map_err(|why| match parts.iter().any(|part| part.lost) {
+            true => LOST,
+            false => why.into(),
+        })?;
         // It can end in the middle of a character.
         let whole = match std::str::from_utf8(&bytes) {
             Ok(text) => text.len(),
@@ -362,8 +597,9 @@ impl Store {
     /// Puts the files of the agent back where it had them. One that is there stays as it is. The conversation itself is
     /// last, so when it is there, all else is.
     pub fn put_back(&self, saved: &Saved, home: &Path) -> Result<(), Trouble> {
+        let _alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
         let keeps = keeps(&saved.agent).ok_or(Trouble::Damaged("an unknown agent"))?;
-        let folder = self.folder_of(saved.project.id, &saved.agent, &saved.id);
+        let parts = saved.place.join(PARTS);
         // The helpers and the long outputs of this file, and not those of another one with the same ID.
         let beside = saved.file.rsplit_once('.').map_or("", |(name, _)| name);
         let is_beside =
@@ -376,19 +612,77 @@ impl Store {
             if fs::symlink_metadata(&to).is_ok() {
                 continue;
             }
-            put(&to, Content::of(&folder, &kept.parts, 0), kept)?;
+            if kept.is_in(&parts) {
+                let new = self
+                    .draft_of(&to)
+                    .ok_or(Trouble::Damaged("a strange name"))?;
+                put(&new, &to, Content::of(&saved.place, &kept.parts, 0), kept)?;
+            } else if *name == saved.file {
+                return Err(LOST);
+            }
         }
         Ok(())
     }
+
+    /// Where a file that comes back to an agent is written first. The next server knows this name.
+    fn draft_of(&self, to: &Path) -> Option<PathBuf> {
+        let mut hash = Sha256::new();
+        for name in [self.folder.as_os_str(), to.file_name()?] {
+            hash.update(name.as_encoded_bytes());
+            hash.update([0]);
+        }
+        Some(to.with_file_name(format!(".kea-{}", &hex(&hash)[..32])))
+    }
+
+    /// Takes away what a server that was killed left in the folders of the agents while it put something back.
+    pub fn tidy(&self, saved: &Saved, home: &Path) {
+        let _alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(keeps) = keeps(&saved.agent) else {
+            return;
+        };
+        let places = (saved.files.keys()).filter_map(|name| place_of(home, keeps, name));
+        for new in places.filter_map(|to| self.draft_of(&to)) {
+            let _ = fs::remove_file(new);
+        }
+    }
+}
+
+const LOST: Trouble = Trouble::Damaged("the disk lost a part of it");
+
+fn share(some: &[String], others: &[String]) -> bool {
+    some.iter().any(|name| others.contains(name))
+}
+
+/// The names of the project with this folder.
+fn names_in(folder: &Path) -> Vec<String> {
+    let known = json::<OfProject>(&folder.join(PROJECT)).ok().flatten();
+    known.map_or_else(Vec::new, |known| known.names)
+}
+
+/// Marks what is lost, and writes the list when it is another one.
+fn finish(before: &Saved, mut now: Saved, folder: &Path) -> Result<Done, Trouble> {
+    let is_new = now != *before;
+    let parts = folder.join(PARTS);
+    let files = now.files.values_mut().flat_map(|kept| &mut kept.parts);
+    let old = now.before.iter_mut().flat_map(|before| &mut before.parts);
+    let mut lost = 0;
+    for part in files.chain(old) {
+        let is_lost = !part.is_in(&parts);
+        lost += usize::from(is_lost && !part.lost);
+        part.lost = is_lost;
+    }
+    if now != *before {
+        write(folder, &now)?;
+    }
+    Ok(Done { is_new, lost })
 }
 
 /// Writes a new file as a whole, or none, and never over another one.
-fn put(to: &Path, mut content: impl Read, kept: &Kept) -> Result<(), Trouble> {
+fn put(new: &Path, to: &Path, mut content: impl Read, kept: &Kept) -> Result<(), Trouble> {
     let folder = to.parent().ok_or(Trouble::Damaged("a strange name"))?;
     make(folder)?;
-    let new = folder.join(format!(".kea-{}", file::random()?));
     let written = (|| {
-        let mut file = private(&new)?;
+        let mut file = private(new)?;
         let (mut hash, mut bytes) = (Sha256::new(), vec![0; 1 << 20]);
         loop {
             let read = content.read(&mut bytes)?;
@@ -401,18 +695,19 @@ fn put(to: &Path, mut content: impl Read, kept: &Kept) -> Result<(), Trouble> {
         let is_it = kept
             .parts
             .last()
-            .is_none_or(|last| last.sha256 == hex(&hash));
+            .is_none_or(|last| last.file_sha256 == hex(&hash));
         if !is_it {
             return Err(Trouble::Damaged("a part is another one"));
         }
         file::sync(&file)?;
+        wrote();
         // Not `rename`, which takes the place of what is there.
-        match fs::hard_link(&new, to) {
+        match fs::hard_link(new, to) {
             Err(why) if why.kind() != ErrorKind::AlreadyExists => Err(why.into()),
             _ => Ok(()),
         }
     })();
-    let _ = fs::remove_file(&new);
+    let _ = fs::remove_file(new);
     written?;
     Ok(file::sync(&File::open(folder)?)?)
 }
@@ -447,11 +742,19 @@ fn hex(hash: &Sha256) -> String {
 
 /// `None`: nothing is saved there.
 fn read(folder: &Path) -> Result<Option<Saved>, Trouble> {
+    let saved = json::<Saved>(&folder.join(LIST))?;
+    Ok(saved.map(|saved| Saved {
+        place: folder.to_owned(),
+        ..saved
+    }))
+}
+
+fn json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Trouble> {
     #[derive(Deserialize)]
     struct Version {
         saved: u32,
     }
-    let bytes = match fs::read(folder.join(LIST)) {
+    let bytes = match fs::read(path) {
         Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Ok(None);
         }
@@ -478,10 +781,7 @@ fn begin(folder: &Path, which: &Which, own: &str, next: u64) -> Result<Saved, Tr
     make(&folder.join(PARTS))?;
     let saved = Saved {
         saved: VERSION,
-        project: Of {
-            id: which.project,
-            name: String::new(),
-        },
+        place: folder.to_owned(),
         agent: which.agent.to_owned(),
         id: which.id.clone(),
         file: own.to_owned(),
@@ -492,6 +792,7 @@ fn begin(folder: &Path, which: &Which, own: &str, next: u64) -> Result<Saved, Tr
         files: BTreeMap::new(),
         form: Form::default(),
         before: Vec::new(),
+        without: BTreeMap::new(),
     };
     write(folder, &saved)?;
     Ok(saved)
@@ -537,8 +838,16 @@ struct Writes {
     next: u64,
 }
 
+/// The parts of a file now.
+struct Followed {
+    parts: Vec<Part>,
+    /// So many of those from before still are its beginning.
+    same: usize,
+}
+
 impl Writes {
-    fn part(&mut self, bytes: &[u8]) -> io::Result<(u64, u64)> {
+    /// `hash`: of the file until the end of this part.
+    fn part(&mut self, bytes: &[u8], until: u64, hash: &Sha256) -> io::Result<Part> {
         let mut packed = GzEncoder::new(Vec::new(), Compression::default());
         packed.write_all(bytes)?;
         let packed = packed.finish()?;
@@ -549,7 +858,14 @@ impl Writes {
         file.write_all(&packed)?;
         file::sync(&file)?;
         wrote();
-        Ok((part, packed.len() as u64))
+        Ok(Part {
+            part,
+            until,
+            size: packed.len() as u64,
+            sha256: hex(&Sha256::new_with_prefix(&packed)),
+            file_sha256: hex(hash),
+            lost: false,
+        })
     }
 
     /// The disk is full, or something else is wrong: what no list names gives its room back.
@@ -559,45 +875,50 @@ impl Writes {
         }
     }
 
-    /// Compares a file with its parts from before, and writes what is new. Gives how many of those still are its
-    /// beginning, and the new ones. `open`: the file from this byte on.
+    /// Compares a file with its parts from before, and writes what is new, and what the disk lost. `open`: the file from
+    /// this byte on.
     fn follow<R: Read>(
         &mut self,
-        parts: &[Part],
+        old: &[Part],
         open: impl Fn(u64) -> io::Result<R>,
-    ) -> io::Result<(usize, Vec<Part>)> {
-        let mut bytes = Vec::new();
-        let (mut hash, mut at, mut same) = (Sha256::new(), 0, 0);
+    ) -> io::Result<Followed> {
+        let (mut parts, mut bytes) = (Vec::new(), Vec::new());
+        let (mut hash, mut at) = (Sha256::new(), 0);
         let mut reader = open(0)?;
-        for part in parts {
+        for part in old {
             let mut now = hash.clone();
             let read = io::copy(
                 &mut (&mut reader).take(part.until - at),
                 &mut Hashing(&mut now),
             )?;
-            if at + read < part.until || hex(&now) != part.sha256 {
+            if at + read < part.until || hex(&now) != part.file_sha256 {
                 reader = open(at)?;
                 break;
             }
+            if part.is_in(&self.folder) {
+                parts.push(part.clone());
+            } else {
+                bytes.clear();
+                (open(at)?.take(part.until - at)).read_to_end(&mut bytes)?;
+                hash.update(&bytes);
+                if hex(&hash) != part.file_sha256 {
+                    return Err(io::Error::other("the file changed while Kea read it"));
+                }
+                parts.push(self.part(&bytes, part.until, &hash)?);
+                reader = open(part.until)?;
+            }
             (hash, at) = (now, part.until);
-            same += 1;
         }
-        let mut new = Vec::new();
+        let same = parts.len();
         loop {
             bytes.clear();
             (&mut reader).take(MOST_PART).read_to_end(&mut bytes)?;
             if bytes.is_empty() {
-                return Ok((same, new));
+                return Ok(Followed { parts, same });
             }
             hash.update(&bytes);
             at += bytes.len() as u64;
-            let (part, size) = self.part(&bytes)?;
-            new.push(Part {
-                part,
-                until: at,
-                size,
-                sha256: hex(&hash),
-            });
+            parts.push(self.part(&bytes, at, &hash)?);
         }
     }
 }
@@ -622,13 +943,22 @@ fn collect(
 ) -> Result<(), Trouble> {
     let before = now.files.clone();
     let own = now.file.clone();
-    let mut sides = Vec::new();
     let beside = own.rsplit_once('.').map_or(&*own, |(name, _)| name);
-    side_files(&path.with_extension(""), beside, 0, &mut sides);
-    for (name, path) in sides {
-        // It can be gone by now.
-        let Ok(file) = claude::open(&path, libc::O_NOFOLLOW) else {
-            continue;
+    let outputs = format!("{beside}/tool-results/");
+    let folder = path.with_extension("");
+    let mut sides = Sides::default();
+    if fs::symlink_metadata(&folder).is_ok_and(|about| about.is_dir()) {
+        sides.look(&folder, beside, 0);
+    }
+    now.without = sides.without;
+    for (name, path) in sides.files {
+        let file = match claude::open(&path, libc::O_NOFOLLOW) {
+            Ok(file) => file,
+            Err(why) if why.kind() == ErrorKind::NotFound => continue,
+            Err(why) => {
+                now.without.insert(name, why.to_string());
+                continue;
+            }
         };
         let has_lines = path
             .extension()
@@ -636,11 +966,22 @@ fn collect(
         keep(now, writes, (name, &file, has_lines))?;
     }
     let len = keep(now, writes, (own, &main, true))?;
-    if now.files == before && now.form.missing.is_none() {
+    let is_whole =
+        |(name, kept): (&String, &Kept)| name.starts_with(OF_AGENT) || kept.is_in(&writes.folder);
+    if now.files == before && now.form.missing.is_none() && now.files.iter().all(is_whole) {
         return Ok(());
     }
+    // What the agent deleted since is still in the form.
+    let (place, files) = (now.place.clone(), now.files.clone());
+    let outputs = move |name: &str| {
+        let kept = files.get(&format!("{outputs}{name}"))?;
+        let mut bytes = Vec::new();
+        let content = Content::of(&place, &kept.parts, 0);
+        content.take(MOST_OUTPUT).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    };
     let index = match Index::of(path, Some(len)) {
-        Ok(index) => index,
+        Ok(index) => index.or_saved(Box::new(outputs)),
         Err(why) => return lacks(now, why),
     };
     keep_form(now, writes, &index)
@@ -656,20 +997,42 @@ fn lacks(now: &mut Saved, why: Unreadable) -> Result<(), Trouble> {
     Ok(())
 }
 
-/// All files in this folder, also in those that are in it. A link can lead to anything, so none counts.
-fn side_files(folder: &Path, name: &str, depth: usize, to: &mut Vec<(String, PathBuf)>) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let (Ok(kind), Some(own)) = (
-            entry.file_type(),
-            entry.file_name().to_str().map(str::to_owned),
-        ) else {
-            continue;
+/// The files beside a conversation, each with its name here.
+#[derive(Default)]
+struct Sides {
+    files: Vec<(String, PathBuf)>,
+    /// What cannot be read, and why.
+    without: BTreeMap<String, String>,
+}
+
+impl Sides {
+    /// All files in this folder, also in those that are in it. A link can lead to anything, so none counts.
+    fn look(&mut self, folder: &Path, name: &str, depth: usize) {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(why) if why.kind() == ErrorKind::NotFound => return,
+            Err(why) => {
+                self.without.insert(name.to_owned(), why.to_string());
+                return;
+            }
         };
-        let name = format!("{name}/{own}");
-        if kind.is_file() {
-            to.push((name, entry.path()));
-        } else if kind.is_dir() && depth < DEEPEST {
-            side_files(&entry.path(), &name, depth + 1, to);
+        for entry in entries.flatten() {
+            let (own, kind) = (entry.file_name(), entry.file_type());
+            let name = format!("{name}/{}", own.to_string_lossy());
+            let is_folder = match kind {
+                Ok(kind) if kind.is_file() => false,
+                Ok(kind) if kind.is_dir() => true,
+                _ => continue,
+            };
+            if own.to_str().is_none() {
+                self.without.insert(name, "its name is no text".to_owned());
+            } else if !is_folder {
+                self.files.push((name, entry.path()));
+            } else if depth < DEEPEST {
+                self.look(&entry.path(), &name, depth + 1);
+            } else {
+                self.without.insert(name, "it is too deep".to_owned());
+            }
         }
     }
 }
@@ -688,7 +1051,8 @@ fn keep(
         false => about.len(),
     };
     let old = now.files.get(&name).cloned().unwrap_or_default();
-    if now.files.contains_key(&name) && old.modified == modified && old.len() == len {
+    let is_same = old.modified == modified && old.len() == len && old.is_in(&writes.folder);
+    if now.files.contains_key(&name) && is_same {
         return Ok(len);
     }
     let open = |from: u64| {
@@ -696,8 +1060,7 @@ fn keep(
         file.seek(SeekFrom::Start(from))?;
         Ok(file.take(len.saturating_sub(from)))
     };
-    let (same, new) = writes.follow(&old.parts, open)?;
-    let parts = [&old.parts[..same], &new].concat();
+    let Followed { parts, same } = writes.follow(&old.parts, open)?;
     if same < old.parts.len() {
         now.before.push(Before {
             file: name.clone(),
@@ -740,7 +1103,7 @@ fn keep_form(now: &mut Saved, writes: &mut Writes, index: &Index) -> Result<(), 
         Ok(reader)
     };
     let old = now.files.get(FORM).cloned().unwrap_or_default().parts;
-    let (same, new) = match writes.follow(&old, open) {
+    let Followed { parts, same } = match writes.follow(&old, open) {
         Ok(done) => done,
         // Of the reader of the agent's file, and of nothing else.
         Err(why) if why.kind() == ErrorKind::InvalidData => {
@@ -757,8 +1120,11 @@ fn keep_form(now: &mut Saved, writes: &mut Writes, index: &Index) -> Result<(), 
             Err(why) => return lacks(now, why),
         }
     }
-    let known = same.checked_sub(1).map_or(0, |last| old[last].until);
+    let mut pictures = (now.files.iter()).filter(|(name, _)| name.starts_with(PICTURES));
+    let has_all = pictures.all(|(_, kept)| kept.is_in(&writes.folder));
     // The pictures of what is before it are there already.
+    let known = same.checked_sub(1).filter(|_| has_all);
+    let known = known.map_or(0, |last| old[last].until);
     let steps = with_pictures.into_inner().into_iter();
     for (step, _) in steps.filter(|(_, until)| *until > known) {
         let pictures = match index.pictures(step) {
@@ -767,15 +1133,15 @@ fn keep_form(now: &mut Saved, writes: &mut Writes, index: &Index) -> Result<(), 
         };
         for (name, bytes) in pictures {
             let name = format!("{PICTURES}{name}");
-            if now.files.contains_key(&name) {
+            let old = now.files.get(&name);
+            if old.is_some_and(|old| old.is_in(&writes.folder)) {
                 continue;
             }
-            let (_, parts) = writes.follow(&[], |_| Ok(&bytes[..]))?;
+            let Followed { parts, .. } = writes.follow(&[], |_| Ok(&bytes[..]))?;
             let modified = None;
             now.files.insert(name, Kept { modified, parts });
         }
     }
-    let parts = [&old[..same], &new].concat();
     let modified = None;
     now.files.insert(FORM.to_owned(), Kept { modified, parts });
     now.form = Form { end, missing: None };
@@ -914,8 +1280,9 @@ mod tests {
         fn save(&self) -> bool {
             let home = self.root.join("home");
             (self.store())
-                .save(&which(), Some("shop"), &home, &self.file())
+                .save(&which(), Some(&shop()), &home, Some(&self.file()))
                 .unwrap()
+                .is_new
         }
 
         fn write(&self, text: &str) {
@@ -935,6 +1302,20 @@ mod tests {
             agent: "claude",
             id: "own".to_owned(),
         }
+    }
+
+    fn shop() -> Named {
+        Named {
+            id: ProjectId(7),
+            name: "shop".to_owned(),
+            names: vec!["here:7".to_owned()],
+            is_guess: false,
+        }
+    }
+
+    /// Where it is saved.
+    fn place_in(store: &Store) -> PathBuf {
+        store.own(ProjectId(7)).join("claude-own")
     }
 
     fn said(id: &str, before: &str, text: &str) -> String {
@@ -963,7 +1344,7 @@ mod tests {
         let Some(saved) = store.find(None, "own").unwrap() else {
             return String::new();
         };
-        let folder = store.folder_of(ProjectId(7), "claude", "own");
+        let folder = place_in(store);
         let kept = saved.files.get(&saved.file).cloned().unwrap_or_default();
         let mut text = String::new();
         let mut content = Content::of(&folder, &kept.parts, 0);
@@ -1048,7 +1429,7 @@ mod tests {
                 let has = saved_file(&store);
                 assert!(has == turns[at - 1] || has == turns[at], "{at}: {has}");
                 let home = place.root.join("home");
-                (store.save(&which(), None, &home, &place.file())).unwrap();
+                (store.save(&which(), None, &home, Some(&place.file()))).unwrap();
                 assert_eq!(saved_file(&store), turns[at]);
                 let saved = store.find(None, "own").unwrap().unwrap();
                 let now = place.store().find(None, "own").unwrap().unwrap();
@@ -1058,7 +1439,7 @@ mod tests {
                 );
                 // Nothing that is named was written over.
                 for before in &saved.before {
-                    let folder = store.folder_of(ProjectId(7), "claude", "own");
+                    let folder = place_in(&store);
                     let mut text = String::new();
                     let mut content = Content::of(&folder, &before.parts, 0);
                     content.read_to_string(&mut text).unwrap();
@@ -1096,7 +1477,7 @@ mod tests {
 
         // A part that is not what was saved comes back as nothing, and not as half of it.
         fs::remove_file(place.file()).unwrap();
-        let folder = store.folder_of(ProjectId(7), "claude", "own").join(PARTS);
+        let folder = place_in(&store).join(PARTS);
         let part = folder.join(name_of(saved.files[&saved.file].parts[0].part));
         let bytes = fs::read(&part).unwrap();
         fs::write(&part, &bytes[..bytes.len() - 9]).unwrap();
@@ -1108,12 +1489,153 @@ mod tests {
             1
         );
 
+        // What a killed server left in the folder of the agent goes at the next start.
+        fs::write(&part, &bytes).unwrap();
+        let left = || {
+            fs::read_dir(place.file().parent().unwrap())
+                .unwrap()
+                .count()
+        };
+        AFTER.set(Some(Box::new(|| panic!("killed"))));
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            store.put_back(&saved, &home)
+        }));
+        AFTER.set(None);
+        assert!(killed.is_err() && left() == 2);
+        place.store().tidy(&saved, &home);
+        assert_eq!(left(), 1);
+
         // Nor does a name lead out of the folder.
         let mut strange = saved.clone();
         strange.file = "agent/../../../out.jsonl".to_owned();
         let kept = saved.files[&saved.file].clone();
         strange.files.insert(strange.file.clone(), kept);
         store.put_back(&strange, &home).unwrap_err();
+    }
+
+    fn has(store: &Store) -> Saved {
+        store.find(None, "own").unwrap().unwrap()
+    }
+
+    /// What else is wrong with the files of the agent is said, and nothing from another place comes with them.
+    #[test]
+    fn what_is_beside_a_conversation_is_saved_or_said() {
+        let place = Place::new("beside");
+        place.write(&said("p1", "", "One"));
+        let beside = place.file().with_extension("");
+        let secret = beside.join("tool-results/b1.txt");
+        fs::write(&secret, "long").unwrap();
+        let allow = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            fs::set_permissions(&secret, mode).unwrap();
+        };
+        allow(0);
+        place.save();
+        let store = place.store();
+        assert!(has(&store).lacks().unwrap().contains("b1.txt"));
+        allow(0o600);
+        place.save();
+        assert_eq!(has(&store).lacks(), None);
+
+        // All that is behind a link is of somebody else.
+        let elsewhere = place.root.join("elsewhere");
+        fs::rename(&beside, &elsewhere).unwrap();
+        fs::write(elsewhere.join("other.txt"), "other").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &beside).unwrap();
+        place.write(&(said("p1", "", "One") + &said("p2", "p1", "Two")));
+        place.save();
+        let saved = has(&store);
+        assert!(!saved.files.keys().any(|name| name.ends_with("other.txt")));
+    }
+
+    /// It gets another number and another ID in the account, and only where it was made stays the same.
+    #[test]
+    fn a_project_is_found_by_its_names_and_a_local_one_only_by_its_own() {
+        let place = Place::new("names");
+        place.write(&said("p1", "", "One"));
+        place.save();
+        let store = place.store();
+        let named = |id, names: &[&str], is_guess| Named {
+            id: ProjectId(id),
+            name: "shop".to_owned(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            is_guess,
+        };
+        store.name(&named(7, &["first", "there:3"], false)).unwrap();
+        // What the account said counts more than a guess.
+        store.name(&named(7, &["first", "here:7"], true)).unwrap();
+        let back = named(9, &["second", "there:3"], false);
+        let finds = |project: &Named| store.find(Some(project), "own").unwrap().is_some();
+        assert!(finds(&back) && !finds(&named(9, &["second", "here:7"], false)));
+        assert_eq!(
+            store.project_with(&has(&store), std::slice::from_ref(&back)),
+            Some(ProjectId(9))
+        );
+        // It goes on where it is, and is not there twice.
+        place.write(&(said("p1", "", "One") + &said("p2", "p1", "Two")));
+        let which = Which {
+            project: ProjectId(9),
+            ..which()
+        };
+        let home = place.root.join("home");
+        store
+            .save(&which, Some(&back), &home, Some(&place.file()))
+            .unwrap();
+        assert_eq!(store.all(None).len(), 1);
+        assert!(saved_file(&store).contains("Two"));
+        // Somebody here kept it for themselves, so what it had goes with it, and no other one finds it.
+        store.name(&back).unwrap();
+        let own = named(9, &["here:9"], false);
+        (store.save(&which, Some(&own), &home, Some(&place.file()))).unwrap();
+        assert_eq!(store.all(None).len(), 1);
+        assert!(finds(&own) && !finds(&named(11, &["third", "there:3"], false)));
+    }
+
+    #[test]
+    fn a_long_output_that_the_agent_deleted_stays_in_the_form() {
+        let place = Place::new("output");
+        let long = place.file().with_extension("").join("tool-results/b1.txt");
+        fs::write(&long, "the whole output").unwrap();
+        let uses = json!({
+            "type": "assistant", "uuid": "a1", "parentUuid": "p1", "message": {
+                "id": "m", "model": "m", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} }]
+            }
+        });
+        let result = json!({
+            "type": "user", "uuid": "r1", "parentUuid": "a1",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "<persisted-output>th" }] },
+            "toolUseResult": { "persistedOutputPath": "/x/b1.txt", "persistedOutputSize": 16 }
+        });
+        let first = format!("{}{uses}\n{result}\n", said("p1", "", "One"));
+        place.write(&first);
+        place.save();
+        fs::remove_file(&long).unwrap();
+        place.write(&(first + &said("p2", "r1", "Two")));
+        place.save();
+        let store = place.store();
+        let form = form(&store, &has(&store), 1 << 20);
+        assert!(
+            form.contains("the whole output") && form.contains("Two"),
+            "{form}"
+        );
+    }
+
+    /// The late turns of a computer without a connection will be one. It must not take the place of the first.
+    #[test]
+    fn there_is_room_for_a_second_conversation_with_the_same_id() {
+        let place = Place::new("second");
+        place.write(&said("p1", "", "First"));
+        place.save();
+        let store = place.store();
+        let first = place_in(&store);
+        copy(&first, &first.with_file_name("claude-own+2"));
+        place.write(&(said("p1", "", "First") + &said("p2", "p1", "Second")));
+        place.save();
+        let mut all: Vec<_> = (store.all(None).into_iter())
+            .map(|one| form(&store, &one.unwrap(), 1 << 20).contains("Second"))
+            .collect();
+        all.sort();
+        assert_eq!(all, [false, true]);
     }
 
     /// The file is safe, also when nobody can read it yet.
@@ -1129,13 +1651,13 @@ mod tests {
         place.save();
         let saved = store.find(None, "own").unwrap().unwrap();
         assert_eq!(saved_file(&store), newer);
-        assert!(Store::form_lacks(&saved).unwrap().contains("line 2"));
+        assert!(saved.lacks().unwrap().contains("line 2"));
         assert!(form(&store, &saved, 1 << 20).contains("One"));
         // A list of a newer Kea is not touched.
-        let list = store.folder_of(ProjectId(7), "claude", "own").join(LIST);
+        let list = place_in(&store).join(LIST);
         fs::write(&list, "{\"saved\":2}").unwrap();
         let home = place.root.join("home");
-        let again = store.save(&which(), None, &home, &place.file());
+        let again = store.save(&which(), None, &home, Some(&place.file()));
         assert!(matches!(again, Err(Trouble::Newer)));
         assert_eq!(fs::read_to_string(&list).unwrap(), "{\"saved\":2}");
         // One that is damaged is put aside, and no part that it can name is written over.

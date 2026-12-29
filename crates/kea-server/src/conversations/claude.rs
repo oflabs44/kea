@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 /// The longest line that is read. The longest one seen had 3 MB, with a picture.
 const MOST_LINE: u64 = 64 << 20;
 /// The most of an output that has a file of its own. The longest one seen had 7 MB.
-const MOST_OUTPUT: u64 = 32 << 20;
+pub const MOST_OUTPUT: u64 = 32 << 20;
 
 /// Why there is no conversation. No text of the file is in it: that can be a secret.
 #[derive(Debug)]
@@ -65,8 +65,13 @@ impl From<Unreadable> for Fault {
     }
 }
 
+/// A long output that was saved, by the name of its file.
+pub type SavedOutput = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
+
 /// Where the lines are that count.
 pub struct Index {
+    /// For one that the agent deleted.
+    outputs: Option<SavedOutput>,
     path: PathBuf,
     file: File,
     /// Of the file, when somebody began to read it. What comes later is not in it.
@@ -649,6 +654,13 @@ impl Index {
         Ok(Index::from(path, file, most, pass))
     }
 
+    pub fn or_saved(self, outputs: SavedOutput) -> Index {
+        Index {
+            outputs: Some(outputs),
+            ..self
+        }
+    }
+
     fn from(path: &Path, file: File, len: u64, mut pass: Pass) -> Index {
         let mut steps = vec![Step::Head];
         let mut folder = None;
@@ -684,6 +696,7 @@ impl Index {
         let mut from = pass.from.into_iter();
         let parent = from.find(|(from, via)| via == "resume" && *from != id);
         Index {
+            outputs: None,
             path: path.to_owned(),
             file,
             len,
@@ -947,9 +960,14 @@ impl Index {
     fn kept(&self, path: &str, size: Option<u64>) -> Option<(String, bool)> {
         let name = Path::new(path).file_name()?;
         let folder = self.path.with_extension("").join("tool-results");
-        let file = open(&folder.join(name), libc::O_NOFOLLOW).ok()?;
-        let mut bytes = Vec::new();
-        file.take(MOST_OUTPUT).read_to_end(&mut bytes).ok()?;
+        let bytes = match open(&folder.join(name), libc::O_NOFOLLOW) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(MOST_OUTPUT).read_to_end(&mut bytes).ok()?;
+                bytes
+            }
+            Err(_) => self.outputs.as_ref()?(name.to_str()?)?,
+        };
         let cut = size.is_some_and(|size| (bytes.len() as u64) < size)
             || bytes.len() as u64 == MOST_OUTPUT;
         Some((String::from_utf8_lossy(&bytes).into_owned(), cut))

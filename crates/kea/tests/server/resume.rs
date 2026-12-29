@@ -733,6 +733,91 @@ fn a_conversation_that_cannot_be_saved_is_said_and_saved_later() {
     allow(0o700);
     home.run(&["pane", "send", &pane, "ended", "--enter"]);
     is_saved(&home, "own");
-    eventually("the person hears that it is good", || has("saved again"));
-    assert!(!has("are not saved"));
+}
+
+fn row(home: &Home, id: &str) -> Value {
+    let list = home.run(&["conversation", "list", "shop"]);
+    let all = list["conversations"].as_array().unwrap().clone();
+    all.into_iter()
+        .find(|one| one["id"] == id)
+        .unwrap_or_default()
+}
+
+/// The folder where this one is saved.
+fn saved_in(home: &Home, id: &str) -> std::path::PathBuf {
+    let projects = fs::read_dir(home.folder().join("conversations")).unwrap();
+    let mut projects = projects.flatten().map(|project| project.path());
+    let own = projects.find(|project| project.join(format!("claude-{id}")).exists());
+    own.unwrap().join(format!("claude-{id}"))
+}
+
+/// A disk that lost something. It comes again from the file of the agent, and without that file the person hears it.
+#[test]
+fn a_part_that_is_lost_is_written_again_or_said_once() {
+    let (home, server) = home(Way::Session);
+    for id in ["has", "gone"] {
+        writes(&home, id, &said("p1", None, &format!("The word is {id}")));
+        tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+        is_saved(&home, id);
+    }
+    kill_workers(&home, server);
+    for id in ["has", "gone"] {
+        for part in fs::read_dir(saved_in(&home, id).join("parts")).unwrap() {
+            fs::write(part.unwrap().path(), "").unwrap();
+        }
+    }
+    fs::remove_file(home.path.join(".claude/projects/-usr/gone.jsonl")).unwrap();
+    let server = serve(&home);
+    let heard = |home: &Home| home.run(&["notify", "list"]).to_string().contains("lost");
+    eventually("the person hears it", || heard(&home));
+    assert!(row(&home, "gone")["lacks"].to_string().contains("lost"));
+    fs::remove_file(home.path.join(".claude/projects/-usr/has.jsonl")).unwrap();
+    assert!(printed(&home, "has").contains("The word is has"));
+    assert_eq!(row(&home, "has")["lacks"], Value::Null);
+    // The next one would take its place, with another time.
+    let before = home.run(&["notify", "list"]);
+    server.kill();
+    let _server = serve(&home);
+    sleep(Duration::from_secs(1));
+    assert_eq!(home.run(&["notify", "list"]), before, "only once");
+}
+
+/// Such as one of a newer Kea. The person sees that it is there.
+#[test]
+fn a_saved_conversation_that_cannot_be_read_is_in_the_list() {
+    let (home, _server) = home(Way::Session);
+    for id in ["newer", "damaged"] {
+        writes(&home, id, &said("p1", None, "One"));
+        tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+        is_saved(&home, id);
+    }
+    let list = |id: &str| saved_in(&home, id).join("conversation.json");
+    fs::write(list("newer"), r#"{"saved":2}"#).unwrap();
+    fs::write(list("damaged"), "{").unwrap();
+    let lacks = |id: &str| row(&home, id)["lacks"].to_string();
+    assert!(lacks("newer").contains("newer Kea"), "{}", lacks("newer"));
+    assert!(lacks("damaged").contains("damaged"), "{}", lacks("damaged"));
+}
+
+/// Its pane waits for its turn after a restart, and will have it.
+#[test]
+fn a_conversation_that_comes_back_soon_cannot_be_opened_twice() {
+    let (home, server) = home(Way::Session);
+    let mut last = 0;
+    for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        writes(&home, id, &said("p1", None, "One"));
+        last = tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+    }
+    is_saved(&home, "h");
+    have_said(&home, 8);
+    let _server = restart(&home, server);
+    let (_, _, why) = home.fails(&["conversation", "open", "h"]);
+    assert!(why.contains(&format!("pane {last}")), "{why}");
+    let again = || {
+        let again = started(&home).into_iter().skip(8);
+        again.filter(|line| line.ends_with(" h")).count()
+    };
+    eventually("it comes back", || again() == 1);
+    sleep(Duration::from_secs(1));
+    assert_eq!(again(), 1);
 }

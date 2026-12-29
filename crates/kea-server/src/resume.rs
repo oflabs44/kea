@@ -329,6 +329,16 @@ impl Resumes {
         (!kept.command.is_empty()).then(|| kept.comes(terminal.interactive).0)
     }
 
+    /// Whether what was in this terminal starts there again with nobody asked, after a restart.
+    pub fn comes_back(&self, terminal: &Terminal) -> bool {
+        self.get(terminal.program)
+            .is_some_and(|kept| match kept.back {
+                Back::Next => true,
+                Back::Itself => terminal.state == Life::Lost && kept.comes(terminal.interactive).1,
+                Back::Asked => false,
+            })
+    }
+
     /// A program wrote this report, which came at that time, in seconds since 1970. `leader`: the process of the pane.
     /// `is_shell`: a person types into it.
     fn hear(&self, program: ProgramId, (leader, is_shell): (u32, bool), body: &[u8], came: u64) {
@@ -562,15 +572,15 @@ type Over = BTreeSet<(u64, Option<u32>)>;
 /// Until the server stops.
 pub async fn look(core: Arc<Core>) {
     let mut over = Over::new();
-    let mut had = conversations::of_panes(&core);
+    let mut had = conversations::look(&core);
     loop {
         tokio::select! {
             () = sleep(LOOK) => {}
             () = core.reaches(Phase::Stopping) => return,
         }
         over = core.resumes.look(&core.look(|model| model.lives()), &over);
-        let has = conversations::of_panes(&core);
-        conversations::changed(&core, &had, &has);
+        let has = conversations::look(&core);
+        conversations::changed(&core, &had, &has).await;
         had = has;
     }
 }

@@ -6,6 +6,8 @@
 //! | It was killed, its pane ended, or it went to another conversation | [`changed`], from the look at all programs that `resume` does anyway |
 //! | No server ran | [`start`]: at the conversation of each pane, and at each one that is saved |
 //! | A compaction | At the next of all these |
+//!
+//! The same moments tell which project is which: its number is another one when it left this computer and came back.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,11 +16,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 use std::{io, thread};
 
-use kea_protocol::state::{Level, Life, PaneId, ProjectId, Terminal};
+use kea_protocol::state::{Life, PaneId, ProjectId, Terminal};
 use kea_protocol::worker::ProgramId;
 use tokio::runtime::Handle;
 
-use super::store::{Store, Which};
+use super::store::{Done, Named, Store, Trouble, Unread, Which};
 use super::{Terminals, files};
 use crate::core::Core;
 use crate::resume::{KEEPS, Resumes};
@@ -79,6 +81,27 @@ impl Saves {
 /// The conversation that the program of each pane has or had last, and the pane when the program runs.
 pub type OfPanes = BTreeMap<ProgramId, (Which, Option<PaneId>)>;
 
+/// What a look finds.
+pub struct Look {
+    panes: OfPanes,
+    projects: Vec<Named>,
+}
+
+pub fn look(core: &Core) -> Look {
+    Look {
+        panes: of_panes(core),
+        projects: projects(core),
+    }
+}
+
+pub fn projects(core: &Core) -> Vec<Named> {
+    core.look(|model| {
+        let all = model.projects.iter();
+        all.map(|project| Named::of(project, &core.machine))
+            .collect()
+    })
+}
+
 pub fn of_panes(core: &Core) -> OfPanes {
     of_terminals(&core.look(|model| model.all_terminals()), &core.resumes)
 }
@@ -93,14 +116,20 @@ pub fn of_terminals(terminals: &Terminals, resumes: &Resumes) -> OfPanes {
             agent,
             id: id.to_owned(),
         };
-        let runs = matches!(terminal.state, Life::Running { .. } | Life::Starting);
+        // Or it waits for its turn after a restart.
+        let runs = matches!(terminal.state, Life::Running { .. } | Life::Starting)
+            || resumes.comes_back(terminal);
         Some((terminal.program, (which, runs.then_some(*pane))))
     };
     terminals.iter().filter_map(one).collect()
 }
 
 /// Between two looks, these came or went. One that came is saved too, so that a server that starts knows of it.
-pub fn changed(core: &Core, before: &OfPanes, now: &OfPanes) {
+pub async fn changed(core: &Core, before: &Look, now: &Look) {
+    let is_new = |project: &&Named| !before.projects.contains(project);
+    let new = now.projects.iter().filter(is_new).cloned().collect();
+    name(core, new, false).await;
+    let (before, now) = (&before.panes, &now.panes);
     let differs = |all: &OfPanes, program: &ProgramId, which: &Which| {
         all.get(program).is_none_or(|(other, _)| other != which)
     };
@@ -113,6 +142,23 @@ pub fn changed(core: &Core, before: &OfPanes, now: &OfPanes) {
     for (_, (which, _)) in gone.chain(new) {
         core.saves.want(which.clone(), None);
     }
+}
+
+/// Writes down which projects these are. `makes`: also of those that have no folder here yet, because the next save cannot
+/// know it. When it fails, that save does what it can.
+pub async fn name(core: &Core, all: Vec<Named>, makes: bool) {
+    if all.is_empty() {
+        return;
+    }
+    let store = core.saves.store.clone();
+    let named = tokio::task::spawn_blocking(move || {
+        for project in &all {
+            if makes || store.has_folder(project.id) {
+                let _ = store.name(project);
+            }
+        }
+    });
+    let _ = named.await;
 }
 
 /// Once, at the start, before any program comes back.
@@ -130,20 +176,36 @@ pub fn start(core: &Arc<Core>) -> io::Result<()> {
 }
 
 fn run(core: &Arc<Core>, runtime: &Handle) {
-    // What a server before did not finish, or did not see.
-    for saved in core.saves.store.all(None) {
-        if saved.is_old(&core.home)
-            && let Some(which) = saved.which()
-        {
-            core.saves.want(which, saved.own_file(&core.home));
+    let store = &core.saves.store;
+    for project in projects(core) {
+        if store.has_folder(project.id) {
+            let _ = store.name(&project);
+        }
+    }
+    // What a server before did not finish, or did not see, and what the disk lost.
+    for saved in store.all(None) {
+        let wanted = match &saved {
+            Ok(saved) => {
+                store.tidy(saved, &core.home);
+                let is_wanted = saved.is_old(&core.home) || saved.has_lost();
+                (is_wanted && !saved.is_second()).then(|| saved.which())
+            }
+            Err(unread @ Unread { why, .. }) => {
+                matches!(why, Trouble::Damaged(_)).then(|| unread.which())
+            }
+        };
+        if let Some(which) = wanted.flatten() {
+            let file = saved.ok().and_then(|saved| saved.own_file(&core.home));
+            core.saves.want(which, file);
         }
     }
     let mut failed: Vec<Wanted> = Vec::new();
     // What the person heard last. `None`: all is saved.
     let mut told: Option<String> = None;
-    let tell = |level, title, text: String| {
+    let mut with_gaps = 0;
+    let tell = |key, title, text: String| {
         let core = core.clone();
-        runtime.spawn(async move { notify::of_saving(&core, level, title, text).await });
+        runtime.spawn(async move { notify::of_saving(&core, key, title, text).await });
     };
     loop {
         let Some(one) = core.saves.next((!failed.is_empty()).then_some(AGAIN)) else {
@@ -156,7 +218,17 @@ fn run(core: &Arc<Core>, runtime: &Handle) {
         // One conversation that this cannot do must not keep the others from it.
         let done = catch_unwind(AssertUnwindSafe(|| save(core, &one)));
         let why = match done {
-            Ok(Ok(())) => None,
+            Ok(Ok(Done { lost, .. })) => {
+                if lost > 0 {
+                    with_gaps += 1;
+                    let text = format!(
+                        "The disk lost a part of {with_gaps} of them, and the agent has no file of it any more. What is \
+                         left stays. 'kea conversation list' says which."
+                    );
+                    tell("lost", "Saved conversations have a gap", text);
+                }
+                None
+            }
             Ok(Err(why)) => Some(why),
             Err(_) => Some("Kea has a fault there".to_owned()),
         };
@@ -170,17 +242,16 @@ fn run(core: &Arc<Core>, runtime: &Handle) {
                     "A conversation{of}: {why}. What was saved before is safe, and what came after it is only in the \
                      file of the agent. Kea tries it again."
                 );
-                tell(Level::Error, "Conversations are not saved", text);
+                tell("conversations", "Conversations are not saved", text);
                 told = Some(why);
             }
-        } else if failed.is_empty() && told.take().is_some() {
-            let text = "Nothing is missing.".to_owned();
-            tell(Level::Info, "Conversations are saved again", text);
+        } else if failed.is_empty() {
+            told = None;
         }
     }
 }
 
-fn save(core: &Core, one: &Wanted) -> Result<(), String> {
+fn save(core: &Core, one: &Wanted) -> Result<Done, String> {
     let Wanted { which, file } = one;
     let newest = || {
         let found = files(&core.home, &which.id).into_iter();
@@ -190,11 +261,9 @@ fn save(core: &Core, one: &Wanted) -> Result<(), String> {
     };
     // It is gone when the agent deleted it, or wrote nothing yet.
     let file = file.clone().filter(|file| file.is_file()).or_else(newest);
-    let Some(file) = file else {
-        return Ok(());
-    };
-    let name = core.look(|model| model.name_of_project(which.project));
+    let mut projects = projects(core).into_iter();
+    let project = projects.find(|project| project.id == which.project);
     let store = &core.saves.store;
-    let saved = store.save(which, name.as_deref(), &core.home, &file);
-    saved.map(drop).map_err(|why| why.to_string())
+    let saved = store.save(which, project.as_ref(), &core.home, file.as_deref());
+    saved.map_err(|why| why.to_string())
 }

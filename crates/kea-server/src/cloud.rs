@@ -28,6 +28,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+use crate::conversations::{self, Named};
 use crate::core::Core;
 use crate::far;
 use crate::file;
@@ -556,6 +557,21 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
             origin: Some(origin),
         });
     }
+    let made = core.look(|model| {
+        let named = |one: &Listed| {
+            let mut all = model.projects.iter();
+            let project = all.find(|project| project.place.id() == Some(&one.id))?;
+            Some(Named {
+                id: project.id,
+                name: project.name.clone(),
+                names: vec![one.id.clone(), one.origin.clone()?],
+                is_guess: false,
+            })
+        };
+        list.iter().filter_map(named).collect()
+    });
+    // Only the account knows where a project was made.
+    conversations::name(core, made, true).await;
     if is_news {
         let is_there = |id: &String| list.iter().any(|one| one.id == *id);
         account.known.retain(|id, _| is_there(id));

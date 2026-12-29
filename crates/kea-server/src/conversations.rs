@@ -28,10 +28,10 @@ use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::registry::{Answer, Lines, Registry, choices, fields};
 use crate::resume::{self, Again, KEEPS, is_id};
 use claude::{Index, Unreadable};
-use store::{Mark, Trouble, Which};
+use store::{Mark, Trouble, Unread, Which};
 
-pub use saver::{Saves, changed, of_panes, start};
-pub use store::Store;
+pub use saver::{Saves, changed, look, name, start};
+pub use store::{Named, Store};
 
 /// The most text of one answer. In JSON it can take twice as much, and that still fits in a message.
 const MOST_TEXT: usize = 1 << 20;
@@ -231,9 +231,9 @@ impl From {
 /// What somebody wants to read.
 enum Source {
     /// The conversation with this ID: the file of the agent, or else what Kea saved of it in this project, or in any.
-    Id(String, Option<ProjectId>),
+    Id(String, Option<Named>),
     /// Only what Kea saved of it in this project.
-    Saved(String, ProjectId),
+    Saved(String, Named),
     File(PathBuf),
 }
 
@@ -266,10 +266,10 @@ async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
     let store = core.saves.store.clone();
     on_the_disk(&core, move || {
         let (file, notices) = match source {
-            Source::Saved(id, project) => return saved(&store, Some(project), &id, from),
+            Source::Saved(id, project) => return saved(&store, Some(&project), &id, from),
             Source::Id(id, project) => match find(&home, &id) {
                 Some(found) if !matches!(from, Some(From::Saved(..))) => found,
-                _ => return saved(&store, project, &id, from),
+                _ => return saved(&store, project.as_ref(), &id, from),
             },
             Source::File(file) => (file, Vec::new()),
         };
@@ -335,7 +335,7 @@ impl std::convert::From<Trouble> for Refusal {
 /// A part of what Kea saved.
 fn saved(
     store: &Store,
-    project: Option<ProjectId>,
+    project: Option<&Named>,
     id: &str,
     from: Option<From>,
 ) -> Result<Answer<Shown>, Refusal> {
@@ -369,7 +369,7 @@ fn saved(
     })
 }
 
-fn not_saved<T>(project: Option<ProjectId>) -> Result<T, Refusal> {
+fn not_saved<T>(project: Option<&Named>) -> Result<T, Refusal> {
     let why = match project {
         Some(_) => "Kea saved no conversation with this ID in this project",
         None => {
@@ -379,8 +379,11 @@ fn not_saved<T>(project: Option<ProjectId>) -> Result<T, Refusal> {
     refuse(Reason::InvalidParams, why)
 }
 
-fn project_of(core: &Core, project: &ProjectRef) -> Result<ProjectId, Refusal> {
-    core.look(|model| Ok(model.projects[model.position(project)?].id))
+fn project_of(core: &Core, project: &ProjectRef) -> Result<Named, Refusal> {
+    core.look(|model| {
+        let project = &model.projects[model.position(project)?];
+        Ok(Named::of(project, &core.machine))
+    })
 }
 
 fn project_with(model: &Model, pane: PaneId) -> Result<ProjectId, Refusal> {
@@ -390,20 +393,47 @@ fn project_with(model: &Model, pane: PaneId) -> Result<ProjectId, Refusal> {
 async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     let project = match (args.project, args.from) {
         (Some(project), _) => project_of(&core, &project)?,
-        (None, Some(pane)) => core.look(|model| project_with(model, model.resolve(&pane)?))?,
+        (None, Some(pane)) => {
+            let project = core.look(|model| project_with(model, model.resolve(&pane)?))?;
+            project_of(&core, &ProjectRef::Id(project))?
+        }
         (None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
     };
     let store = core.saves.store.clone();
-    let mut all = on_the_disk(&core, move || Ok(store.all(Some(project)))).await?;
-    all.sort_by_key(|saved| saved.at);
+    let mut all = on_the_disk(&core, move || Ok(store.all(Some(&project)))).await?;
+    all.sort_by_key(|saved| {
+        saved
+            .as_ref()
+            .map_or_else(|unread| unread.at, |saved| saved.at)
+    });
     let (last, count) = (args.last.unwrap_or(LISTED) as usize, all.len());
-    let panes = of_panes(&core);
-    let row = |saved: store::Saved| {
+    let panes = saver::of_panes(&core);
+    let row = |saved: Result<store::Saved, Unread>| {
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(Unread {
+                agent, id, at, why, ..
+            }) => {
+                let (title, folder, pane, bytes, packed) = Default::default();
+                let lacks = Some(why.to_string());
+                return Saved {
+                    id,
+                    agent,
+                    title,
+                    folder,
+                    at,
+                    bytes,
+                    packed,
+                    pane,
+                    lacks,
+                };
+            }
+        };
         let (bytes, packed) = saved.sizes();
-        let mut panes = panes.values();
+        let mut panes = panes.values().filter(|_| !saved.is_second());
         Saved {
             pane: panes.find_map(|(which, pane)| pane.filter(|_| which.id == saved.id)),
-            lacks: Store::form_lacks(&saved).map(str::to_owned),
+            lacks: saved.lacks(),
             id: saved.id,
             agent: saved.agent,
             title: saved.title,
@@ -437,19 +467,20 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     let project = project.transpose()?;
     is_free(&core.look(|model| model.all_terminals()), &core, &id)?;
     let (store, home, own) = (core.saves.store.clone(), core.home.clone(), id.clone());
+    let projects = saver::projects(&core);
     let saved = on_the_disk(&core, move || {
-        let Some(saved) = store.find(project, &own)? else {
-            return not_saved(project);
+        let Some(saved) = store.find(project.as_ref(), &own)? else {
+            return not_saved(project.as_ref());
+        };
+        let project = project.map(|project| project.id);
+        let Some(project) = project.or_else(|| store.project_with(&saved, &projects)) else {
+            let why = "the project of this conversation is not in Kea any more. 'kea conversation show --id' prints it";
+            return refuse(Reason::NoSuchProject, why);
         };
         store.put_back(&saved, &home)?;
-        Ok(saved)
+        Ok((saved, project))
     });
-    let saved = saved.await?;
-    let project = saved.project.id;
-    if core.look(|model| model.name_of_project(project)).is_none() {
-        let why = "the project of this conversation is not in Kea any more. 'kea conversation show --id' prints it";
-        return refuse(Reason::NoSuchProject, why);
-    }
+    let (saved, project) = saved.await?;
     let is_there = |folder: &Text| PathBuf::from(std::ffi::OsString::from(folder.clone())).is_dir();
     // Such as a worktree that was removed. An agent goes on in any folder.
     let gone = saved.folder.as_ref().filter(|folder| !is_there(folder));
@@ -501,6 +532,7 @@ fn of_pane(core: &Core, pane: &PaneRef) -> Result<Source, Refusal> {
     let again = core.resumes.of(&terminal);
     match again.as_ref().and_then(|again| again.conversation()) {
         Some((agent, id)) if KEEPS.iter().any(|keeps| keeps.agent == agent) => {
+            let project = project_of(core, &ProjectRef::Id(project))?;
             Ok(Source::Id(id.to_owned(), Some(project)))
         }
         Some((agent, _)) => {

@@ -148,7 +148,7 @@ pub struct Saved {
     /// The pane whose agent has it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<PaneId>,
-    /// Why the common form does not have all of it.
+    /// What of it is not here, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lacks: Option<String>,
 }

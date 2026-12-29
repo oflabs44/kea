@@ -36,7 +36,7 @@ pub fn list(all: Vec<Saved>) -> String {
         ]);
         if let Some(why) = saved.lacks {
             let id = clean(&saved.id);
-            lacks += &format!("{id}: 'show' does not have all of it: {}\n", clean(&why));
+            lacks += &format!("{id}: {}\n", clean(&why));
         }
     }
     use Side::{Left, Right};

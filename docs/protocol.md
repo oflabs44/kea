@@ -1308,37 +1308,48 @@ So whoever needs the whole conversation also looks at the file itself: when a se
 
 Claude Code deletes its files after 30 days. So the server saves each conversation in the folder of the profile, and it stays until somebody deletes it: **Kea deletes none**, also not when its project is removed.
 
-- **It saves after each turn,** and at the moments when an agent says nothing: when an agent begins a conversation, leaves it, or is killed (2 to 4 seconds later), and when a server starts. A compaction is saved with the next of these. The agent waits for nothing: one thread of the server does it, one conversation after the other.
-- **It belongs to the project of its pane.** The same conversation that goes on in a pane of another project is saved there too, as a whole.
-- **`conversation.list`** (`project`, or `from`, a pane of it) has each with `id`, `agent`, `title`, `folder`, `at` (the last save), `bytes` (what the agent wrote), `packed` (what it takes here), and `pane`, when the agent there has it now. `lacks` says why the common form does not have all.
+- **It saves after each turn,** and at the moments when an agent says nothing: when an agent begins a conversation, leaves it, or is killed (2 to 4 seconds later), and when a server starts. A compaction is saved with the next of these. A conversation from before that no pane has is not saved: Kea does not search the old files of agents. The agent waits for nothing: one thread of the server does it, one conversation after the other.
+- **It belongs to the project of its pane.** The same conversation that goes on in a pane of another project is saved there too, as a whole. A project that left this computer and came back has its conversations again, also with another number. One that was removed and made again with the same name is another project: then `kea conversation show --id` still prints them.
+- **A project that somebody takes out of the account and keeps** is a local one from then on. What was saved in it before stays with it, and does not show in the one of the account.
+- **`conversation.list`** (`project`, or `from`, a pane of it) has each with `id`, `agent`, `title`, `folder`, `at` (the last save), `bytes` (what the agent wrote), `packed` (what it takes here), and `pane`, when the agent there has it now. `lacks` says what is not here, and why: a file of the agent that Kea could not read, a part that the disk lost, or all of it, when a newer Kea saved it or its list is damaged.
 - **`conversation.open`** opens one in a new tab of its project, with `claude --resume`. When the agent has no file any more, Kea puts it back, with the files beside it, and never over one that is there. While an agent has the conversation, it is refused.
 - **A window that knows this machine only from the account** gets those of the projects that are in the account, by their `project`.
 - **When it cannot save,** such as on a full disk, the person gets a notification. What was saved is safe, and Kea tries it again after the next turn, and every 5 minutes.
+- **When the disk loses a part,** the next save or the next start of the server sees it by its size, and writes it again from the file of the agent. When the agent has no file any more, the person hears it once.
 
 **The files** are for years, and other computers will get the same ones. All are only for this user:
 
 ```text
-conversations/<number of the project>/<agent>-<ID>/
-├─ conversation.json     which parts make which file
-└─ parts/000001.gz …     each written once, and never changed
+conversations/<number of the project>/
+├─ project.json             which project it is
+└─ <agent>-<ID>/
+   ├─ conversation.json     which parts make which file
+   └─ parts/000001.gz …     each written once, and never changed
 ```
 
 ```json
-{"saved":1,"project":{"id":7,"name":"shop"},"agent":"claude","id":"4b27","file":"agent/-srv-shop/4b27.jsonl",
+{"saved":1,"names":["c41f…","9d02…:7"],"name":"shop"}
+```
+
+```json
+{"saved":1,"agent":"claude","id":"4b27","file":"agent/-srv-shop/4b27.jsonl",
  "folder":"/srv/shop","title":"Cart total","at":1798525316,"next":4,
- "files":{"agent/-srv-shop/4b27.jsonl":{"modified":[1798525316,0],"parts":[{"part":1,"until":190412,"size":54120,"sha256":"…"}]},
-          "form.jsonl":{"parts":[{"part":2,"until":20417,"size":6210,"sha256":"…"}]},
-          "pictures/8f434346648f6b96.png":{"parts":[{"part":3,"until":812,"size":835,"sha256":"…"}]}},
+ "files":{"agent/-srv-shop/4b27.jsonl":{"modified":[1798525316,0],"parts":[{"part":1,"until":190412,"size":54120,"sha256":"…","file_sha256":"…"}]},
+          "form.jsonl":{"parts":[{"part":2,"until":20417,"size":6210,"sha256":"…","file_sha256":"…"}]},
+          "pictures/8f434346648f6b96.png":{"parts":[{"part":3,"until":812,"size":835,"sha256":"…","file_sha256":"…"}]}},
  "form":{"end":"{\"is\":\"skipped\",\"kind\":\"attachment new\",\"count\":3}\n"}}
 ```
 
-- **A file is its parts one after the other,** unpacked with gzip: `gunzip -c parts/000001.gz parts/000005.gz`. A part has 16 MiB at most before it is packed. `until` is where it ends in the file, `size` is that of the packed part, and `sha256` is of the file from its beginning until there. So each part also proves all before it.
+- **`names`** are what no other project of the person has: its ID in the account, and where it was made, as `<machine>:<number>`. A local one has only the second. A folder belongs to a project with the same number, or with one of these names.
+- **A file is its parts one after the other,** unpacked with gzip: `gunzip -c parts/000001.gz parts/000005.gz`. A part has 16 MiB at most before it is packed. `until` is where it ends in the file. `size` and `sha256` are of the packed part, as `sha256sum` says it, so each can be checked alone. `file_sha256` is of the file from its beginning until there, so it also proves all before it. `lost`: the disk does not have this part any more.
 - **`agent/`** has the files of the agent as it wrote them, with their places below its folder (`~/.claude/projects`): the conversation (`file` says which one), its helpers, and its long outputs. Of a file with lines, only the whole lines count. **Not there:** `~/.claude/file-history`, with which Claude Code takes changes of files back.
 - **`form.jsonl`** is [the common form](#conversations), and `form.end` has its last lines, because they change with each turn. `form.missing`: why this Kea could not read the file of the agent. The file itself is saved all the same.
+- **`without`** has the files of the agent that Kea could not read at the last save, and why.
+- **A folder `<agent>-<ID>+2`** is for a second conversation with the same ID, such as the late turns of a computer without a connection. Nothing makes one yet. This Kea shows it in the list, and leaves it as it is.
 - **`before`** has the parts of a file of the agent whose beginning changed later. Nothing else has that text.
 - **The list is swapped last,** when all of its new parts are on the disk. So a server that is killed, or a power cut, leaves the save before or the new one, and never a half. A part that the list does not name is of a save that did not finish, or of an older form: nobody reads it.
 - **A list with a higher `saved`** is from a newer Kea. An older one does not touch it, and says so.
-- **Each turn gets parts of its own, and nobody packs them together later.** In 1,262 real conversations, that took 1% more than whole files, also for one with 2,515 turns.
+- **Each turn gets parts of its own, and nobody packs them together later.** In 1,262 real conversations, that took 1% more than whole files, also for one with 2,515 turns. The list of such a one has 1 MB, and is written whole.
 
 ### Tasks
 

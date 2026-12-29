@@ -450,6 +450,72 @@ fn two_computers_ask_for_a_repository_that_is_just_being_made() {
     });
 }
 
+/// The account gives a new ID, and the other computer a new number. Its conversations are of the same project.
+#[test]
+fn a_project_that_comes_back_has_its_conversations() {
+    let (one, two) = (Home::new(), Home::new());
+    let bin = two.path.join("bin");
+    let path = format!("export PATH={}:/usr/bin:/bin\n", bin.display());
+    fs::write(two.path.join(".profile"), path).unwrap();
+    let (_first, _second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    cloud.first_joins(&one);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop", "--local"]);
+    one.call(&["project", "local", "shop", "--off"]);
+    eventually("it is there", || named(&two, "shop").is_some());
+
+    let talks = two.path.join(".claude/projects/-usr");
+    fs::create_dir_all(&talks).unwrap();
+    let line =
+        json!({ "type": "user", "uuid": "p1", "cwd": "/usr", "message": { "content": "One" } });
+    let file = talks.join("own.jsonl");
+    fs::write(&file, format!("{line}\n")).unwrap();
+    // It says the end of a turn, and is gone.
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/bash\n[ \"$0\" = claude ] || exec -a claude /bin/bash -c \"$(tail -n +3 \"$0\")\" claude \"$@\"\n\
+                  \"$KEA_BIN\" agent turn done own \"$HOME/.claude/projects/-usr/own.jsonl\"\nsleep 1\n";
+    fs::write(bin.join("claude"), script).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let has = |two: &Home| {
+        let list = two.run(&["conversation", "list", "shop"]);
+        list["conversations"].as_array().unwrap().len() == 1
+    };
+    let claude = bin.join("claude");
+    let pane = two.run(&["tab", "new", "shop", "--", claude.to_str().unwrap()])["pane"].to_string();
+    eventually("it is saved", || has(&two));
+    two.kea(&["pane", "end", &pane]);
+    let panes = |two: &Home| {
+        named(two, "shop").unwrap()["tabs"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    eventually("its pane is gone", || panes(&two) == 0);
+    let number = named(&two, "shop").unwrap()["id"].clone();
+
+    one.call(&["project", "local", "shop"]);
+    eventually("it left", || named(&two, "shop").is_none());
+    // Another project of that name is another one.
+    two.call(&["project", "new", "shop", "--local"]);
+    assert!(!has(&two));
+    two.call(&["project", "remove", "shop"]);
+    one.call(&["project", "local", "shop", "--off"]);
+    eventually("it is back", || named(&two, "shop").is_some());
+    assert_ne!(named(&two, "shop").unwrap()["id"], number);
+    eventually("it has its conversation", || has(&two));
+    fs::remove_file(&file).unwrap();
+    two.run(&["conversation", "open", "own"]);
+    assert!(file.exists());
+
+    // Whoever keeps it for itself has a local project, and that shows nothing to the one in the account.
+    two.run(&["tab", "new", "shop", "--", "sleep", "100"]);
+    one.call(&["project", "local", "shop"]);
+    let is_local = || named(&two, "shop").unwrap().get("local").is_none();
+    eventually("it is only there", is_local);
+    eventually("what it had is still there", || has(&two));
+}
+
 #[test]
 fn a_project_gets_another_name_or_becomes_local() {
     let (one, two) = (Home::new(), Home::new());

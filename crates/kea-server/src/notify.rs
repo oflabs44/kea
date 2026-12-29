@@ -537,17 +537,17 @@ pub async fn of_kea(core: &Arc<Core>, title: &str, text: String) {
     let _ = added.await;
 }
 
-/// Whether the conversations are saved. The next one takes the place of the one before.
-pub async fn of_saving(core: &Arc<Core>, level: Level, title: &str, text: String) {
+/// What is wrong with the saved conversations. The next one with this key takes the place of the one before.
+pub async fn of_saving(core: &Arc<Core>, key: &str, title: &str, text: String) {
     let new = Notification {
-        key: Some("conversations".to_owned()),
+        key: Some(key.to_owned()),
         title: cut(title, LONGEST_TITLE),
         text: Some(cut(&text, LONGEST_TEXT)),
         from: Sender::Kea {
             pane: None,
             task: None,
         },
-        level,
+        level: Level::Error,
         ..empty()
     };
     let added = change(core, |all, _| {
