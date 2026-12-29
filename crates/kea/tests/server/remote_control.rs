@@ -90,12 +90,6 @@ fn what_an_agent_that_works_cannot_do_now_happens_when_it_rests() {
     // No link says how it is.
     assert_eq!(home.fails(&on).1, "no_link");
     assert_eq!(is(&home), json!(["on", null]));
-    let (_, reason, why) = home.fails(&["project", "remote-control", "shop", "off"]);
-    assert_eq!(reason, "no_link");
-    assert!(
-        why.contains(&format!("does not know if pane {pane}")),
-        "{why}"
-    );
     says(&home, pane, "one", "off", "");
     asks(&home, pane, "stopped", "message stopped")();
     let (_, reason, why) = home.fails(&on);
@@ -241,4 +235,29 @@ fn off_is_not_sure_beside_a_claude_without_a_link() {
         "{why}"
     );
     assert!(why.contains("a Claude there"), "{why}");
+}
+
+#[test]
+fn an_orchestrator_pane_without_a_claude_is_off() {
+    let (home, _server, pane) = leads();
+    let off = ["project", "remote-control", "shop", "off"];
+    let is_off = || {
+        let off = home.run(&off);
+        json!([off["wants"], off["pane"], off["now"], off["why"]])
+    };
+    let clear = json!(["off", pane, null, null]);
+    assert_eq!(is_off(), clear, "only a shell");
+    // As Pi, whose link names no conversation.
+    asks(&home, pane, "pi", "message next --timeout 0")();
+    assert_eq!(is_off(), clear, "another agent");
+
+    let claude = home.path.join("claude");
+    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    let line = format!("'{}' -c 'sleep 1000; :'; :", claude.display());
+    home.run(&["pane", "send", &pane.to_string(), &line, "--enter"]);
+    crate::client::eventually("Kea sees it", || !home.kea(&off).status.success());
+    let (_, reason, why) = home.fails(&off);
+    assert_eq!(reason, "no_answer");
+    let unsure = format!("does not know if pane {pane}");
+    assert_eq!(why.matches(&unsure).count(), 1, "{why}");
 }

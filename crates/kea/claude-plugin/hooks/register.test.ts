@@ -124,6 +124,23 @@ test('off is sure only a minute after the start', async ($, on) => {
   }
 })
 
+test('an agent that works says it once more after the minute', async ($, on) => {
+  const { clock, heard, starts } = play($, on, [], { connected: false, status: 'busy' })
+  await starts()
+  expect(heard).toEqual(['unknown'])
+  await clock.advance(61_000)
+  expect(heard).toEqual(['unknown', 'off'])
+})
+
+test('after an Esc it says nothing by itself, or Kea would take the Esc back', async ($, on) => {
+  const { clock, heard, starts } = play($, on, [], { connected: false, status: 'busy' })
+  on('session.stop', () => ({ isTurnRunning: true }))
+  await starts()
+  await $.session.stop({ isTurnRunning: true })
+  await clock.advance(61_000)
+  expect(heard).toEqual(['unknown'])
+})
+
 test('a reload of the link does not make it off', async ($, on) => {
   // As the link before the reload kept it.
   on('state.get', (_, e) => ({ value: { value: e.key === 'connects', version: 1 } as never }))

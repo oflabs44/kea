@@ -393,10 +393,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
 
 const EXAMPLES: [Example; 18] = [
     plain("See the projects", "project list"),
-    plain(
-        "See the tabs and panes of one, by its name",
-        "project show shop",
-    ),
+    plain("See the tabs and panes of one", "project show shop"),
     plain(
         "Open a pane beside yours, named by its use. It prints 'pane: 7'",
         "split --name tests -- npm test",
@@ -428,7 +425,7 @@ const EXAMPLES: [Example; 18] = [
         words: "capture 7",
     },
     plain(
-        "Open a file at a line, in an editor beside you",
+        "Open a file at a line, beside you",
         "edit src/main.rs --line 20",
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),

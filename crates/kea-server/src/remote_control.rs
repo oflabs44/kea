@@ -239,8 +239,8 @@ fn not_off(PaneId(pane): PaneId, says: Option<Connection>, why: &str) -> String 
     }
 }
 
-/// Why it is not off in the other agents of the project, each in a sentence. One that was the orchestrator before stays
-/// connected, and a person can connect each Claude.
+/// Why it is not off in the agents of the project, each in a sentence, without an orchestrator whose link says how it
+/// is. One that was the orchestrator before stays connected, and a person can connect each Claude.
 async fn others(core: &Core, project: &ProjectRef) -> Result<Vec<String>, Refusal> {
     let mut open = Vec::new();
     let (worker, unseen) = core.look(|model| {
@@ -251,7 +251,10 @@ async fn others(core: &Core, project: &ProjectRef) -> Result<Vec<String>, Refusa
             let Content::Terminal(terminal) = &pane.content else {
                 continue;
             };
-            if project.orchestrator == Some(pane.id) || matches!(terminal.state, Life::Ended(_)) {
+            let leads = project.orchestrator == Some(pane.id);
+            if leads && in_pane(core, pane.id, |_| ()).is_some()
+                || matches!(terminal.state, Life::Ended(_))
+            {
                 continue;
             }
             let says = in_pane(core, pane.id, |one| match one.step {
@@ -318,7 +321,7 @@ fields! {
         wants: Option<RemoteControl>,
         /// The pane of the orchestrator
         pane: Option<PaneId>,
-        /// How it is there, as its agent said last. `asked`: a /remote-control is open there. `unknown`: not connected now, but it can connect again by itself. Not there: Kea cannot see it
+        /// How it is there, as its agent said last. `asked`: a /remote-control is open there. `unknown`: not connected now, but it can connect again by itself. Not there: Kea cannot see it, or no Claude runs there
         now: Option<Connection>,
         /// So many seconds ago the agent said that. It says it once a minute, and not while it works
         age: Option<u64>,
@@ -372,6 +375,8 @@ async fn is(core: &Core, project: &ProjectRef) -> Result<Is, Refusal> {
     });
     let (now, age, why) = match (pane, found) {
         (_, Some((now, age, why))) => (Some(now), Some(age), why),
+        // `others` looks what runs there.
+        (Some(_), None) if wants == Some(RemoteControl::Off) => (None, None, None),
         (Some(_), None) => (None, None, Some(NO_LINK.to_owned())),
         (None, None) => {
             let why =
@@ -412,6 +417,9 @@ async fn make_it_so(core: &Core, project: &ProjectRef, to: RemoteControl) -> Res
         );
         return refuse(reason, why);
     }
+    // Without a link there, `others` looks whether a Claude runs there at all.
+    let failed =
+        failed.filter(|(.., pane)| pane.is_some_and(|at| in_pane(core, at, |_| ()).is_some()));
     let others = others(core, project).await?;
     let reason = match &failed {
         Some((reason, ..)) => *reason,

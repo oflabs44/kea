@@ -305,6 +305,8 @@ async function messages($: EngineInterface) {
   linked = true
   // Now, because it can begin with a long turn, and until then nobody could write to it.
   await say_conversation($)
+  // Until then it can connect by itself, and a first turn can take long. After an Esc, `hear` says it.
+  void $.clock.sleep(LONGEST_START).then(() => (stopped ? undefined : say_conversation($))).catch(() => {})
   /** It is in the conversation, and Kea does not know that yet. */
   let untold: number | undefined
   let wait = FIRST_WAIT
