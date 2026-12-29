@@ -206,6 +206,9 @@ pub fn whole(task: Task, thread: Thread, is_far: bool) -> String {
             said += &format!(
                 "a question to who gave it: \"$KEA_BIN\" task ask {id} '…', and go on. Or 'task block', and stop until the answer\n"
             );
+            said += &format!(
+                "before you start, write your plan in the thread, which the person reads as you work. After each step of it, such as a commit, and when you find something or change the plan, write the next note before you go on. Markdown, the news first, no log of commands. A task that is one look or one command needs none: \"$KEA_BIN\" task reply {id} '…'\n"
+            );
             // Each line ends with a command that a shell takes as it is, with the text and KEA_END below it.
             said += &format!("when it is done: \"$KEA_BIN\" task complete {id} - <<'KEA_END'\n");
         }

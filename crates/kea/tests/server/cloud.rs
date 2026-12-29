@@ -57,6 +57,8 @@ struct Account {
     entries: Vec<Value>,
     /// For which machine, and what.
     mail: Vec<(String, Value)>,
+    /// The lists that are still on their way, while the network is slow.
+    held: Option<Vec<String>>,
 }
 
 impl Account {
@@ -72,6 +74,10 @@ impl Account {
             "computers": computers.collect::<Vec<_>>(),
         })
         .to_string()
+    }
+
+    fn says(&mut self, list: &str) {
+        self.sockets.retain(|to| to.send(list.to_owned()).is_ok());
     }
 }
 
@@ -116,6 +122,18 @@ impl Cloud {
         (account.projects.iter())
             .map(|(_, name, ..)| name.clone())
             .collect()
+    }
+
+    /// From now on, no list arrives until `is_fast`.
+    fn is_slow(&self) {
+        self.account.lock().unwrap().held = Some(Vec::new());
+    }
+
+    fn is_fast(&self) {
+        let mut account = self.account.lock().unwrap();
+        for list in account.held.take().unwrap() {
+            account.says(&list);
+        }
     }
 }
 
@@ -277,7 +295,10 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
             _ => {}
         }
         let list = account.list();
-        account.sockets.retain(|to| to.send(list.clone()).is_ok());
+        match &mut account.held {
+            Some(held) => held.push(list),
+            None => account.says(&list),
+        }
     }
 }
 
@@ -578,6 +599,130 @@ fn a_project_gets_another_name_or_becomes_local() {
     }
     assert_eq!(named(&one, "store"), None);
     assert_eq!(projects(&two).len(), 2);
+}
+
+#[test]
+fn a_project_that_becomes_local_before_the_account_answered_leaves_it() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = Cloud::start(&home);
+    cloud.first_joins(&home);
+    home.call(&["project", "new", "shop", "--local"]);
+    cloud.is_slow();
+    home.call(&["project", "local", "shop", "--off"]);
+    eventually("the account has it", || cloud.names() == ["shop"]);
+    // So more than one list that still has the project is on its way.
+    home.call(&["project", "new", "other"]);
+    eventually("the account has both", || cloud.names().len() == 2);
+    thread::scope(|threads| {
+        let says = threads.spawn(|| home.kea(&["project", "local", "shop"]));
+        eventually("it left the account", || cloud.names() == ["other"]);
+        assert!(!says.is_finished(), "nobody said yet that it is gone");
+        cloud.is_fast();
+        let said = says.join().unwrap();
+        assert!(said.status.success() && said.stderr.is_empty(), "{said:?}");
+    });
+    assert_eq!(cloud.names(), ["other"]);
+    assert_eq!(projects(&home).len(), 2);
+    assert!(named(&home, "shop").unwrap()["cloud"].is_null());
+}
+
+#[test]
+fn a_project_that_becomes_local_without_a_network_says_that_the_account_still_has_it() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = Cloud::start(&home);
+    cloud.first_joins(&home);
+    home.call(&["project", "new", "shop", "--local"]);
+    cloud.is_slow();
+    home.call(&["project", "local", "shop", "--off"]);
+    eventually("the account has it", || cloud.names() == ["shop"]);
+    // It never heard that the account has it.
+    cloud.account.lock().unwrap().is_first_away = true;
+    let (server, known) = is_away(&cloud, &home, server);
+    let waits = || home.call(&["cloud", "show"])["waits"].to_string();
+    for _ in 0..2 {
+        let said = home.kea(&["project", "local", "shop"]);
+        let notice = String::from_utf8(said.stderr).unwrap();
+        assert!(said.status.success(), "{notice}");
+        assert!(
+            notice.contains("still in your Cloudflare account"),
+            "{notice}"
+        );
+        assert!(waits().contains("shop: "), "{}", waits());
+    }
+    {
+        let mut account = cloud.account.lock().unwrap();
+        (account.is_first_away, account.held) = (false, None);
+    }
+    let _server = is_back(&cloud, &home, (server, known));
+    eventually("it left the account", || cloud.names().is_empty());
+    eventually("nothing waits", || waits() == "[]");
+    assert_eq!(projects(&home).len(), 1);
+}
+
+/// Three write the same file at once. Two are joins, so one that loses is always one that says so.
+#[test]
+fn a_computer_joins_while_what_it_agreed_on_is_written() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = Cloud::start(&home);
+    cloud.first_joins(&home);
+    // Whoever writes the file stands still until somebody reads here.
+    let new = home.folder().join("cloud.json.new");
+    eventually("the place is free", || {
+        let made = Command::new("mkfifo").arg(&new).output();
+        made.unwrap().status.success()
+    });
+    home.call(&["project", "new", "shop"]);
+    // Only the fault needs these pauses to show: all must stand there.
+    let pause = || thread::sleep(Duration::from_millis(300));
+    pause();
+    thread::scope(|threads| {
+        let join = || home.kea(&["cloud", "join", &cloud.code()]);
+        let joins = [threads.spawn(join), threads.spawn(join)];
+        pause();
+        fs::read(&new).unwrap();
+        for joined in joins.map(|one| one.join().unwrap()) {
+            assert!(joined.status.success(), "{joined:?}");
+        }
+    });
+    eventually("the account has it", || cloud.names() == ["shop"]);
+}
+
+#[test]
+fn a_place_for_guests_of_a_local_project_stays_apart_from_an_old_copy_in_the_account() {
+    let (far, _server) = screens::home();
+    let back = Back::new(&far);
+    let lead = back.near_pane();
+    let (code, _, errors) = near_asks(&back.near, lead, "tab", "tab new --on pc");
+    assert_eq!(code, 0, "{errors}");
+    let guests = || {
+        let mut all = projects(&far).into_iter();
+        all.find(|one| !one["guest_of"].is_null())
+    };
+    let place = guests().unwrap();
+    let of = &place["guest_of"];
+    let origin = format!(
+        "{}:{}",
+        of["machine"].as_str().unwrap(),
+        of["project"]["id"]
+    );
+
+    // That computer brought it, and then went to another account and made it local there.
+    let cloud = Cloud::start(&far);
+    let old = ("a".repeat(32), "here".to_owned(), None, origin);
+    cloud.account.lock().unwrap().projects.push(old);
+    cloud.first_joins(&far);
+    let copy = || {
+        projects(&far)
+            .into_iter()
+            .find(|one| one["cloud"].is_string())
+    };
+    eventually("the copy is there", || copy().is_some());
+    let now = guests().expect("the place is still one for guests");
+    assert_eq!((&now["id"], &now["tabs"]), (&place["id"], &place["tabs"]));
+    assert_eq!(copy().unwrap()["name"], "here");
 }
 
 fn tasks(home: &Home) -> Vec<Value> {
@@ -996,6 +1141,11 @@ fn moves(is_far_away: bool) {
     let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
     far.call(&words[1..]);
     let goes = |back: &Back| near_says(back, &["project", "local", "here", "--off"]);
+    // What was in the account before it joined says nothing of a place that it had already.
+    eventually("the far one knows the account", || {
+        let saved = fs::read_to_string(far.folder().join("cloud.json")).unwrap_or_default();
+        saved.contains(r#""known""#)
+    });
     let server = if is_far_away {
         let away = is_away(&cloud, &far, server);
         goes(&back);
