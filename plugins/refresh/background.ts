@@ -17,8 +17,9 @@ type Refresh =
 	| { is: "off" }
 	/** For calm. `after`: not before this time. `why`: the word of the old one. */
 	| { is: "waits"; since: number; after?: number; why?: string }
-	/** The old one writes. `message`: what asks it to. `taken`: when it got that. */
-	| { is: "writes"; asked: number; message?: number; taken?: number }
+	/** The old one writes. `readme`: the sum of the README before that. `message`: what asks it to. `taken`: when it got
+	 *  that. */
+	| { is: "writes"; asked: number; readme: string; message?: number; taken?: number }
 	/** Messages wait. `open`: the tasks at the beginning. `prompts`: so many were in the old one then. */
 	| { is: "reads"; old: string; since: number; open: number[]; prompts: number; beside?: number; took?: true }
 	/** `prompts`: as before. Not there on the way back, where the seat may work first. `why`: it could not yet. */
@@ -31,6 +32,7 @@ type Seats = Record<string, Seat>;
 
 type Agent = { pane: number; project: number; state: string; since?: number; role?: any };
 type Task = { id: number; title: string; state: string; pane?: number; from?: number };
+type Entry = { number: number; kind: string; from?: number; to?: number };
 type Message = { id: number; to: number; state: string; since: number; text: string };
 
 const TICK = 2_000;
@@ -42,6 +44,7 @@ const FAILS_FOR = 60;
 /** What a sender reads. Always the same words, because Kea gives a longer hold only to those. */
 const HOLD = "the orchestrator gets a fresh conversation";
 const ASKS = "Refresh: a fresh conversation takes over this pane.";
+const BACK = "Refresh: you are back in this pane.";
 
 const now = () => Math.floor(Date.now() / 1000);
 const isOver = (since: number) => now() - since > ANSWERS_IN;
@@ -68,6 +71,7 @@ async function ask({ run }: Kea, line: string, values = {}): Promise<any> {
 const NEW = "kea tab new --from {pane} --name {name} --pane-name {name} --folder {folder} --json -- sh -c {line}";
 const agents = async (kea: Kea): Promise<Agent[]> => (await ask(kea, "kea agent list --json")).agents;
 const project = (kea: Kea, id: number) => ask(kea, "kea project show {project} --json", { project: id }).then((all) => all.project);
+const readmeOf = async (kea: Kea, id: number) => `${(await project(kea, id)).notes_folder}/README.md`;
 const given = async (kea: Kea, seat: number): Promise<Task[]> => {
 	const tasks: Task[] = (await ask(kea, "kea task list --json")).tasks;
 	return tasks.filter((task) => task.from === seat && task.state !== "done");
@@ -88,30 +92,48 @@ async function known(kea: Kea, pane: number) {
 	return { id, start: start + (end ?? "") };
 }
 
-/** How many prompts a conversation has, of anybody, also those that came in the middle of a turn. Claude Code writes each
- *  one down at once, with where it came from. Its status could not say it: a turn can begin and end between two looks. */
+/** How many prompts a conversation has, of anybody, also those that came in the middle of a turn, and what the person ran
+ *  there with `!`. Claude Code writes each one down at once, all but the last kind with where it came from. Its status could not say it: a turn can begin and end between two looks. */
 async function promptsIn({ run }: Kea, conversation: string) {
-	const line = "sh -c 'IFS=; grep -ch .origin.:{.kind.:. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$0.jsonl' {conversation}";
+	const line = "sh -c 'IFS=; grep -ch -e .origin.:{.kind.:. -e .content.:..bash-input. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$0.jsonl' {conversation}";
 	const { output } = await run(line, { conversation });
 	const count = output.split("\n").reduce((all, some) => all + Number(some), 0);
 	if (count === 0) throw new Error("the file of the conversation has no prompts that this plugin can read");
 	return count;
 }
 
+/** Changes with the file. Empty: there is none. */
+const sumOf = async ({ run }: Kea, file: string) => (await run("cksum {file}", { file })).output;
+
 const rests = (agent: Agent) => agent.state === "idle" || agent.state === "done";
 
 const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 
-const writes = (seat: number, readme: string) => `${ASKS} It reads the project, and nothing of what was said here. You are the old one now, also when you came here by a refresh yourself. The plugin "refresh" of Kea asks this, and "$KEA_BIN" refresh show says so. Do both steps each time that this comes: a "ready" from before counts no more.
-1. Bring "Now" in ${readme} up to date with what only you know: what runs and what is next, what you promised, what the person said that is written nowhere, and which helper still works without an open task. For each open question to the person: what was proposed, what they said to it, and what is still open.
+const writes = (seat: number, readme: string) => `${ASKS} Somebody ran "$KEA_BIN" refresh now ${seat}. It reads the project, and nothing of what was said here. You are the old one now, also when you came here by a refresh yourself. The plugin "refresh" of Kea asks this, and "$KEA_BIN" refresh show says so. Do both steps each time that this comes: a "ready" from before counts no more.
+1. Bring "Now" in ${readme} up to date, with the time of this handover, and with what only you know: what runs and what is next, what you promised, what the person said that is written nowhere, and which helper still works without an open task. For each open question to the person: what was proposed, what they said to it, and what is still open.
 2. Then run, as the very last thing: "$KEA_BIN" refresh ready ${seat}
 From then on messages wait. When something still comes after it, such as words of the person, answer, and run "$KEA_BIN" refresh later ${seat} "why".
 When this is no good moment, such as when something of yours runs in the background, do none of it, and only run "$KEA_BIN" refresh later ${seat} "why".`;
 
+/** What nobody answered yet, of those who work for this pane. */
+async function questions(kea: Kea, seat: number) {
+	const tasks: Task[] = (await ask(kea, "kea task list --json")).tasks;
+	const threads = tasks
+		.filter((task) => task.from === seat)
+		.map(async ({ id }) => {
+			const { thread = [] }: { thread?: Entry[] } = await ask(kea, "kea task read {task} --json", { task: id });
+			const isOpen = (one: Entry) =>
+				one.kind === "question" && one.from !== seat && !thread.some((other) => other.to === one.number);
+			return thread.filter(isOpen).map((one) => `question ${one.number} in task ${id}`);
+		});
+	return (await Promise.all(threads)).flat();
+}
+
 async function reads(kea: Kea, seat: number, old: string, { name, id, notes_folder }: any) {
-	const [all, tasks, messages] = await Promise.all([
+	const [all, tasks, asked, messages] = await Promise.all([
 		agents(kea),
 		given(kea, seat),
+		questions(kea, seat),
 		ask(kea, "kea messages --json").then((said): Message[] => said.messages),
 	]);
 	const works = all.filter((agent) => agent.role?.helper?.from === seat && !rests(agent));
@@ -128,7 +150,7 @@ async function reads(kea: Kea, seat: number, old: string, { name, id, notes_fold
 1. Read ${notes_folder}/README.md, whole, and what it says to read first.
 2. Run "$KEA_BIN" task list, and "$KEA_BIN" project show ${id}. Look at the other computers that the README names.
 3. What does not fit together, as Kea sees it: ${strange.join("; ") || "nothing"}.
-4. Messages that wait for you there: ${waiting}. The old conversation is ${old}, only to look something up.
+4. Messages that wait for you there: ${waiting}. Questions to you with no answer yet: ${asked.join(", ") || "none"}. The old conversation is ${old}, only to look something up.
 5. Run "$KEA_BIN" refresh took ${seat} "28 31", with the numbers of all tasks that pane ${seat} gave and that are not completed, or with "none".
 6. End with 4 lines: the goal, what runs, what waits for the person, what is next. Then rest.
 What comes after that reaches you in pane ${seat}. From then on you are the orchestrator, and do its work. One day it is your turn: a message that begins with "${ASKS}" asks you to write down what is open for the next one.`;
@@ -187,7 +209,9 @@ async function off(kea: Kea, pane: number, refresh: Refresh, how: string, seat: 
 async function fail(kea: Kea, pane: number, refresh: Refresh, why: string) {
 	await clean(kea, pane, refresh);
 	const text = `The refresh did not work: ${why}`;
-	await kea.notify({ key: `seat-${pane}`, title: `Pane ${pane} keeps its conversation`, text, level: "warning" });
+	const isThere = (await agents(kea)).some((agent) => agent.pane === pane);
+	const title = isThere ? `Pane ${pane} keeps its conversation` : `No agent runs in pane ${pane} any more`;
+	await kea.notify({ key: `seat-${pane}`, title, text, level: "warning" });
 	await keep(kea, pane, { refresh: { is: "off" }, last: { at: now(), how: `did not work: ${why}` } });
 }
 
@@ -197,12 +221,22 @@ async function again(kea: Kea, pane: number, refresh: Refresh) {
 	await go(kea, pane, { is: "waits", since: now(), why: "something came to the old conversation meanwhile" });
 }
 
+const returns = (seat: number, readme: string) =>
+	`${BACK} Somebody ran "$KEA_BIN" refresh back ${seat}. Since your last turn, another conversation was here and did the work, and you do not know what it did. Before you do anything else, read ${readme} again, and run "$KEA_BIN" task list.`;
+
 const nameOf = (pane: number) => `refresh-${pane}`;
 /** Also when the server ended before it knew the number. */
 async function findBeside(kea: Kea, pane: number) {
 	const seat = (await agents(kea)).find((agent) => agent.pane === pane);
 	if (seat === undefined) return undefined;
 	return panes(await project(kea, seat.project)).find((one) => one.name === nameOf(pane))?.id;
+}
+
+/** The message that the plugin sent there since this time, also when the server ended before that was kept. */
+async function sent(kea: Kea, pane: number, begins: string, since: number, id?: number) {
+	const messages: Message[] = (await ask(kea, "kea messages --json")).messages;
+	const isIt = (one: Message) => one.to === pane && one.since >= since && one.text.startsWith(begins);
+	return messages.find((one) => one.id === id || isIt(one));
 }
 
 /** One step of one seat. */
@@ -214,19 +248,18 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 	switch (refresh.is) {
 		case "waits": {
 			const isCalm = rests(seat) && now() - (seat.since ?? refresh.since) >= CALM;
-			if (isCalm && now() >= (refresh.after ?? 0)) await go(kea, pane, { is: "writes", asked: now() });
+			if (isCalm && now() >= (refresh.after ?? 0)) {
+				const readme = await sumOf(kea, await readmeOf(kea, seat.project));
+				await go(kea, pane, { is: "writes", asked: now(), readme });
+			}
 			return;
 		}
 		case "writes": {
-			const messages: Message[] = (await ask(kea, "kea messages --json")).messages;
-			// Also one of a server that ended before it was kept.
-			const isIt = (one: Message) => one.to === pane && one.since >= refresh.asked && one.text.startsWith(ASKS);
-			const message = messages.find((one) => one.id === refresh.message || isIt(one));
+			const message = await sent(kea, pane, ASKS, refresh.asked, refresh.message);
 			if (message === undefined && refresh.message === undefined) {
-				const { notes_folder } = await project(kea, seat.project);
-				const text = writes(pane, `${notes_folder}/README.md`);
-				const sent = await ask(kea, "kea send {pane} {text} --json", { pane, text });
-				return go(kea, pane, { ...refresh, message: sent.message });
+				const text = writes(pane, await readmeOf(kea, seat.project));
+				const { message } = await ask(kea, "kea send {pane} {text} --json", { pane, text });
+				return go(kea, pane, { ...refresh, message });
 			}
 			if (message?.state === "not_delivered") return fail(kea, pane, refresh, "the agent there ended");
 			if (message?.state === "waiting") return;
@@ -272,6 +305,10 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 		case "swaps": {
 			const { old, to, beside } = refresh;
 			const { id } = await known(kea, pane);
+			if (id === to && refresh.prompts === undefined && !(await sent(kea, pane, BACK, refresh.since))) {
+				const text = returns(pane, await readmeOf(kea, seat.project));
+				await ask(kea, "kea send {pane} {text} --json", { pane, text });
+			}
 			if (id === to) return off(kea, pane, refresh, refresh.prompts === undefined ? "went back" : "worked", { before: old });
 			if (id !== old) return fail(kea, pane, refresh, "somebody opened another conversation there");
 			if (refresh.prompts !== undefined && (await promptsIn(kea, old)) !== refresh.prompts) return again(kea, pane, refresh);
@@ -393,6 +430,15 @@ export async function ready({ pane }: { pane: number }, kea: Kea) {
 	return inTurn(async () => {
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is !== "writes") throw new Error(`nothing asked pane ${pane} for this now: ${says(refresh)}`);
+		// The step that keeps `taken` can be a moment later than the agent.
+		const isTaken = refresh.taken ?? (await sent(kea, pane, ASKS, refresh.asked, refresh.message))?.state === "taken";
+		if (!isTaken) throw new Error(`pane ${pane} did not get the request for this yet`);
+		const seat = (await agents(kea)).find((agent) => agent.pane === pane);
+		if (seat === undefined) throw new Error(`no agent runs in pane ${pane}`);
+		const readme = await readmeOf(kea, seat.project);
+		if ((await sumOf(kea, readme)) === refresh.readme) {
+			throw new Error(`${readme} did not change since the request. Write there what is open, and the time, and then run this again`);
+		}
 		const { id } = await known(kea, pane);
 		// Its agent works on this command, so no message is on its way to it.
 		await ask(kea, "kea message hold {pane} --why {why} --json", { pane, why: HOLD });

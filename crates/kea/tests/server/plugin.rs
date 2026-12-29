@@ -790,7 +790,8 @@ fn the_refresh_may_run_each_line_that_it_has() {
     // Its own commands stand in the texts for the person.
     let is_line = |text: &&str| {
         let is_own = text.starts_with("kea refresh ");
-        (text.starts_with("kea ") || text.starts_with("sh ")) && !is_own
+        let begins = ["kea ", "sh ", "cksum "];
+        begins.iter().any(|name| text.starts_with(name)) && !is_own
     };
     let has: BTreeSet<_> = code.split('"').filter(is_line).collect();
     let may: BTreeSet<_> = may.iter().map(|line| line.as_str().unwrap()).collect();
@@ -839,7 +840,8 @@ fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
     assert!(!took(&prices.to_string()));
     assert!(says().contains("did not work: "), "{}", says());
     let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
-    assert_eq!(told, format!("Pane {pane} keeps its conversation"));
+    // It is a shell, so nothing there goes on.
+    assert_eq!(told, format!("No agent runs in pane {pane} any more"));
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

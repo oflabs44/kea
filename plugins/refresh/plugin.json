@@ -6,6 +6,7 @@
     "kea agent list --json",
     "kea project show {project} --json",
     "kea task list --json",
+    "kea task read {task} --json",
     "kea messages --json",
     "kea pane again {pane} --json",
     "kea send {pane} {text} --json",
@@ -15,7 +16,8 @@
     "kea tab new --from {pane} --name {name} --pane-name {name} --folder {folder} --json -- sh -c {line}",
     "kea pane hide {pane} --json",
     "kea pane end {pane} --json",
-    "sh -c 'IFS=; grep -ch .origin.:{.kind.:. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$0.jsonl' {conversation}"
+    "cksum {file}",
+    "sh -c 'IFS=; grep -ch -e .origin.:{.kind.:. -e .content.:..bash-input. ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$0.jsonl' {conversation}"
   ],
   "commands": [
     {
