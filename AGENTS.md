@@ -12,5 +12,5 @@ Read `docs/architecture.md` first, then the current milestone in `docs/milestone
 - States are one explicit type. Check input at the edges.
 - **Run `just check` before each commit.** CI runs the same: format, Clippy, tests, and which crate may depend on which. `mise.toml` pins the tools, and the `justfile` has the tasks.
 - A new crate, or a new dependency between Kea crates, must fit the table in the architecture, section 4. `crates/kea/tests/dependency_rules.rs` mirrors it.
-- Work on a branch. Merges to `main` are for Oladayo to approve.
+- Work on a branch. The orchestrator of this project merges a pull request to `main` without asking when all 4 checks are green and nothing in it is open (Oladayo, 29 December 2026). One that changes `docs/architecture.md` or where the product goes still waits for Oladayo's yes. Every other agent leaves the merge to the orchestrator.
 - Write docs and messages in short, simple English.
