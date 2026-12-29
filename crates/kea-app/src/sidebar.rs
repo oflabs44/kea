@@ -54,7 +54,7 @@ pub static OPEN: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m12 6-4 4-4-4"/></svg>"#,
 );
 /// The client does not know the system of another machine, so each one has this sign.
-static MACHINE: Icon = Icon::svg(
+pub static MACHINE: Icon = Icon::svg(
     "machine",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.25h12.5v6.5l-2 2H1.75zM5 13.75h6"/></svg>"#,
 );
@@ -205,12 +205,12 @@ impl Landing {
     }
 }
 
-pub static CLOUD: Icon = Icon::svg(
+static CLOUD: Icon = Icon::svg(
     "cloud",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 12.75a3 3 0 0 1-.4-5.97 4 4 0 0 1 7.8-.03 3 3 0 0 1-.4 6z"/></svg>"#,
 );
 
-/// Where a project is kept. Its row has a sign for it, and the card says it in words.
+/// Where a project is kept. Its row has a sign for it. The card does not say it again.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Kept {
     Local,
@@ -290,7 +290,8 @@ pub struct Row<'a> {
     pub files: Files,
     /// Quiet, beside the name: what an agent does, or what one sees of the agents of an orchestrator.
     pub beside: Option<String>,
-    /// At the right end: where it is, when that is not the machine of the person, or its team is on several.
+    /// Below the name: where it is. Each one of a team says it, and all else when that is not the machine of the
+    /// person.
     pub under: Option<Place<'a>>,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
@@ -643,13 +644,14 @@ fn below<'a>(
     for group in groups {
         let machine = group.machine;
         let has_team = !group.agents.is_empty();
-        // A team on several computers says it in each of its rows, also in those on this one.
-        let is_far = group.agents.iter().any(|one| one.id().machine != machine);
-        let under = |at: At| (at != HERE || is_far).then(|| place(at));
         // Its orchestrator is in another project, or hidden. The rows below an orchestrator say all of its agents.
         let ids: Vec<_> = group.panes.iter().map(|pane| machine.on(pane.id)).collect();
         let lead = ids.iter().find_map(|pane| teams.lead(*pane));
         let lead = lead.filter(|_| !has_team);
+        let leads = ids.iter().any(|pane| teams.leads(*pane));
+        // An orchestrator and each helper always say where they run. What else is on this machine does not.
+        let is_team = has_team || leads || lead.is_some();
+        let under = |at: At| (at != HERE || is_team).then(|| place(at));
         let agent = most(teams, &ids);
         let (tab, goes) = group.goes();
         let (is, name) = match (group.row, group.agent) {
@@ -659,7 +661,6 @@ fn below<'a>(
                 (Is::Agent { at: agent.place() }, teams.name(agent).into())
             }
             (Of::Tab, _) | (_, None) => {
-                let leads = ids.iter().any(|pane| teams.leads(*pane));
                 let name = self::name(group.tab, group.main(), &group.panes, agent, leads);
                 (Is::Tab { id: tab, goes }, name)
             }
@@ -675,7 +676,7 @@ fn below<'a>(
                 agent.map(|agent| &agent.reported),
             )),
             is_current: focus.is_some_and(|focus| group.has(focus)),
-            leads: ids.iter().any(|pane| teams.leads(*pane)),
+            leads,
             status: urgent(teams, seen, ids),
             files: files(&group.panes),
             beside: lead.map(|lead| format!("for {lead}")),
@@ -1302,7 +1303,7 @@ impl Row<'_> {
         let under = self.under.as_ref()?;
         let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
         let name = named(&under.name, theme.font, theme.quiet);
-        let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
+        let at = row().h(SECOND).shrink().min_w(0.0).items_center().gap(GAP);
         let at = under.pressed(at.label(under.said()).child(sign).child(name));
         let line = row().absolute(left, TWO - SECOND - 6.0);
         Some(
@@ -1893,15 +1894,15 @@ pub mod tests {
         let mut folded = Folded::default();
         let open = [
             "v shop",
-            "- sh*",
-            "├ sh (task 2)",
-            "├ sh Needs you (Merge it)",
-            "├ sh (task 5)",
-            "└ sh (task 8)",
+            "- sh* @ mac",
+            "├ sh (task 2) @ mac",
+            "├ sh Needs you (Merge it) @ mac",
+            "├ sh (task 5) @ mac",
+            "└ sh (task 8) @ mac",
             "- sh",
             "+ 1 hidden",
             "v bar",
-            "- sh (for sh)",
+            "- sh (for sh) @ mac",
         ];
         assert_eq!(said(&work, 1, &folded), open);
         folded.turn(HERE.on(ProjectId(1)));
@@ -1911,9 +1912,9 @@ pub mod tests {
         work.projects[0].tabs.remove(0);
         let alone = [
             "v shop",
-            "- sh",
-            "├ sh (task 1)",
-            "└ sh* (task 5)",
+            "- sh @ mac",
+            "├ sh (task 1) @ mac",
+            "└ sh* (task 5) @ mac",
             "+ 1 hidden",
             "v bar",
             "- sh",
@@ -1981,9 +1982,9 @@ pub mod tests {
         let open = Folded::default();
         let rows = [
             "v shop",
-            "- Orchestrator* [leads] Idle",
-            "├ prices Working (task 1)",
-            "├ Pi Idle (task 2)",
+            "- Orchestrator* [leads] Idle @ mac",
+            "├ prices Working (task 1) @ mac",
+            "├ Pi Idle (task 2) @ mac",
             "┆├ Board",
             "├ Pi Done",
             "├ ideas Working",
@@ -2534,7 +2535,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_team_on_one_computer_says_it_only_from_elsewhere() {
+    fn each_one_of_a_team_says_where_it_runs() {
         let mut shop = project(1, "shop", vec![tab(10, &[1]), tab(20, &[2])]);
         shop.orchestrator = Some(PaneId(1));
         let work = Work {
@@ -2543,7 +2544,7 @@ pub mod tests {
             ..Work::default()
         };
         let here = [machine("pc", owned('a', work.clone()))];
-        assert_eq!(places(&here), ["shop", "Orchestrator", "sh (task 7)"]);
+        assert_eq!(places(&here), ["shop", "Orchestrator @ pc", "sh @ pc"]);
         let there = [
             machine("mac", Work::default()),
             machine("pc", owned('a', work)),
