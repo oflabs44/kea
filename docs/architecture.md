@@ -11,27 +11,36 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 - **Kea gives the place and the tools. The agent brings the brain.** Kea is not an agent harness.
 - **Everything a person can do, an agent can do**, through the same commands.
 - **It does not matter which agent you run.** Claude Code, Pi, Codex, and a plain shell are equal.
-- **It does not matter where the work runs.** A project on another machine feels like a local one.
+- **It does not matter where the work runs.** A pane on another machine feels like one on this machine.
 - **It does not look like a terminal emulator.** The editor is Neovim, drawn natively.
 
 ### What Kea never does
 
-Kea never calls a model, stores a conversation, plans work, or decides which agent does what. It writes to an agent only to hand over a message.
+Kea never calls a model, plans work, or decides which agent does what. It writes to an agent only to hand over a message. A conversation belongs to its project, so Kea will keep it there ([section 2](#conversations); decided, not built).
 Pull requests, diffs, task lists, and orchestration are plugins, or they stay outside.
 
 **The test for each new core feature:** does it work the same for a plain shell, Claude Code, and Codex? If not, it is a plugin.
 
 ## 2. The model
 
+Each word has one meaning here.
+
 | Word | What it is |
 | --- | --- |
-| **Machine** | A computer that runs a Kea server. |
-| **Project** | A piece of work with a name. It has any number of folders, also none. It is not a folder. A new one also has a small folder with a README for its goal, decisions, and notes. |
+| **Machine** | One of your computers, with Kea on it. "Computer" is the same thing: the commands say `machine`. |
+| **Server** | The Kea on a machine, one for each. It runs things: agents, terminals, editors. Servers talk to each other directly. |
+| **Client** | A window. It shows all servers that it can reach, and holds nothing of its own. Two clients on one project change nothing. The `kea` command line, and a server that asks another one, connect in the same way, so the protocol calls them clients too. |
+| **Account** | Your own Cloudflare account. It keeps things, and runs no agents. |
+| **Project** | A piece of work with a name. It keeps README, notes, tasks, and conversations. It is remote or local, and everything of it is in that one place. It is not a folder, and it can have any number of folders with code, also none. A new one also has a small folder with a README for its goal, decisions, and notes. |
+| **Remote** | Only said of a project: it is in the account. Its agents can run on different servers. |
+| **Local** | Only said of a project: it is completely on one server, with all its agents. Agents on two servers need a remote project. |
+| **Conversation** | What you and an agent said, and what the agent read and did. It belongs to the project, and not to the agent or its machine. It is active on exactly one server at a time. |
+| **Agent** | A program in a terminal that works for a project. It runs on one server. |
+| **Code** | It is in Git, with a clone on each machine that needs it. It is not part of the project. |
 | **Tab** | One layout of panes in a project. One of its panes has the focus: it gets what a person types. |
 | **Pane** | A space on the screen that runs one app, or is empty until somebody starts something in it. It can be hidden and still exist. It can have a name, which no other pane of its project has. |
 | **App** | What runs in a pane: the terminal, the editor, or a view from a plugin. |
 | **Command** | A named action with typed arguments. Every action is one. |
-| **Client** | Something connected to a server: the Kea app, the `kea` command line, another server. |
 | **Plugin** | Adds commands, background work, and views. |
 
 There is no "session", "item", or "mode" in the model. We looked at each and removed it.
@@ -48,17 +57,62 @@ Machine: pc
       └─ Pane: terminal, dev server, in shop-api
 ```
 
+### What lives where
+
+Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns-conversations.md)). "shop" is remote, and "garden" is local, on the PC:
+
+```text
+ ACCOUNT                 shop: README, notes, tasks, conversations*
+ keeps things                  the list of what is active where*
+                                   │
+                       ┌───────────┴────────────┐
+ SERVERS               PC ─────── directly ──── Mac
+ run things            agents of shop           agents of shop
+                       a clone of its code      a clone of its code
+                       garden: README, notes,
+                       tasks, conversations*,
+                       all its agents
+                       └───────────┬────────────┘
+ CLIENT                         a window
+ holds nothing                  shows both                * not built
+```
+
+| | A remote project | A local project |
+| --- | --- | --- |
+| **The project keeps it** | | |
+| Goal (in the README) and notes | The account, as a Git repository. Each server that joined it has a clone | Its server, in the small folder |
+| Tasks and their threads | The account. Each server that joined it has a copy | Its server |
+| Conversations, in two forms. **Not built** | The account, in R2 | Its server, in Kea's own folder |
+| Code that is not pushed. **Not built** | The account, with the conversation: the newest state, at most 50 MB | Nowhere else. It is packed only at a transfer |
+| Which conversation is active on which server. **Not built** | The account. This list is the lock | Always its server |
+| **It runs on a server** | | |
+| Agents, terminals, editors | The server of the pane. They can be on different servers | Its server, all of them |
+| Tabs, panes, and the list of folders | The server that has them | Its server |
+| Messages between agents | The server of the pane that gets it. For a machine that is off: the account, until it arrives | Its server |
+| Code, in Git | A clone on each machine that needs it | A clone on its server |
+
+### Conversations
+
+**Decided, and not built.** Today each conversation is only in the files of its agent, on the machine where that ran.
+
+- **Kea saves a conversation after each finished turn, in two forms.** The common form is the same for Claude Code, Codex, and Pi: for people, clients, and other agents. The agent's own file is for the same agent, which goes on from it with its whole memory. Without internet, it is sent later.
+- **It is active on exactly one server at a time.**
+- **Code that is not pushed goes with it,** for a remote project: only the newest state, at most 50 MB. If it is more, Kea says "push first", and saves the conversation all the same. Ignored files stay behind. Kea never pushes to GitHub by itself.
+- **Transfer** makes a conversation, or all of a project, active on another server. An agent finishes its turn first. For a remote project, the new server pulls the last saved state: the old one may be off, and does not go on with it when it comes back. A local project goes as a whole, directly, and both servers must be on.
+- **Remote to local:** all agents are transferred to that server. Then Kea fetches everything, checks it, and deletes it in the account, after one line that says so. Removing a project from Kea deletes nothing.
+- **Each machine that joined the account can read all remote projects.** It fetches a conversation only when you open it there.
+
 ### Rules
 
 - **A pane can be empty and be filled later.** A split or a new tab in the window makes an empty pane, which asks what goes in it. Every client sees it, it stays over a restart, and only a close ends it. An agent makes one with `--app empty`. `kea pane start` starts a program in it, and also in a pane whose program ended. An agent that a person opens from the list, or that a new project starts, goes on as their shell when it ends. [Decision 7](decisions/7-empty-pane.md) has the reasons.
 - **The folder belongs to the pane.** A new pane takes the folder of the pane it was opened from, unless the caller gives one.
 - The project's folder list only helps the file picker, search, and similar tools.
 - `kea .` opens a project with that one folder. More folders can be added later.
-- **A new project gets a small folder** for what is not code: `~/kea/<name>/README.md`, with the headings Goal, Decisions, and Notes. `project_folder` in the settings of its machine says where. Kea never changes a folder that is there: the next one gets a number. It stays when the project is renamed or removed. It is not in the folder list, so the file picker and the search do not look in it. The README is the only place of the goal, so a person or an agent changes it there. A project that was made of a folder, or before this, has none until `kea project notes <project>`. A place for guests never has one: the README is with the owner.
-- **A project is in the person's Cloudflare account, unless they make it local** ([decision 19](decisions/19-local-or-in-cloudflare.md)). In the account, its small folder is a Git repository, and a normal clone on each computer. Kea keeps them the same.
-- **A local project has one owner:** the machine that it was made on. Its name, folders, tabs, and tasks are there. What it starts on another machine is in a place for guests there (section 9, [decision 18](decisions/18-one-owner-and-helpers.md)).
+- **A new project gets a small folder** for what is not code: `~/kea/<name>/README.md`, with the headings Goal, Decisions, and Notes. `project_folder` in the settings of its machine says where. Kea never changes a folder that is there: the next one gets a number. It stays when the project is renamed or removed. It is not in the folder list, so the file picker and the search do not look in it. The README is the only place of the goal, so a person or an agent changes it there. A project that was made of a folder, or before this, has none until `kea project notes <project>`.
+- **A project is remote, in the person's Cloudflare account, unless they make it local** ([decision 19](decisions/19-local-or-in-cloudflare.md)). In the account, its small folder is a Git repository, and a normal clone on each computer. Kea keeps them the same.
+- **A local project is completely on one machine:** its name, folders, tabs, tasks, and all its agents. Kea of today does not hold to this yet: what such a project starts on another machine gets a [place for guests](#servers-that-talk-to-each-other) there. That goes.
 - **An agent is a program in a terminal**, not a kind of pane. An orchestrator is an agent like the others.
-- **A project has one orchestrator or none:** the pane whose agent leads the work. It is a field of the project, so there are never two. `kea pane orchestrator 7` says it, for a person and for an agent, and who types to an agent changes nothing (Oladayo, 27 December 2026: "i really think we should "mark" the orcheestrator agents"). The pane has the role, and not the program in it: it stays after a restart, and when its agent ends and starts again there. It goes with the pane. A place for guests has none, because the orchestrator is with the owner.
+- **A project has one orchestrator or none:** the pane whose agent leads the work. It is a field of the project, so there are never two. `kea pane orchestrator 7` says it, for a person and for an agent, and who types to an agent changes nothing (Oladayo, 27 December 2026: "i really think we should "mark" the orcheestrator agents"). The pane has the role, and not the program in it: it stays after a restart, and when its agent ends and starts again there. It goes with the pane.
 - **A helper is a pane that got a task from another agent.** The tasks say it, so it is stored nowhere else. One function gives the role of a pane: `AgentRole::of` in `kea-protocol`. [What an agent hears of it](agents.md#who-leads-the-work).
 - **Closing a pane:** a pane whose program is only an idle shell ends. A shell is idle when it was started to be typed into, waits at its prompt, and has no background jobs. A shell that does not edit its line, such as `dash`, does not show that it waits, so its pane is always hidden. A pane with running work is hidden, and its program goes on. Ending it is a separate command. An editor counts as running work while it has text that is not saved, and ending it is then refused. The app always shows how many hidden panes a project has.
 
@@ -68,7 +122,7 @@ Machine: pc
  CLIENTS          Kea app (Rune)      kea command line      another server
                         └──────────────────┼──────────────────────┘
                           one protocol: commands, state, events, streams
-                             (local socket, or SSH to another machine)
+                             (a socket here, or SSH to another machine)
                                            │
  SERVER                        Kea server (one per user and machine)
                                projects, tabs, layout, commands, access
@@ -80,7 +134,7 @@ Machine: pc
 | Process | Owns | Must survive |
 | --- | --- | --- |
 | **Worker** | The pseudo-terminals, their recent raw output, and the Neovim processes of one project | A crash, restart, or update of everything else |
-| **Server** | Projects, tabs, layout, hidden panes, the screen state of each terminal, the command registry, events, access, connections | The app closing |
+| **Server** | Its local projects and its copy of the remote ones, tabs, layout, hidden panes, the screen state of each terminal, the command registry, events, access, connections | The app closing |
 | **Plugin host**, one Node process per plugin, in a sandbox | The background part of that plugin | Nothing: it can restart at any time |
 | **App** | Drawing, input, the leader and its hints, theme, fonts, clipboard | Nothing |
 | **View program**, one per pane with a view, started by the app | The code of one view and what it remembers | Nothing: it can end at any time |
@@ -140,7 +194,7 @@ Why Rust and not Go: the terminal, Neovim, and server code of `kea-v1` is Rust, 
 One protocol for the app, the command line, agents, and other servers. There is no private route for the app.
 The reference, with every message, is [`docs/protocol.md`](protocol.md).
 
-**Connection.** Local: a Unix socket that only the user's account can open. Remote: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
+**Connection.** On the same machine: a Unix socket that only the user can open. To another one: `ssh <host> kea connect`, which joins its input and output to that socket. There is no open port and no login system of our own.
 
 A machine can have more than one address, such as one in the home network and one in Tailscale. Kea tries them all, and uses the first one where the right server answers. It chooses again at each reconnect. The app keeps one connection to each machine.
 
@@ -245,8 +299,8 @@ profile = "main"
 | `kea pane drop 3 ~/a.png` | Pastes the paths of files, as when a person drops them on the pane. For a pane on another machine, `--on pc` with `--from-here` copies the files there first, as a drop in the window does. The paste key of the window does the same with files in the clipboard, and with an image that has no text |
 | `kea pick files "sess list"`, `kea pick text useState` | Files of the project by a few letters, also with a typing error, and lines with a text: the rows of the picker. In the window: the leader and `e`, or `t` |
 | `kea pick diagnostics`, `changed`, `symbols price`, `outline`, `list` | The errors and warnings, the changed files of Git, the symbols of the project or of the file that the person sees, and the quickfix or location list. In the window: the leader and `d`, `g`, `y`, `i`, `q` |
-| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a project in your Cloudflare account, or with `--local` only here, with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
-| `kea project local shop` | Makes a project local. With `--off`, it goes to your Cloudflare account. `project new` takes `--local` |
+| `kea project new shop --goal "Sell socks" --folder ~/code/shop` | Makes a remote project, in your Cloudflare account, or with `--local` a local one, only here, with a goal and folders, and says where its small folder is. In the window: "New project", or the plus beside "Projects". `--agent claude --model opus` also starts an agent in its first tab |
+| `kea project local shop` | Makes a project local. With `--off`, it becomes remote, in your Cloudflare account. `project new` takes `--local`. Its Git repository stays in the account today; to delete it there is [decided, not built](#conversations) |
 | `kea cloud login` | Connects this computer to your Cloudflare account, once. `kea cloud invite` prints the command for each other computer, and `kea cloud show` says how it is connected and what waits |
 | `kea project move shop --before web` | Gives a project another place in the sidebar, or `--after` one. In the window: drag its row, or "Move this project up" and "down". A local project of another machine has no name here: move it in the window |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
@@ -288,7 +342,7 @@ A known command wins over a file with that name. `kea ./split` opens the file. E
 
 **Kea asks nothing and grants nothing.** Another machine may do all, until the person limits it in the settings (section 9). About a plugin Kea asks nothing either ([decision 14](decisions/14-no-question-for-plugins.md)).
 
-This is a guard against mistakes, not a wall. An agent runs under your account, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different account or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what its manifest does not name is out of its reach.
+This is a guard against mistakes, not a wall. An agent runs as your user, so a hostile program could go around it. Do not describe it as more than that. Real separation of agents needs a different user or a sandbox around them, which is out of scope. A plugin does run in a sandbox (section 8), so what its manifest does not name is out of its reach.
 
 ## 7. Apps in a pane
 
@@ -312,7 +366,7 @@ The question is: **"Are you taking text now?"**
 
 An app that says nothing counts as "yes". So a terminal always behaves like a terminal, and nobody has to press `i`.
 
-- The leader and its hints run in the app, not on the server, so they are instant, also with a remote project.
+- The leader and its hints run in the app, not on the server, so they are instant, also for a pane on another machine.
 - **One shared leader:** Kea's keys come first. What Kea does not know goes to Neovim's own mappings. The hints show both in one list, and Kea reports a clash.
 - Views share defaults for moving, searching, and closing. A plugin does not have to use them.
 - Scrolling back and copying in a terminal is a reading view, opened by the leader and closed by `Esc` or `q`.
@@ -412,25 +466,26 @@ A plugin is a folder with a manifest and TypeScript. It has any mix of:
 
 ## 9. Several machines
 
-- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A project that is not local stands there once and names no machine; its tabs and agents say where they run. A local project of another machine says so below its name, and what a project started on another machine stands below it, a helper below its orchestrator. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. **The person gives the projects their order**, one over all machines: the server of the machine with the window keeps it, as a list of keys. The key of a project is its ID in the account, or its machine and its number there. A key that names nothing now, such as of a machine that is away, keeps its place, and a project without a place is last. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
+- The app connects to several servers at the same time. **The sidebar shows the projects of all of them, without rows for the machines.** A remote project stands there once and names no machine; its tabs and agents say where they run, a helper below its orchestrator. A local project of another machine says so below its name. What a machine had when its connection ended stays there, dimmed, and the small screen before the name of the machine is crossed out. A machine that is away and that no row names has a row at the end. **The person gives the projects their order**, one over all machines: the server of the machine with the window keeps it, as a list of keys. The key of a project is its ID in the account, or its machine and its number there. A key that names nothing now, such as of a machine that is away, keeps its place, and a project without a place is last. One click on the name of a machine that is away connects now, and so does "Connect to … again" in the panel.
 - When the network changes, Kea reconnects over the fastest address that answers, and the work goes on.
 - Files, Neovim, terminals, agents, and plugins are on the machine of their pane.
 - **The app never opens a project's file directly.** It asks the server. Every path belongs to a machine.
-- Clipboard, links, and notifications work on the machine you sit at. A port on the server's machine can be opened in the local browser.
+- Clipboard, links, and notifications work on the machine you sit at. A port on the server's machine can be opened in the browser of the one you sit at.
 - If you close the Mac, the PC goes on.
 - One server belongs to one person. Several people on one server is out of scope.
 
-**Typing delay.** The leader and hints are local. Text goes to the server and back. On a quiet connection, Kea may add at most 2 ms at the median and 5 ms at p95 (the slowest 5 of 100 keys) to plain SSH, typed at the same moment on the same network. Next to a very noisy terminal the goal is 4 ms and 10 ms for now, and milestone B must lower it: the bytes of the pane that the person types in go before the bytes of other panes. Record 2 says how to measure it. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
+**Typing delay.** The leader and hints are in the app. Text goes to the server and back. On a quiet connection, Kea may add at most 2 ms at the median and 5 ms at p95 (the slowest 5 of 100 keys) to plain SSH, typed at the same moment on the same network. Next to a very noisy terminal the goal is 4 ms and 10 ms for now, and milestone B must lower it: the bytes of the pane that the person types in go before the bytes of other panes. Record 2 says how to measure it. On a slow network the network itself is the delay. Showing typed text before the answer comes is a later step for that, for terminals first.
 
 ### Servers that talk to each other
 
 - A server can be a client of another server, with the same protocol. `kea agents --on pc` works from an agent on the Mac.
-- Each server is the only owner of its local projects. One that is not local has the same name and files on each computer: every server keeps one WebSocket to the Worker in the person's Cloudflare account, which has the list and says at once what is new (`cloud.rs` and `cloud/files.rs` in `kea-server`, `worker.js` in `kea`). The same Worker has the tasks of these projects, and the messages for a computer that is off (`cloud/work.rs`). Panes and code are never copied.
+- Each server is the only owner of its local projects. A remote one has the same name and files on each computer: every server keeps one WebSocket to the Worker in the person's Cloudflare account, which has the list and says at once what is new (`cloud.rs` and `cloud/files.rs` in `kea-server`, `worker.js` in `kea`). The same Worker has the tasks of these projects, and the messages for a computer that is off (`cloud/work.rs`). Panes are never copied, and code is not today: the code that is not pushed will go with its conversation ([section 2](#conversations)).
 - **A server knows the other computers of the account, also while they are away.** The Worker says which ones there are, and the server keeps the list with its own state, with when each was last connected with this one. So it still knows them after a restart, and without a network. One that is not in the account any more goes from the list.
-- **A pane that starts something on another machine, and names no project there, starts it in the same project** when that is not local and is there too. Else it gets a place for guests: a project that says whose it is (the machine and the project). `tab new` and `task new` make it or use it again. It goes with its last pane, once each of its tasks is done for 7 days, and the window does not show it without a pane. What a helper starts back on the machine of the owner goes to the project itself. When the project goes to the account, the place becomes the project: its panes, programs, and tasks go on as they are. It has no folder, so a pane there begins in the home folder unless one is named.
+- **A pane that starts something on another machine, and names no project there, starts it in the same project** when that is remote and is there too.
+- **The place for guests goes** (Oladayo, 29 December 2026): agents on two servers need a remote project. Kea of today still has it. What a local project starts on another machine gets a project there that says whose it is (the machine and the project). `tab new` and `task new` make it or use it again. It goes with its last pane, once each of its tasks is done for 7 days, and the window does not show it without a pane. What a helper starts back on the machine of the owner goes to the project itself. When the project goes to the account, the place becomes the project: its panes, programs, and tasks go on as they are. It has no folder, so a pane there begins in the home folder unless one is named.
 - **A server stays connected to the machines of its settings, and the other one can use that connection backwards.** So a machine that takes no SSH from outside can still be answered, and asked first. What comes backwards is always a caller of another machine, also a person there. Each use has a connection of its own ([the protocol](protocol.md#the-way-back)). `connect = false` switches it off for a machine.
 - **The core sends a message to a pane, keeps it until it is taken, and says if it arrived.** A message from another machine says the pane and machine, and the command that answers it. A machine that is away gets nothing, and the sender hears that.
-- **The task of a worker on another machine is a task there.** Its giver is the pane here, and hears the same lines as messages ([tasks](tasks.md)). Not built yet: one list of the tasks of both machines.
+- **In a place for guests, the task of a worker is a task on its machine.** Its giver is the pane here, and hears the same lines as messages ([tasks](tasks.md)). This goes with the place.
 
 **Kea asks for no permission between the machines of a person.** An agent on one can do on the other what it can do at home: start a worker, type, read, and end, with no line in any settings ([decision 17](decisions/17-no-permissions-between-your-machines.md)).
 
@@ -444,7 +499,7 @@ So one machine can copy files, screen content, and clipboard from the other, als
 
 The levels are for agents in panes of another machine, and for whoever comes backwards over a connection that this server made, not for the person over SSH. The called server enforces them. A command with `--on` in a pane says which machine and pane it is, as the server of that pane found it. There is no SSH key of its own for this ([decision 16](decisions/16-no-key-of-its-own-between-machines.md)): the two use the person's SSH.
 
-A limit is a guard against mistakes, not a wall: an agent runs under your account and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane. What the server starts, also in an editor, for a task, or for a plugin, has `KEA_STARTED`, and counts as no person. **What it does not see:** a program that cleared its environment and left its pane, such as with `setsid`. **A limit holds when both machines have this version:** an older `kea` says nothing of its pane, so it counts as a person.
+A limit is a guard against mistakes, not a wall: an agent runs as your user and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane. What the server starts, also in an editor, for a task, or for a plugin, has `KEA_STARTED`, and counts as no person. **What it does not see:** a program that cleared its environment and left its pane, such as with `setsid`. **A limit holds when both machines have this version:** an older `kea` says nothing of its pane, so it counts as a person.
 
 ## 10. Status and resume
 
@@ -518,4 +573,4 @@ Agents can change settings with a command. No command limits or unlimits a machi
 
 ## 13. Not now
 
-Several people on one server, Windows, a web or phone client, MCP, a plugin store, typing prediction, one list of the tasks of a project over two machines.
+Several people on one server, Windows, a web or phone client, MCP, a plugin store, typing prediction.
