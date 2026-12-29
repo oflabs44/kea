@@ -549,7 +549,10 @@ impl Screens {
     fn give_pictures(&mut self) {
         let now = Instant::now();
         for (terminal, _) in self.pictures.extract_if(.., |_, when| *when <= now) {
-            if let Some(state) = self.states.get_mut(&terminal) {
+            // Otherwise the next output asks for it again.
+            if let Some(state) = self.states.get_mut(&terminal)
+                && !state.is_in_an_image()
+            {
                 state.give_picture(&self.guard, &terminal, &mut self.buffer);
             }
         }
@@ -613,7 +616,11 @@ impl Screens {
                 Job::Close => {
                     let state = self.states.remove(&terminal);
                     self.pictures.remove(&terminal);
+                    let had_images = state.as_ref().is_some_and(|state| state.images.1);
                     self.guard.with(&terminal, |_| drop(state));
+                    if had_images {
+                        sys::give_memory_back();
+                    }
                 }
             }
             self.share_images(&terminal);
@@ -884,6 +891,12 @@ impl State {
             Past::HasMore => new > 0,
             Past::LeftOut { .. } => false,
         }
+    }
+
+    /// A picture would have only half of what the program sends now. The worker drops output at 8 MiB, so an image that
+    /// is longer than what is left until there does not count.
+    fn is_in_an_image(&self) -> bool {
+        self.sending.is_open() && self.at.0.saturating_sub(self.kept.0) < MUCH + MUCH / 2
     }
 
     /// All that was to be left out is behind this screen. With a picture, that is so for the next
@@ -1292,6 +1305,36 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         assert_eq!(picture.capacity(), room);
+    }
+
+    #[test]
+    fn a_picture_waits_for_the_rest_of_an_image() {
+        let engine = engine();
+        let (link, mut said) = Link::to_nobody();
+        engine.open(terminal(), None, Takes::Everything, link);
+        let mut begin = b"some text\r\n".repeat(MUCH as usize / 11 + 1);
+        // 400 bytes in Base64, in two parts.
+        let pixels = "A".repeat(268);
+        begin.extend(b"\x1b_Ga=T,U=1,q=2,f=32,s=10,v=10,c=2,r=1,i=5,m=1;");
+        begin.extend(pixels.bytes().chain(*b"\x1b\\"));
+        engine.tell(terminal(), output(0, &begin), None);
+        read(&engine);
+        assert_eq!(said(), None);
+        let rest = format!("\x1b_Gm=0;{}==\x1b\\", &pixels[2..]);
+        engine.tell(
+            terminal(),
+            output(begin.len() as u64, rest.as_bytes()),
+            None,
+        );
+        let until = Instant::now() + Duration::from_secs(60);
+        let picture = loop {
+            if let Some(picture) = said() {
+                break String::from_utf8(picture).unwrap();
+            }
+            assert!(Instant::now() < until, "no picture came");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(picture.contains("\x1b_Ga=p,"));
     }
 
     /// Also when small pictures go on using it.
