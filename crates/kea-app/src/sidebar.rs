@@ -1898,11 +1898,11 @@ pub mod tests {
         let mut folded = Folded::default();
         let open = [
             "v shop",
-            "- sh*",
-            "├ sh (task 2)",
-            "├ sh Needs you (Merge it)",
-            "├ sh (task 5)",
-            "└ sh (task 8)",
+            "- sh* @ mac",
+            "├ sh (task 2) @ mac",
+            "├ sh Needs you (Merge it) @ mac",
+            "├ sh (task 5) @ mac",
+            "└ sh (task 8) @ mac",
             "- sh",
             "+ 1 hidden",
             "v bar",
@@ -1986,9 +1986,9 @@ pub mod tests {
         let open = Folded::default();
         let rows = [
             "v shop",
-            "- Orchestrator* [leads] Idle",
-            "├ prices Working (task 1)",
-            "├ Pi Idle (task 2)",
+            "- Orchestrator* [leads] Idle @ mac",
+            "├ prices Working (task 1) @ mac",
+            "├ Pi Idle (task 2) @ mac",
             "┆├ Board",
             "├ Pi Done",
             "├ ideas Working",
