@@ -21,8 +21,8 @@ pub struct Theme {
     pub strong: TextStyle,
     /// For what stands out from the words around it: the title of a pane or a card, and a button.
     pub medium: TextStyle,
-    /// For a word or two below or beside a name. What one reads is never so small.
-    pub small: TextStyle,
+    /// For what is quiet beside a text that one reads, such as a time in a thread.
+    pub aside: TextStyle,
     /// For the name of a row that one goes to.
     pub name: TextStyle,
     /// For the name of a group of rows, and of who wrote something.
@@ -84,7 +84,7 @@ pub fn look(colours: &Colours) -> Look {
 /// The sizes of Kea's own words, in points more than the size of the person, which is 14 by default. There are no
 /// others: `docs/design/README.md` says why.
 pub mod size {
-    pub const SMALL: f32 = -1.0;
+    /// Nothing is smaller: its letters are as high as those of the text of macOS.
     pub const BODY: f32 = 0.0;
     pub const NAME: f32 = 1.0;
     /// Also the text of a Markdown page.
@@ -143,7 +143,7 @@ impl Theme {
             font: ui(size::BODY, 400.0),
             strong: ui(size::BODY, 600.0),
             medium: ui(size::BODY, 500.0),
-            small: ui(size::SMALL, 400.0),
+            aside: ui(size::NAME, 400.0),
             name: ui(size::NAME, 500.0),
             group: ui(size::NAME, 600.0),
             field: ui(size::TITLE, 400.0),

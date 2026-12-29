@@ -85,9 +85,9 @@ const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// A row that says its computer has two lines: the first one in its top [`FIRST`], and the computer below the name.
-pub const TWO: f32 = 48.0;
+pub const TWO: f32 = 50.0;
 pub const FIRST: f32 = 30.0;
-pub const SECOND: f32 = 18.0;
+pub const SECOND: f32 = 20.0;
 /// The band of light over the name of an agent that works: how wide it is with its soft sides, and how far it goes. That
 /// is the same for each name, also a short one, so that all of them are one movement.
 const BAND: f32 = 40.0;
@@ -1182,7 +1182,7 @@ pub fn on_machine(sign: &'static Icon, says: &str, theme: &Theme) -> El {
         .items_center()
         .gap(GAP)
         .child(icon(sign, layout::icon::TINY).color(rgb(theme.quiet)))
-        .child(named(says, theme.small, theme.quiet))
+        .child(named(says, theme.font, theme.quiet))
 }
 
 /// The sign of a machine. The client does not know the system of another one.
@@ -1301,7 +1301,7 @@ impl Row<'_> {
     fn computer(&self, left: f32, theme: &Theme) -> Option<El> {
         let under = self.under.as_ref()?;
         let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
-        let name = named(&under.name, theme.small, theme.quiet);
+        let name = named(&under.name, theme.font, theme.quiet);
         let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
         let at = under.pressed(at.label(under.said()).child(sign).child(name));
         let line = row().absolute(left, TWO - SECOND - 6.0);
@@ -1537,7 +1537,7 @@ impl Row<'_> {
 
     /// The name of a project, and what one must know of its agents, as far as there is room.
     fn heading(&self, theme: &Theme) -> El {
-        let (strong, font) = (theme.group, theme.small);
+        let (strong, font) = (theme.group, theme.font);
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
         // The plus, the sign of the state, and the two signs behind the name.
         let ends = STEP + STATE + layout::SMALL_BUTTON + 2.0 * (layout::icon::TINY + GAP);

@@ -1601,7 +1601,7 @@ impl Sheet {
                 1 => "1 line".to_owned(),
                 lines => format!("{lines} lines"),
             };
-            let font = in_row(theme.small, h);
+            let font = in_row(theme.font, h);
             let width = advance(&says, font) + 2.0 * CHIP;
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;

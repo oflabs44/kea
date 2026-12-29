@@ -100,7 +100,7 @@ impl Words {
         if self.says.is_empty() {
             return None;
         }
-        let font = in_row(theme.small, h);
+        let font = in_row(theme.font, h);
         let left = (self.col + 1) as f32 * w;
         let says = text(self.says.clone()).font(font).color(rgb(self.color));
         let more = (self.more > 0).then(|| {
