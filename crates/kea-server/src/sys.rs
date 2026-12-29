@@ -145,16 +145,6 @@ pub fn session_of(process: u32) -> Option<u32> {
     u32::try_from(unsafe { libc::getsid(process) }).ok()
 }
 
-/// Whether a process of this group is still there. `leader`: the process that made it.
-pub fn group_lives(leader: u32) -> bool {
-    let Some(leader) = i32::try_from(leader).ok().filter(|leader| *leader > 1) else {
-        return false;
-    };
-    // SAFETY: Signal 0 only asks.
-    let answer = unsafe { libc::kill(-leader, 0) };
-    answer == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
 /// What the system knows of a process.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Process {

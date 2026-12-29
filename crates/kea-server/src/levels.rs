@@ -36,6 +36,7 @@ pub fn of_ask(ask: &Ask) -> Level {
         | Ask::Lend(_)
         | Ask::Join { .. }
         | Ask::Connections { .. }
+        | Ask::Peek { .. }
         | Ask::Connect { .. }
         | Ask::BeginDrop { .. }
         | Ask::SendDrop { .. } => Level::Control,

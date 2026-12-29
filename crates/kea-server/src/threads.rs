@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::messages::{self, Saved};
 use crate::model::{Model, Refusal, refuse};
+use crate::notify;
 use crate::tasks::{self, Unheard, now};
 
 /// Of one task. After that, the oldest fall out.
@@ -369,9 +370,11 @@ pub fn wake(
                 for_you,
             }),
             about_role: false,
+            plugin: None,
             there: there.clone(),
             since: now(),
             state: MessageState::Waiting,
+            delay: None,
             text: entry.text.clone(),
         });
         is_heard |= for_you && posted.is_ok();
@@ -384,7 +387,7 @@ pub fn wake(
         EntryKind::Answer { .. } => (Level::Info, "An answer"),
         EntryKind::Note => (Level::Info, "A note"),
     };
-    let text = format!("{what}: {}", entry.text);
+    let text = format!("{what}: {}", notify::gist(&entry.text));
     Ok(Some(Unheard::new(task, level, text)))
 }
 

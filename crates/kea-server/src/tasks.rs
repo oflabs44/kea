@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, ProjectId, Status, Task,
-    TaskState, There, Told, WaitsFor, Wanted, Watch,
+    Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, Project, ProjectId, Status,
+    Task, TaskState, There, Told, WaitsFor, Wanted, Watch,
 };
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,23 @@ fn for_person(state: &TaskState) -> Option<&str> {
             ..
         } => Some(&what.title),
         _ => None,
+    }
+}
+
+/// The tasks of a pane that is gone are those of the orchestrator of their project from now on, so that it hears of
+/// them and not the person. Without one, and for its own task, they stay, and one that comes later takes them.
+pub fn hand_over_from_gone(tasks: &mut Arc<Vec<Task>>, projects: &[Arc<Project>]) {
+    let heir = |task: &Task| {
+        let from = task.giver.pane()?;
+        let project = projects.iter().find(|one| one.id == task.project)?;
+        let to = project.orchestrator.filter(|to| task.pane() != Some(*to))?;
+        let mut panes = projects.iter().flat_map(|one| one.panes());
+        panes.all(|pane| pane.id != from).then_some(to)
+    };
+    for at in 0..tasks.len() {
+        if let Some(from) = heir(&tasks[at]) {
+            Arc::make_mut(tasks)[at].giver = Giver::Pane { from };
+        }
     }
 }
 
@@ -245,8 +262,10 @@ fn line(
         task: Some(task),
         entry: None,
         about_role: false,
+        plugin: None,
         since: now(),
         state: MessageState::Waiting,
+        delay: None,
         text: format!("{what}{more}"),
     })
 }
@@ -518,7 +537,7 @@ fn tell(
             };
             (
                 format!("waits for the person: {shown:?}"),
-                Some((Level::Warning, format!("It waits for you: {what}"))),
+                Some((Level::Warning, format!("It waits for you: {}", notify::gist(what)))),
             )
         }
         News::Blocked => {
@@ -531,7 +550,7 @@ fn tell(
             };
             (
                 format!("is blocked: {what:?}. Its answer cannot go through the thread yet. To let it go on: \"$KEA_BIN\" task unblock {id}"),
-                Some((Level::Warning, format!("It is blocked: {what}"))),
+                Some((Level::Warning, format!("It is blocked: {}", notify::gist(what)))),
             )
         }
         News::Free => {
@@ -1481,6 +1500,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
         let hidden = model.projects.iter().filter(|one| !Hears::caller_of(one));
         let hidden: Vec<_> = hidden.map(|project| project.id).collect();
         tasks.retain(|task| !hidden.contains(&task.project));
+        Hears::caller_hides(|to| tasks.iter_mut().for_each(|task| task.hide_local(to)));
         settle(&mut tasks, model);
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
@@ -1519,7 +1539,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
 
 async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     let chain = Caller::chain();
-    let (task, thread, gone) = core.look(|model| {
+    let (mut task, mut thread, gone) = core.look(|model| {
         let saved = core.messages.read(model);
         let settled = |task: &Task| {
             let mut one = vec![task.clone()];
@@ -1553,6 +1573,10 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         };
         refuse(Reason::InvalidParams, why)
     })?;
+    Hears::caller_hides(|to| {
+        task.hide_local(to);
+        thread.iter_mut().for_each(|entry| entry.by.hide_local(to));
+    });
     let after = args.after;
     let shown = Shown {
         task,
@@ -1830,7 +1854,16 @@ async fn end(
     })
     .await?;
     tell_person(&core, unheard).await;
-    Ok(Nothing {}.into())
+    Ok(Answer {
+        result: Nothing {},
+        notices: delays(&core, id),
+    })
+}
+
+/// Why what somebody just did with this task is not heard yet.
+fn delays(core: &Core, id: u64) -> Vec<String> {
+    let saved = core.look(|model| core.messages.read(model));
+    saved.delays(|message| message.task == Some(id))
 }
 
 /// The open tasks of a project, when all of them can be cancelled.
@@ -1966,6 +1999,7 @@ async fn wrote(core: &Arc<Core>, task: u64, wakes: bool, written: Written) -> An
                    Until then, to an agent there: kea send --on";
         notices.push(why.to_owned());
     }
+    notices.extend(delays(core, task));
     Answer {
         result: Wrote { entry: number },
         notices,

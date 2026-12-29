@@ -135,9 +135,14 @@ pub struct Again {
 impl Again {
     /// The agent and the ID of its conversation, as the program said it. `None`: it said none.
     pub fn conversation(&self) -> Option<(&str, &str)> {
-        if self.from != From::Report {
-            return None;
+        match self.from {
+            From::Report => self.goes_on_with(),
+            From::Start => None,
         }
+    }
+
+    /// The same, also when only who started the program said it.
+    pub fn goes_on_with(&self) -> Option<(&str, &str)> {
         let word = |at: usize| match self.command.get(at)? {
             Text::Utf8(word) => Some(&word[..]),
             Text::Bytes(_) => None,
@@ -473,7 +478,7 @@ pub fn agent_that_calls(core: &Core) -> Option<(PaneId, &'static str)> {
 /// Whether this can be the ID of a conversation. It is no option, and no way to another folder.
 pub fn is_id(id: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
+    !id.starts_with('-') && (1..=100).contains(&id.len()) && id.chars().all(is_plain)
 }
 
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation

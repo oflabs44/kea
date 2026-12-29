@@ -1596,6 +1596,18 @@ impl Model {
         })
     }
 
+    /// Every terminal where something runs, with its pane.
+    pub fn terminals_that_run(&self) -> Vec<(PaneId, Terminal)> {
+        let all = (0..self.projects.len()).flat_map(|at| self.panes_in(at));
+        let all = all.filter_map(|pane| match &pane.content {
+            Content::Terminal(terminal) if has_status(terminal.state) => {
+                Some((pane.id, terminal.clone()))
+            }
+            _ => None,
+        });
+        all.collect()
+    }
+
     /// The process of a program that runs in a terminal, and whether it is a shell that somebody types into.
     pub fn process(&self, worker: &WorkerId, program: ProgramId) -> Option<(u32, bool)> {
         let (pane, Life::Running { pid }) = self.terminal(worker, program)? else {

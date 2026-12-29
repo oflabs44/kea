@@ -1060,3 +1060,91 @@ server.sendall(open(name + ".ask", "rb").read())
         assert_eq!(tasks.as_array().unwrap().len(), 1, "{what}");
     }
 }
+
+#[test]
+fn what_is_for_a_giver_that_is_gone_goes_to_the_orchestrator_and_else_to_the_person_in_one_line() {
+    let (home, _server) = home();
+    let (giver, worker, lead) = (agent(&home), agent(&home), agent(&home));
+    let task = between(&home, giver, worker, "Prices");
+    home.run(&["pane", "orchestrator", &lead.to_string()]);
+    reads(&home, lead);
+    home.run(&["pane", "end", &giver.to_string()]);
+    eventually("the orchestrator has it", || {
+        state(&home, task)["from"] == lead
+    });
+
+    let asked = does(&home, worker, &format!("task ask {task} 'Per line?'"))["entry"].clone();
+    let text = reads(&home, lead);
+    let question = format!("question {asked} to you in task {task}");
+    assert!(text.contains(&question), "{text}");
+    assert_eq!(list(&home), Vec::<Value>::new());
+
+    home.run(&["pane", "end", &lead.to_string()]);
+    let text = home.path.join("question");
+    fs::write(
+        &text,
+        "## Round **per** `line`?\n\n- [the rule](https://x.test/a) says so\n",
+    )
+    .unwrap();
+    does(
+        &home,
+        worker,
+        &format!("task ask {task} - <'{}'", text.display()),
+    );
+    eventually("the person hears it", || !list(&home).is_empty());
+    assert_eq!(list(&home)[0]["text"], "A question: Round per line?");
+}
+
+#[test]
+fn what_waits_for_a_giver_that_is_gone_arrives_once_at_the_orchestrator_also_when_its_messages_are_held()
+ {
+    let (home, server) = home();
+    let (giver, worker, lead) = (agent(&home), agent(&home), agent(&home));
+    let [prices, taxes] = ["Prices", "Taxes"].map(|title| between(&home, giver, worker, title));
+    home.run(&["pane", "orchestrator", &lead.to_string()]);
+    reads(&home, lead);
+    // It has the entries of this one already, as one who follows it.
+    does(&home, lead, &format!("task follow {taxes}"));
+
+    let hold = |pane: u64| home.run(&["message", "hold", &pane.to_string(), "--why", "a change"]);
+    hold(giver);
+    hold(lead);
+    let ask =
+        |task: u64| does(&home, worker, &format!("task ask {task} 'Per line?'"))["entry"].clone();
+    let asked = [prices, taxes].map(ask);
+    does(&home, worker, &format!("task complete {taxes} Done"));
+    home.run(&["pane", "end", &giver.to_string()]);
+    eventually("the orchestrator has it", || {
+        state(&home, prices)["from"] == lead
+    });
+    let is_nothing = || {
+        let next = does(&home, lead, "message next --timeout 0.5");
+        assert_eq!(next["text"], Value::Null, "{next}");
+    };
+    is_nothing();
+    server.kill();
+    let _server = home.serve();
+    is_nothing();
+    // What comes later waits as well.
+    does(&home, worker, &format!("task complete {prices} Done"));
+    is_nothing();
+
+    home.run(&["message", "release", &lead.to_string()]);
+    let mut all = String::new();
+    loop {
+        let next = does(&home, lead, "message next --timeout 0.5");
+        let Some(text) = next["text"].as_str() else {
+            break;
+        };
+        all += &format!("{text}\n");
+        does(&home, lead, &format!("message taken {}", next["message"]));
+    }
+    for (task, title, asked) in [(prices, "Prices", &asked[0]), (taxes, "Taxes", &asked[1])] {
+        let question = format!("question {asked} to you in task {task}");
+        assert_eq!(all.matches(&question).count(), 1, "{all}");
+        let end = format!("task {task} \"{title}\" is completed");
+        assert_eq!(all.matches(&end).count(), 1, "{all}");
+    }
+    assert_eq!(all.matches("Per line?").count(), 2, "{all}");
+    assert_eq!(list(&home), Vec::<Value>::new());
+}

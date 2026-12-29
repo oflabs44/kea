@@ -86,6 +86,19 @@ pub struct There {
     pub guest_of: Option<Box<Guest>>,
 }
 
+impl There {
+    /// Takes the name of a local project out, for each computer but its own. `None`: for all.
+    pub fn hide_local(&mut self, to: Option<&MachineId>) {
+        let is_shown = |machine: &MachineId, project: &FarProject| {
+            project.cloud.is_some() || to == Some(machine)
+        };
+        let machine = &self.machine;
+        self.project.take_if(|project| !is_shown(machine, project));
+        self.guest_of
+            .take_if(|guest| !is_shown(&guest.machine, &guest.project));
+    }
+}
+
 /// A project of another machine, as that one says it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FarProject {
@@ -198,6 +211,9 @@ pub struct Message {
     /// The name that this pane had then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Label>,
+    /// The plugin whose line in `run` sent it: the server started that program. `from` is not there then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
     pub to: PaneId,
     /// The message that this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +234,9 @@ pub struct Message {
     pub since: u64,
     #[serde(flatten)]
     pub state: MessageState,
+    /// Why one that waits does not arrive when the agent rests. Only `message.list` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<String>,
     pub text: String,
 }
 
@@ -472,6 +491,13 @@ impl Giver {
             Giver::There { .. } | Giver::Nobody {} => None,
         }
     }
+
+    /// See [`There::hide_local`].
+    pub fn hide_local(&mut self, to: Option<&MachineId>) {
+        if let Giver::There { from_there } = self {
+            from_there.hide_local(to);
+        }
+    }
 }
 
 /// What the agent in a pane is to the other agents. Who types to it changes nothing.
@@ -562,6 +588,14 @@ impl Told {
 }
 
 impl Task {
+    /// See [`There::hide_local`].
+    pub fn hide_local(&mut self, to: Option<&MachineId>) {
+        self.giver.hide_local(to);
+        if let Some(there) = &mut self.does_there {
+            there.hide_local(to);
+        }
+    }
+
     /// The pane of this machine that does it, or did when its program ended.
     pub fn pane(&self) -> Option<PaneId> {
         match self.state {

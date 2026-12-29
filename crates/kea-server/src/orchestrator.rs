@@ -128,9 +128,11 @@ fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>, by
         task: None,
         entry: None,
         about_role: true,
+        plugin: None,
         there: None,
         since: now(),
         state: MessageState::Waiting,
+        delay: None,
         text,
     });
 }

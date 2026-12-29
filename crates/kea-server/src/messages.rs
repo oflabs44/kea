@@ -2,6 +2,7 @@
 //! the next message when the agent rests, puts it in, and says that it is taken. So a message is lost by nobody, and
 //! it comes twice only when the link ends between these two, with the same number.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,10 +25,12 @@ use tokio::time::timeout;
 use crate::cloud::work;
 use crate::core::{Core, Phase};
 use crate::model::{Model, PaneRef, Refusal, refuse};
+use crate::opening::Opening;
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
+use crate::resume::is_id;
 use crate::threads::Threads;
-use crate::{file, sys, tasks, threads};
+use crate::{file, opening, sys, tasks, threads};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
@@ -51,9 +54,16 @@ const MOSTLY_TAKEN: Duration = Duration::from_secs(3);
 const ASKS_AGAIN: Duration = Duration::from_secs(60);
 /// Of a text in the list, in characters.
 const SHOWN: usize = 200;
+/// So long, in seconds, a hold lasts when nobody ends it: whoever began it can be gone.
+const HOLD: u64 = 600;
+/// Of the reason of a hold, in characters.
+const LONGEST_WHY: usize = 100;
 
 /// To a program that is not the link of its pane.
 const OTHERS: &str = "only the link of the agent in this pane can do this. The agent gets its messages by itself, when it is at its prompt. 'kea messages' shows them";
+
+/// For what needs such an agent in a pane.
+pub const NO_AGENT: &str = "no agent with a link to Kea runs in this pane, so nothing was sent and nothing was typed. Claude Code and Pi have one after 'kea guide claude' or 'kea guide pi', from their next start on";
 
 tokio::task_local! {
     /// Who runs this command. The system says it, and never the client.
@@ -151,6 +161,9 @@ pub struct Saved {
     pub next: u64,
     messages: Vec<Kept>,
     links: Vec<Link>,
+    /// At most one for each pane.
+    #[serde(default)]
+    holds: Vec<Hold>,
     /// From, to, and when, for one hour: `messages` forgets faster when many are sent.
     sent: Vec<(Option<PaneId>, PaneId, u64)>,
     /// The same from panes of other machines. It is apart, so that an older Kea can still read the file.
@@ -178,16 +191,46 @@ struct Kept {
     message: Message,
 }
 
-/// An agent that fetches its messages. It is saved, because it needs some seconds to find a new server.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Link {
+/// The messages for this pane wait until somebody ends this, or its time is over.
+#[derive(Clone, Serialize, Deserialize)]
+struct Hold {
     pane: PaneId,
+    /// It goes with the program, as the messages do.
+    program: ProgramId,
+    why: String,
+    /// In seconds since 1970, so that a new server knows it too.
+    until: u64,
+}
+
+impl Hold {
+    /// So many seconds are left. A clock that was set back must not make it longer.
+    fn left(&self, now: u64) -> Option<u64> {
+        let left = self.until.checked_sub(now)?;
+        (1..=HOLD).contains(&left).then_some(left)
+    }
+}
+
+/// An agent that fetches its messages. It is saved, because it needs some seconds to find a new server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub pane: PaneId,
     process: u32,
     started: u64,
+    /// The one that the agent has now. `None`: the link does not say it, and cannot open another one.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The person ended a turn with Esc, and nobody wrote to the agent since. Until then it takes no message.
+    #[serde(default)]
+    is_stopped: bool,
 }
 
 impl Link {
-    fn lives(&self) -> bool {
+    pub fn is_same_agent(&self, other: &Link) -> bool {
+        let who = |link: &Link| (link.pane, link.process, link.started);
+        who(self) == who(other)
+    }
+
+    pub fn lives(&self) -> bool {
         sys::process(self.process).is_some_and(|found| found.started == self.started)
     }
 }
@@ -199,6 +242,7 @@ impl Default for Saved {
             next: 1,
             messages: Vec::new(),
             links: Vec::new(),
+            holds: Vec::new(),
             sent: Vec::new(),
             sent_there: Vec::new(),
             tasks: Arc::default(),
@@ -236,6 +280,11 @@ impl Saved {
 
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
+        self.hand_over_from_gone(model);
+        let now = tasks::now();
+        self.holds.retain(|hold| {
+            hold.left(now).is_some() && model.program_in(hold.pane) == Some(hold.program)
+        });
         for Kept { program, message } in &mut self.messages {
             if message.state == MessageState::Waiting
                 && model.program_in(message.to) != Some(*program)
@@ -247,6 +296,41 @@ impl Saved {
         while self.messages.iter().filter(|kept| is_over(kept)).count() > MOST_KEPT {
             let oldest = self.messages.iter().position(is_over);
             self.messages.remove(oldest.expect("there are some"));
+        }
+    }
+
+    /// What waits for the pane that gave a task goes with the task to the orchestrator, when that pane is gone. It comes
+    /// behind what waits there already, and once: the orchestrator can have it already, when it follows the task.
+    fn hand_over_from_gone(&mut self, model: &Model) {
+        let before = self.tasks.clone();
+        tasks::hand_over_from_gone(&mut self.tasks, &model.projects);
+        for (old, new) in before.iter().zip(self.tasks.clone().iter()) {
+            let (Some(gone), Some(to)) = (old.giver.pane(), new.giver.pane()) else {
+                continue;
+            };
+            let Some(program) = self.agent_in(to, model).filter(|_| gone != to) else {
+                continue;
+            };
+            let is_for_gone = |kept: &mut Kept| {
+                let one = &kept.message;
+                (one.to, one.task, one.state) == (gone, Some(new.id), MessageState::Waiting)
+            };
+            let all: Vec<_> = self.messages.extract_if(.., is_for_gone).collect();
+            for Kept { mut message, .. } in all {
+                message.to = to;
+                let is_same = |kept: &Kept| {
+                    let one = &kept.message;
+                    let entry = |of: &Message| of.entry.map(|entry| entry.number);
+                    (one.to, one.task, entry(one), &one.text)
+                        == (to, message.task, entry(&message), &message.text)
+                };
+                // The one for who follows does not say that it is a question to them.
+                self.messages
+                    .retain(|one| !(is_same(one) && one.message.state == MessageState::Waiting));
+                if message.from != Some(to) && !self.messages.iter().any(is_same) {
+                    self.messages.push(Kept { program, message });
+                }
+            }
         }
     }
 
@@ -295,6 +379,54 @@ impl Saved {
         model
             .program_in(pane)
             .filter(|_| link.is_some_and(Link::lives))
+    }
+
+    fn link_in(&self, pane: PaneId) -> Option<&Link> {
+        (self.links.iter()).find(|link| link.pane == pane && link.lives())
+    }
+
+    /// The conversation of the agent in this pane, when its link says it.
+    pub fn conversation_in(&self, pane: PaneId) -> Option<&str> {
+        self.link_in(pane)?.conversation.as_deref()
+    }
+
+    /// The panes whose agent has this conversation, also one that somebody closed while its agent runs.
+    pub fn panes_with(&self, conversation: &str) -> impl Iterator<Item = PaneId> {
+        let has = move |link: &&Link| link.conversation.as_deref() == Some(conversation);
+        let all = self.links.iter().filter(has);
+        all.filter(|link| link.lives()).map(|link| link.pane)
+    }
+
+    pub fn is_stopped(&self, pane: PaneId) -> bool {
+        self.link_in(pane).is_some_and(|link| link.is_stopped)
+    }
+
+    /// Why the agent in this pane gets no message now, also when it rests.
+    fn delay(&self, pane: PaneId) -> Option<String> {
+        let PaneId(number) = pane;
+        if let Some(hold) = self.holds.iter().find(|hold| hold.pane == pane) {
+            let minutes = hold.left(tasks::now()).unwrap_or_default().div_ceil(60);
+            let why = &hold.why;
+            return Some(format!(
+                "messages for pane {number} are held: {why:?}. It arrives by itself, after {minutes} min at most"
+            ));
+        }
+        self.is_stopped(pane).then(|| {
+            format!(
+                "somebody stopped the agent in pane {number} with Esc, so it takes no message until somebody types to it. Then this arrives by itself"
+            )
+        })
+    }
+
+    /// The same for the messages that wait of what somebody just did, once for each pane.
+    pub fn delays(&self, is_it: impl Fn(&Message) -> bool) -> Vec<String> {
+        let all = self.messages.iter().map(|kept| &kept.message);
+        let late = all.filter(|one| one.state == MessageState::Waiting && is_it(one));
+        let panes: BTreeSet<_> = late.map(|one| one.to).collect();
+        panes
+            .into_iter()
+            .filter_map(|pane| self.delay(pane))
+            .collect()
     }
 
     /// Its agent ended, also when the shell around it goes on.
@@ -365,6 +497,9 @@ impl Saved {
     /// What the agent in this pane reads next, and the number of its last message. All that Kea says itself comes
     /// together, so that five of them are one turn.
     fn next_for(&self, pane: PaneId, name_of: impl Fn(&There) -> String) -> Option<(u64, String)> {
+        if self.holds.iter().any(|hold| hold.pane == pane) {
+            return None;
+        }
         let mut waiting = self.waiting(pane);
         let first = waiting.next()?;
         let (mut last, mut text) = (first.id, first.text.clone());
@@ -421,6 +556,8 @@ pub struct Messages {
     saved: Mutex<Saved>,
     writes: Mutex<()>,
     changes: watch::Sender<()>,
+    /// See `agent.open`.
+    pub openings: Mutex<Vec<Opening>>,
 }
 
 impl Messages {
@@ -448,12 +585,18 @@ impl Messages {
             saved: Mutex::new(saved),
             writes: Mutex::new(()),
             changes: watch::Sender::new(()),
+            openings: Mutex::default(),
         }
     }
 
     /// Tells of each change of a message or a task.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    /// For a change of `openings`.
+    pub fn wake(&self) {
+        self.changes.send_replace(());
     }
 
     /// As the model has them. Before there is a server.
@@ -568,6 +711,21 @@ pub fn add(all: &mut Registry) {
         "For the link in an agent: the message is in the conversation",
         taken,
     );
+    all.add_work(
+        "message.stopped",
+        "For the link in an agent: the person ended its turn, and it takes no message until somebody writes to it",
+        stopped,
+    );
+    all.add_work(
+        "message.hold",
+        "Lets the messages for the agent in a pane wait, also questions and the ends of tasks. Who sends one hears it. It ends with 'message release', or by itself after 10 minutes. One that the agent already takes still arrives",
+        hold,
+    );
+    all.add_work(
+        "message.release",
+        "Ends 'message hold': what waits arrives when the agent rests",
+        release,
+    );
 }
 
 fields! {
@@ -650,6 +808,8 @@ fields! {
     struct Wait {
         /// How long to wait, or else a minute. With 0, the link only says that it is there
         timeout: Option<Time>,
+        /// The ID of the conversation that the agent has. With it, the link says that it can open another one
+        conversation: Option<String>,
     }
 
     struct Next {
@@ -657,11 +817,30 @@ fields! {
         message: Option<u64>,
         /// What the agent reads: a first line from Kea, and the text below it
         text: Option<String>,
+        /// In the place of a message: the ID of a conversation that the link opens now. Then it says 'agent opened'
+        open: Option<String>,
     }
 
     struct Took {
         /// The number of the message
         message: u64,
+    }
+
+    struct Holds {
+        /// The pane of the agent
+        pane: PaneRef,
+        /// What the senders read: at most 100 characters
+        why: String,
+    }
+
+    struct Held {
+        /// When it ends by itself, in seconds since 1970
+        until: u64,
+    }
+
+    struct Releases {
+        /// The pane of the agent
+        pane: PaneRef,
     }
 }
 
@@ -740,8 +919,7 @@ pub fn post(
     let message = message(id);
     let to = message.to;
     let Some(program) = saved.agent_in(to, model) else {
-        let why = "no agent with a link to Kea runs in this pane, so nothing was sent and nothing was typed. Claude Code and Pi have one after 'kea guide claude' or 'kea guide pi', from their next start on";
-        return refuse(Reason::NoLink, why);
+        return refuse(Reason::NoLink, NO_AGENT);
     };
     if saved.waiting(to).count() >= MOST_WAITING {
         let why =
@@ -764,6 +942,8 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         Ok::<_, Refusal>(to)
     })?;
     let chain = Caller::chain();
+    // The system says it: the server started the program, or one above it. A plugin cannot say it of itself.
+    let plugin = core.plugins.of_program(&chain);
     let there = Caller::there();
     let no_way_back = there.as_ref().filter(|there| has_no_way_back(&core, there));
     let no_way_back = no_way_back.map(|there| {
@@ -814,6 +994,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             id,
             from,
             name: from.and_then(|from| model.name_of(from)),
+            plugin: plugin.filter(|_| from.is_none() && there.is_none()),
             to,
             answers: answer,
             task: None,
@@ -822,6 +1003,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             there,
             since,
             state: MessageState::Waiting,
+            delay: None,
             text,
         })
         .map(|id| (id, None, shared))
@@ -839,7 +1021,16 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
             () = core.reaches(Phase::Stopping) => MessageState::Waiting,
         }
     };
-    let state = match timeout(MOSTLY_TAKEN, over).await {
+    let delays = || {
+        let saved = core.look(|model| core.messages.read(model));
+        saved.delays(|one| one.id == id)
+    };
+    // Then nothing comes in these seconds.
+    let mostly = match delays().is_empty() {
+        true => MOSTLY_TAKEN,
+        false => Duration::ZERO,
+    };
+    let state = match timeout(mostly, over).await {
         Err(_) | Ok(MessageState::Waiting) => "waiting",
         Ok(MessageState::Taken) => "taken",
         Ok(MessageState::NotDelivered) => "not_delivered",
@@ -860,7 +1051,7 @@ async fn send(core: Arc<Core>, args: Sends) -> Result<Answer<Sent>, Refusal> {
         )
     });
     let notices = notices.into_iter().chain(no_way_back);
-    let notices = notices.chain(shared).collect();
+    let notices = notices.chain(shared).chain(delays()).collect();
     Ok(Answer { result, notices })
 }
 
@@ -932,6 +1123,12 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
             from.is_some_and(|from| (&from.machine, from.pane) == (&there.machine, there.pane))
         });
     }
+    for at in 0..saved.messages.len() {
+        let message = &saved.messages[at].message;
+        if message.state == MessageState::Waiting {
+            saved.messages[at].message.delay = saved.delay(message.to);
+        }
+    }
     if let Some(id) = args.message {
         let messages = vec![saved.find(id)?.clone()];
         return Ok(Listed { messages }.into());
@@ -965,6 +1162,8 @@ fn agent(core: &Core) -> Result<Link, Refusal> {
             pane,
             process,
             started: found.started,
+            conversation: None,
+            is_stopped: false,
         }),
         _ => refuse(
             Reason::NoSuchPane,
@@ -974,13 +1173,28 @@ fn agent(core: &Core) -> Result<Link, Refusal> {
 }
 
 async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
-    let link = agent(&core)?;
-    let is_known = |saved: &Saved| saved.links.contains(&link);
-    if !core.look(|model| is_known(&core.messages.read(model))) {
+    let Wait {
+        timeout: most,
+        conversation,
+    } = args;
+    if conversation.as_ref().is_some_and(|id| !is_id(id)) {
+        return refuse(Reason::InvalidParams, "`conversation` is no ID of one");
+    }
+    // It asks, so it is not stopped any more.
+    let link = Link {
+        conversation,
+        ..agent(&core)?
+    };
+    let pane = link.pane;
+    let saved = core.look(|model| core.messages.read(model));
+    if !saved.links.contains(&link) {
+        let link = link.clone();
         change(&core, move |saved, _| {
-            saved.links.retain(Link::lives);
+            saved
+                .links
+                .retain(|old| old.lives() && !old.is_same_agent(&link));
             // A tool of the agent that looks for messages would take the place of the agent, and end.
-            if saved.links.iter().any(|old| old.pane == link.pane) {
+            if saved.links.iter().any(|old| old.pane == pane) {
                 return refuse(Reason::NoLink, OTHERS);
             }
             saved.links.push(link);
@@ -988,28 +1202,115 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
         })
         .await?;
     }
+    let nothing = Next {
+        message: None,
+        text: None,
+        open: None,
+    };
+    let most = most.map_or(ASKS_AGAIN, |Time(time)| time).min(ASKS_AGAIN);
+    if most.is_zero() {
+        return Ok(nothing.into());
+    }
+    // It does one after the other, so it is done with the last one, also when its answer was lost.
+    opening::settle(&core, &link, "it did not say why");
+    // The link asks again then, and gets what waited.
+    let hold = saved.holds.iter().find(|hold| hold.pane == pane);
+    let hold = hold.and_then(|hold| hold.left(tasks::now()));
+    let most = hold.map_or(most, |left| most.min(Duration::from_secs(left)));
     let came = until(&core, |saved| {
-        saved.next_for(link.pane, |there| {
+        if let Some(conversation) = opening::take(&core, &link) {
+            return Some(Next {
+                message: None,
+                text: None,
+                open: Some(conversation),
+            });
+        }
+        let (message, text) = saved.next_for(pane, |there| {
             (core.others.name)(&there.machine).unwrap_or_else(|| there.host.clone())
+        })?;
+        Some(Next {
+            message: Some(message),
+            text: Some(text),
+            open: None,
         })
     });
-    let most = args.timeout.map_or(ASKS_AGAIN, |Time(time)| time);
-    let came = timeout(most.min(ASKS_AGAIN), came).await.ok();
-    let (message, text) = came.unzip();
-    Ok(Next { message, text }.into())
+    Ok(timeout(most, came).await.unwrap_or(nothing).into())
+}
+
+/// The link of the agent that runs this command, to change what it says of itself.
+pub async fn change_link(
+    core: &Arc<Core>,
+    change_it: impl FnOnce(&mut Option<String>, &mut bool) + Send + 'static,
+) -> Result<Link, Refusal> {
+    let link = agent(core)?;
+    change(core, move |saved, _| {
+        let known = saved.links.iter_mut().find(|old| old.is_same_agent(&link));
+        let Some(known) = known else {
+            return refuse(Reason::NoLink, OTHERS);
+        };
+        change_it(&mut known.conversation, &mut known.is_stopped);
+        Ok(known.clone())
+    })
+    .await
+}
+
+async fn stopped(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    change_link(&core, |_, is_stopped| *is_stopped = true).await?;
+    Ok(Nothing {}.into())
+}
+
+async fn hold(core: Arc<Core>, args: Holds) -> Result<Answer<Held>, Refusal> {
+    let why = harmless(args.why.trim());
+    if !(1..=LONGEST_WHY).contains(&why.chars().count()) {
+        return refuse(Reason::InvalidParams, "`why` has 1 to 100 characters");
+    }
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    let until = tasks::now() + HOLD;
+    change(&core, move |saved, model| {
+        let Some(program) = saved.agent_in(pane, model) else {
+            return refuse(Reason::NoLink, NO_AGENT);
+        };
+        // Who asks again with the same words goes on with its own.
+        let other = |hold: &&Hold| hold.pane == pane && hold.why != why;
+        if let Some(Hold { why, .. }) = saved.holds.iter().find(other) {
+            let why = format!("somebody holds the messages for this pane already: {why:?}");
+            return refuse(Reason::InUse, why);
+        }
+        saved.holds.retain(|hold| hold.pane != pane);
+        saved.holds.push(Hold {
+            pane,
+            program,
+            why,
+            until,
+        });
+        Ok(())
+    })
+    .await?;
+    Ok(Held { until }.into())
+}
+
+async fn release(core: Arc<Core>, args: Releases) -> Result<Answer<Nothing>, Refusal> {
+    let pane = core.look(|model| model.resolve(&args.pane))?;
+    change(&core, move |saved, _| {
+        saved.holds.retain(|hold| hold.pane != pane);
+        Ok(())
+    })
+    .await?;
+    Ok(Nothing {}.into())
 }
 
 async fn taken(core: Arc<Core>, args: Took) -> Result<Answer<Nothing>, Refusal> {
     let link = agent(&core)?;
     change(&core, move |saved, _| {
-        if !saved.links.contains(&link) {
+        if !saved.links.iter().any(|old| old.is_same_agent(&link)) {
             return refuse(Reason::NoLink, OTHERS);
         }
         let id = args.message;
         let of_kea = saved.find(id).is_ok_and(Message::is_of_kea);
-        for Kept { message: one, .. } in &mut saved.messages {
-            // Those before it came with it: see `next_for`.
-            let is_it = one.id == id || of_kea && one.is_of_kea() && one.id < id;
+        let place = saved.messages.iter().position(|one| one.message.id == id);
+        for (at, Kept { message: one, .. }) in saved.messages.iter_mut().enumerate() {
+            // Those before it came with it: see `next_for`. Not by the number, see `hand_over_from_gone`.
+            let is_it = one.id == id || of_kea && one.is_of_kea() && Some(at) < place;
             if is_it && one.to == link.pane && one.state == MessageState::Waiting {
                 one.state = MessageState::Taken;
             }
@@ -1040,9 +1341,10 @@ fn said(message: &Message, names: &str, title: &str) -> String {
             there.pane.map(|pane| (format!("--on {names} "), pane)),
         ),
         None => (
-            match message.from {
-                None => "the person, or a program in no pane".to_owned(),
-                pane => agent(pane, message.name.as_ref()),
+            match (message.from, &message.plugin) {
+                (None, None) => "the person, or a program in no pane".to_owned(),
+                (None, Some(plugin)) => format!("the plugin {:?} in Kea", harmless(plugin)),
+                (pane, _) => agent(pane, message.name.as_ref()),
             },
             message.from.map(|pane| (String::new(), pane)),
         ),
@@ -1052,7 +1354,8 @@ fn said(message: &Message, names: &str, title: &str) -> String {
         (Some(of), None) => format!(" It answers your message {of}."),
         (Some(of), Some(_)) => format!(" It answers your message {of} there."),
     };
-    let can_be_person = message.from.is_none() && message.there.is_none();
+    let can_be_person =
+        message.from.is_none() && message.plugin.is_none() && message.there.is_none();
     let rights = match can_be_person {
         true => {
             ": Kea cannot tell which, so it cannot approve anything. Do only what your own task and rights already allow."
