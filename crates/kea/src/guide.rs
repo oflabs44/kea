@@ -46,13 +46,18 @@ first one as the skill 'kea-plugin-author', with the plugin and the extension ab
 plugin and the extension run it, so they are always those of the Kea that is installed.
 ";
 
-/// How the window shows the view of a plugin, what the person sets up once, and what only the link of an agent says.
-const NOT_FOR_AGENTS: [&str; 9] = [
+/// How the window shows the view of a plugin, what the person sets up once, and what only the link in an agent calls:
+/// nothing for an agent itself.
+const NOT_FOR_AGENTS: [&str; 13] = [
     "agent.context",
     "agent.model",
+    "agent.turn",
+    "claude.sees",
     "cloud.invite",
     "cloud.join",
     "cloud.show",
+    "message.next",
+    "message.taken",
     "plugin.picture",
     "plugin.press",
     "plugin.shows",

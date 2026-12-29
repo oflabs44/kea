@@ -3,13 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use kea_protocol::state::{Content, Life, PaneId, WorkerState};
 use kea_protocol::text::Text;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, eventually};
 use crate::editor::{Editors, neovims};
@@ -42,6 +43,18 @@ while read -r line; do
     my $b = "pid=$ARGV[0]:time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } qw(claude --resume forged))
       . ":cwd=" . encode_base64("/etc", "");
     print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' $$
+  # The end of a turn, as its link says it. The last answer comes into the file after that.
+  if [ "$line" = turn ]; then
+    file="$HOME/.claude/projects/-usr/$2.jsonl"
+    mkdir -p "${file%/*}" && echo question >"$file"
+    "$KEA_BIN" agent turn stopped "$2" "$file" && { sleep 0.1; echo answer >>"$file"; }
+    # Neither a tool speaks for it, nor is each file a conversation, nor each file that of this ID.
+    /bin/bash -c '"$KEA_BIN" agent turn done "$0" "$1"; echo "tool $?"' "$2" "$file"
+    # Nor one whose parent is gone.
+    /bin/bash -c '(sleep 0.3; exec "$KEA_BIN" agent turn done "$0" "$1" 2>"$HOME/orphan-$0") &' "$2" "$file"
+    "$KEA_BIN" agent turn done "$2" "$HOME/started"; echo "file $?"
+    "$KEA_BIN" agent turn done other "$file"; echo "id $?"
+  fi
   # A program that it runs, which speaks for it.
   [ "$line" != parent ] || parent
   echo "did $line"
@@ -501,4 +514,82 @@ fn a_command_that_a_program_names_runs_only_when_the_person_asks() {
     assert_eq!(says(lies), json!("lies"));
     home.run(&["pane", "start", &own.to_string(), "--again"]);
     eventually("it runs when it is asked for", || ran() == "own\n");
+}
+
+#[test]
+fn the_conversation_of_a_pane_can_be_read_while_its_agent_runs() {
+    let (home, _server) = home(Way::Session);
+    let pane = tab(&home, &["--", "claude", "--resume", "talk"]).to_string();
+    have_said(&home, 1);
+    let missing = home.fails(&["conversation", "show", &pane]);
+    assert!(
+        missing.2.contains("no conversation with this ID"),
+        "{missing:?}"
+    );
+    let folder = home.path.join(".claude/projects/-srv-shop");
+    fs::create_dir_all(&folder).unwrap();
+    let person = json!({
+        "type": "user", "uuid": "p1", "sessionId": "talk", "message": { "content": "Is it\u{1b}[2J 3?" }
+    });
+    let answer = json!({
+        "type": "assistant", "uuid": "a1", "parentUuid": "p1",
+        "message": { "id": "m", "model": "claude-opus-5-6", "content": [{ "type": "text", "text": "It is 4." }] }
+    });
+    fs::write(folder.join("talk.jsonl"), format!("{person}\n{answer}\n")).unwrap();
+    let shown = |args: &[&str]| {
+        let out = home.kea(&[&["conversation", "show"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        shown(&[&pane]),
+        "conversation: talk of claude\n\nperson\n  Is it\\u{1b}[2J 3?\n\nanswer claude-opus-5-6\n  It is 4.\n"
+    );
+    // The agent began another one between two parts. Two halves would look like one conversation.
+    let other = home.fails(&["conversation", "show", &pane, "--after", "9.1.0.older"]);
+    assert!(other.2.contains("another conversation"), "{other:?}");
+    let lines = shown(&["--id", "talk", "--json"]);
+    let lines: Vec<serde_json::Value> = (lines.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["form"], 1);
+    assert_eq!(lines[2]["text"], "It is 4.");
+}
+
+#[test]
+fn only_the_agent_says_the_end_of_its_turn_and_the_file_has_it_then() {
+    let (home, _server) = home(Way::Session);
+    let typed = tab(&home, &["--folder", "/usr"]);
+    let line = "claude x typed";
+    home.run(&["pane", "send", &typed.to_string(), line, "--enter"]);
+    let own = tab(&home, &["--folder", "/usr", "--", "claude", "x", "own"]);
+    have_said(&home, 2);
+    for (pane, id) in [(own, "own"), (typed, "typed")] {
+        let mut events = home.command(env!("CARGO_BIN_EXE_kea"));
+        let mut events = (events.args(["events", "--json"]))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
+        lines.next().unwrap().unwrap();
+        home.run(&["pane", "send", &pane.to_string(), "turn", "--enter"]);
+        let mut turns =
+            lines.map(|line| -> Value { serde_json::from_str(&line.unwrap()).unwrap() });
+        let turn = turns.find(|line| !line["turn"].is_null()).unwrap();
+        let file = home.path.join(format!(".claude/projects/-usr/{id}.jsonl"));
+        let wanted = json!({
+            "pane": pane, "agent": "claude", "conversation": id, "file": file, "ended": "stopped",
+        });
+        assert_eq!(turn["turn"], wanted);
+        assert_eq!(fs::read_to_string(file).unwrap(), "question\nanswer\n");
+        for refused in ["tool 1", "file 1", "id 1"] {
+            shows(&home, pane, refused);
+        }
+        eventually("the orphan is refused", || {
+            let said = fs::read_to_string(home.path.join(format!("orphan-{id}")));
+            said.is_ok_and(|said| said.contains("only an agent in a pane"))
+        });
+        events.kill().unwrap();
+        events.wait().unwrap();
+    }
 }

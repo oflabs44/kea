@@ -7,8 +7,10 @@ use std::os::fd::AsFd;
 
 use kea_client::{
     Changed, Connection, Content, Error, Layout, Notification, NotificationState, Pane, PaneId,
-    PaneStatus, Position, Project, Seen, StateCopy, TabId, Task, Text, Worker, WorkerState,
+    PaneStatus, Position, Project, Seen, StateCopy, TabId, Task, Text, Turn, TurnEnd, Worker,
+    WorkerState,
 };
+use serde_json::json;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
@@ -73,16 +75,23 @@ impl From<Error> for Stop {
 
 impl Follower {
     async fn follow(&mut self, connection: &Connection) -> Result<(), Stop> {
+        let mut turns = connection.turns();
         let mut changes = connection.subscribe(self.last.clone()).await?;
         loop {
-            let changed = tokio::select! {
-                changed = changes.next() => changed?,
+            let (position, text) = tokio::select! {
+                // First the state that has the pane.
+                biased;
+                changed = changes.next() => {
+                    let changed = changed?;
+                    let position = changed.position.clone();
+                    (Some(position), self.text(changed).map_err(Stop::Failed)?)
+                }
+                // An error: this was too slow, and some are lost.
+                Ok(turn) = turns.recv() => (None, self.turn(&turn)),
                 () = self.output.closed() => return Ok(()),
             };
-            let position = changed.position.clone();
-            let text = self.text(changed).map_err(Stop::Failed)?;
             match self.output.write(text.as_bytes()).await {
-                Ok(()) => self.last = Some(position),
+                Ok(()) => self.last = position.or(self.last.take()),
                 // Linux says "reset" when a reader closed its socket with something unread in it, and
                 // macOS can say "not connected".
                 Err(e)
@@ -98,6 +107,23 @@ impl Follower {
                 Err(e) => return Err(Stop::Failed(cannot_write(e))),
             }
         }
+    }
+
+    fn turn(&self, turn: &Turn) -> String {
+        if self.json {
+            return json!({ "turn": turn }).to_string() + "\n";
+        }
+        let revision = self.last.as_ref().map_or(0, |last| last.revision);
+        let what = match turn.ended {
+            TurnEnd::Done => "ended its turn",
+            TurnEnd::Stopped => "was stopped in its turn",
+            TurnEnd::Failed => "ended its turn with an error",
+            TurnEnd::Left => "left its conversation",
+            TurnEnd::Unknown => "did something that this Kea does not know",
+        };
+        let (pane, agent, id) = (turn.pane.0, clean(&turn.agent), clean(&turn.conversation));
+        let file = folder(turn.file.clone());
+        format!("{revision}  pane {pane}: {agent} {what}, conversation {id} in {file}\n")
     }
 
     fn text(&mut self, changed: Changed) -> Result<String, Failure> {

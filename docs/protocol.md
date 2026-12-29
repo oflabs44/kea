@@ -595,7 +595,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 ### The server itself
 
-- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
+- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show`, `server.stop`, and what only the link of an agent says, such as `agent.turn`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
 - **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). `claude` says if the link for Claude Code is `on`, `off`, or `failed`, and `claude_why` why it failed. Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`. It ends nothing while a Neovim of it has text that is not saved (`unsaved`) or does not answer (`no_answer`). The text of the error says how to save, and how to end that one by its process ID.
@@ -1234,6 +1234,76 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - 32 can wait for one pane, and 60 can go from one pane to another within an hour, also from a pane of another machine. So two agents that only answer each other stop.
 - **When an agent ends and its shell stays,** its messages wait, and the next agent in this shell gets them.
 - They are in `work.json`, beside `state.json`, and on the disk before the command answers. A server that cannot use this file calls it `work.json.broken-` with the time in seconds, says so in its log, and starts without the messages and the tasks.
+
+### Conversations
+
+- **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. Kea keeps nothing of it. Only the files of Claude Code can be read now.
+- **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. A pane where no agent said one is refused with `no_link`.
+- **The answer is a part of it:** `text`, at most 1 MiB, which can end in the middle of a line, and `next`. Ask again with `after` set to that, until there is no `next`. What the agent writes meanwhile is not in it. `next` names the conversation: when the pane has another one by then, the answer is `invalid_params`, and you begin again. The server never has the whole file in memory. Four can read at the same time, and the others wait.
+- **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project, and cannot name an `id` or a `file`.
+- **It can have secrets:** all that the agent read. No error has a text of it.
+
+**The form** is lines of JSON. The first one is the head:
+
+```json
+{"form":1,"agent":"claude","id":"4b27","parent":null,"folder":"/srv/shop"}
+```
+
+`form` is the version. It grows only when an old reader would understand something wrong. A form that is newer than the reader: say so, and ask for an update. Then comes a line for each thing that happened, in order. `is` says what it is. `id` is the agent's own, so it stays when the file is read again. `at` is the time, as RFC 3339 in UTC:
+
+```json
+{"id":"a1","at":"2026-12-29T10:02:11Z","is":"person","text":"The total is wrong","pictures":["8f434346648f6b96.png"]}
+{"id":"a2","at":"2026-12-29T10:02:15Z","is":"answer","model":"claude-opus-5-6","text":"I look at cart.rs."}
+{"id":"a3","at":"2026-12-29T10:02:16Z","is":"tool","name":"Bash","input":{"command":"bun test"},"end":"failed","output":"2 fail"}
+{"is":"skipped","kind":"attachment edited_text_file","count":3}
+```
+
+| `is` | What |
+| --- | --- |
+| `person` | The person wrote `text`, also a command for the agent itself, such as `/model opus`. **It can also be what an agent typed** with `pane.send`, or the first prompt of a helper: the file of the agent does not tell them apart |
+| `note` | The agent got `text` as a message, and the person did not write it. `from` says who: a plugin by its name, `agent`, `background`, `command`, or the agent itself. **It never speaks for the person** |
+| `answer` | `text` of the `model` |
+| `tool` | `name`, `input` (a text when it is nested too deep for JSON readers), and how it ended in `end`: `open` (not yet, or nobody saw it), `done`, or `failed`. The last two have the whole `output`. `cut` is true when the agent itself has no more of it. `changed`: the files that it changed, as far as the agent saw it. A helper inside the agent is a tool too, with its report as the output |
+| `question` | The agent asked the person. `asked` has a `text`, `choices` (`label`, `about`), the `answer`, and a `note` for each. Without `answer`: there is none yet |
+| `summary` | A compaction: the agent goes on with `text` in the place of all before it. What was before is there too |
+| `gap` | Something is missing here: the file is damaged, or Kea cannot read this line |
+| `skipped` | At the end: `count` things of a `kind` are in the file, and not here |
+
+- **Skip a kind and a field that you do not know.** New ones can come without a new version. A new value of `end` needs one, because an old reader cannot read such a line.
+- **A line can change:** a tool goes from `open` to `done` or `failed` under the same `id`, and a question gets its answer. So take the whole form again, and not only what is new at its end.
+- **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet.
+- **Only the branch that counts:** what a `/rewind` left behind is not there.
+- **Left out without a word:** thinking, costs, permissions, and the bookkeeping of the agent. All else that the reader does not know is counted.
+- **A file whose lines have a form that Kea does not know is refused**, with the number of the line. Half of a conversation would look like all of it.
+
+**The end of a turn** is the event `agent.turn`, for each client that subscribed. An older client skips it:
+
+```json
+{"pane":3,"agent":"claude","conversation":"4b27","file":"/home/me/.claude/projects/-srv-shop/4b27.jsonl","ended":"done"}
+```
+
+- **`ended`** is `done` (the agent answered), `stopped` (the person stopped it), `failed` (an error, or the model refused), or `left`: no turn, the agent goes to another conversation or ends. The helpers inside an agent have no event.
+- **The link in the agent says it** with the command `agent.turn` (`ended`, `conversation`, `file`), and waits for nothing. The server takes it only from the agent itself: the program of a pane, or one that a shell there started, named `claude`, `codex`, or `pi`. A command that a tool of the agent runs is refused with `no_link`, and so is each caller of another machine. This is a guard against mistakes, and no proof: a tool that becomes `kea` with `exec` looks the same as the link. So the event only says when to look at the file, and never that its text is true. `file` must be a file of this agent with this ID, as `conversation.show` finds it. Only Claude Code says it now.
+- **The event comes when nobody wrote to the file for 300 ms,** after 3 seconds at most: Claude Code writes the last answer some 80 ms after its turn ended.
+- **It is a moment, and is not kept.** A client that was not there, or was too slow, does not hear it later. It has the same rules as the state: the level `read`, and nothing of a project that a window of the account does not see.
+- `kea events` prints a line for it, and with `--json` an object with only `turn`. Skip such a line when you follow the state.
+
+What a Claude Code says, tried with 2.1.356:
+
+| What happens | Event |
+| --- | --- |
+| A turn ends with an answer | `done` |
+| Esc, or Ctrl+C, in a turn | `stopped` |
+| The API gives an error | `failed` |
+| Work in the background wakes the agent, also a helper that ends | `done` for the turn that it began. The end of the helper itself: nothing |
+| `/clear`, `/resume` | `left`, with the conversation before |
+| `/exit`, or Ctrl+C twice | `left`. The pane can have ended before the event |
+| `/compact` | **Nothing**, but the file is another one after it |
+| Claude Code is killed | **Nothing** |
+| No server runs, or it starts again | **Nothing**, also not later |
+| `claude -p`, a Claude Code without the plugin of `kea guide claude`, one in `tmux`, or one with its files in another folder (`CLAUDE_CONFIG_DIR`) | **Nothing** (from the code, not tried) |
+
+So whoever needs the whole conversation also looks at the file itself: when a server starts, when a pane ends, and before the conversation goes to another computer.
 
 ### Tasks
 

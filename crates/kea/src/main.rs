@@ -4,6 +4,7 @@ mod attach;
 mod cli;
 mod cloud;
 mod connect;
+mod conversation;
 mod events;
 mod guide;
 mod machines;

@@ -41,3 +41,4 @@
 2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":3,"state":"done","total":1,"rows":[{"text":"main","marks":[],"detail":"2 days old","row":4,"recommended":true}]}}
 2 {"jsonrpc":"2.0","method":"pick.rows","params":{"number":4,"state":"done","total":1,"rows":[{"text":"not used","marks":[],"detail":"a.rs","file":"/home/me/shop/a.rs","line":2,"column":1,"kind":"warning"}],"says":"Not known for b.rs: no language server runs for it."}}
 2 {"jsonrpc":"2.0","method":"editor.list","params":{"stream":3}}
+2 {"jsonrpc":"2.0","method":"agent.turn","params":{"pane":3,"agent":"claude","conversation":"4b27","file":"/home/me/.claude/projects/-srv-shop/4b27.jsonl","ended":"done"}}

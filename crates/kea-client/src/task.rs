@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use kea_protocol::client::{
     ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, Picked, Piece, Query, RequestId,
-    StreamId, Tell,
+    StreamId, Tell, Turn,
 };
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
@@ -18,7 +18,7 @@ use kea_protocol::worker::Size;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use crate::machine::AtHome;
@@ -87,10 +87,20 @@ impl Changes {
     }
 }
 
+pub struct Turns(pub broadcast::Sender<Turn>);
+
+impl Default for Turns {
+    fn default() -> Turns {
+        Turns(broadcast::Sender::new(256))
+    }
+}
+
 /// What the task and the handles share.
 #[derive(Default)]
 pub struct Shared {
     pub changes: Changes,
+    /// For whoever follows them now.
+    pub turns: Turns,
     /// Nothing has come from the other machine for [`SILENT`] seconds, and it is not given up yet.
     pub silent: watch::Sender<bool>,
     /// The tab that the server wants to be shown.
@@ -510,6 +520,8 @@ impl Task {
             } => self.wish(stream, Wish::Paste { paste, register }),
             Event::WantsList { stream } => self.wish(stream, Wish::List),
             Event::OpensLink { stream, url } => self.wish(stream, Wish::Link(url)),
+            // An error: nobody follows them.
+            Event::Turn(turn) => drop(self.shared.turns.0.send(turn)),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(tab))),
             Event::Over {
                 stream,

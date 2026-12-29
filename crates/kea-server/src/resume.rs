@@ -17,7 +17,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use kea_protocol::state::{After, Life, PaneId, ProjectId, Terminal, WorkerId};
+use kea_protocol::state::{After, Content, Life, PaneId, ProjectId, Terminal, WorkerId};
 use kea_protocol::text::Text;
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use tokio::time::sleep;
 use crate::core::{Core, Phase};
 use crate::environment::quoted;
 use crate::file::{self, Saver};
+use crate::messages::Caller;
 use crate::pick::harmless;
 use crate::{commands, restart, sys};
 
@@ -39,6 +40,22 @@ pub const TOKEN: &str = "OSC7577_TOKEN";
 
 /// Agents that come back by themselves when they said how. Anything else waits for the person.
 const TRUSTED: [&str; 3] = ["claude", "codex", "pi"];
+
+/// Where an agent keeps its conversations. `<folder>/*/<ID>.<ending>` is one, and what has no place in that file, such as
+/// a long output or the work of a helper inside the agent, is in the folder `<ID>` beside it.
+pub struct Keeps {
+    pub agent: &'static str,
+    /// Below the home of the person.
+    pub folder: &'static str,
+    pub ending: &'static str,
+}
+
+/// The agents whose conversations Kea can read.
+pub const KEEPS: [Keeps; 1] = [Keeps {
+    agent: "claude",
+    folder: ".claude/projects",
+    ending: "jsonl",
+}];
 
 /// How far the time of a report may be from the one at which it came, in seconds.
 const WINDOW: u64 = 60;
@@ -116,6 +133,26 @@ pub struct Again {
 }
 
 impl Again {
+    /// The agent and the ID of its conversation, as the program said it. `None`: it said none.
+    pub fn conversation(&self) -> Option<(&str, &str)> {
+        if self.from != From::Report {
+            return None;
+        }
+        let word = |at: usize| match self.command.get(at)? {
+            Text::Utf8(word) => Some(&word[..]),
+            Text::Bytes(_) => None,
+        };
+        let agent = word(0)?;
+        let before = match agent {
+            "claude" => "--resume",
+            "codex" => "resume",
+            "pi" => "--session",
+            _ => return None,
+        };
+        let at = (1..self.command.len()).find(|at| word(*at) == Some(before))?;
+        Some((agent, word(at + 1).filter(|id| is_id(id))?))
+    }
+
     /// The whole command for a person: each word as a shell takes it, with a sign for each character that a terminal
     /// would obey, or that turns or hides others.
     pub fn line(&self) -> String {
@@ -290,12 +327,8 @@ impl Resumes {
         if came.abs_diff(report.time) > WINDOW {
             return;
         }
-        // One that is gone, or in another terminal, has nothing to bring back. And nothing that an agent started, such as
-        // a tool, speaks for it.
-        let is_here = sys::session_of(report.process) == Some(leader);
-        let owner = sys::process(report.process).filter(|owner| {
-            is_here && (report.process == leader || is_shell && owner.parent == leader)
-        });
+        // One that is gone, or in another terminal, has nothing to bring back.
+        let owner = in_front(report.process, (leader, is_shell));
         let args = sys::args_of(report.process);
         if let (Some(_), Ok(Says::Command(command))) = (owner, &report.says)
             && !is_of(command, &args)
@@ -378,11 +411,45 @@ impl Resumes {
 /// Whether a report with this command can be from the process with these `args`. What runs in the terminal of an agent
 /// can write one in its name, and must not take its place. Nor is another program an agent because it says so.
 fn is_of(command: &[String], args: &[String]) -> bool {
-    let trusted = |words: &[String]| {
-        let name = words.first()?.rsplit('/').next()?;
-        TRUSTED.into_iter().find(|trusted| *trusted == name)
-    };
     trusted(command) == trusted(args)
+}
+
+/// The agent that this command starts.
+fn trusted(words: &[String]) -> Option<&'static str> {
+    let name = words.first()?.rsplit('/').next()?;
+    TRUSTED.into_iter().find(|trusted| *trusted == name)
+}
+
+/// The process, when it is the program of a terminal, or one that a shell there started itself. Nothing that an agent
+/// started, such as a tool, speaks for it.
+fn in_front(process: u32, (leader, is_shell): (u32, bool)) -> Option<sys::Process> {
+    let is_here = sys::session_of(process) == Some(leader);
+    sys::process(process)
+        .filter(|found| is_here && (process == leader || is_shell && found.parent == leader))
+}
+
+/// The pane and the name of the agent that started the program which runs this command. A guard against mistakes: a tool
+/// that becomes this program with `exec` looks the same as the link.
+pub fn agent_that_calls(core: &Core) -> Option<(PaneId, &'static str)> {
+    let chain = Caller::chain();
+    // Not the second of the chain: when the parent is gone, that can be the leader of the session, so the agent.
+    let process = sys::process(*chain.first()?)?.parent;
+    let (pane, leader) = core.look(|model| {
+        let of = |id: &u32| Some((model.pane_of_process(*id)?, *id));
+        let (pane, leader) = chain.iter().find_map(of)?;
+        let Content::Terminal(terminal) = &model.look(pane).ok()?.0.content else {
+            return None;
+        };
+        Some((pane, (leader, terminal.interactive)))
+    })?;
+    in_front(process, leader)?;
+    Some((pane, trusted(&sys::args_of(process))?))
+}
+
+/// Whether this can be the ID of a conversation. It is no option, and no way to another folder.
+pub fn is_id(id: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
 }
 
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
@@ -390,10 +457,6 @@ fn is_of(command: &[String], args: &[String]) -> bool {
 /// something, so with it nothing comes back. `None`: it does not come back so.
 fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
     let command = by_name(command);
-    let is_id = |id: &str| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
-    };
     let words: Vec<_> = command.iter().map(String::as_str).collect();
     let options = match words[..] {
         ["claude"] => CLAUDE,
