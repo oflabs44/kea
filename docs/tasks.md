@@ -70,7 +70,7 @@ The words are those of [Vercel's Board](https://vercel.com/docs/board), where Ke
 
 ## The Board
 
-**The Board is a page to read what the tasks do and did** (`tasks.show`: the leader and `T`, or "Board" at the bottom of the sidebar). What needs you, your orchestrator tells you, so nothing on the page asks for you. It opens with the project that you come from, whose name stands quiet behind "Board". A click on it lists "All projects" and each project with tasks. `tab` (`look-into`, or `tasks.turn`) shows all projects and machines, and back. A task that is on each of your computers has one row.
+**The Board is a page to read what the tasks do and did** (`tasks.show`: the leader and `T`, or "Board" at the bottom of the sidebar). What needs you, your orchestrator tells you, so nothing on the page asks for you. It opens with the project that you come from, whose name stands quiet behind "Board". A click on it opens a small list below it: "All projects" and each project with tasks, with a check at the one that shows. `tab` (`look-into`, or `tasks.turn`) shows all projects and machines, and back. A task that is on each of your computers has one row.
 
 - **Now** has what works, then what waits, and then what is next. What waits or is next is quiet. **Finished** has the newest first. A title takes two lines at most, and below it stands one quiet fact: what the task waits for, or who does it or did it.
 - **The words are for a person:** on the Board, Working is `claimed` in the commands, Waits is `blocked` or `waiting`, Next is `ready`, and Finished is `completed`.
