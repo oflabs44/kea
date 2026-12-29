@@ -202,7 +202,7 @@ pub fn whole(task: Task, thread: Thread, is_far: bool) -> String {
     if let Some(PaneId(pane)) = task.pane() {
         said += &format!("pane: {pane}\n");
         if own == Some(pane) && is_all {
-            said += "result: first what came out. Then the proof (a commit, a pull request, the command that shows it), what you did not try or are not sure of, and what the person must decide. About 15 lines\n";
+            said += "result: in Markdown, about 15 lines. One sentence first: what came out. Then a list: the proof (a commit, a pull request, the command that shows it), what you did not try or are not sure of, and what the person must decide. Code, paths, and commands in backticks\n";
             said += &format!(
                 "a question to who gave it: \"$KEA_BIN\" task ask {id} '…', and go on. Or 'task block', and stop until the answer\n"
             );

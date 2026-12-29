@@ -84,6 +84,7 @@ fn is_file(url: &str) -> bool {
 
 #[derive(Default)]
 struct Reader {
+    breaks: Breaks,
     blocks: Vec<Block>,
     text: Text,
     /// Each open list, with its next number.
@@ -102,8 +103,69 @@ struct Reader {
     pieces: Vec<(Range<usize>, usize, usize)>,
 }
 
+/// How a single line break in a paragraph shows.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum Breaks {
+    /// As Markdown has it: the lines of a paragraph are one.
+    #[default]
+    Joined,
+    /// As an agent or a person writes in a chat: each line stays a line.
+    Kept,
+}
+
 /// `marks`: the highlights of the code in it, by the bytes of the source.
 pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
+    read_with(source, marks, Breaks::Joined)
+}
+
+/// What somebody wrote as a message: each line stays a line, and a line at the start after a list is no more a part of
+/// it. Agents write so, and Markdown would join both into the last item.
+pub fn read_message(source: &str) -> Vec<Block> {
+    read_with(&apart(source), &[], Breaks::Kept)
+}
+
+/// An empty line between a list and a line at the start that follows it, outside of code.
+fn apart(source: &str) -> String {
+    let mut all = String::with_capacity(source.len() + 16);
+    let mut is_list = false;
+    // What opened the code that one is in.
+    let mut fence: Option<(char, usize)> = None;
+    for line in source.split_inclusive('\n') {
+        let words = line.trim_start_matches([' ', '\t']);
+        let marks = |mark: char| words.chars().take_while(|c| *c == mark).count();
+        let opens = ['`', '~'].into_iter().find(|mark| marks(*mark) >= 3);
+        match (fence, opens) {
+            (Some((mark, count)), _) => {
+                if marks(mark) >= count && words[marks(mark)..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            (None, Some(mark)) => fence = Some((mark, marks(mark))),
+            (None, None) if words.trim().is_empty() => is_list = false,
+            (None, None) if is_item(words) => is_list = true,
+            (None, None) if is_list && words.len() == line.len() => {
+                all.push('\n');
+                is_list = false;
+            }
+            (None, None) => {}
+        }
+        all.push_str(line);
+    }
+    all
+}
+
+/// Whether a line, without its indent, begins an item of a list.
+fn is_item(words: &str) -> bool {
+    let digits = words.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = match digits {
+        0 => words.strip_prefix(['-', '*', '+']),
+        1..=9 => words[digits..].strip_prefix(['.', ')']),
+        _ => None,
+    };
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '\n', '\r']))
+}
+
+fn read_with(source: &str, marks: &[(Range<usize>, usize)], breaks: Breaks) -> Vec<Block> {
     let options = Options::ENABLE_TABLES
         | Options::TABLES_INTERRUPT_PARAGRAPH
         | Options::ENABLE_AUTOLINKS
@@ -115,7 +177,10 @@ pub fn read(source: &str, marks: &[(Range<usize>, usize)]) -> Vec<Block> {
         .and_then(|rest| rest.find("\n---\n"));
     let front = front.map(|end| format!("```{}```{}", &source[3..end + 5], &source[end + 8..]));
     let source = front.as_deref().unwrap_or(source);
-    let mut reader = Reader::default();
+    let mut reader = Reader {
+        breaks,
+        ..Reader::default()
+    };
     let mut is_code = false;
     for (event, from) in
         Parser::new_ext_with_max_block_depth(source, options, DEPTH).into_offset_iter()
@@ -330,7 +395,10 @@ impl Reader {
                 self.push(&text, from);
             }
             Event::TaskListMarker(is_done) => self.sign = Some(Sign::Task(is_done)),
-            Event::SoftBreak => self.text.text.push(' '),
+            Event::SoftBreak => self.text.text.push(match self.breaks {
+                Breaks::Joined => ' ',
+                Breaks::Kept => '\n',
+            }),
             Event::HardBreak => self.text.text.push('\n'),
             Event::Rule => {
                 self.end();
@@ -384,6 +452,32 @@ mod tests {
         let rows = rows.iter().map(|row| row.iter().map(|cell| &cell.text[..]));
         let rows: Vec<Vec<_>> = rows.map(Iterator::collect).collect();
         assert_eq!(rows, [["a", "b"], ["long", "d"]]);
+    }
+
+    #[test]
+    fn a_message_keeps_its_lines_and_a_line_after_a_list_is_no_more_of_it() {
+        let source = "Done.\nProof:\n1. PR 86\n2. Tests pass\n   in CI\nNot tried: Safari.\n- a\n  - b\nc\n```\n- d\ne\n```\n![f](https://a.test/f.png)";
+        let blocks = read_message(source);
+        let texts = blocks.iter().map(|block| match block {
+            Block::Text(text) => (text.depth, text.sign.clone(), &text.text[..]),
+            Block::Code { text, .. } => (0, None, &text[..]),
+            Block::Picture(words) => (9, None, &words.text[..]),
+            _ => panic!("{block:?}"),
+        });
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            [
+                (0, None, "Done.\nProof:"),
+                (0, Some(Sign::Number(1)), "PR 86"),
+                (0, Some(Sign::Number(2)), "Tests pass\nin CI"),
+                (0, None, "Not tried: Safari."),
+                (0, Some(Sign::Dot), "a"),
+                (1, Some(Sign::Dot), "b"),
+                (0, None, "c"),
+                (0, None, "- d\ne"),
+                (9, None, "f"),
+            ]
+        );
     }
 
     #[test]

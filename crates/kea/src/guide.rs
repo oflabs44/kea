@@ -159,7 +159,7 @@ pub fn role_lines(role: AgentRole, projects: &[Project], tasks: &[Task]) -> Stri
             format!("You are the orchestrator of this project: you lead the work, give it to helpers, and own the result.{also}\n")
         }
         AgentRole::Helper(own) => helps(own).map_or(String::new(), |(task, send)| {
-            format!("You are a helper: {task}. When the person talks to you, do what they say, stay a helper, and tell that agent what changed: {send}\n")
+            format!("You are a helper: {task}. Write in its thread in Markdown: one sentence first, then a list, code in backticks. When the person talks to you, do what they say, stay a helper, and tell that agent what changed: {send}\n")
         }),
         AgentRole::None => String::new(),
     }
