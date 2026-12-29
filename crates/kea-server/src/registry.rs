@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use kea_protocol::agent::Harness;
 use kea_protocol::client::{Colours, Command, Field, Kind, PickRow, Plugin};
+use kea_protocol::conversation::Saved;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Action, Agent, Asked, Comment, Diagnosis, EditorView, Entry, Label, Message, Notified, PaneId,
@@ -671,6 +672,7 @@ arguments! {
     Task => Kind::Task,
     Vec<Task> => Kind::List(Box::new(Kind::Task)),
     Vec<Entry> => Kind::List(Box::new(Kind::Entry)),
+    Vec<Saved> => Kind::List(Box::new(Kind::Conversation)),
     Exit => Kind::Exit,
     EditorView => Kind::EditorView,
     Asked => Kind::Asked,

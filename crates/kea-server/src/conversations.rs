@@ -1,9 +1,11 @@
 //! What an agent and the person said and did, read from the agent's own file into the common form
-//! ([`kea_protocol::conversation`]). Kea keeps nothing of it here.
+//! ([`kea_protocol::conversation`]), and what Kea saved of it ([`store`], [`saver`]).
 //!
 //! These files hold secrets. So no error and no log has a text of them.
 
 mod claude;
+mod saver;
+mod store;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,18 +14,25 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
 use kea_protocol::client::{Turn, TurnEnd};
+use kea_protocol::conversation::Saved;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::Content;
+use kea_protocol::state::{Content, PaneId, ProjectId, TabId, Terminal};
 use kea_protocol::text::Text;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
+use crate::commands;
 use crate::core::Core;
 use crate::messages::Caller;
-use crate::model::{PaneRef, Refusal, refuse};
+use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
+use crate::opening;
 use crate::registry::{Answer, Lines, Registry, choices, fields};
-use crate::resume::{self, KEEPS, is_id};
+use crate::resume::{self, Again, KEEPS, is_id};
 use claude::{Index, Unreadable};
+use store::{Mark, Trouble, Unread, Which};
+
+pub use saver::{Saves, changed, look, name, start};
+pub use store::{Named, Store, Whose};
 
 /// The most text of one answer. In JSON it can take twice as much, and that still fits in a message.
 const MOST_TEXT: usize = 1 << 20;
@@ -38,6 +47,12 @@ const LOOKS: Duration = Duration::from_secs(5);
 /// So many read at the same time, so that many large ones do not take all disks and processors. A disk that does not
 /// answer holds one place.
 const MOST_READERS: usize = 4;
+/// So many rows does a list have when nobody asks for more: agents read it.
+const LISTED: u64 = 20;
+
+/// Every terminal, with its project and its pane.
+pub type Terminals = [(ProjectId, PaneId, Terminal)];
+
 /// Of so many conversations the server knows where the lines are, while somebody reads them part by part.
 const MOST_KEPT: usize = 8;
 
@@ -82,6 +97,18 @@ pub fn add(all: &mut Registry) {
         show,
     );
     all.add_wait(
+        "conversation.list",
+        "Show the conversations of a project that Kea saved, the last one at the end. It saves each one after each turn, \
+         only for Claude Code now",
+        list,
+    );
+    all.add_work(
+        "conversation.open",
+        "Open a saved conversation again, in a new tab of its project. When the agent deleted its own file, Kea puts it \
+         back, and never over another one",
+        open,
+    );
+    all.add_wait(
         "agent.turn",
         "For the link in an agent: says that its turn ended, or that it leaves its conversation",
         turn,
@@ -107,6 +134,8 @@ fields! {
         id: Option<String>,
         /// The agent's own file with the conversation
         file: Option<Text>,
+        /// With `id`: only what Kea saved of it in this project
+        project: Option<ProjectRef>,
         /// For a program: `next` of the answer before
         after: Option<String>,
     }
@@ -116,6 +145,36 @@ fields! {
         text: Lines,
         /// Where the next part begins. Without it: that was all
         next: Option<String>,
+    }
+
+    struct List {
+        /// The project
+        project: Option<ProjectRef>,
+        /// A pane of the project. In a pane of Kea, it is that one
+        from: Option<PaneRef>,
+        /// How many, the newest ones. Without it: 20
+        last: Option<u64>,
+    }
+
+    struct Listed {
+        /// Each with its ID, its size, and the pane that has it now
+        conversations: Vec<Saved>,
+    }
+
+    struct Open {
+        /// The agent's own ID of the conversation
+        id: String,
+        /// Only a conversation of this project. Without it: of any
+        project: Option<ProjectRef>,
+        /// The folder of the pane. Without it: where the conversation began
+        folder: Option<Text>,
+    }
+
+    struct Opened {
+        /// The new tab
+        tab: TabId,
+        /// The pane in it
+        pane: PaneId,
     }
 }
 
@@ -145,39 +204,82 @@ impl Place {
     }
 }
 
+/// What `after` says.
+enum From {
+    /// In the file of the agent.
+    Own(Place),
+    /// In what Kea saved of the conversation with this ID.
+    Saved(Mark, String),
+}
+
+/// Before the place in what Kea saved. That in the file of an agent begins with a number.
+const SAVED: &str = "saved.";
+
+impl From {
+    fn read(text: &str) -> Option<From> {
+        let Some(mark) = text.strip_prefix(SAVED) else {
+            return Place::read(text).map(From::Own);
+        };
+        let mut parts = mark.splitn(3, '.');
+        let mark = Mark {
+            part: parts.next()?.parse().ok()?,
+            at: parts.next()?.parse().ok()?,
+        };
+        Some(From::Saved(mark, parts.next()?.to_owned()))
+    }
+}
+
+/// What somebody wants to read.
+enum Source {
+    /// The conversation with this ID: the file of the agent, or else what Kea saved of it in this project, or in any.
+    Id(String, Option<Named>),
+    /// Only what Kea saved of it in this project.
+    Saved(String, Named),
+    File(PathBuf),
+}
+
 async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
-    let place = args.after.as_deref().map(|after| match Place::read(after) {
-        Some(place) => Ok(place),
+    let from = args.after.as_deref().map(|after| match From::read(after) {
+        Some(from) => Ok(from),
         None => refuse(Reason::InvalidParams, "`after` is not from an answer"),
     });
-    let place = place.transpose()?;
-    let wanted = (args.pane, args.id, args.file);
-    if !matches!(wanted, (Some(_), None, None)) && Caller::is_limited() {
+    let from = from.transpose()?;
+    let wanted = (args.pane, args.id, args.file, args.project);
+    if !matches!(wanted, (Some(_), None, None, None)) && Caller::is_limited() {
         let why = "the settings of this machine allow yours only the conversation of a pane";
         return refuse(Reason::NotAllowed, why);
     }
-    let (id, file) = match wanted {
-        (Some(pane), None, None) => (Some(of_pane(&core, &pane)?), None),
-        (None, Some(id), None) if is_id(&id) => (Some(id), None),
-        (None, Some(_), None) => return refuse(Reason::InvalidParams, "`id` is no ID"),
-        (None, None, Some(file)) => (None, Some(PathBuf::from(std::ffi::OsString::from(file)))),
+    let source = match wanted {
+        (Some(pane), None, None, None) => of_pane(&core, &pane)?,
+        (None, Some(id), None, _) if !is_id(&id) => return no_id(),
+        // An account window can only ask so, and `hears.rs` looks only at the project. So nothing else may answer.
+        (None, Some(id), None, Some(project)) => Source::Saved(id, project_of(&core, &project)?),
+        (None, Some(id), None, None) => Source::Id(id, None),
+        (None, None, Some(file), None) => {
+            Source::File(PathBuf::from(std::ffi::OsString::from(file)))
+        }
         _ => {
-            let why = "say one of these: a pane, `id`, or `file`";
+            let why = "say one of these: a pane, `id`, or `file`. `project` goes only with `id`";
             return refuse(Reason::InvalidParams, why);
         }
     };
     let (home, reads) = (core.home.clone(), core.conversations.clone());
-    let places = reads.places.clone();
-    let work = move || {
-        let (file, notices) = match (id, file) {
-            (Some(id), _) => find(&home, &id)?,
-            (None, file) => (file.unwrap_or_default(), Vec::new()),
+    let store = core.saves.store.clone();
+    on_the_disk(&core, move || {
+        let (file, notices) = match source {
+            Source::Saved(id, project) => return saved(&store, Some(&project), &id, from),
+            Source::Id(id, project) => match find(&home, &id) {
+                Some(found) if !matches!(from, Some(From::Saved(..))) => found,
+                _ => return saved(&store, project.as_ref(), &id, from),
+            },
+            Source::File(file) => (file, Vec::new()),
         };
         let id = file.file_stem().unwrap_or_default().to_string_lossy();
-        if place.as_ref().is_some_and(|place| place.id != id) {
-            let why = "this is another conversation than the one that `after` is from. Begin again without `after`";
-            return refuse(Reason::InvalidParams, why);
-        }
+        let place = match from {
+            None => None,
+            Some(From::Own(place)) if place.id == id => Some(place),
+            Some(_) => return another(),
+        };
         let result = part(&reads, &file, &id, place).or_else(|why| match why {
             Unreadable::System(why) => {
                 refuse(Reason::System, format!("cannot read the file: {why}"))
@@ -192,7 +294,25 @@ async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
             ),
         })?;
         Ok(Answer { result, notices })
-    };
+    })
+    .await
+}
+
+fn no_id<T>() -> Result<T, Refusal> {
+    refuse(Reason::InvalidParams, "`id` is no ID")
+}
+
+fn another<T>() -> Result<T, Refusal> {
+    let why = "this is another conversation than the one that `after` is from. Begin again without `after`";
+    refuse(Reason::InvalidParams, why)
+}
+
+/// Takes one of the places for a reader, and gives up on a disk that does not answer.
+async fn on_the_disk<T: Send + 'static>(
+    core: &Core,
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    let places = core.conversations.places.clone();
     let work = async {
         let place = places.acquire_owned().await;
         tokio::task::spawn_blocking(move || {
@@ -207,18 +327,217 @@ async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
     }
 }
 
-/// The ID of the conversation in a pane, also of an agent that has ended.
-fn of_pane(core: &Core, pane: &PaneRef) -> Result<String, Refusal> {
-    let terminal = core.look(|model| {
-        let (pane, _) = model.look(model.resolve(pane)?)?;
-        match &pane.content {
-            Content::Terminal(terminal) => Ok(terminal.clone()),
+impl std::convert::From<Trouble> for Refusal {
+    fn from(why: Trouble) -> Refusal {
+        Refusal::new(Reason::System, why.to_string())
+    }
+}
+
+/// A part of what Kea saved.
+fn saved(
+    store: &Store,
+    project: Option<&Named>,
+    id: &str,
+    from: Option<From>,
+) -> Result<Answer<Shown>, Refusal> {
+    let mark = match from {
+        None => None,
+        Some(From::Saved(mark, of)) if of == id => Some(mark),
+        Some(_) => return another(),
+    };
+    let Some(saved) = store.find(project, id)? else {
+        return not_saved(project);
+    };
+    let (text, next) = store.form(&saved, mark.as_ref(), MOST_TEXT)?;
+    let lacks = Store::form_lacks(&saved);
+    if text.is_empty() {
+        let why = lacks.unwrap_or("nothing of it is saved yet");
+        return refuse(
+            Reason::System,
+            format!("cannot read the conversation: {why}"),
+        );
+    }
+    let next = next.map(|Mark { part, at }| format!("{SAVED}{part}.{at}.{id}"));
+    let lacks = lacks.filter(|_| next.is_none());
+    let notices = lacks.map(|why| format!("the end of it is missing here: {why}"));
+    let result = Shown {
+        text: Lines(text),
+        next,
+    };
+    Ok(Answer {
+        result,
+        notices: notices.into_iter().collect(),
+    })
+}
+
+fn not_saved<T>(project: Option<&Named>) -> Result<T, Refusal> {
+    let why = match project {
+        Some(_) => "Kea saved no conversation with this ID in this project",
+        None => {
+            "this machine has no conversation with this ID: the agent has no file of it, and Kea saved none"
+        }
+    };
+    refuse(Reason::InvalidParams, why)
+}
+
+fn project_of(core: &Core, project: &ProjectRef) -> Result<Named, Refusal> {
+    core.look(|model| {
+        let project = &model.projects[model.position(project)?];
+        Ok(Named::of(&model.projects, project, &core.machine))
+    })
+}
+
+fn project_with(model: &Model, pane: PaneId) -> Result<ProjectId, Refusal> {
+    Ok(model.projects[model.project_with(pane)?].id)
+}
+
+async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
+    let project = match (args.project, args.from) {
+        (Some(project), _) => project_of(&core, &project)?,
+        (None, Some(pane)) => {
+            let project = core.look(|model| project_with(model, model.resolve(&pane)?))?;
+            project_of(&core, &ProjectRef::Id(project))?
+        }
+        (None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
+    };
+    let store = core.saves.store.clone();
+    let mut all = on_the_disk(&core, move || Ok(store.all(Some(&project)))).await?;
+    all.sort_by_key(|saved| {
+        saved
+            .as_ref()
+            .map_or_else(|unread| unread.at, |saved| saved.at)
+    });
+    let (last, count) = (args.last.unwrap_or(LISTED) as usize, all.len());
+    let panes = saver::of_panes(&core);
+    let row = |saved: Result<store::Saved, Unread>| {
+        let saved = match saved {
+            Ok(saved) => saved,
+            Err(Unread {
+                agent, id, at, why, ..
+            }) => {
+                let (title, folder, pane, bytes, packed) = Default::default();
+                let lacks = Some(why.to_string());
+                return Saved {
+                    id,
+                    agent,
+                    title,
+                    folder,
+                    at,
+                    bytes,
+                    packed,
+                    pane,
+                    lacks,
+                };
+            }
+        };
+        let (bytes, packed) = saved.sizes();
+        let mut panes = panes.values().filter(|_| !saved.is_second());
+        Saved {
+            pane: panes.find_map(|(which, pane)| pane.filter(|_| which.id == saved.id)),
+            lacks: saved.lacks(),
+            id: saved.id,
+            agent: saved.agent,
+            title: saved.title,
+            folder: saved.folder,
+            at: saved.at,
+            bytes,
+            packed,
+        }
+    };
+    let newest = all.into_iter().skip(count.saturating_sub(last));
+    let result = Listed {
+        conversations: newest.map(row).collect(),
+    };
+    let notices = match count > last {
+        true => vec![format!("the last {last} of {count}. '--last' gives more")],
+        false => Vec::new(),
+    };
+    Ok(Answer { result, notices })
+}
+
+async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
+    let Open {
+        id,
+        project,
+        folder,
+    } = args;
+    if !is_id(&id) {
+        return no_id();
+    }
+    let project = project.map(|project| project_of(&core, &project));
+    let project = project.transpose()?;
+    core.look(|model| is_free(model, &core, &id))?;
+    let (store, home, own) = (core.saves.store.clone(), core.home.clone(), id.clone());
+    let projects = saver::projects(&core);
+    let saved = on_the_disk(&core, move || {
+        let Some(saved) = store.find(project.as_ref(), &own)? else {
+            return not_saved(project.as_ref());
+        };
+        let project = project.map(|project| project.id);
+        let Some(project) = project.or_else(|| store.project_with(&saved, &projects)) else {
+            let why = "the project of this conversation is not in Kea any more. 'kea conversation show --id' prints it";
+            return refuse(Reason::NoSuchProject, why);
+        };
+        store.put_back(&saved, &home)?;
+        Ok((saved, project))
+    });
+    let (saved, project) = saved.await?;
+    let is_there = |folder: &Text| PathBuf::from(std::ffi::OsString::from(folder.clone())).is_dir();
+    // Such as a worktree that was removed. An agent goes on in any folder.
+    let gone = saved.folder.as_ref().filter(|folder| !is_there(folder));
+    let notice = gone.filter(|_| folder.is_none()).map(|_| {
+        "the folder where it began is gone, so it goes on in the one of the project".to_owned()
+    });
+    let folder = folder.or(saved.folder.clone().filter(is_there));
+    let Some(again) = Again::with(&saved.agent, &id, folder.clone()) else {
+        let why = format!("Kea cannot open a conversation of {} yet", saved.agent);
+        return refuse(Reason::NoLink, why);
+    };
+    // Looked at again in the step that makes the pane: two in one conversation would write over each other.
+    let check = {
+        let core = core.clone();
+        move |model: &Model| is_free(model, &core, &id)
+    };
+    let mut answer = commands::tab_with(core, project, folder, again, check).await?;
+    answer.notices.extend(notice);
+    let (tab, pane) = answer.result;
+    Ok(Answer {
+        result: Opened { tab, pane },
+        notices: answer.notices,
+    })
+}
+
+/// Whether no agent that runs has this conversation, or gets it just now.
+fn is_free(model: &Model, core: &Core, id: &str) -> Result<(), Refusal> {
+    let mut all = saver::of_terminals(&model.all_terminals(), &core.resumes).into_values();
+    let pane = all.find_map(|(which, pane)| pane.filter(|_| which.id == id));
+    // In this order: when it is open there, it is with the link before it goes from the others.
+    let pane = pane.or_else(|| opening::pane_for(core, id));
+    match pane.or_else(|| core.messages.read(model).panes_with(id).next()) {
+        Some(PaneId(pane)) => {
+            let why = format!("the agent in pane {pane} has this conversation now");
+            refuse(Reason::InvalidParams, why)
+        }
+        None => Ok(()),
+    }
+}
+
+/// The conversation in a pane, also of an agent that has ended.
+fn of_pane(core: &Core, pane: &PaneRef) -> Result<Source, Refusal> {
+    let (project, terminal) = core.look(|model| {
+        let id = model.resolve(pane)?;
+        let project = project_with(model, id)?;
+        match &model.look(id)?.0.content {
+            Content::Terminal(terminal) => Ok((project, terminal.clone())),
             _ => refuse(Reason::NoTerminal, "the pane has no terminal"),
         }
     })?;
     let again = core.resumes.of(&terminal);
     match again.as_ref().and_then(|again| again.conversation()) {
-        Some((agent, id)) if KEEPS.iter().any(|keeps| keeps.agent == agent) => Ok(id.to_owned()),
+        Some((agent, id)) if KEEPS.iter().any(|keeps| keeps.agent == agent) => {
+            let project = project_of(core, &ProjectRef::Id(project))?;
+            Ok(Source::Id(id.to_owned(), Some(project)))
+        }
         Some((agent, _)) => {
             let why = format!("Kea cannot read a conversation of {agent} yet");
             refuse(Reason::NoLink, why)
@@ -248,16 +567,12 @@ fn files(home: &Path, id: &str) -> Vec<(&'static str, Option<SystemTime>, PathBu
     found
 }
 
-/// Whether this file is the conversation of this agent with this ID.
-fn is_one(home: &Path, agent: &str, id: &str, file: &Path) -> bool {
-    let Ok(file) = file.canonicalize() else {
-        return false;
-    };
+/// The file of this agent with this ID that this path leads to, as [`files`] has it.
+fn is_one(home: &Path, agent: &str, id: &str, file: &Path) -> Option<PathBuf> {
+    let file = file.canonicalize().ok()?;
     let is_it = |found: &Path| found.canonicalize().is_ok_and(|found| found == file);
-    is_id(id)
-        && files(home, id)
-            .iter()
-            .any(|(of, _, found)| *of == agent && is_it(found))
+    let found = is_id(id).then(|| files(home, id))?.into_iter();
+    (found.filter(|(of, ..)| *of == agent)).find_map(|(.., found)| is_it(&found).then_some(found))
 }
 
 choices! {
@@ -286,16 +601,25 @@ async fn turn(core: Arc<Core>, args: Says) -> Result<Answer<Nothing>, Refusal> {
     } = args;
     let (home, id) = (core.home.clone(), conversation.clone());
     let path = PathBuf::from(std::ffi::OsString::from(file.clone()));
+    // The pane can be gone when the turn is saved, and its project too.
+    let project = core.look(|model| {
+        saver::see(&core, model);
+        project_with(model, pane)
+    })?;
     let look = tokio::task::spawn_blocking(move || is_one(&home, agent, &id, &path));
-    match timeout(LOOKS, look).await {
-        Ok(Ok(true)) => {}
+    let own = match timeout(LOOKS, look).await {
+        Ok(Ok(Some(own))) => own,
         Ok(_) => {
             let why = format!("this is no file of a conversation of {agent} with this ID");
             return refuse(Reason::InvalidParams, why);
         }
         Err(_) => return refuse(Reason::NoAnswer, "the disk does not answer"),
-    }
-    let rests = PathBuf::from(std::ffi::OsString::from(file.clone()));
+    };
+    let which = Which {
+        project,
+        agent,
+        id: conversation.clone(),
+    };
     let turn = Turn {
         pane,
         agent: agent.to_owned(),
@@ -310,8 +634,9 @@ async fn turn(core: Arc<Core>, args: Says) -> Result<Answer<Nothing>, Refusal> {
     };
     // The agent can end now, and with it the program that asks.
     tokio::task::spawn_blocking(move || {
-        rest(&rests);
+        rest(&own);
         core.tell_turn(turn);
+        core.saves.want(which, Some(own));
     });
     Ok(Nothing {}.into())
 }
@@ -332,25 +657,21 @@ fn rest(file: &Path) {
 }
 
 /// The file with this ID, and what the caller should know about it.
-fn find(home: &Path, id: &str) -> Result<(PathBuf, Vec<String>), Refusal> {
+fn find(home: &Path, id: &str) -> Option<(PathBuf, Vec<String>)> {
     let mut found: Vec<_> = files(home, id)
         .into_iter()
         .map(|(_, modified, file)| (modified, file))
         .collect();
     found.sort();
     let count = found.len();
-    let Some((_, file)) = found.pop() else {
-        let why =
-            "this machine has no conversation with this ID. Claude Code deletes old ones itself";
-        return refuse(Reason::InvalidParams, why);
-    };
+    let (_, file) = found.pop()?;
     let notices = match count {
         1 => Vec::new(),
         _ => vec![format!(
             "{count} files have this ID. This is the one that was written last"
         )],
     };
-    Ok((file, notices))
+    Some((file, notices))
 }
 
 fn part(reads: &Reads, file: &Path, id: &str, from: Option<Place>) -> Result<Shown, Unreadable> {

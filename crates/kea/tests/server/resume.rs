@@ -55,6 +55,8 @@ while read -r line; do
     "$KEA_BIN" agent turn done "$2" "$HOME/started"; echo "file $?"
     "$KEA_BIN" agent turn done other "$file"; echo "id $?"
   fi
+  # The same for a file that the test wrote.
+  [ "$line" != ended ] || "$KEA_BIN" agent turn done "$2" "$HOME/.claude/projects/-usr/$2.jsonl"
   # A program that it runs, which speaks for it.
   [ "$line" != parent ] || parent
   echo "did $line"
@@ -592,4 +594,285 @@ fn only_the_agent_says_the_end_of_its_turn_and_the_file_has_it_then() {
         events.kill().unwrap();
         events.wait().unwrap();
     }
+}
+
+/// A line of an invented conversation, as Claude Code writes it.
+fn said(id: &str, before: Option<&str>, text: &str) -> String {
+    let line = json!({
+        "type": "user", "uuid": id, "parentUuid": before, "cwd": "/usr", "message": { "content": text }
+    });
+    format!("{line}\n")
+}
+
+/// The file of this conversation, after this was written to its end.
+fn writes(home: &Home, id: &str, text: &str) -> std::path::PathBuf {
+    let folder = home.path.join(".claude/projects/-usr");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{id}.jsonl"));
+    let before = fs::read_to_string(&file).unwrap_or_default();
+    fs::write(&file, before + text).unwrap();
+    file
+}
+
+/// Kea has all of the file of the agent.
+fn is_saved(home: &Home, id: &str) {
+    let file = home.path.join(format!(".claude/projects/-usr/{id}.jsonl"));
+    let bytes = file.metadata().unwrap().len();
+    eventually("all of it is saved", || {
+        let list = home.run(&["conversation", "list", "shop"]);
+        let mut all = list["conversations"].as_array().unwrap().iter();
+        all.any(|one| one["id"] == id && one["bytes"] == bytes)
+    });
+}
+
+fn printed(home: &Home, id: &str) -> String {
+    let out = home.kea(&["conversation", "show", "--id", id]);
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_conversation_is_saved_after_each_turn_and_opens_again_without_the_file_of_the_agent() {
+    let (home, _server) = home(Way::Session);
+    // They end at the same moment.
+    let panes = ["one", "two"].map(|id| {
+        writes(&home, id, &said("p1", None, &format!("The word is {id}")));
+        tab(&home, &["--folder", "/usr", "--", "claude", "x", id])
+    });
+    have_said(&home, 2);
+    for round in ["p2", "p3"] {
+        for id in ["one", "two"] {
+            writes(
+                &home,
+                id,
+                &said(round, Some("p1"), &format!("Round {round}")),
+            );
+        }
+        for pane in panes {
+            home.run(&["pane", "send", &pane.to_string(), "ended", "--enter"]);
+        }
+        for id in ["one", "two"] {
+            is_saved(&home, id);
+        }
+    }
+    // Two agents in one conversation would write over each other.
+    let taken = home.fails(&["conversation", "open", "one"]);
+    let pane = panes[0].to_string();
+    assert!(taken.2.contains(&format!("pane {pane}")), "{taken:?}");
+    home.run(&["pane", "end", &pane]);
+
+    let file = home.path.join(".claude/projects/-usr/one.jsonl");
+    let (was, shown) = (fs::read(&file).unwrap(), printed(&home, "one"));
+    assert!(shown.contains("The word is one"), "{shown}");
+    fs::remove_file(&file).unwrap();
+    assert_eq!(printed(&home, "one"), shown);
+    let own = ["conversation", "show", "--id", "one", "--project", "shop"];
+    assert!(home.kea(&own).status.success());
+
+    let before = started(&home).len();
+    let pane = home.run(&["conversation", "open", "one"])["pane"].as_u64();
+    eventually("the agent goes on", || started(&home).len() > before);
+    assert_eq!(started(&home)[before], "/usr: --resume one");
+    assert_eq!(fs::read(&file).unwrap(), was);
+    let list = home.run(&["conversation", "list", "shop"]);
+    let mut all = list["conversations"].as_array().unwrap().iter();
+    let one = all.find(|one| one["id"] == "one").unwrap();
+    assert_eq!(one["pane"].as_u64(), pane, "{list}");
+}
+
+/// Only its file tells what an agent did that was killed, or that worked while no server ran.
+#[test]
+fn what_no_agent_says_is_saved_too() {
+    let (home, server) = home(Way::Session);
+    let shell = tab(&home, &["--folder", "/usr"]).to_string();
+    home.run(&["pane", "send", &shell, "claude x killed", "--enter"]);
+    tab(&home, &["--folder", "/usr", "--", "claude", "x", "alone"]);
+    have_said(&home, 2);
+    for id in ["killed", "alone"] {
+        writes(&home, id, &said("p1", None, "First"));
+    }
+    let said_by = |id: &str| {
+        let all = fs::read_to_string(home.folder().join("resume.json")).unwrap();
+        let all: Value = serde_json::from_str(&all).unwrap();
+        let mut all = all.as_object().unwrap().values();
+        let own = all
+            .find(|one| one["said"].to_string().contains(id))
+            .unwrap();
+        own["said"][0]["process"].as_u64().unwrap()
+    };
+    kill("-KILL", &said_by("killed").to_string());
+    is_saved(&home, "killed");
+
+    server.kill();
+    writes(&home, "alone", &said("p2", Some("p1"), "Second"));
+    // It is in no pane any more, and only the list of what is saved knows it.
+    writes(&home, "killed", &said("p2", Some("p1"), "Second"));
+    let _server = serve(&home);
+    for id in ["alone", "killed"] {
+        is_saved(&home, id);
+        assert!(printed(&home, id).contains("Second"));
+    }
+}
+
+/// A disk that takes nothing, such as a full one. The person hears it, and nothing is lost when it takes something again.
+#[test]
+fn a_conversation_that_cannot_be_saved_is_said_and_saved_later() {
+    let (home, _server) = home(Way::Session);
+    writes(&home, "own", &said("p1", None, "First"));
+    let pane = tab(&home, &["--folder", "/usr", "--", "claude", "x", "own"]).to_string();
+    is_saved(&home, "own");
+    let project = fs::read_dir(home.folder().join("conversations")).unwrap();
+    let project = project.flatten().next().unwrap().path();
+    let parts = project.join("claude-own/parts");
+    let allow = |mode| fs::set_permissions(&parts, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    writes(&home, "own", &said("p2", Some("p1"), "Second"));
+    home.run(&["pane", "send", &pane, "ended", "--enter"]);
+    let has = |title: &str| home.run(&["notify", "list"]).to_string().contains(title);
+    eventually("the person hears it", || has("Conversations are not saved"));
+    allow(0o700);
+    home.run(&["pane", "send", &pane, "ended", "--enter"]);
+    is_saved(&home, "own");
+}
+
+fn row(home: &Home, id: &str) -> Value {
+    let list = home.run(&["conversation", "list", "shop"]);
+    let all = list["conversations"].as_array().unwrap().clone();
+    all.into_iter()
+        .find(|one| one["id"] == id)
+        .unwrap_or_default()
+}
+
+/// The folder where this one is saved.
+fn saved_in(home: &Home, id: &str) -> std::path::PathBuf {
+    let projects = fs::read_dir(home.folder().join("conversations")).unwrap();
+    let mut projects = projects.flatten().map(|project| project.path());
+    let own = projects.find(|project| project.join(format!("claude-{id}")).exists());
+    own.unwrap().join(format!("claude-{id}"))
+}
+
+/// A disk that lost something. It comes again from the file of the agent, and without that file the person hears it.
+#[test]
+fn a_part_that_is_lost_is_written_again_or_said_once() {
+    let (home, server) = home(Way::Session);
+    for id in ["has", "gone"] {
+        writes(&home, id, &said("p1", None, &format!("The word is {id}")));
+        tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+        is_saved(&home, id);
+    }
+    kill_workers(&home, server);
+    for id in ["has", "gone"] {
+        for part in fs::read_dir(saved_in(&home, id).join("parts")).unwrap() {
+            fs::write(part.unwrap().path(), "").unwrap();
+        }
+    }
+    fs::remove_file(home.path.join(".claude/projects/-usr/gone.jsonl")).unwrap();
+    let server = serve(&home);
+    let heard = |home: &Home| home.run(&["notify", "list"]).to_string().contains("lost");
+    eventually("the person hears it", || heard(&home));
+    assert!(row(&home, "gone")["lacks"].to_string().contains("lost"));
+    fs::remove_file(home.path.join(".claude/projects/-usr/has.jsonl")).unwrap();
+    assert!(printed(&home, "has").contains("The word is has"));
+    assert_eq!(row(&home, "has")["lacks"], Value::Null);
+    // The next one would take its place, with another time.
+    let before = home.run(&["notify", "list"]);
+    server.kill();
+    let _server = serve(&home);
+    sleep(Duration::from_secs(1));
+    assert_eq!(home.run(&["notify", "list"]), before, "only once");
+}
+
+/// Such as one of a newer Kea. The person sees that it is there.
+#[test]
+fn a_saved_conversation_that_cannot_be_read_is_in_the_list() {
+    let (home, _server) = home(Way::Session);
+    for id in ["newer", "damaged"] {
+        writes(&home, id, &said("p1", None, "One"));
+        tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+        is_saved(&home, id);
+    }
+    let list = |id: &str| saved_in(&home, id).join("conversation.json");
+    fs::write(list("newer"), r#"{"saved":2}"#).unwrap();
+    fs::write(list("damaged"), "{").unwrap();
+    let lacks = |id: &str| row(&home, id)["lacks"].to_string();
+    assert!(lacks("newer").contains("newer Kea"), "{}", lacks("newer"));
+    assert!(lacks("damaged").contains("damaged"), "{}", lacks("damaged"));
+}
+
+/// Its pane waits for its turn after a restart, and will have it.
+#[test]
+fn a_conversation_that_comes_back_soon_cannot_be_opened_twice() {
+    let (home, server) = home(Way::Session);
+    let mut last = 0;
+    for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        writes(&home, id, &said("p1", None, "One"));
+        last = tab(&home, &["--folder", "/usr", "--", "claude", "x", id]);
+    }
+    is_saved(&home, "h");
+    have_said(&home, 8);
+    let _server = restart(&home, server);
+    let (_, _, why) = home.fails(&["conversation", "open", "h"]);
+    assert!(why.contains(&format!("pane {last}")), "{why}");
+    let again = || {
+        let again = started(&home).into_iter().skip(8);
+        again.filter(|line| line.ends_with(" h")).count()
+    };
+    eventually("it comes back", || again() == 1);
+    sleep(Duration::from_secs(1));
+    assert_eq!(again(), 1);
+}
+
+/// Somebody puts an older state back, and that one never heard of the project.
+#[test]
+fn a_new_project_never_gets_the_number_of_one_with_saved_conversations() {
+    let (home, server) = home(Way::Session);
+    home.run(&["project", "new", "--local", "first"]);
+    server.kill();
+    let older = fs::read(home.state_file()).unwrap();
+    let server = serve(&home);
+    home.run(&["project", "new", "--local", "secret"]);
+    let count = |project: &str| {
+        let list = home.run(&["conversation", "list", project]);
+        list["conversations"].as_array().unwrap().len()
+    };
+    writes(&home, "own", &said("p1", None, "Secret"));
+    let new = ["tab", "new", "secret", "--folder", "/usr"];
+    home.run(&[&new[..], &["--", "claude", "x", "own"]].concat());
+    eventually("it is saved", || count("secret") == 1);
+    kill_workers(&home, server);
+    fs::write(home.state_file(), older).unwrap();
+    let _server = serve(&home);
+    for name in ["one", "two", "three"] {
+        home.run(&["project", "new", "--local", name]);
+        assert_eq!(count(name), 0, "{name}");
+    }
+}
+
+/// The link of one agent has it already, and opens it at any moment.
+#[test]
+fn a_conversation_that_another_agent_just_opens_cannot_be_opened_too() {
+    let (home, _server) = home(Way::Session);
+    writes(&home, "own", &said("p1", None, "One"));
+    let pane = tab(&home, &["--folder", "/usr", "--", "claude", "x", "own"]);
+    is_saved(&home, "own");
+    home.run(&["pane", "end", &pane.to_string()]);
+
+    let page = crate::workers::tab(&home, crate::messages::DOES);
+    let asks = |name: &str, command: &str| crate::messages::asks(&home, page, name, command)();
+    asks("has", "message next --timeout 0 --conversation other");
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    let mut asker = (kea.args(["agent", "open", &page.to_string(), "own"]))
+        .spawn()
+        .unwrap();
+    let got = asks("got", "message next --timeout 20 --conversation other");
+    assert_eq!(got["open"], "own");
+    let is_refused = || {
+        let (_, _, why) = home.fails(&["conversation", "open", "own"]);
+        assert!(why.contains(&format!("pane {page}")), "{why}");
+    };
+    is_refused();
+    // It is open there now. The hooks of a real Claude say so only a moment later.
+    asks("opened", "agent opened own");
+    assert!(asker.wait().unwrap().success());
+    is_refused();
 }

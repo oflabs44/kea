@@ -30,7 +30,7 @@ use crate::environment::quoted;
 use crate::file::{self, Saver};
 use crate::messages::Caller;
 use crate::pick::harmless;
-use crate::{commands, restart, sys};
+use crate::{commands, conversations, restart, sys};
 
 const NAME: &str = "resume.json";
 /// What the token of each terminal is made from, so that the next server knows them too.
@@ -159,6 +159,20 @@ impl Again {
         };
         let at = (1..self.command.len()).find(|at| word(*at) == Some(before))?;
         Some((agent, word(at + 1).filter(|id| is_id(id))?))
+    }
+
+    /// The agent with this conversation, with its shell behind it.
+    pub fn with(agent: &str, id: &str, folder: Option<Text>) -> Option<Again> {
+        let words = match agent {
+            "claude" => ["claude", "--resume", id],
+            _ => return None,
+        };
+        Some(Again {
+            command: words.map(|word| Text::Utf8(word.to_owned())).into(),
+            folder,
+            after: After::Shell,
+            from: From::Report,
+        })
     }
 
     /// The whole command for a person: each word as a shell takes it, with a sign for each character that a terminal
@@ -321,6 +335,16 @@ impl Resumes {
     pub fn of(&self, terminal: &Terminal) -> Option<Again> {
         let kept = self.get(terminal.program)?;
         (!kept.command.is_empty()).then(|| kept.comes(terminal.interactive).0)
+    }
+
+    /// Whether what was in this terminal starts there again with nobody asked, after a restart.
+    pub fn comes_back(&self, terminal: &Terminal) -> bool {
+        self.get(terminal.program)
+            .is_some_and(|kept| match kept.back {
+                Back::Next => true,
+                Back::Itself => terminal.state == Life::Lost && kept.comes(terminal.interactive).1,
+                Back::Asked => false,
+            })
     }
 
     /// The option that keeps the agent in this terminal from saying how it goes on.
@@ -616,12 +640,16 @@ type Over = BTreeSet<(u64, Option<u32>)>;
 /// Until the server stops.
 pub async fn look(core: Arc<Core>) {
     let mut over = Over::new();
+    let mut had = conversations::look(&core);
     loop {
         tokio::select! {
             () = sleep(LOOK) => {}
             () = core.reaches(Phase::Stopping) => return,
         }
         over = core.resumes.look(&core.look(|model| model.lives()), &over);
+        let has = conversations::look(&core);
+        conversations::changed(&core, &had, &has).await;
+        had = has;
     }
 }
 

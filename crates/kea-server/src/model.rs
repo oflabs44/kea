@@ -1626,6 +1626,24 @@ impl Model {
         all.map(|(_, program, state)| (program, state)).collect()
     }
 
+    /// Every terminal, with its project and its pane.
+    pub fn all_terminals(&self) -> Vec<(ProjectId, PaneId, Terminal)> {
+        let all = (0..self.projects.len()).flat_map(|at| {
+            let project = self.projects[at].id;
+            self.panes_in(at).map(move |pane| (project, pane))
+        });
+        all.filter_map(|(project, pane)| match &pane.content {
+            Content::Terminal(terminal) => Some((project, pane.id, terminal.clone())),
+            _ => None,
+        })
+        .collect()
+    }
+
+    pub fn name_of_project(&self, id: ProjectId) -> Option<String> {
+        let project = self.projects.iter().find(|project| project.id == id);
+        project.map(|project| project.name.clone())
+    }
+
     /// The project that this worker holds.
     pub fn has_worker(&self, worker: &WorkerId) -> Option<ProjectId> {
         Some(self.projects[self.project_of(worker)?].id)

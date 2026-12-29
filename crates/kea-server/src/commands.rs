@@ -37,7 +37,7 @@ use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::engine::Begins;
 use crate::far;
-use crate::hears::Hears;
+use crate::hears::{HeardFolders, Hears};
 use crate::launch::{self, Lingering, Way};
 use crate::link::{Link, Trouble};
 use crate::login::State;
@@ -2080,7 +2080,7 @@ async fn pick(
         let why = format!("`limit` is not from 1 to {MOST_PICKED}");
         return refuse(Reason::InvalidParams, why);
     }
-    let (folders, open_files) = core.look(|model| {
+    let (folders, open_files, heard_of) = core.look(|model| {
         let folders = match (&args.project, args.folder, &args.pane) {
             (Some(project), None, None) => model.folders(project)?,
             (None, Some(folder), None) => vec![folder],
@@ -2090,7 +2090,7 @@ async fn pick(
                 return refuse(Reason::InvalidParams, why);
             }
         };
-        Ok((folders, model.open_files()))
+        Ok((folders, model.open_files(), HeardFolders::for_caller(model)))
     })?;
     if folders
         .iter()
@@ -2102,6 +2102,7 @@ async fn pick(
     let wanted = pick::Wanted {
         source,
         folders,
+        hidden: heard_of.hidden(),
         open_files,
         all: args.all.unwrap_or(false),
         rows: MOST_PICKED,
@@ -3333,6 +3334,35 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         let (tab, pane) = (draft.model).new_tab(&project, args.name, folder, runs)?;
         name(&mut draft.model, pane, args.pane_name)?;
         Ok((pane, NewTab { tab, pane }))
+    })
+    .await
+}
+
+/// Opens a tab with what goes on from before. `check` can still refuse it, in the step that makes the pane.
+pub async fn tab_with(
+    core: Arc<Core>,
+    project: ProjectId,
+    folder: Option<Text>,
+    again: Again,
+    check: impl FnOnce(&Model) -> Result<(), Refusal>,
+) -> Result<Answer<(TabId, PaneId)>, Refusal> {
+    let opening = Opening {
+        app: None,
+        view: None,
+        program: Some(again.command.clone()),
+        env: None,
+        task: None,
+        after: again.after,
+        begins: None,
+        again: Some(again),
+    };
+    let project = ProjectRef::Id(project);
+    open(core, opening, Model::remove, |draft, runs| {
+        check(&draft.model)?;
+        let own = draft.model.project(&project)?.folders.first().cloned();
+        let folder = folder.or(own).unwrap_or_else(|| draft.home.clone());
+        let (tab, pane) = (draft.model).new_tab(&project, None, folder, runs)?;
+        Ok((pane, (tab, pane)))
     })
     .await
 }

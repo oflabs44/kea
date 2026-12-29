@@ -278,6 +278,7 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
 /// `kea tab new shop`, `kea task complete 28 '…'`: these need not be there, and still come by position.
 fn comes_by_position(command: &Command, field: &Field) -> bool {
     let all = [
+        ("conversation.list", "project"),
         ("tab.new", "project"),
         ("task.cancel", "reason"),
         ("task.complete", "result"),
@@ -443,6 +444,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         | Kind::Notification
         | Kind::Task
         | Kind::Entry
+        | Kind::Conversation
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -527,6 +529,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Action => "label = command".to_owned(),
         Kind::Task => "task".to_owned(),
         Kind::Entry => "entry".to_owned(),
+        Kind::Conversation => "conversation".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),

@@ -1018,6 +1018,8 @@ pub enum Kind {
     Task,
     /// A text in the thread of a task: [`crate::state::Entry`].
     Entry,
+    /// A saved conversation: [`crate::conversation::Saved`].
+    Conversation,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

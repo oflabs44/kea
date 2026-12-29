@@ -1241,10 +1241,10 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 ### Conversations
 
-- **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. Kea keeps nothing of it. Only the files of Claude Code can be read now.
-- **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. A pane where no agent said one is refused with `no_link`.
+- **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. When the agent has no such file any more, it is [what Kea saved](#saved-conversations). Only the files of Claude Code can be read now.
+- **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. With `project`, an `id` is only looked for in what Kea saved in that project. A pane where no agent said one is refused with `no_link`.
 - **The answer is a part of it:** `text`, at most 1 MiB, which can end in the middle of a line, and `next`. Ask again with `after` set to that, until there is no `next`. What the agent writes meanwhile is not in it. `next` names the conversation: when the pane has another one by then, the answer is `invalid_params`, and you begin again. The server never has the whole file in memory. Four can read at the same time, and the others wait.
-- **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project, and cannot name an `id` or a `file`.
+- **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project. It cannot name a `file`, and an `id` only with its `project`.
 - **It can have secrets:** all that the agent read. No error has a text of it.
 
 **The form** is lines of JSON. The first one is the head:
@@ -1275,7 +1275,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 - **Skip a kind and a field that you do not know.** New ones can come without a new version. A new value of `end` needs one, because an old reader cannot read such a line.
 - **A line can change:** a tool goes from `open` to `done` or `failed` under the same `id`, and a question gets its answer. So take the whole form again, and not only what is new at its end.
-- **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet.
+- **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet. It is with the saved conversation.
 - **Only the branch that counts:** what a `/rewind` left behind is not there.
 - **Left out without a word:** thinking, costs, permissions, and the bookkeeping of the agent. All else that the reader does not know is counted.
 - **A file whose lines have a form that Kea does not know is refused**, with the number of the line. Half of a conversation would look like all of it.
@@ -1308,6 +1308,54 @@ What a Claude Code says, tried with 2.1.356:
 | `claude -p`, a Claude Code without the plugin of `kea guide claude`, one in `tmux`, or one with its files in another folder (`CLAUDE_CONFIG_DIR`) | **Nothing** (from the code, not tried) |
 
 So whoever needs the whole conversation also looks at the file itself: when a server starts, when a pane ends, and before the conversation goes to another computer.
+
+### Saved conversations
+
+Claude Code deletes its files after 30 days. So the server saves each conversation in the folder of the profile, and it stays until somebody deletes it: **Kea deletes none**, also not when its project is removed.
+
+- **It saves after each turn,** and at the moments when an agent says nothing: when an agent begins a conversation, leaves it, or is killed (2 to 4 seconds later), and when a server starts. A compaction is saved with the next of these. A conversation from before that no pane has is not saved: Kea does not search the old files of agents. The agent waits for nothing: one thread of the server does it, one conversation after the other.
+- **It belongs to the project of its pane.** The same conversation that goes on in a pane of another project is saved there too, as a whole. A project that left this computer and came back has its conversations again, also with another number. One that was removed and made again with the same name is another project: then `kea conversation show --id` still prints them.
+- **A project that somebody takes out of the account and keeps** is a local one from then on. What was saved in it before stays with it, and does not show in the one of the account.
+- **`conversation.list`** (`project`, or `from`, a pane of it) has each with `id`, `agent`, `title`, `folder`, `at` (the last save), `bytes` (what the agent wrote), `packed` (what it takes here), and `pane`, when the agent there has it now. `lacks` says what is not here, and why: a file of the agent that Kea could not read, a part that the disk lost, or all of it, when a newer Kea saved it or its list is damaged.
+- **`conversation.open`** opens one in a new tab of its project, with `claude --resume`. When the agent has no file any more, Kea puts it back, with the files beside it, and never over one that is there. While an agent has the conversation, it is refused.
+- **A window that knows this machine only from the account** gets those of the projects that are in the account, by their `project`.
+- **When it cannot save,** such as on a full disk, the person gets a notification. What was saved is safe, and Kea tries it again after the next turn, and every 5 minutes.
+- **When the disk loses a part,** the next save or the next start of the server sees it by its size, and writes it again from the file of the agent. When the agent has no file any more, the person hears it once.
+
+**The files** are for years, and other computers will get the same ones. All are only for this user:
+
+```text
+conversations/<number of the project>/
+├─ project.json             whose they are
+└─ <agent>-<ID>/
+   ├─ conversation.json     which parts make which file
+   └─ parts/000001.gz …     each written once, and never changed
+```
+
+```json
+{"saved":1,"whose":{"account":{"id":"c41f…","made":"9d02…:7"}},"name":"shop"}
+```
+
+```json
+{"saved":1,"agent":"claude","id":"4b27","file":"agent/-srv-shop/4b27.jsonl",
+ "folder":"/srv/shop","title":"Cart total","at":1798525316,"next":4,
+ "files":{"agent/-srv-shop/4b27.jsonl":{"modified":[1798525316,0],"parts":[{"part":1,"until":190412,"size":54120,"sha256":"…","file_sha256":"…"}]},
+          "form.jsonl":{"parts":[{"part":2,"until":20417,"size":6210,"sha256":"…","file_sha256":"…"}]},
+          "pictures/8f434346648f6b96.png":{"parts":[{"part":3,"until":812,"size":835,"sha256":"…","file_sha256":"…"}]}},
+ "form":{"end":"{\"is\":\"skipped\",\"kind\":\"attachment new\",\"count\":3}\n"}}
+```
+
+- **`whose`** is one of three. `local`: of a project that is only on this computer, with its `machine` and its number (`project`). `account`: of one in the account, with its `id` there and where it was `made`, as `<machine>:<number>`. `guest`: of one on another computer that started something here, with `machine` and `project` there, and `account`, its ID there, unless it is local.
+- **A folder belongs to the project with its number,** also when that becomes local or goes to the account. When no project in Kea has this number, it belongs to the one that it was before: one of the account finds it by the ID or by where it was made, and a local one only by all that `local` or `guest` has. **What was said in a local project never shows in one of the account,** also not in a copy of it from before. A new project never gets the number of a folder that is there.
+- **A file is its parts one after the other,** unpacked with gzip: `gunzip -c parts/000001.gz parts/000005.gz`. A part has 16 MiB at most before it is packed. `until` is where it ends in the file. `size` and `sha256` are of the packed part, as `sha256sum` says it, so each can be checked alone. `file_sha256` is of the file from its beginning until there, so it also proves all before it. `lost`: the disk does not have this part any more.
+- **`agent/`** has the files of the agent as it wrote them, with their places below its folder (`~/.claude/projects`): the conversation (`file` says which one), its helpers, and its long outputs. Of a file with lines, only the whole lines count. **Not there:** `~/.claude/file-history`, with which Claude Code takes changes of files back.
+- **`form.jsonl`** is [the common form](#conversations), and `form.end` has its last lines, because they change with each turn. `form.missing`: why this Kea could not read the file of the agent. The file itself is saved all the same.
+- **`without`** has the files of the agent that Kea could not read at the last save, and why.
+- **A folder `<agent>-<ID>+2`** is for a second conversation with the same ID, such as the late turns of a computer without a connection. Nothing makes one yet. This Kea shows it in the list, and leaves it as it is.
+- **`before`** has the parts of a file of the agent whose beginning changed later. Nothing else has that text.
+- **The list is swapped last,** when all of its new parts are on the disk. So a server that is killed, or a power cut, leaves the save before or the new one, and never a half. A part that the list does not name is of a save that did not finish, or of an older form: nobody reads it.
+- **A list with a higher `saved`** is from a newer Kea. An older one does not touch it, and says so.
+- **Each turn gets parts of its own, and nobody packs them together later.** In 1,262 real conversations, that took 1% more than whole files, also for one with 2,515 turns. The list of such a one has 1 MB, and is written whole.
 
 ### Tasks
 
@@ -1400,8 +1448,9 @@ After `events.subscribe`, the server sends the notification `events.changed` onc
 - **`events.subscribe_account`** is for a window that knows this computer only from the account of the person. It has the projects of the account, and the work that runs here for a project of the computer that asks, also of a local one. Which computer that is, the server knows from the connection that it lent, and not from what the other one says. Of every other local project it says nothing: not that there is one, and nothing of its panes, tasks, notifications, or workers. What has no project counts as local.
 - **From then on, the whole connection is of the account.** It gets nothing of such a local project from any request, and one rule (`hears.rs`) says so for all of them:
   - *Refused as not there:* each project, tab, pane, task, question, and notification that a request names, and that this computer does not hear of.
-  - *Refused:* `state.get`, `events.subscribe`, `connection.list`, `connection.connect`, a file of such a project in a preview, `project.open` of its folder, `project.new` with `local`, and each command that names nothing of a project, such as `notify.list` or `agent.list`. So a new command tells nothing until somebody lets it.
-  - *Left out:* the tasks of such a project in `task.list`, and the name of a local project of a third computer in `from_there`. What goes to the account does not have that name either.
+  - *Refused:* `state.get`, `events.subscribe`, `connection.list`, `connection.connect`, a file of such a project in `pick.preview`, `pick.colours`, `pane.edit`, and `editor.diagnostics`, `project.open` of its folder, `project.new` with `local`, and each command that names nothing of a project, such as `notify.list` or `agent.list`. So a new command tells nothing until somebody lets it.
+  - *Left out:* the tasks of such a project in `task.list`, its files in every list and search of a project around it, and the name of a local project of a third computer in `from_there`. What goes to the account does not have that name either.
+  - *Whose file it is:* of the project with the nearest folder above it. When two projects have that same folder, one that is not hidden is enough.
   - *Ended:* what is open of a project that becomes local. A stream gets its `over` with `no_such_pane`, a picker says `failed`, and files on their way do not arrive.
   - *Open:* `pick.folders`, which gives the names of folders on the disk, `project.new`, and the list of the commands.
   - When the level goes below `read`, the server ends the connection, so that no old row stands there as if it were of now.

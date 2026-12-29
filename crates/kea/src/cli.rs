@@ -1438,6 +1438,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::Task => {
                 (serde_json::from_value(value.clone()).ok()).map(crate::tasks::list)
             }
+            (Kind::List(kind), Some(value)) if **kind == Kind::Conversation => {
+                (serde_json::from_value(value.clone()).ok()).map(crate::conversation::list)
+            }
             (Kind::Task, Some(value)) => {
                 let task = serde_json::from_value(value.clone()).ok();
                 let thread = crate::tasks::Thread {

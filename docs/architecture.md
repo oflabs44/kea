@@ -16,7 +16,7 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 
 ### What Kea never does
 
-Kea never calls a model, plans work, or decides which agent does what. It writes to an agent only to hand over a message. A conversation belongs to its project, so Kea will keep it there ([section 2](#conversations); decided, not built).
+Kea never calls a model, plans work, or decides which agent does what. It writes to an agent only to hand over a message. A conversation belongs to its project, so Kea keeps it there ([section 2](#conversations)).
 Pull requests, diffs, task lists, and orchestration are plugins, or they stay outside.
 
 **The test for each new core feature:** does it work the same for a plain shell, Claude Code, and Codex? If not, it is a plugin.
@@ -70,7 +70,7 @@ Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns
  run things            agents of shop           agents of shop
                        a clone of its code      a clone of its code
                        garden: README, notes,
-                       tasks, conversations*,
+                       tasks, conversations,
                        all its agents
                        └───────────┬────────────┘
  CLIENT                         a window
@@ -82,7 +82,7 @@ Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns
 | **The project keeps it** | | |
 | Goal (in the README) and notes | The account, as a Git repository. Each server that joined it has a clone | Its server, in the small folder |
 | Tasks and their threads | The account. Each server that joined it has a copy | Its server |
-| Conversations, in two forms. **Not built** | The account, in R2 | Its server, in Kea's own folder |
+| Conversations, in two forms | The account, in R2. **Not built:** today each server has those of its own agents | Its server, in Kea's own folder |
 | Code that is not pushed. **Not built** | The account, with the conversation: the newest state, at most 50 MB | Nowhere else. It is packed only at a transfer |
 | Which conversation is active on which server. **Not built** | The account. This list is the lock | Always its server |
 | **It runs on a server** | | |
@@ -93,7 +93,7 @@ Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns
 
 ### Conversations
 
-**Decided, and mostly not built.** Today each conversation is only in the files of its agent, on the machine where that ran. `kea conversation show 7` reads one from there into [the common form](protocol.md#conversations), for Claude Code.
+**Decided, and partly built.** Kea saves each conversation of Claude Code [on the machine where it ran](protocol.md#saved-conversations). It does not go to the account yet. `kea conversation list shop` shows them, `show` prints one in [the common form](protocol.md#conversations), and `open` opens one again, also when Claude Code deleted its own file.
 
 - **Kea saves a conversation after each finished turn, in two forms.** The common form is the same for Claude Code, Codex, and Pi: for people, clients, and other agents. The agent's own file is for the same agent, which goes on from it with its whole memory. Without internet, it is sent later.
 - **It is active on exactly one server at a time.**
