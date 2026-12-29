@@ -42,6 +42,7 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How does a desktop app on Rune look and feel right? | OpenCode: what we found, and what to do, is in [`research/opencode-desktop.md`](research/opencode-desktop.md) |
 | How does Kea put its Worker into an account? | Adapt, from Cloudflare: `cf` (`https://developers.cloudflare.com/cf/`) does the login and the deploy, and its `cloudflare.config.ts` has the settings. Differ: our Worker is one file, so nothing builds it. `just worker` writes the Build Output with Cloudflare's own packages |
 | How does one form hold the conversations of different agents? | Adapt, from T3 Code (`packages/contracts/src/orchestrationV2.ts`): one list of things that happened, with a kind for each. Differ: theirs is a store of its own that is fed live, with about 25 kinds. Ours is read from the agent's own file, so there is no second truth, and it has 8 |
+| How are conversations saved on the disk? | Differ: T3 Code has them in a database that is fed live, and the agent's own files stay where they are. Here both are plain files, packed and never changed, so that other computers only copy them, and `gunzip` can read them without Kea |
 | How does the file of Claude Code look? | Learn from txcript (`https://github.com/skillsynchq/txcript`, `docs/formats`), and copy nothing. Differ: it keeps a branch that was left, and Kea does not |
 | How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
 

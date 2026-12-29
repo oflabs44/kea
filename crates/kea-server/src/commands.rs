@@ -3242,6 +3242,35 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
     .await
 }
 
+/// Opens a tab with what goes on from before. `check` can still refuse it, in the step that makes the pane.
+pub async fn tab_with(
+    core: Arc<Core>,
+    project: ProjectId,
+    folder: Option<Text>,
+    again: Again,
+    check: impl FnOnce(&conversations::Terminals) -> Result<(), Refusal>,
+) -> Result<Answer<(TabId, PaneId)>, Refusal> {
+    let opening = Opening {
+        app: None,
+        view: None,
+        program: Some(again.command.clone()),
+        env: None,
+        task: None,
+        after: again.after,
+        begins: None,
+        again: Some(again),
+    };
+    let project = ProjectRef::Id(project);
+    open(core, opening, Model::remove, |draft, runs| {
+        check(&draft.model.all_terminals())?;
+        let own = draft.model.project(&project)?.folders.first().cloned();
+        let folder = folder.or(own).unwrap_or_else(|| draft.home.clone());
+        let (tab, pane) = (draft.model).new_tab(&project, None, folder, runs)?;
+        Ok((pane, (tab, pane)))
+    })
+    .await
+}
+
 fn tab_rename(draft: &mut Draft, args: TabRename) -> Result<Nothing, Refusal> {
     draft.model.tab(args.tab)?.name = Some(args.name);
     Ok(Nothing {})

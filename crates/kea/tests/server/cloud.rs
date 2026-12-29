@@ -1534,6 +1534,24 @@ fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
     let command = "task.show".to_owned();
     let shown = ask(Ask::CallCommand { command, args }).unwrap();
     assert!(shown.to_string().contains("secret"), "{shown}");
+    // Of its conversations only those that were saved in it. The file of an agent does not say of which project it is.
+    let folder = home.path.join(".claude/projects/-srv");
+    fs::create_dir_all(&folder).unwrap();
+    let own = folder.join("own.jsonl");
+    let line = json!({ "type": "user", "uuid": "p1", "message": { "content": "secret" } });
+    fs::write(&own, format!("{line}\n")).unwrap();
+    assert!(
+        home.kea(&["conversation", "show", "--id", "own"])
+            .status
+            .success()
+    );
+    for args in [json!({ "id": "own" }), json!({ "file": own })] {
+        let mut args = args.as_object().unwrap().clone();
+        args.insert("project".to_owned(), json!(project.id));
+        let command = "conversation.show".to_owned();
+        let why = ask(Ask::CallCommand { command, args }).unwrap_err();
+        assert!(!why.contains("secret"), "{why}");
+    }
 }
 
 #[test]

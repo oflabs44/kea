@@ -289,6 +289,7 @@ pub fn run(config: Config) -> io::Result<()> {
         .build()?;
     let ended = runtime.block_on(async {
         core.find_workers()?;
+        conversations::start(&core)?;
         restart::go_on(&core);
         resume::come_back(&core, None);
         tokio::spawn(resume::look(core.clone()));

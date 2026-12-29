@@ -537,6 +537,27 @@ pub async fn of_kea(core: &Arc<Core>, title: &str, text: String) {
     let _ = added.await;
 }
 
+/// Whether the conversations are saved. The next one takes the place of the one before.
+pub async fn of_saving(core: &Arc<Core>, level: Level, title: &str, text: String) {
+    let new = Notification {
+        key: Some("conversations".to_owned()),
+        title: cut(title, LONGEST_TITLE),
+        text: Some(cut(&text, LONGEST_TEXT)),
+        from: Sender::Kea {
+            pane: None,
+            task: None,
+        },
+        level,
+        ..empty()
+    };
+    let added = change(core, |all, _| {
+        all.add(new, None);
+        Ok(())
+    });
+    // As for `of_kea`.
+    let _ = added.await;
+}
+
 /// Changes the list, and waits for the disk, but not for long. The change counts in any case.
 async fn change<R>(
     core: &Arc<Core>,

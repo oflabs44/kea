@@ -1236,10 +1236,10 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 ### Conversations
 
-- **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. Kea keeps nothing of it. Only the files of Claude Code can be read now.
-- **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. A pane where no agent said one is refused with `no_link`.
+- **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. When the agent has no such file any more, it is [what Kea saved](#saved-conversations). Only the files of Claude Code can be read now.
+- **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. With `project`, an `id` is only looked for in what Kea saved in that project. A pane where no agent said one is refused with `no_link`.
 - **The answer is a part of it:** `text`, at most 1 MiB, which can end in the middle of a line, and `next`. Ask again with `after` set to that, until there is no `next`. What the agent writes meanwhile is not in it. `next` names the conversation: when the pane has another one by then, the answer is `invalid_params`, and you begin again. The server never has the whole file in memory. Four can read at the same time, and the others wait.
-- **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project, and cannot name an `id` or a `file`.
+- **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project. It cannot name a `file`, and an `id` only with its `project`.
 - **It can have secrets:** all that the agent read. No error has a text of it.
 
 **The form** is lines of JSON. The first one is the head:
@@ -1270,7 +1270,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 - **Skip a kind and a field that you do not know.** New ones can come without a new version. A new value of `end` needs one, because an old reader cannot read such a line.
 - **A line can change:** a tool goes from `open` to `done` or `failed` under the same `id`, and a question gets its answer. So take the whole form again, and not only what is new at its end.
-- **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet.
+- **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet. It is with the saved conversation.
 - **Only the branch that counts:** what a `/rewind` left behind is not there.
 - **Left out without a word:** thinking, costs, permissions, and the bookkeeping of the agent. All else that the reader does not know is counted.
 - **A file whose lines have a form that Kea does not know is refused**, with the number of the line. Half of a conversation would look like all of it.
@@ -1303,6 +1303,42 @@ What a Claude Code says, tried with 2.1.356:
 | `claude -p`, a Claude Code without the plugin of `kea guide claude`, one in `tmux`, or one with its files in another folder (`CLAUDE_CONFIG_DIR`) | **Nothing** (from the code, not tried) |
 
 So whoever needs the whole conversation also looks at the file itself: when a server starts, when a pane ends, and before the conversation goes to another computer.
+
+### Saved conversations
+
+Claude Code deletes its files after 30 days. So the server saves each conversation in the folder of the profile, and it stays until somebody deletes it: **Kea deletes none**, also not when its project is removed.
+
+- **It saves after each turn,** and at the moments when an agent says nothing: when an agent begins a conversation, leaves it, or is killed (2 to 4 seconds later), and when a server starts. A compaction is saved with the next of these. The agent waits for nothing: one thread of the server does it, one conversation after the other.
+- **It belongs to the project of its pane.** The same conversation that goes on in a pane of another project is saved there too, as a whole.
+- **`conversation.list`** (`project`, or `from`, a pane of it) has each with `id`, `agent`, `title`, `folder`, `at` (the last save), `bytes` (what the agent wrote), `packed` (what it takes here), and `pane`, when the agent there has it now. `lacks` says why the common form does not have all.
+- **`conversation.open`** opens one in a new tab of its project, with `claude --resume`. When the agent has no file any more, Kea puts it back, with the files beside it, and never over one that is there. While an agent has the conversation, it is refused.
+- **A window that knows this machine only from the account** gets those of the projects that are in the account, by their `project`.
+- **When it cannot save,** such as on a full disk, the person gets a notification. What was saved is safe, and Kea tries it again after the next turn, and every 5 minutes.
+
+**The files** are for years, and other computers will get the same ones. All are only for this user:
+
+```text
+conversations/<number of the project>/<agent>-<ID>/
+├─ conversation.json     which parts make which file
+└─ parts/000001.gz …     each written once, and never changed
+```
+
+```json
+{"saved":1,"project":{"id":7,"name":"shop"},"agent":"claude","id":"4b27","file":"agent/-srv-shop/4b27.jsonl",
+ "folder":"/srv/shop","title":"Cart total","at":1798525316,"next":4,
+ "files":{"agent/-srv-shop/4b27.jsonl":{"modified":[1798525316,0],"parts":[{"part":1,"until":190412,"size":54120,"sha256":"…"}]},
+          "form.jsonl":{"parts":[{"part":2,"until":20417,"size":6210,"sha256":"…"}]},
+          "pictures/8f434346648f6b96.png":{"parts":[{"part":3,"until":812,"size":835,"sha256":"…"}]}},
+ "form":{"end":"{\"is\":\"skipped\",\"kind\":\"attachment new\",\"count\":3}\n"}}
+```
+
+- **A file is its parts one after the other,** unpacked with gzip: `gunzip -c parts/000001.gz parts/000005.gz`. A part has 16 MiB at most before it is packed. `until` is where it ends in the file, `size` is that of the packed part, and `sha256` is of the file from its beginning until there. So each part also proves all before it.
+- **`agent/`** has the files of the agent as it wrote them, with their places below its folder (`~/.claude/projects`): the conversation (`file` says which one), its helpers, and its long outputs. Of a file with lines, only the whole lines count. **Not there:** `~/.claude/file-history`, with which Claude Code takes changes of files back.
+- **`form.jsonl`** is [the common form](#conversations), and `form.end` has its last lines, because they change with each turn. `form.missing`: why this Kea could not read the file of the agent. The file itself is saved all the same.
+- **`before`** has the parts of a file of the agent whose beginning changed later. Nothing else has that text.
+- **The list is swapped last,** when all of its new parts are on the disk. So a server that is killed, or a power cut, leaves the save before or the new one, and never a half. A part that the list does not name is of a save that did not finish, or of an older form: nobody reads it.
+- **A list with a higher `saved`** is from a newer Kea. An older one does not touch it, and says so.
+- **Each turn gets parts of its own, and nobody packs them together later.** In 1,262 real conversations, that took 1% more than whole files, also for one with 2,515 turns.
 
 ### Tasks
 
