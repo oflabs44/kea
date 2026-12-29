@@ -18,9 +18,9 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, Asked, Content, Direction, EditorView, Holds, Label, Layout, Life, Owner, Pane,
-    PaneId, Place, Project, ProjectId, ScreenState, Selection, Status, TabId, Terminal, Worker,
-    WorkerId, WorkerState,
+    After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
+    Owner, Pane, PaneId, Place, Project, ProjectId, ScreenState, Selection, Status, TabId,
+    Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -43,8 +43,8 @@ use crate::link::{Link, Trouble};
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
-    Closed, GoesTo, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Side, Sizing, Toward,
-    refuse,
+    Closed, GoesTo, Linked, Model, PaneRef, Percent, ProjectRef, Refusal, Runs, Side, Sizing,
+    Toward, refuse,
 };
 use crate::notes;
 use crate::nvim::Nvim;
@@ -133,8 +133,9 @@ pub fn all() -> Registry {
     );
     all.add_wait(
         "pane.again",
-        "Say what `pane start --again` starts in a pane whose program was lost: the whole command, with a sign for each \
-         character that would hide something",
+        "Say how the program of a pane goes on, also of one that runs: the whole command, for an agent with its \
+         conversation, and with a sign for each character that would hide something. `pane start --again` starts it \
+         when the program was lost",
         pane_again,
     );
     all.add_work(
@@ -372,6 +373,11 @@ pub fn all() -> Registry {
         "agent.model",
         "For the link in an agent: says which model it uses now",
         agent_model,
+    );
+    all.add(
+        "agent.context",
+        "For the link in an agent: says how full its conversation is now",
+        agent_context,
     );
     all.add(
         "worker.list",
@@ -728,6 +734,15 @@ fields! {
         model: String,
     }
 
+    struct AgentContext {
+        /// The pane of the agent
+        pane: PaneRef,
+        /// How many tokens its conversation has. Without this and `window`: nobody knows it now, such as in a new conversation
+        tokens: Option<u64>,
+        /// How many tokens fit
+        window: Option<u64>,
+    }
+
     struct PaneStart {
         /// The pane: an empty one, or one whose program ended. What that one wrote stays above the new one
         pane: PaneRef,
@@ -744,7 +759,7 @@ fields! {
     }
 
     struct PaneAgain {
-        /// The pane. Its program ended, or was lost
+        /// The pane. Its program runs, ended, or was lost
         pane: PaneRef,
     }
 
@@ -860,7 +875,7 @@ fields! {
     }
 
     struct Agents {
-        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane` and its `pane_name` when it has one, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), and `since` (seconds since 1970, not there when nobody knows)
+        /// Each pane whose program has a status: `project` and its `name`, `tab` (not there when the pane is hidden), `pane` and its `pane_name` when it has one, `state`, `kind` (what a blocked one waits for: permission, question, or auth), `app` (which program it is, such as claude-code, not there when it did not say), `context` (how full its conversation is: `tokens`, `window`, and `percent`, not there when nobody knows), and `since` (seconds since 1970, not there when nobody knows)
         agents: Vec<Agent>,
     }
 
@@ -3316,11 +3331,37 @@ fn agent_model(draft: &mut Draft, args: AgentModel) -> Result<Nothing, Refusal> 
             "a model has at most 40 characters that are safe to show",
         );
     }
-    match model {
-        "" => drop(draft.model.models.remove(&pane)),
-        _ if draft.model.runs(pane) => drop(draft.model.models.insert(pane, model.to_owned())),
-        _ => return refuse(Reason::NoTerminal, "nothing runs in this pane"),
+    linked(draft, pane)?.model = (!model.is_empty()).then(|| model.to_owned());
+    Ok(Nothing {})
+}
+
+fn linked(draft: &mut Draft, pane: PaneId) -> Result<&mut Linked, Refusal> {
+    if !draft.model.runs(pane) {
+        return refuse(Reason::NoTerminal, "nothing runs in this pane");
     }
+    Ok(draft.model.linked.entry(pane).or_default())
+}
+
+/// Far above each window of today, and far below what a client in JavaScript counts wrong.
+const MOST_TOKENS: u64 = 1_000_000_000;
+
+fn agent_context(draft: &mut Draft, args: AgentContext) -> Result<Nothing, Refusal> {
+    let pane = draft.model.resolve(&args.pane)?;
+    let is_real = |number| (1..=MOST_TOKENS).contains(&number);
+    let context = match (args.tokens, args.window) {
+        (None, None) => None,
+        (Some(tokens), Some(window)) if is_real(tokens) && is_real(window) => Some(Context {
+            tokens,
+            window,
+            // More than fits is possible after a change to a smaller model.
+            percent: ((tokens * 100 + window / 2) / window).min(100) as u8,
+        }),
+        _ => {
+            let why = "say both `tokens` and `window`, each from 1 to 1000000000, or none of them";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    linked(draft, pane)?.context = context;
     Ok(Nothing {})
 }
 
@@ -3360,14 +3401,20 @@ async fn pane_start(core: Arc<Core>, args: PaneStart) -> Result<Answer<Nothing>,
 
 /// The person sees it before they start it: a program can have named the command itself.
 async fn pane_again(core: Arc<Core>, args: PaneAgain) -> Result<Answer<WhatAgain>, Refusal> {
-    let pane = core.look(|model| model.resolve(&args.pane))?;
-    let Some((over, _)) = core.look(|model| model.over_in(pane)) else {
-        return refuse(
-            Reason::NotEmpty,
-            "no program ended or was lost in this pane",
-        );
-    };
-    let command = core.resumes.of(&over).map(|again| again.line());
+    let terminal = core.look(|model| {
+        let (pane, worker) = model.look(model.resolve(&args.pane)?)?;
+        let Content::Terminal(terminal) = &pane.content else {
+            return refuse(Reason::NoTerminal, "the pane has no terminal");
+        };
+        // Of a worker that cannot be used, nobody knows if the program runs. The window must not offer to start it.
+        if !matches!(terminal.state, Life::Ended(_) | Life::Lost)
+            && let Some(worker) = worker
+        {
+            model.usable(worker)?;
+        }
+        Ok(terminal.clone())
+    })?;
+    let command = core.resumes.of(&terminal).map(|again| again.line());
     if command
         .as_ref()
         .is_some_and(|line| room_of(line) > MOST_TEXT)

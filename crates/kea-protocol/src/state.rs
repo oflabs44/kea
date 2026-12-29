@@ -1515,10 +1515,23 @@ pub struct Reported {
     /// `agent.model`: a program chose this text, so it is only to show. `None`: nobody said it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How full the conversation of the agent is. Its link says it with `agent.context`. `None`: nobody knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Context>,
     /// In seconds since 1970, because the reader can be on another machine. `None`: since before the
     /// server started, and nobody knows more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+}
+
+/// How much of what its model can read at once a conversation fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    pub tokens: u64,
+    /// How many tokens fit.
+    pub window: u64,
+    /// 0 to 100.
+    pub percent: u8,
 }
 
 /// The states of the Program Status Protocol (OSC 7501). A program goes from any to any other.

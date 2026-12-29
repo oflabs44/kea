@@ -141,6 +141,7 @@ impl Had {
         let statuses = work.statuses.iter().cloned().map(|mut status| {
             let reported = &mut status.reported;
             (reported.asks, reported.model, reported.since) = (None, None, None);
+            reported.context = None;
             status
         });
         Had {

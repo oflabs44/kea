@@ -926,6 +926,7 @@ impl State {
                 app: app.clone(),
                 asks,
                 model: None,
+                context: None,
                 since,
             });
         }

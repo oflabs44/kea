@@ -144,6 +144,11 @@ fn agents_come_back_in_their_panes_with_their_conversations(way: Way) {
     let plain = tab(&home, &["--folder", "/usr"]);
     let ended = tab(&home, &["--", "claude", "x", "fourth"]);
     have_said(&home, 4);
+    // While they run, also below a shell, a pane says which conversation it has.
+    for (pane, id) in [(lead, "first"), (shell, "third")] {
+        let says = home.run(&["pane", "again", &pane.to_string()]);
+        assert_eq!(says["command"], json!(format!("claude --resume {id}")));
+    }
     home.run(&["pane", "send", &ended.to_string(), "bye", "--enter"]);
     let is_ended = |life| matches!(life, Some(Life::Ended(_)));
     becomes(&mut home.client(), ended, "ended", is_ended);

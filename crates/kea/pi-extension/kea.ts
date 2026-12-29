@@ -63,6 +63,16 @@ export default function (pi: ExtensionAPI) {
 		void ask("agent", "model", name).catch(() => {});
 	};
 
+	/** One after the other, so that an older number never comes last. */
+	let told: Promise<unknown> = Promise.resolve();
+	/** How full the conversation is. Pi does not know it after a compaction, and in a new one it is 0. */
+	const say_context = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui") return;
+		const { tokens, contextWindow } = ctx.getContextUsage() ?? {};
+		const args = tokens && contextWindow ? ["--tokens", `${Math.round(tokens)}`, "--window", `${contextWindow}`] : [];
+		told = told.then(() => ask("agent", "context", ...args)).catch(() => {});
+	};
+
 	const lines = ({ selection }: View) => {
 		if (!selection) return "";
 		const [first, last] = [selection.start.line, selection.end.line].sort((a, b) => a - b);
@@ -102,9 +112,16 @@ export default function (pi: ExtensionAPI) {
 			const events = spawn(kea!, ["events", "--json"], { stdio: ["ignore", "pipe", "ignore"], signal });
 			events.on("error", () => {});
 			let seen: string | undefined;
+			let run: unknown;
 			for await (const line of createInterface({ input: events.stdout })) {
 				wait = FIRST_WAIT;
 				const now = JSON.parse(line);
+				// A new server knows neither.
+				if (now.run !== run && !signal.aborted) {
+					run = now.run;
+					say_model(ctx);
+					say_context(ctx);
+				}
 				const is_same = JSON.stringify(now.seen) === seen && now.changed.length === 0;
 				seen = JSON.stringify(now.seen);
 				if (!is_same) await look(ctx, on);
@@ -168,12 +185,19 @@ export default function (pi: ExtensionAPI) {
 	// The skill that `kea guide pi` wrote beside this file.
 	pi.on("resources_discover", () => ({ skillPaths: [join(dirname(fileURLToPath(import.meta.url)), "skills")] }));
 
-	pi.on("model_select", (_event, ctx) => say_model(ctx));
+	pi.on("model_select", (_event, ctx) => {
+		say_model(ctx);
+		say_context(ctx);
+	});
+	pi.on("turn_end", (_event, ctx) => say_context(ctx));
+	// Another branch of the conversation.
+	pi.on("session_tree", (_event, ctx) => say_context(ctx));
 	// Each run says it again, because Kea forgets it with the status, and a new server does not know it.
 	pi.on("agent_start", (_event, ctx) => say_model(ctx));
 
 	pi.on("session_start", async (_event, ctx) => {
 		say_model(ctx);
+		say_context(ctx);
 		// Not in `pi -p` and the like, which a program starts.
 		if (ctx.mode !== "tui") return;
 		hello = ask("guide", "hello").catch(() => "");
@@ -186,6 +210,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Its role can be another one now, and the message that said so is gone from the conversation.
 	pi.on("session_compact", (_event, ctx) => {
+		say_context(ctx);
 		if (ctx.mode === "tui") hello = ask("guide", "hello").catch(() => hello);
 	});
 

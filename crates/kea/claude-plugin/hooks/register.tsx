@@ -54,14 +54,30 @@ async function say_model($: EngineInterface) {
   await $.process.run([kea, 'agent', 'model', known_as(model)], { timeoutMs: 2_000 })
 }
 
+/** One after the other, so that an older number never comes last. */
+let told: Promise<unknown> = Promise.resolve()
+
+/** Tells Kea how full the conversation is now, as with the model. In a new one, or one just compacted, nobody knows it
+ *  before the next answer. */
+function say_context($: EngineInterface) {
+  const say = async () => {
+    const kea = await $.env.get('KEA_BIN')
+    if (kea === undefined || model === undefined) return
+    const { tokens, window, breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+    // Claude Code can compact long before the window of the model is full, and then only this one counts.
+    const fits = breakdown?.rawMaxTokens ?? window
+    const args = tokens ? ['--tokens', `${tokens}`, '--window', `${fits}`] : []
+    await $.process.run([kea, 'agent', 'context', ...args], { timeoutMs: 2_000 })
+  }
+  told = told.then(say).catch(why => $.ui.log(`kea: ${why}`, { to: 'debug' }))
+}
+
 /** For as long as this module lives. */
 async function follow($: EngineInterface) {
   let wait = FIRST_WAIT
   for (;;) {
     try {
       const text = (await sees($, label.kind === 'plugin' ? label.text : '')).label
-      // Kea is back, and a new server does not know the model.
-      if (wait > FIRST_WAIT) void say_model($).catch(() => {})
       label = { kind: 'plugin', text }
       wait = FIRST_WAIT
       $.ui.invalidate('ui.render')
@@ -92,6 +108,14 @@ async function messages($: EngineInterface) {
       if ((await $.session.info()).state?.status !== 'idle') {
         await $.clock.sleep(FIRST_WAIT)
         continue
+      }
+      if (wait > FIRST_WAIT) {
+        // This answers at once and starts no server. Then Kea is back, and a new server knows neither of the two.
+        const back = await $.process.run([kea, 'message', 'next', '--timeout', '0'], { timeoutMs: 10_000 })
+        if (back.exitCode !== 0) throw new Error(back.stderr)
+        wait = FIRST_WAIT
+        void say_model($).catch(() => {})
+        say_context($)
       }
       const ran = await $.process.run([kea, 'message', 'next', '--json'], { timeoutMs: 90_000 })
       if (ran.exitCode !== 0) throw new Error(ran.stderr)
@@ -139,9 +163,24 @@ export const register: Register = on => {
     if (e.isInteractive) {
       model = await $.session.model()
       void say_model($).catch(() => {})
+      say_context($)
     }
     return next(e)
   })
+
+  // Another conversation in the same process (`/clear`, `/resume`), or a compacted one. Its status can be new too.
+  on('classic.SessionStart', async ($, e, next) => {
+    const done = await next(e)
+    void say_model($).catch(() => {})
+    say_context($)
+    return done
+  }).catch(($, e, next) => next(e))
+
+  // After each turn, and Kea can have forgotten it with the status.
+  on('session.measure', ($, e, next) => {
+    say_context($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // By `/model`, a resume, or a fallback that stays.
   on('classic.PostModelSwitch', async ($, e, next) => {

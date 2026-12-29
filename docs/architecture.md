@@ -281,7 +281,8 @@ profile = "main"
 | `kea pane focus 3 left`, `kea pane swap 3 next`, `kea pane move 3 left`, `kea pane even 3` | Goes to the pane beside it, exchanges two, moves one to an edge of the tab, or gives all the same size |
 | `kea tab focus --to next` | Shows another tab in the window where you typed last |
 | `kea worker list`, `kea worker end <worker>` | The processes that hold the programs. Ends one that no project has |
-| `kea agents --on pc` | The agents on another machine |
+| `kea agents`, `kea agents --on pc` | The agents here, or on another machine: what each does, its model, and how full its conversation is |
+| `kea pane again 3` | How the program of a pane goes on, also of one that runs: for an agent, the command with its conversation |
 | `kea send <pane> <text>`, `kea messages` | A message to the agent in a pane. It waits for its prompt, and says if it arrived. And what waits and what came |
 | `kea notify "The build failed" --action "Show it = edit src/main.rs"` | Tells the person something, with what they can do about it. `notify list` has the last ones, and `kea events` says what the person did |
 | `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
