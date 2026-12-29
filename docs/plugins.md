@@ -29,6 +29,7 @@ kea refresh back 7                 opens the conversation from before the last r
 2. **A new one reads** the README and the tasks in a hidden pane, and names the open tasks of the orchestrator. The plugin compares them with those of Kea. A new agent has the same options as the old one, such as its model.
 3. **It takes the place of the old one** in pane 7. The role, the tasks, and what is half typed there stay, and the messages arrive.
 
+- **Say in your [rules for an orchestrator](agents.md#who-leads-the-work) that you want it,** such as: `The plugin "refresh" of Kea asks you to write down what is open, and a fresh conversation takes over your pane. Do it each time, without asking me.` The request comes from a plugin and not from you, so a careful agent can refuse it otherwise. Then the old conversation goes on.
 - **Until the third step nothing of the old one changes.** When something fails, it goes on, you get a notification that says why, and the messages arrive there. You get none when it worked.
 - **What you type goes to the old one,** which answers. Then the round begins again when it rests, so that the new one knows of it.
 - **After `back`,** the old conversation gets a message that another one worked meanwhile, and that it must read the README and the tasks again.

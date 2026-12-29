@@ -369,6 +369,7 @@ pub fn wake(
                 for_you,
             }),
             about_role: false,
+            plugin: None,
             there: there.clone(),
             since: now(),
             state: MessageState::Waiting,
