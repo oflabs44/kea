@@ -93,7 +93,7 @@ Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns
 
 ### Conversations
 
-**Decided, and not built.** Today each conversation is only in the files of its agent, on the machine where that ran.
+**Decided, and mostly not built.** Today each conversation is only in the files of its agent, on the machine where that ran. `kea conversation show 7` reads one from there into [the common form](protocol.md#conversations), for Claude Code.
 
 - **Kea saves a conversation after each finished turn, in two forms.** The common form is the same for Claude Code, Codex, and Pi: for people, clients, and other agents. The agent's own file is for the same agent, which goes on from it with its whole memory. Without internet, it is sent later.
 - **It is active on exactly one server at a time.**
@@ -286,6 +286,7 @@ profile = "main"
 | `kea send <pane> <text>`, `kea messages` | A message to the agent in a pane. It waits for its prompt, and says if it arrived. And what waits and what came |
 | `kea notify "The build failed" --action "Show it = edit src/main.rs"` | Tells the person something, with what they can do about it. `notify list` has the last ones, and `kea events` says what the person did |
 | `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
+| `kea conversation show 3` | What the person and the agent in a pane said and did: all of it, also long outputs. With `--id` or `--file`, one that no pane has. With `--json`, [the common form](protocol.md#conversations). Only for Claude Code now |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |

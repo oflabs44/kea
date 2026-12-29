@@ -16,6 +16,7 @@ mod colours;
 mod commands;
 mod comments;
 mod connection;
+mod conversations;
 mod core;
 mod deaths;
 mod dropped;

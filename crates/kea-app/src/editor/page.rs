@@ -20,7 +20,7 @@ use rune::{
 
 use super::card::{item, letters, painted};
 use super::look::Look;
-use super::markdown::{Block, From, Mark, Sign, Text, read};
+use super::markdown::{Block, From, Mark, Sign, Text, read, read_message};
 use crate::comment;
 use crate::draw::rgb;
 use crate::glide::{Ends, Glide, Step};
@@ -84,14 +84,20 @@ impl Fonts {
     }
 }
 
-/// Markdown that is a part of something else, such as a report: in the size of Kea's own words, whole, and without a
-/// cursor. A link to a file leads nowhere there, so it is only text.
+/// A message as Markdown, such as a report: whole, without a cursor, and each line stays a line. Its words are as large
+/// as those of a page, and its headings smaller. A link to a file leads nowhere there, so it is only text.
 pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     let mut fonts = Fonts::new(theme);
-    let own = |style: TextStyle| style.lh((style.size * 1.55).round());
-    (fonts.text, fonts.table) = (own(theme.font), own(theme.font));
-    fonts.heads = [theme.question, theme.strong, theme.strong, theme.strong].map(own);
-    let mut blocks = read(source, &[]);
+    let own = |more: f32, style: TextStyle| {
+        let style = TextStyle {
+            size: style.size + more,
+            ..style
+        };
+        style.lh((style.size * 1.55).round())
+    };
+    fonts.table = own(1.0, theme.font);
+    fonts.heads = [4.0, 2.0, 2.0, 2.0].map(|more| own(more, theme.strong));
+    let mut blocks = read_message(source);
     for block in &mut blocks {
         match block {
             Block::Text(says) => says.files.clear(),

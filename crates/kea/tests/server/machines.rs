@@ -185,6 +185,19 @@ fn a_machine_that_the_person_limited_does_only_that() {
     allow(&far, &id, "read");
     let (code, _, errors) = near_asks(&near, pane, "two", &capture);
     assert_eq!(code, 0, "{errors}");
+    // Of a pane it may read all, and no agent there said a conversation. It names no other one.
+    for (at, (which, says)) in [
+        (agent.to_string(), "no_link"),
+        ("--id own".to_owned(), "not_allowed"),
+        ("--file /srv/own.jsonl".to_owned(), "not_allowed"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let show = format!("conversation show --on pc {which}");
+        let (_, _, errors) = near_asks(&near, pane, &format!("talk{at}"), &show);
+        assert_eq!(error(&errors).0, *says, "{errors}");
+    }
     // It may see which tasks there are, but no text of them.
     let secret = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
     far.run(&["task", "reply", &secret, "a secret of this machine"]);

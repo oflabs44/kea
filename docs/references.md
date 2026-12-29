@@ -41,6 +41,8 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How does Rex reach another machine, and forward ports? | Rex docs: the Server section |
 | How does a desktop app on Rune look and feel right? | OpenCode: what we found, and what to do, is in [`research/opencode-desktop.md`](research/opencode-desktop.md) |
 | How does Kea put its Worker into an account? | Adapt, from Cloudflare: `cf` (`https://developers.cloudflare.com/cf/`) does the login and the deploy, and its `cloudflare.config.ts` has the settings. Differ: our Worker is one file, so nothing builds it. `just worker` writes the Build Output with Cloudflare's own packages |
+| How does one form hold the conversations of different agents? | Adapt, from T3 Code (`packages/contracts/src/orchestrationV2.ts`): one list of things that happened, with a kind for each. Differ: theirs is a store of its own that is fed live, with about 25 kinds. Ours is read from the agent's own file, so there is no second truth, and it has 8 |
+| How does the file of Claude Code look? | Learn from txcript (`https://github.com/skillsynchq/txcript`, `docs/formats`), and copy nothing. Differ: it keeps a branch that was left, and Kea does not |
 | How do we measure speed? | Kea v1: `src/timing.rs`, `mise run timing` |
 
 ## What we already chose to do differently

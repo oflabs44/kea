@@ -502,3 +502,43 @@ fn a_command_that_a_program_names_runs_only_when_the_person_asks() {
     home.run(&["pane", "start", &own.to_string(), "--again"]);
     eventually("it runs when it is asked for", || ran() == "own\n");
 }
+
+#[test]
+fn the_conversation_of_a_pane_can_be_read_while_its_agent_runs() {
+    let (home, _server) = home(Way::Session);
+    let pane = tab(&home, &["--", "claude", "--resume", "talk"]).to_string();
+    have_said(&home, 1);
+    let missing = home.fails(&["conversation", "show", &pane]);
+    assert!(
+        missing.2.contains("no conversation with this ID"),
+        "{missing:?}"
+    );
+    let folder = home.path.join(".claude/projects/-srv-shop");
+    fs::create_dir_all(&folder).unwrap();
+    let person = json!({
+        "type": "user", "uuid": "p1", "sessionId": "talk", "message": { "content": "Is it\u{1b}[2J 3?" }
+    });
+    let answer = json!({
+        "type": "assistant", "uuid": "a1", "parentUuid": "p1",
+        "message": { "id": "m", "model": "claude-opus-5-6", "content": [{ "type": "text", "text": "It is 4." }] }
+    });
+    fs::write(folder.join("talk.jsonl"), format!("{person}\n{answer}\n")).unwrap();
+    let shown = |args: &[&str]| {
+        let out = home.kea(&[&["conversation", "show"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        shown(&[&pane]),
+        "conversation: talk of claude\n\nperson\n  Is it\\u{1b}[2J 3?\n\nanswer claude-opus-5-6\n  It is 4.\n"
+    );
+    // The agent began another one between two parts. Two halves would look like one conversation.
+    let other = home.fails(&["conversation", "show", &pane, "--after", "9.1.0.older"]);
+    assert!(other.2.contains("another conversation"), "{other:?}");
+    let lines = shown(&["--id", "talk", "--json"]);
+    let lines: Vec<serde_json::Value> = (lines.lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["form"], 1);
+    assert_eq!(lines[2]["text"], "It is 4.");
+}
