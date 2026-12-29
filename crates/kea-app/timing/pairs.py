@@ -122,8 +122,10 @@ if not found:
     sys.exit(f"no machine '{machine}' is in the settings")
 address = found["addresses"][0]
 project, panes, app = f"timing-{os.getpid()}", [], None
-kea("--on", machine, "project", "new", project)
+led = kea("--on", machine, "project", "new", project)
 try:
+    # A new project starts an agent, which would be in the way here.
+    kea("--on", machine, "pane", "end", led["pane"])
     program = ["--", "python3", "-c", ECHO]
     pane = kea("--on", machine, "tab", "new", project, *program)["pane"]
     panes.append(pane)

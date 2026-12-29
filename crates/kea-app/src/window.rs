@@ -15,8 +15,8 @@ use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
-    After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Label, Layout, Life, Look,
-    MachineId, Notification, NotificationState, PaneId, PickSource, Profile, ProgramId,
+    After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Harness, Label, Layout, Life,
+    Look, MachineId, Notification, NotificationState, PaneId, PickSource, Profile, ProgramId,
     ProgramStatus, Project, ProjectKey, Question, QuestionId, Reason, Register, Reported, Sender,
     Settings, Size, Tab, TabId, Text, look::ReduceMotion,
 };
@@ -693,8 +693,16 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new |= s.keep_naming();
     is_new |= s.is_comment_saved();
     is_new |= s.take_new_project(tx);
-    if let Some((end, kept)) = ended {
+    if let Some((end, kept, did)) = ended {
+        let machine = match &end {
+            End::Goes(machine, ..) => Some(*machine),
+            _ => None,
+        };
         s.arrive(end, kept, tx);
+        // A folder that became a project, whose orchestrator did not start.
+        if let Some(machine) = machine {
+            s.agent_did_not_start(Harness::Claude, machine, &did, tx);
+        }
     }
     is_new |= s.goes(tx);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
@@ -7996,7 +8004,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
 
     #[test]
     fn the_box_of_a_new_project_keeps_the_words_and_makes_it_with_a_tab() {
-        use rune::Key::{Enter, Escape, Right, Tab};
+        use rune::Key::{Enter, Escape, Tab};
         let mut fake = Fake::empty();
         fake.has(vec![]);
         fake.called();
@@ -8013,21 +8021,20 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let args = json!({ "name": "shop", "goal": "socks", "agent": "claude" });
         assert_eq!(fake.called(), [("project.new", args.clone())]);
         // Refused for a folder: the box stays with all that was written, and the keys go there. "Local" is one
-        // further, then the agent, and without one, "Create project" is two further than that.
+        // further, and "Create project" four further than that.
         fake.refuses();
         fake.system_key(Tab);
         fake.system_key(rune::Key::Text(" ".into()));
         fake.system_key(Tab);
-        fake.system_key(Right);
-        fake.system_key(Right);
-        fake.system_key(Tab);
-        fake.system_key(Tab);
+        for _ in 0..4 {
+            fake.system_key(Tab);
+        }
         fake.system_key(Enter);
-        let args = json!({ "name": "shop", "goal": "socks", "local": true });
+        let args = json!({ "name": "shop", "goal": "socks", "local": true, "agent": "claude" });
         assert_eq!(fake.called(), [("project.new", args)]);
-        fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop" }));
-        let tab = json!({ "project": 1, "app": "empty" });
-        assert_eq!(fake.called(), [("tab.new", tab)]);
+        // The server made the tab with the agent.
+        fake.did(json!({ "project": 1, "notes_folder": "/me/kea/shop", "tab": 10, "pane": 3 }));
+        assert_eq!(fake.called(), []);
     }
 
     #[test]
@@ -8106,21 +8113,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let profile = Profile::choose(Some("no-such-window".into())).unwrap();
         fake.window.state.settings.now = Settings::read(gone, &profile).unwrap();
         assert_eq!(next(&mut fake, &[]), claude);
-        for (agent, is) in [("pi", json!("pi")), ("none", Value::Null)] {
-            let setting = Setting::named("new_project.agent").unwrap();
-            fake.window
-                .state
-                .settings
-                .now
-                .change(setting, agent)
-                .unwrap();
-            assert_eq!(next(&mut fake, &[])["agent"], is);
-        }
     }
 
     #[test]
-    fn an_older_kea_makes_no_project_without_the_agent_that_one_chose() {
-        use rune::Key::{Enter, Right};
+    fn an_older_kea_makes_no_project_without_an_agent() {
+        use rune::Key::Enter;
         let mut fake = Fake::empty();
         fake.has(vec![]);
         let old = json!([{ "name": "project.new", "about": "", "result": [], "args": [
@@ -8133,11 +8130,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.writes("shop");
         fake.system_key(Enter);
         assert_eq!(fake.called(), []);
-        // The keys are at the agent now, where "None" is two further.
-        fake.system_key(Right);
-        fake.system_key(Right);
-        fake.system_key(Enter);
-        assert_eq!(fake.called(), [("project.new", json!({ "name": "shop" }))]);
     }
 
     #[test]

@@ -53,8 +53,8 @@ pub struct Wrote {
     folders: Vec<String>,
     /// Only on its computer. Else it is in the Cloudflare account of the person.
     local: bool,
-    /// `None`: the empty pane, which asks what goes in it.
-    agent: Option<Harness>,
+    /// The orchestrator that starts with the project.
+    agent: Harness,
     /// One of [`CLAUDE_MODELS`].
     claude_model: &'static str,
     /// Pi has models of many providers, so one writes it. Empty: its own default.
@@ -76,7 +76,9 @@ impl Wrote {
             goal: TextEdit::default(),
             folders: Vec::new(),
             local: false,
-            agent: Harness::from_word(agent.unwrap_or(&AGENTS[0])),
+            agent: agent
+                .and_then(|word| Harness::from_word(word))
+                .unwrap_or(Harness::Claude),
             claude_model: model.unwrap_or(&OWN_DEFAULT),
             pi_model: TextEdit::new(pi_model.unwrap_or_default()),
         }
@@ -93,16 +95,15 @@ impl Wrote {
 
     /// The settings with this choice. The other agent keeps its model.
     fn choice(&self) -> Vec<(&'static str, String)> {
-        let agent = self.agent.map_or("none", Harness::word);
-        let model = self.agent.map(|agent| {
-            let name = match agent {
-                Harness::Claude => "new_project.claude_model",
-                Harness::Pi => "new_project.pi_model",
-            };
-            (name, self.model(agent).unwrap_or(OWN_DEFAULT).to_owned())
-        });
-        let agent = ("new_project.agent", agent.to_owned());
-        std::iter::once(agent).chain(model).collect()
+        let model = match self.agent {
+            Harness::Claude => "new_project.claude_model",
+            Harness::Pi => "new_project.pi_model",
+        };
+        let chosen = self.model(self.agent).unwrap_or(OWN_DEFAULT);
+        vec![
+            ("new_project.agent", self.agent.word().to_owned()),
+            (model, chosen.to_owned()),
+        ]
     }
 }
 
@@ -116,7 +117,6 @@ enum Spot {
     Add,
     Local,
     Agent,
-    /// Not there without an agent.
     Model,
     Cancel,
     Create,
@@ -168,8 +168,7 @@ impl NewProject {
     fn spots(&self) -> Vec<Spot> {
         let mut all = vec![Spot::Name, Spot::Goal];
         all.extend((0..self.words.folders.len()).map(Spot::Folder));
-        all.extend([Spot::Add, Spot::Local, Spot::Agent]);
-        all.extend(self.words.agent.map(|_| Spot::Model));
+        all.extend([Spot::Add, Spot::Local, Spot::Agent, Spot::Model]);
         all.extend([Spot::Cancel, Spot::Create]);
         all
     }
@@ -185,7 +184,7 @@ impl NewProject {
     fn is_field(&self, spot: Spot) -> bool {
         match spot {
             Spot::Name | Spot::Goal => true,
-            Spot::Model => self.words.agent == Some(Harness::Pi),
+            Spot::Model => self.words.agent == Harness::Pi,
             Spot::Folder(_)
             | Spot::Add
             | Spot::Local
@@ -335,7 +334,7 @@ impl NewProject {
         };
         let agents = AGENTS
             .iter()
-            .map(|word| (Harness::from_word(word), said(word)));
+            .filter_map(|word| Some((Harness::from_word(word)?, said(word))));
         let agent = one_of(
             agents,
             self.words.agent,
@@ -343,7 +342,7 @@ impl NewProject {
             theme,
             |s, agent, tx| s.choose_in_new(Spot::Agent, |words| words.agent = agent, tx),
         );
-        let model = self.words.agent.map(|agent| match agent {
+        let model = match self.words.agent {
             Harness::Claude => {
                 let models = CLAUDE_MODELS.iter().map(|model| match *model {
                     OWN_DEFAULT => (OWN_DEFAULT, SAYS_DEFAULT.to_owned()),
@@ -366,7 +365,7 @@ impl NewProject {
                     .on_press(|s: &mut Window| s.go_to(Spot::Model));
                 boxed(field, self.at == Spot::Model)
             }
-        });
+        };
         let tick = el()
             .size(SIGN, SIGN)
             .center()
@@ -451,12 +450,12 @@ impl NewProject {
                     .child(row().child(agent))
                     .children(wrong(Wrong::Agent)),
             )
-            .children(model.map(|model| {
+            .child(
                 part()
                     .key("model")
                     .child(quiet("Model"))
-                    .child(row().w_full().child(model))
-            }));
+                    .child(row().w_full().child(model)),
+            );
         let foot = col()
             .w_full()
             .padding(EDGE)
@@ -656,7 +655,10 @@ impl Window {
         }
         match spot {
             Spot::Agent => {
-                let all: Vec<_> = AGENTS.iter().map(|word| Harness::from_word(word)).collect();
+                let all: Vec<_> = AGENTS
+                    .iter()
+                    .filter_map(|word| Harness::from_word(word))
+                    .collect();
                 let turn = |words: &mut Wrote| words.agent = beside(&all, words.agent, by);
                 self.choose_in_new(spot, turn, tx);
             }
@@ -723,12 +725,9 @@ impl Window {
             dialog.at = Spot::Name;
             return self.focus_new(tx);
         }
-        let is_agent = dialog.words.agent.is_some();
-        if is_agent && !self.starts_agents(machine) {
+        if !self.starts_agents(machine) {
             let on = &self.machines[machine.0].name;
-            let why = format!(
-                "The Kea on {on} needs an update to start an agent. With \"None\", it makes the project."
-            );
+            let why = format!("The Kea on {on} needs an update to start an agent.");
             if let Some(dialog) = self.new_dialog() {
                 dialog.sends = Sends::Failed(Wrong::Agent, why);
                 dialog.at = Spot::Agent;
@@ -740,14 +739,14 @@ impl Window {
         };
         let words = &dialog.words;
         let (goal, folders) = (words.goal.text.trim(), &words.folders);
-        let model = words.agent.and_then(|agent| words.model(agent));
+        let model = words.model(words.agent);
         // An older Kea knows only the name.
         let args = [
             ("name", Some(json!(name))),
             ("goal", (!goal.is_empty()).then(|| json!(goal))),
             ("folder", (!folders.is_empty()).then(|| json!(folders))),
             ("local", words.local.then_some(json!(true))),
-            ("agent", words.agent.map(|agent| json!(agent.word()))),
+            ("agent", Some(json!(words.agent.word()))),
             ("model", model.map(|model| json!(model))),
         ];
         let args = args.into_iter();
@@ -776,16 +775,7 @@ impl Window {
                 let (agent, choice) = (dialog.words.agent, dialog.words.choice());
                 self.hears = Hears::Leader(Leader::Ended);
                 self.remember(choice);
-                if let Some(agent) = agent {
-                    self.go_to_agent(agent, machine, &result, tx);
-                    return true;
-                }
-                // A tab with an empty pane, which asks what goes in it.
-                let project = result.get("project").cloned().unwrap_or_default();
-                let args = [("project", project), ("app", json!("empty"))];
-                let args = args.map(|(name, value): (&str, Value)| (name.to_owned(), value));
-                let answer = self.call("tab.new", machine, None, Map::from_iter(args));
-                self.wait(To::NewTab, machine, answer, tx);
+                self.go_to_agent(agent, machine, &result, tx);
             }
             Some(Ended::Refused(why)) => {
                 let name = &self.machines[machine.0].name;
@@ -824,8 +814,7 @@ impl Window {
         }
     }
 
-    /// The project is there, with a tab for the agent. When that did not start, its pane is empty and says why, as
-    /// after a choice from its list.
+    /// The project is there, with a tab for the agent.
     fn go_to_agent(
         &mut self,
         agent: Harness,
@@ -834,6 +823,17 @@ impl Window {
         tx: &mut Tx,
     ) {
         self.arrive(To::NewTab.goes(machine, result), Vec::new(), tx);
+        self.agent_did_not_start(agent, machine, result, tx);
+    }
+
+    /// When the agent of a new project did not start, its pane is empty and says why, as after a choice from its list.
+    pub fn agent_did_not_start(
+        &mut self,
+        agent: Harness,
+        machine: At,
+        result: &Map<String, Value>,
+        tx: &mut Tx,
+    ) {
         let word = |name| result.get(name).and_then(Value::as_str);
         let Some(failed) = word("agent_failed") else {
             return;

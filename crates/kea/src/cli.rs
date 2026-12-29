@@ -1196,11 +1196,13 @@ enum Asked<'a> {
 }
 
 const PROJECT_EXAMPLE: &str = "
-A new project with an agent that waits for the person, also on another machine with '--on <machine>':
-  \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop --agent claude --model opus
-The same with an agent that begins at once:
+A new project starts its orchestrator, which waits for the person, also on another machine with '--on <machine>':
   \"$KEA_BIN\" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
-  \"$KEA_BIN\" tab new shop -- claude 'Read the README of your project, and begin'
+With another model, or Pi:
+  \"$KEA_BIN\" project new shop --model opus
+  \"$KEA_BIN\" project new shop --agent pi
+It gets no first prompt. To give it one, to the pane that the command answers with:
+  \"$KEA_BIN\" send 7 'Read the README of your project, and begin'
 ";
 
 /// `is_far`: the server is on another machine.

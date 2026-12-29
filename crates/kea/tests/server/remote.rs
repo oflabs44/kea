@@ -19,7 +19,7 @@ use kea_protocol::state::PaneId;
 use kea_protocol::worker::ProgramId;
 use serde_json::{Value, json};
 
-use crate::client::{Client, Home, LIMIT, Server, Way, copy_program, eventually};
+use crate::client::{Client, Home, LIMIT, NO_AGENT, Server, Way, copy_program, eventually};
 use crate::screens::{capture, home, shows, signal};
 use crate::streams::{View, block_on, earlier, numbers, open, size};
 use crate::workers::tab;
@@ -68,6 +68,8 @@ impl Near<'_> {
         for folder in ["bin", "hosts"] {
             fs::create_dir_all(near.path.join(folder)).unwrap();
         }
+        // It has a home of its own.
+        fs::write(near.path.join(NO_AGENT), "").unwrap();
         let ssh = near.path.join("bin/ssh");
         // By a process of its own. Another test can fork while this one has the file open to write, and then
         // nobody can run it for a moment: "Text file busy".
