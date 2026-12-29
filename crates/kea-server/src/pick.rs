@@ -25,6 +25,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
+use crate::hears::HEARS;
 use crate::model::{Refusal, refuse};
 use crate::questions::Asks;
 use crate::sys;
@@ -63,6 +64,8 @@ pub enum Source {
 pub struct Wanted {
     pub source: Source,
     pub folders: Vec<Text>,
+    /// Folders in them that the client does not hear of.
+    pub hidden: Vec<PathBuf>,
     /// These come first.
     pub open_files: Vec<Text>,
     /// Also hidden and ignored files.
@@ -246,7 +249,8 @@ fn search(desk: &Desk, wanted: &Wanted) {
             sys::be_nice();
             let until = Instant::now() + TIME;
             let stops = || desk.turn.load(SeqCst) == CLOSED || Instant::now() >= until;
-            let list = || names::list(&folders, wanted.all, threads(&desk.places), stops, &found);
+            let threads = threads(&desk.places);
+            let list = || names::list(&folders, &wanted.hidden, wanted.all, threads, stops, &found);
             let listing = catch_unwind(AssertUnwindSafe(list)).unwrap_or(Listing::Cut);
             lock(&desk.now).listing = listing;
             desk.changed.notify_all();
@@ -332,6 +336,7 @@ fn search_rows(
             if asked.as_ref().is_none_or(is_old) {
                 let mut task = JoinSet::new();
                 let rows = given.clone().rows(query.text.clone(), desk.loads());
+                let rows = HEARS.scope(given.hears.clone(), rows);
                 task.spawn_on(rows, runtime);
                 asked = Some((query.text.clone(), task));
                 (loaded, last, look) = (Loaded::default(), None, FIRST_LOOK);

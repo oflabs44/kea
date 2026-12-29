@@ -37,7 +37,7 @@ use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::engine::Begins;
 use crate::far;
-use crate::hears::Hears;
+use crate::hears::{HeardFolders, Hears};
 use crate::launch::{self, Lingering, Way};
 use crate::link::{Link, Trouble};
 use crate::login::State;
@@ -2071,7 +2071,7 @@ async fn pick(
         let why = format!("`limit` is not from 1 to {MOST_PICKED}");
         return refuse(Reason::InvalidParams, why);
     }
-    let (folders, open_files) = core.look(|model| {
+    let (folders, open_files, heard_of) = core.look(|model| {
         let folders = match (&args.project, args.folder, &args.pane) {
             (Some(project), None, None) => model.folders(project)?,
             (None, Some(folder), None) => vec![folder],
@@ -2081,7 +2081,7 @@ async fn pick(
                 return refuse(Reason::InvalidParams, why);
             }
         };
-        Ok((folders, model.open_files()))
+        Ok((folders, model.open_files(), HeardFolders::for_caller(model)))
     })?;
     if folders
         .iter()
@@ -2093,6 +2093,7 @@ async fn pick(
     let wanted = pick::Wanted {
         source,
         folders,
+        hidden: heard_of.hidden(),
         open_files,
         all: args.all.unwrap_or(false),
         rows: MOST_PICKED,
