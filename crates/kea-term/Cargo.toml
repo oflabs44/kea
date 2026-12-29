@@ -11,3 +11,7 @@ workspace = true
 [dependencies]
 base64.workspace = true
 libghostty-vt-sys.workspace = true
+# The images that programs show. The library has no decoder for PNG.
+png.workspace = true
+# Names them by their content. The one that Rune has.
+xxhash-rust.workspace = true

@@ -3,8 +3,11 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
-    Ask, EARLIER_ROWS, Earlier, EditorRoom, Register, StreamId, TELL_AFTER, Tell, WINDOW,
+    Ask, EARLIER_ROWS, Earlier, EditorRoom, ImagePiece, Register, StreamId, TELL_AFTER, Tell,
+    WINDOW,
 };
 use kea_protocol::rpc::Reason;
 use kea_protocol::worker::{Exit, Size};
@@ -12,6 +15,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::Error;
 use crate::task::{self, Job, Shared};
+
+/// More than the PNG of any image that a terminal takes.
+const MOST_IMAGE: usize = 64 << 20;
 
 /// Nothing goes between the two halves, so one can wait while the other works. The stream ends when
 /// both are dropped.
@@ -142,6 +148,35 @@ impl Before {
                 .await
                 .unwrap_or_else(|_| Err(self.shared.ended()))?,
         )
+    }
+
+    /// The PNG of an image that a picture of this stream names. In pieces, so that no key waits long behind it.
+    /// `None`: what came is not one.
+    pub async fn image(&self, name: String) -> Result<Option<Vec<u8>>, Error> {
+        let mut png = Vec::new();
+        loop {
+            let ask = Ask::Image {
+                stream: self.open.id,
+                name: name.clone(),
+                from: png.len() as u64,
+            };
+            let (answer, answered) = oneshot::channel();
+            let _ = self.open.jobs.send(Job::Ask(ask, answer));
+            let answered = answered.await;
+            let piece = answered.unwrap_or_else(|_| Err(self.shared.ended()))?;
+            let piece: ImagePiece = task::read(piece)?;
+            let Ok(bytes) = BASE64_STANDARD.decode(piece.bytes) else {
+                return Ok(None);
+            };
+            let is_whole = piece.more == 0;
+            if (bytes.is_empty() && !is_whole) || png.len() + bytes.len() > MOST_IMAGE {
+                return Ok(None);
+            }
+            png.extend(bytes);
+            if is_whole {
+                return Ok(Some(png));
+            }
+        }
     }
 }
 

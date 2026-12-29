@@ -166,7 +166,7 @@ fn code(button: MouseButton) -> ffi::MouseButton::Type {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Has;
+    use crate::{Has, Images};
 
     /// A press, a drag, a release, a movement without a button, and the wheel, in the third column of the second row.
     const ALL: [MouseAction; 5] = [
@@ -251,7 +251,7 @@ mod tests {
         let mut screen = Screen::new(300, 10).unwrap();
         screen.write(asks.as_bytes());
         let mut picture = Vec::new();
-        assert!((screen.picture(Has::All, usize::MAX, &mut picture)).unwrap());
+        assert!((screen.picture(Has::All, Images::None, usize::MAX, &mut picture)).unwrap());
         assert_eq!(gets(&String::from_utf8(picture).unwrap()), gets(asks));
     }
 }

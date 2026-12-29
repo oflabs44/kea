@@ -4,10 +4,11 @@
 //! gives the older rows in parts, from the newest. They stay beside the screen and not in it: nothing can be put before
 //! the rows that a terminal has. At a new width they wrap again, as those of the screen do.
 
-use kea_term::{Cell, Colors, Error, Screen, Tracked, View};
+use kea_term::{Cell, Colors, Error, Piece, Screen, Tracked, View};
 use tokio::time::Instant;
 
 use crate::glide::LATE;
+use crate::image;
 
 /// The next part is asked for when fewer rows than this are above those that show. It is as much as one part: at
 /// 160 ms for an answer, that is enough for 3000 rows in a second, and a hard flick makes about 600.
@@ -54,15 +55,24 @@ pub struct Part {
 
 impl Part {
     /// `None`: there are no rows.
-    pub fn new(came: &kea_client::Earlier, colors: &Colors) -> Result<Option<Part>, Error> {
+    ///
+    /// `cell`: its size in pixels, for the images.
+    pub fn new(
+        came: &kea_client::Earlier,
+        colors: &Colors,
+        cell: (u16, u16),
+    ) -> Result<Option<Part>, Error> {
         let Some(rows) = u16::try_from(came.rows).ok().filter(|rows| *rows > 0) else {
             return Ok(None);
         };
         let mut screen = Screen::new(came.cols.get(), rows)?;
+        screen.resize(came.cols.get(), rows, cell)?;
         screen.set_colors(colors)?;
+        screen.take_names();
         screen.write(came.output.as_bytes());
         // After a full last row, the cursor waits behind it, and would get an empty row of its own at a new width.
         screen.write(b"\r");
+        image::look(&screen)?;
         Ok(Some(Part {
             screen,
             view: View::new()?,
@@ -76,11 +86,12 @@ impl Part {
     fn resize(&mut self, (cols, height): (u16, u16), at: usize) -> Result<usize, Error> {
         let text = self.screen.follow(at)?;
         // With one row, that of the cursor, it has no empty ones below the last one.
-        self.screen.resize(cols, 1, (0, 0))?;
+        let cell = self.screen.cell();
+        self.screen.resize(cols, 1, cell)?;
         let [.., rows] = self.screen.place()?;
         self.rows = usize::try_from(rows).unwrap_or(usize::MAX);
         self.height = self.rows.min(height.into());
-        self.screen.resize(cols, self.height as u16, (0, 0))?;
+        self.screen.resize(cols, self.height as u16, cell)?;
         Ok(text.row()?.unwrap_or(0))
     }
 
@@ -89,7 +100,7 @@ impl Part {
         &mut self,
         mut from: usize,
         count: usize,
-        mut row: impl FnMut(&[Cell]),
+        mut row: impl FnMut(&[Cell], &[Piece]),
     ) -> Result<(), Error> {
         let end = from + count;
         while from < end {
@@ -97,9 +108,11 @@ impl Part {
             let [now, ..] = self.screen.place()?;
             self.screen.scroll(top as isize - now as isize)?;
             self.view.update(&mut self.screen)?;
+            let pieces = self.view.pieces().to_vec();
             self.view.all(|y, cells| {
                 if (from..end).contains(&(top + usize::from(y))) {
-                    row(cells);
+                    let pieces = pieces.iter().filter(|(row, _)| *row == y);
+                    row(cells, &pieces.map(|(_, piece)| *piece).collect::<Vec<_>>());
                 }
             })?;
             from = top + self.height;
@@ -191,7 +204,11 @@ impl Earlier {
     }
 
     /// Gives the first `count` rows that show.
-    pub fn read(&mut self, count: usize, mut row: impl FnMut(usize, &[Cell])) -> Result<(), Error> {
+    pub fn read(
+        &mut self,
+        count: usize,
+        mut row: impl FnMut(usize, &[Cell], &[Piece]),
+    ) -> Result<(), Error> {
         let (mut y, mut below) = (0, self.rows());
         // From the oldest part.
         for part in self.parts.iter_mut().rev() {
@@ -200,8 +217,8 @@ impl Earlier {
             let far = self.up - y;
             if y < count && far > below {
                 let from = part.rows - (far - below);
-                part.read(from, (part.rows - from).min(count - y), |cells| {
-                    row(y, cells);
+                part.read(from, (part.rows - from).min(count - y), |cells, pieces| {
+                    row(y, cells, pieces);
                     y += 1;
                 })?;
             }
@@ -225,14 +242,14 @@ mod tests {
         // The window gives the pane its size after the first picture.
         server.resize(100, 37, (10, 20)).unwrap();
         let (came, _) = next(&server, &mark, 500);
-        let part = Part::new(&came, &Theme::default().terminal());
+        let part = Part::new(&came, &Theme::default().terminal(), (0, 0));
         let mut earlier = Earlier::new(More::Open);
         let screen = Screen::new(100, 37).unwrap();
         earlier.add(part.unwrap().unwrap(), &screen).unwrap();
         for up in [1, 36, 37, 50, 500] {
             earlier.up = up;
             let mut rows = Vec::new();
-            let read = |_, cells: &[Cell]| {
+            let read = |_, cells: &[Cell], _: &[Piece]| {
                 let text: String = cells.iter().map(|cell| cell.text.as_str()).collect();
                 rows.push((text.trim().to_owned(), cells[0].color));
             };
@@ -294,7 +311,7 @@ mod tests {
                 server.resize(size.0, size.1, (0, 0)).unwrap();
                 window.resize(size.0, size.1, (0, 0)).unwrap();
                 earlier.resize(size).unwrap();
-                let part = Part::new(&came, &colors).unwrap().unwrap();
+                let part = Part::new(&came, &colors, (0, 0)).unwrap().unwrap();
                 earlier.add(part, &window).unwrap();
                 if came.more == 0 {
                     break;
@@ -302,7 +319,7 @@ mod tests {
             }
             earlier.up = earlier.rows();
             let mut here = String::new();
-            let read = |_, cells: &[Cell]| {
+            let read = |_, cells: &[Cell], _: &[Piece]| {
                 here.extend(cells.iter().map(|cell| cell.text.as_str()));
             };
             earlier.read(earlier.up, read).unwrap();

@@ -71,6 +71,8 @@ SOFTWARE.
 | [simdutf](https://github.com/simdutf/simdutf), in libghostty-vt | MIT or Apache 2.0, Copyright 2021 The simdutf authors |
 | [Wuffs](https://github.com/google/wuffs), in libghostty-vt | MIT or Apache 2.0, Copyright 2023 The Wuffs Authors |
 | [Highway](https://github.com/google/highway), in libghostty-vt | BSD 3-Clause (below) or Apache 2.0, Copyright (c) The Highway Project Authors |
+| [png](https://github.com/image-rs/image-png) 0.18, for the images that programs show | MIT or Apache 2.0, Copyright (c) 2015 nwin |
+| [xxhash-rust](https://github.com/DoumanAsh/xxhash-rust) 0.8, which names them | BSL 1.0, Copyright (c) Douman |
 | [ripgrep's libraries](https://github.com/BurntSushi/ripgrep): `ignore`, `globset`, `grep-searcher`, `grep-regex`, `grep-matcher` | MIT or Unlicense, Copyright (c) 2015 Andrew Gallant |
 | [frizbee](https://github.com/saghen/frizbee) | MIT, Copyright (c) 2024 Liam Dyer |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs), in ripgrep's libraries | MIT or Apache 2.0, Copyright Mozilla Foundation, and for its data BSD 3-Clause, Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |

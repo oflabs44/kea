@@ -5,7 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use kea_term::{Has, Screen};
+use kea_term::{Has, Images, Screen};
 
 const LARGE: usize = 64 << 10;
 static COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -50,7 +50,10 @@ fn a_second_picture_needs_no_new_large_block() {
     let mut picture = Vec::new();
     let mut large = || {
         let before = COUNT.load(Ordering::Relaxed);
-        assert_eq!(screen.picture(Has::All, usize::MAX, &mut picture), Ok(true));
+        assert_eq!(
+            screen.picture(Has::All, Images::None, usize::MAX, &mut picture),
+            Ok(true)
+        );
         assert!(picture.len() > 10 * LARGE);
         COUNT.load(Ordering::Relaxed) - before
     };

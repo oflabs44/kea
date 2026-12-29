@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kea_client::{PaneId, Size};
-use kea_term::{Cell, Copied, CursorShape, MouseAction, MouseButton, MouseEvent, Rgb, WheelTo};
+use kea_term::{
+    Cell, Copied, CursorShape, MouseAction, MouseButton, MouseEvent, Piece, Rgb, WheelTo,
+};
 use rune::{
     Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, el,
     grid, text,
@@ -13,6 +15,7 @@ use rune::{
 use crate::draw::{self, Cursor, Look, Selected, rgb};
 use crate::editor::talk::Said;
 use crate::glide::{Glide, NOTCH, Step};
+use crate::image;
 use crate::layout::{ROOM, Rect, TITLE};
 use crate::machine::On;
 use crate::order::Did;
@@ -114,6 +117,8 @@ struct Drawn {
 #[derive(Clone)]
 struct Row {
     cells: Vec<Cell>,
+    /// The parts of images in it.
+    pieces: Vec<Piece>,
     /// Rune does not shape a row again while it is the same one. With the cursor and what is selected in it.
     drawn: Option<(Marks, Rc<GridRow>)>,
 }
@@ -720,6 +725,9 @@ impl Terminal {
             selected,
         } = drawn.seen;
         let line = line - above.len() as i64;
+        let pieces = above.iter().chain(&drawn.rows).chain(below.iter());
+        let images = image::draw(pieces.map(|row| &row.pieces[..]), look.cell);
+        self.pane.ask_images(images.missing);
         let rows = above.iter_mut().chain(&mut drawn.rows).chain(below);
         let rows = rows.zip(0u16..).map(|(row, y)| {
             let cursor = cursor
@@ -765,7 +773,9 @@ impl Terminal {
                     el().w_full()
                         .h_full()
                         .live_offset(offset)
-                        .child(cells.absolute(left, y)),
+                        .children(layer(images.below, left, y))
+                        .child(cells.absolute(left, y))
+                        .children(layer(images.above, left, y)),
                 ),
             )
             .children(composed)
@@ -778,6 +788,12 @@ impl Terminal {
         let drawn = self.drawn.borrow();
         Some(drawn.rows.first()?.cells.first()?.text.clone())
     }
+}
+
+/// Images over the rows or under them. `None`: there are none.
+fn layer(images: Vec<El>, x: f32, y: f32) -> Option<El> {
+    let layer = (!images.is_empty()).then(|| el().w_full().h_full().inert().children(images))?;
+    Some(layer.absolute(x, y))
 }
 
 /// The text that an input method has not finished, over the cell of the cursor. `from`: where the first cell is.
@@ -827,6 +843,7 @@ fn copy(shown: &mut Shown, to: &mut Drawn) -> Result<(), kea_term::Error> {
     let rows = &mut to.rows;
     rows.resize_with(usize::from(to.size.1), || Row {
         cells: Vec::new(),
+        pieces: Vec::new(),
         drawn: None,
     });
     let mut set = |y: usize, cells: &[Cell]| {
@@ -837,10 +854,28 @@ fn copy(shown: &mut Shown, to: &mut Drawn) -> Result<(), kea_term::Error> {
         }
     };
     if (up, was_up) == (0, 0) {
-        return view.changed(|y, cells| set(y.into(), cells));
+        view.changed(|y, cells| set(y.into(), cells))?;
+    } else {
+        view.all(|y, cells| set(usize::from(y) + up, cells))?;
     }
-    view.all(|y, cells| set(usize::from(y) + up, cells))?;
-    shown.earlier.read(up.min(count), set)
+    // Those of a row can change when its text does not.
+    rows.iter_mut().for_each(|row| row.pieces.clear());
+    for (y, piece) in view.pieces() {
+        if let Some(row) = rows.get_mut(usize::from(*y) + up) {
+            row.pieces.push(*piece);
+        }
+    }
+    if up == 0 {
+        return Ok(());
+    }
+    shown.earlier.read(up.min(count), |y, cells, pieces| {
+        if let Some(row) = rows.get_mut(y) {
+            row.cells.clear();
+            row.cells.extend_from_slice(cells);
+            row.pieces.extend_from_slice(pieces);
+            row.drawn = None;
+        }
+    })
 }
 
 #[cfg(test)]
@@ -941,7 +976,7 @@ mod tests {
                 more: begin as u64,
                 goes_on: false,
             };
-            let part = Part::new(&came, &Theme::default().terminal()).unwrap();
+            let part = Part::new(&came, &Theme::default().terminal(), (0, 0)).unwrap();
             shown.came(part, came.more, 80).unwrap();
         }
 
@@ -1497,7 +1532,11 @@ mod tests {
             let mark = server.mark().unwrap();
             let mut picture = Vec::new();
             let has = kea_term::Has::ScreenOnly;
-            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            assert!(
+                server
+                    .picture(has, kea_term::Images::Names, usize::MAX, &mut picture)
+                    .unwrap()
+            );
             let back = Back::new(0, 1);
             back.terminal.pane.shown().screen.write(b"\x1b[H\x1b[2J");
             let (marks, came) = (vec![mark], None);
@@ -1552,7 +1591,7 @@ mod tests {
         fn answer(&mut self) {
             self.ask();
             if let Some(came) = self.came.take() {
-                let part = Part::new(&came, &Theme::default().terminal()).unwrap();
+                let part = Part::new(&came, &Theme::default().terminal(), (0, 0)).unwrap();
                 let mut shown = self.back.terminal.pane.shown();
                 shown.came(part, came.more, came.cols.get()).unwrap();
             }

@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use kea_protocol::agent::Harness;
 use kea_protocol::client::{
-    Colours, EARLIER_ROWS, Earlier, EditorRoom, Level, PICK_TEXT, PaneName, PickRow, PickState,
-    Query,
+    Colours, EARLIER_ROWS, Earlier, EditorRoom, IMAGE_PIECE, ImagePiece, Level, PICK_TEXT,
+    PaneName, PickRow, PickState, Query,
 };
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
@@ -2445,6 +2447,31 @@ pub async fn earlier(
         output: String::from_utf8_lossy(&output).into_owned(),
         more: more as u64,
         goes_on,
+    })
+}
+
+/// The next bytes of an image that a picture of a stream names.
+pub async fn image(
+    core: &Core,
+    stream: Option<Arc<Stream>>,
+    name: &str,
+    from: u64,
+) -> Result<ImagePiece, Refusal> {
+    let gone = || Refusal::new(Reason::NoScreen, "this terminal has no such image now");
+    let stream = stream.ok_or_else(gone)?;
+    let Source::Terminal(terminal) = &stream.source else {
+        return Err(gone());
+    };
+    let name = name.parse().map_err(|()| gone())?;
+    let png = core.engine.image(terminal.clone(), name).await;
+    let png = png.or_else(|why| refuse(Reason::System, why))?;
+    let png = png.ok_or_else(gone)?;
+    let rest = usize::try_from(from).ok().and_then(|from| png.get(from..));
+    let rest = rest.ok_or_else(gone)?;
+    let piece = &rest[..rest.len().min(IMAGE_PIECE)];
+    Ok(ImagePiece {
+        bytes: BASE64_STANDARD.encode(piece),
+        more: (rest.len() - piece.len()) as u64,
     })
 }
 

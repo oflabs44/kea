@@ -847,7 +847,12 @@ mod tests {
         let mut picture = Vec::new();
         assert!(
             program
-                .picture(Has::ScreenOnly, usize::MAX, &mut picture)
+                .picture(
+                    Has::ScreenOnly,
+                    kea_term::Images::Names,
+                    usize::MAX,
+                    &mut picture
+                )
                 .unwrap()
         );
         let mut person = Terminal::new(40, 6).unwrap();

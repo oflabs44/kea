@@ -824,18 +824,26 @@ A program can also end with 124, 125, or more than 128 by itself. Where that cou
 - **`lost`** is true when some output is missing on the screen: the worker had to drop it while no server was there, or it was [too costly](#output-that-costs-too-much). The text can then be wrong until the program draws all of it again. The server cannot know when that happened, so `lost` stays true as long as this server runs. The next one reads again what the worker still has, and says it only when something is missing there too.
 - **The text has no characters that do something to a terminal:** no control characters (U+0000 to U+001F, U+007F to U+009F), also in the title, and none that turn the direction of text or end a line (U+061C, U+200E, U+200F, U+2028 to U+202E, U+2066 to U+206F). A screen shows all text from left to right, so with them a reader would see something else than the screen. Those that join emoji and letters stay.
 - **An answer has a limit.** When the rows do not fit, the oldest are left out, and `left_out` says how many.
-- **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about the size in pixels gets no answer yet. A program that asks if the terminal can draw images hears nothing, which means no.
+- **The server answers what programs ask their terminal**, such as the place of the cursor. It answers only while it follows the program: never a question from before it connected to the worker, and none older than 1 second. A question about the size in pixels gets no answer yet. A program that asks if the terminal can draw [images](#images) hears yes.
 - **Programs have the colours of the window that had the keys last**, on the whole machine and not for each pane. A window says its look with [`window.look`](#the-look-of-a-window). When it closes, the look stays, until another one says its own or gets a key. No window said one since the server started: a question about text, ground, cursor, or light or dark gets no answer. It is not saved, because each window says it when it connects.
 - **What a program can ask:** the 16 colours and those after them (OSC 4), text, ground, and cursor (OSC 10, 11, 12), and light or dark (`CSI ? 996 n`, with the answer `CSI ? 997 ; 1 n` for dark and `; 2 n` for light). With the mode 2031 it hears that answer by itself when the look changes, and once more after a restart of the server. Colours that it changed itself stay its own, and a reset (OSC 104, 110 to 112) gives those of the window.
 - **Any program of the same user can read any pane, type into it, and give it another size**, until access levels (See, Read, Control) come. The only limit now is the folder of the profile, which only the user can open.
 - **`pane.reset`** starts an empty screen. Nothing that was written before comes back, also not after a restart or a crash, and `lost` is true. After a restart or a crash of the server it can be false again, although the old text is still missing. The program is not told. The new screen keeps what the program set: its modes, and how keys are encoded. So a full-screen program draws again when its size changes. When the screen was `off`, or the server ended before the worker had a picture of the new screen, nobody knows these. A program that hears its size by a mode (2048), such as Neovim, may then have to be started again. For a screen that was `off`, a notice says so. The worker times output in pieces of up to 250 ms, so some that comes right after the reset can be left out too.
+
+#### Images
+
+A program can show images with the [graphics protocol of Kitty](https://sw.kovidgoyal.net/kitty/graphics-protocol/), as Claude Code does: a PNG or plain pixels, at a cell or where the program writes the character `U+10EEEE`. The window draws them. `kea attach` does not, although the program heard yes: the answer is of the server, and the same for all that look.
+
+- **An image comes in the output.** A program cannot name a file or shared memory: that is refused, and nothing is read. Sixel, the protocol of iTerm2, and images that move are not there.
+- **An image goes with its text,** and when the program deletes it, or erases the cells or the screen under it. A text from `pane.capture` has blanks in its place.
+- **Limits:** 4096 pixels for each side and 8.8 million for one image (a display with 4K). A larger or a broken one is refused, and the program hears it. 64 MiB of pixels for a screen, and a full-screen program has a screen of its own. 256 MiB for all terminals of a server: those with images share it equally. Over a limit the oldest go.
 
 #### Pictures for the next server
 
 A worker keeps the last 8 MiB of output. So the server gives it a picture of the screen (the frame [State](#from-the-server-to-the-worker)) after each 4 MiB of new output, and the worker drops what is before it. A new server begins with the picture, and reads the output after it.
 
 - **At most one each second for a terminal,** and it rests 20 times as long as the last picture took. In a flood of more than 8 MiB between two pictures, a server that is killed leaves a gap, and `lost` is true. A flood that ended has its picture after about a second.
-- **A picture is plain terminal output.** It has both screens, up to 10,000 rows before them, colours, the cursor, modes, the scroll region, the title, the status, and the start of a sequence that is not finished. **Lost on purpose:** images, the marks of shell prompts, a cursor that a program saved with `ESC 7`, what the alternate screen had before the program left it, and the stack of Kitty keyboard flags: only those that count now are kept, so a program that puts its own on top of others and takes them away leaves none. `lost` is not in it either: the next server says nothing of output that was missing before the picture.
+- **A picture is plain terminal output.** It has both screens, up to 10,000 rows before them, colours, the cursor, modes, the scroll region, the title, the status, and the start of a sequence that is not finished. It also has the images of the screen in front, the newest first, up to 4 MiB of them. **Lost on purpose:** other images, the marks of shell prompts, a cursor that a program saved with `ESC 7`, what the alternate screen had before the program left it, and the stack of Kitty keyboard flags: only those that count now are kept, so a program that puts its own on top of others and takes them away leaves none. `lost` is not in it either: the next server says nothing of output that was missing before the picture.
 - **Small differences, all rare:** a repeat (`ESC [ b`) right after a picture when the last character was erased; saved modes (`ESC [ ? … s`); a single shift (`ESC N`, `ESC O`) that waits for its character; mode 2027 changed after emoji were written; protected cells; 132 columns; modes 47, 1047, and 1049 mixed; origin mode set before the alternate screen; a cursor that went back from the full end of a row by a tab; whether two parts of a link belong together; whether two rows are one line when the text at their border was erased, which counts only at a new size; and a colour that a program set to the one that the window had anyway.
 - **One that does not fit in a frame** (16 MiB) is made again without the rows before the screen, so they are gone after a restart. If that is too large too, the worker keeps the picture before. That takes about 390,000 cells that all have other 24-bit colours for text and background. A screen of 500 columns and 150 rows has 75,000 cells, and one of the largest size, 1000 and 500, needs 21.5 MB when it is full of them. In the middle of a sequence that is longer than 1 MiB there is none.
 - **No question is answered from a picture**, or from the output that a new server catches up with.
@@ -985,6 +993,16 @@ The answer has `rows`, how many came; `output`, which writes them into an empty 
 - **After a restart of the server,** there is what [the worker kept](#pictures-for-the-next-server): up to 10,000 rows, or none when the picture with them did not fit in a frame.
 - An older server refuses the method with `unknown_message`. Then a window can scroll back only to its first picture.
 
+#### Images of a picture
+
+**A `stream.screen` only names its [images](#images),** so its text never waits for them. The output after it has the new ones whole. In the place of its PNG, such an image has the text `kea image <name> <width> <height>`. The name is 32 hexadecimal digits, made of the pixels: the same image has the same name in each pane and on each machine. The rows of `stream.earlier` name theirs in the same way.
+
+**`stream.image`** gives the PNG of one that the client does not have. `stream` says where it was named, `name` is the name, and `from` how many bytes came already. The answer has `bytes`, the next ones in Base64, at most 64 KiB of the PNG, and `more`, how many come after them. The window asks when it draws the image, so one that nobody looks at is never sent.
+
+- **`no_screen`** refuses it when the program took the image away, or when it had to go for a newer one.
+- **A client that does not know the names** shows nothing there: the text is no PNG. An older server names none, and refuses the method with `unknown_message`.
+- When a picture comes while a program sends an image, half of that is missing. So the server makes another picture when all of it is there.
+
 #### Who gives the size
 
 **The client that used the pane last**, among those that gave a size. To use it is to attach, to type, or to change the size. A client that only looks never gives it. When the one that gave it goes, the one before it does. When the last one goes, the pane keeps its size. `pane.set-size` holds until a client uses the pane. All others get `stream.size`, and must draw a terminal that is not as large as theirs.
@@ -1124,7 +1142,7 @@ Shows a pane in the terminal of a person. Its code is in `kea-client` (`Stream`)
 **What a person loses in `kea attach`:**
 
 - **Reading the clipboard.** A program in the pane never gets what is in it, in no spelling of the question.
-- Images (Sixel, Kitty, and iTerm2). The server has none on its screen either.
+- Images (Sixel, Kitty, and iTerm2). Those of Kitty show in the window.
 - Notifications, the progress bar, and the folder of the program, which a terminal uses for a new tab.
 - A program cannot change the size of the window, the blinking of the cursor by its mode 12, or how emoji are joined (mode 2027). The terminal does what it does by itself.
 

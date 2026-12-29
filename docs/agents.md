@@ -12,10 +12,15 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 | `KEA_PROFILE` | The profile of the server |
 | `KEA_STARTED` | `1`. The server started this program, so [on another machine](#agents-on-two-machines) it is no person, also without a pane |
 | `PATH` | That of your login shell, with the folder of `KEA_BIN` first. It has only `kea` in it |
+| `CLAUDE_CODE_FORCE_TERMINAL_IMAGES` | `1`: Claude Code shows [images](#images) here. A Neovim has none |
 | `TERM`, `COLORTERM`, `TERM_PROGRAM` | `xterm-256color`, `truecolor`, and `kea` |
 
 - **`"$KEA_BIN"` is the sure way.** The startup files of a shell can put another folder first on the `PATH`, and then a plain `kea` is another program.
 - **After an update,** `KEA_BIN` leads to the new `kea` when the new server has started, also in the panes from before.
+
+## Images
+
+A program can show images with the graphics protocol of Kitty, and hears yes when it asks for them. Claude Code does not ask when a hook is active, so it has a variable. One that ran before the update must start again in a new pane. The [protocol](protocol.md#images) has the limits.
 
 ## When an agent ends
 

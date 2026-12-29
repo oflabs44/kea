@@ -10,6 +10,7 @@ use std::ptr;
 
 use libghostty_vt_sys as ffi;
 
+use crate::image::PLACEHOLDER;
 use crate::{Error, Screen, check};
 
 /// Red, green, and blue.
@@ -61,6 +62,25 @@ pub struct Cell {
     pub underline: Underline,
 }
 
+impl Cell {
+    fn blank(color: Rgb, background: Rgb) -> Cell {
+        Cell {
+            text: String::new(),
+            width: Width::Narrow,
+            color,
+            background,
+            line_color: None,
+            bold: false,
+            italic: false,
+            faint: false,
+            inverse: false,
+            invisible: false,
+            strikethrough: false,
+            underline: Underline::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
@@ -90,11 +110,40 @@ pub enum WheelTo {
     Mouse,
 }
 
+/// Where an image is drawn. One that is to be below the background of the cells is below the text here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    BelowText,
+    AboveText,
+}
+
+/// The part of an image that shows in one row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    /// Changes with the pixels of the image, and no other image has the same one, also of another terminal.
+    pub generation: u64,
+    pub layer: Layer,
+    pub z: i32,
+    /// Left, top, width, and height, in cells from the corner of the row.
+    pub place: [f32; 4],
+    /// The same of the part of the image, in its pixels.
+    pub source: [f32; 4],
+}
+
+/// The most pieces that one screen shows. An image is one for each of its rows, but a program can make each cell one.
+const MOST_PIECES: usize = 1024;
+
 pub struct View {
     state: ffi::RenderState,
     rows: ffi::RenderStateRowIterator,
     cells: ffi::RenderStateRowCells,
     colors: ffi::RenderStateColors,
+    images: ffi::RenderStateImageIterator,
+    /// Those that show, each with its row. They are of this generation.
+    pieces: Vec<(u16, Piece)>,
+    generation: u64,
+    /// The width and height of a cell in pixels.
+    pixels: (u16, u16),
 }
 
 // SAFETY: As for `Screen`: the library binds none of these to a thread, and wants one call at a time.
@@ -105,6 +154,7 @@ impl Drop for View {
     fn drop(&mut self) {
         // SAFETY: The library made each (or it is NULL, which is allowed), and it is freed once.
         unsafe {
+            ffi::ghostty_render_state_image_iterator_free(self.images);
             ffi::ghostty_render_state_row_cells_free(self.cells);
             ffi::ghostty_render_state_row_iterator_free(self.rows);
             ffi::ghostty_render_state_free(self.state);
@@ -119,6 +169,10 @@ impl View {
             rows: ptr::null_mut(),
             cells: ptr::null_mut(),
             colors: ffi::sized!(ffi::RenderStateColors),
+            images: ptr::null_mut(),
+            pieces: Vec::new(),
+            generation: 0,
+            pixels: (0, 0),
         };
         // SAFETY: The pointers to write to are valid, and NULL is the default allocator.
         unsafe {
@@ -128,6 +182,9 @@ impl View {
             check("ghostty_render_state_row_iterator_new", made)?;
             let made = ffi::ghostty_render_state_row_cells_new(ptr::null(), &raw mut view.cells);
             check("ghostty_render_state_row_cells_new", made)?;
+            let made =
+                ffi::ghostty_render_state_image_iterator_new(ptr::null(), &raw mut view.images);
+            check("ghostty_render_state_image_iterator_new", made)?;
         }
         Ok(view)
     }
@@ -139,6 +196,7 @@ impl View {
         check("ghostty_render_state_update", unsafe {
             ffi::ghostty_render_state_update(self.state, screen.terminal.0)
         })?;
+        self.look_at_images(screen.cell)?;
         let mut colors = ffi::sized!(ffi::RenderStateColors);
         // SAFETY: COLORS is a sized `GhosttyRenderStateColors`.
         unsafe { self.get(ffi::RenderStateData::COLORS, &mut colors) }?;
@@ -154,6 +212,123 @@ impl View {
             let value = (&raw const all).cast();
             ffi::ghostty_render_state_set(self.state, ffi::RenderStateOption::DIRTY, value)
         })
+    }
+
+    /// The parts of images that show, each with its row from the top.
+    pub fn pieces(&self) -> &[(u16, Piece)] {
+        &self.pieces
+    }
+
+    fn look_at_images(&mut self, pixels: (u16, u16)) -> Result<(), Error> {
+        let mut generation = 0_u64;
+        // SAFETY: IMAGE_PLACEMENTS_GENERATION is a `uint64_t`.
+        unsafe {
+            let data = ffi::RenderStateData::IMAGE_PLACEMENTS_GENERATION;
+            self.get(data, &mut generation)?;
+        }
+        if (generation, pixels) == (self.generation, self.pixels) {
+            return Ok(());
+        }
+        (self.generation, self.pixels) = (generation, pixels);
+        self.pieces.clear();
+        if pixels.0 == 0 || pixels.1 == 0 {
+            return Ok(());
+        }
+        // SAFETY: IMAGE_ITERATOR fills the iterator that it gets.
+        check("ghostty_render_state_get", unsafe {
+            let to = (&raw mut self.images).cast();
+            ffi::ghostty_render_state_get(self.state, ffi::RenderStateData::IMAGE_ITERATOR, to)
+        })?;
+        let (_, rows) = self.size()?;
+        while self.pieces.len() < MOST_PIECES {
+            // SAFETY: The iterator was filled above, and the state does not change while it is used.
+            if !unsafe { ffi::ghostty_render_state_image_iterator_next(self.images) } {
+                break;
+            }
+            self.add_image(rows)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the image that the library is at, cut into the rows that show.
+    fn add_image(&mut self, rows: u16) -> Result<(), Error> {
+        use ffi::RenderStateImageData as Data;
+        let images = self.images;
+        /// # Safety
+        ///
+        /// `T` must be the type that the library documents for `data`.
+        unsafe fn get<T: Default>(
+            images: ffi::RenderStateImageIterator,
+            data: ffi::RenderStateImageData::Type,
+        ) -> Result<T, Error> {
+            let mut value = T::default();
+            // SAFETY: The iterator is on an image, and the caller promises the type.
+            check("ghostty_render_state_image_get", unsafe {
+                ffi::ghostty_render_state_image_get(images, data, (&raw mut value).cast())
+            })?;
+            Ok(value)
+        }
+        let number = |data| {
+            // SAFETY: This is called only for what is a `uint32_t`.
+            unsafe { get::<u32>(images, data) }.map(|value| value as f32)
+        };
+        // SAFETY: Each has the type that the library documents for it.
+        let (protocol, kind, generation, layer, z, col, row) = unsafe {
+            (
+                get::<ffi::ImageProtocol::Type>(images, Data::PROTOCOL)?,
+                get::<ffi::RenderStateKittyPlacementKind::Type>(images, Data::KITTY_KIND)?,
+                get::<u64>(images, Data::IMAGE_GENERATION)?,
+                get::<ffi::ImageLayer::Type>(images, Data::LAYER)?,
+                get::<i32>(images, Data::Z)?,
+                get::<i32>(images, Data::VIEWPORT_COL)?,
+                get::<i32>(images, Data::VIEWPORT_ROW)?,
+            )
+        };
+        if protocol != ffi::ImageProtocol::KITTY {
+            return Ok(());
+        }
+        let layer = match layer {
+            ffi::ImageLayer::ABOVE_TEXT => Layer::AboveText,
+            // Its cells have no text. So what one selects there does not cover it.
+            _ if kind == ffi::RenderStateKittyPlacementKind::VIRTUAL => Layer::AboveText,
+            _ => Layer::BelowText,
+        };
+        let (cell_width, cell_height) = (f32::from(self.pixels.0), f32::from(self.pixels.1));
+        let left = col as f32 + number(Data::CELL_OFFSET_X)? / cell_width;
+        let top = row as f32 + number(Data::CELL_OFFSET_Y)? / cell_height;
+        let width = number(Data::PIXEL_WIDTH)? / cell_width;
+        let height = number(Data::PIXEL_HEIGHT)? / cell_height;
+        let source = [
+            number(Data::SOURCE_X)?,
+            number(Data::SOURCE_Y)?,
+            number(Data::SOURCE_WIDTH)?,
+            number(Data::SOURCE_HEIGHT)?,
+        ];
+        if width <= 0.0 || height <= 0.0 || source[2] <= 0.0 || source[3] <= 0.0 {
+            return Ok(());
+        }
+        for y in top.floor().max(0.0) as u16..(top + height).ceil().clamp(0.0, rows.into()) as u16 {
+            let from = top.max(y.into());
+            let to = (top + height).min(f32::from(y) + 1.0);
+            if to <= from || self.pieces.len() == MOST_PIECES {
+                continue;
+            }
+            let (above, part) = ((from - top) / height, (to - from) / height);
+            let piece = Piece {
+                generation,
+                layer,
+                z,
+                place: [left, from - f32::from(y), width, to - from],
+                source: [
+                    source[0],
+                    source[1] + source[3] * above,
+                    source[2],
+                    source[3] * part,
+                ],
+            };
+            self.pieces.push((y, piece));
+        }
+        Ok(())
     }
 
     /// Columns and rows.
@@ -287,10 +462,18 @@ impl View {
                 self.cell_has::<ffi::ColorRgb>(Data::BG_COLOR)?,
             )
         };
+        let text = self.text()?;
+        if text.starts_with(PLACEHOLDER) {
+            // Its text and colours say which part of an image is there, and are not to be seen.
+            return Ok(Cell::blank(
+                parts(self.colors.foreground),
+                parts(self.colors.background),
+            ));
+        }
         let has = |flag: u16| style.flags & flag != 0;
         let underline = (style.flags & ffi::STYLE_UNDERLINE_MASK) >> ffi::STYLE_UNDERLINE_SHIFT;
         Ok(Cell {
-            text: self.text()?,
+            text,
             width: match wide {
                 ffi::CellWide::WIDE => Width::Wide,
                 ffi::CellWide::SPACER_TAIL | ffi::CellWide::SPACER_HEAD => Width::Spacer,

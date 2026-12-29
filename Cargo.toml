@@ -65,6 +65,8 @@ sha2 = "0.10.9"
 # Packs the saved conversations. gzip, so that any other program can read them too. In Rust, as the build of
 # libghostty-vt has it.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+png = "0.18.1"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 # Names of panes: `é` is one character or two, and nobody sees which.
 unicode-normalization = "0.1.26"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
