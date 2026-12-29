@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    Ask, Changed, Commands, DropFile, Event, FromServer, Kind, PaneName, PickSource, PickState,
-    RequestId, StreamId, encode_input,
+    Ask, Changed, Commands, DropFile, EARLIER_ROWS, Event, FromServer, Kind, PaneName, PickSource,
+    PickState, RequestId, StreamId, encode_input,
 };
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
@@ -1651,6 +1651,75 @@ fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
         _ => None,
     });
     assert_eq!(reason, Reason::NoSuchProject);
+}
+
+#[test]
+fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_rows() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    let tab = home.call(&[
+        "tab",
+        "new",
+        "shop",
+        "--",
+        "sh",
+        "-c",
+        "seq 5000; exec sleep 1000",
+    ]);
+    let pane = PaneName::Id(serde_json::from_value(tab["pane"].clone()).unwrap());
+    // The answers to what has these numbers. Events come between.
+    fn answers(window: &mut Client, ids: [&RequestId; 2]) -> [Result<Value, Reason>; 2] {
+        let mut got = [None, None];
+        while got.iter().any(Option::is_none) {
+            let (id, answer) = match window.next().unwrap() {
+                FromServer::Answer { id, result } => (Some(id), Ok(result)),
+                FromServer::Refused(refused) => (refused.id, Err(refused.reason)),
+                _ => continue,
+            };
+            let at = ids.iter().position(|one| id.as_ref() == Some(one));
+            got[at.expect("an answer to what was asked")] = Some(answer);
+        }
+        got.map(Option::unwrap)
+    }
+    let stream = StreamId(1);
+    let attach = Ask::Attach {
+        stream,
+        pane,
+        size: None,
+        from: None,
+    };
+    let earlier = Ask::Earlier {
+        stream,
+        picture: 1,
+        part: 0,
+        rows: EARLIER_ROWS,
+    };
+    let (rows, other) = (RequestId::Number(1), RequestId::Number(2));
+    let mut window = server.client();
+    eventually("it has rows from before", || {
+        window = server.client();
+        let subscribe = Ask::SubscribeAccount { after: None };
+        window.send(&subscribe.encode(&other).unwrap());
+        window.send(&attach.encode(&rows).unwrap());
+        let [attached, subscribed] = answers(&mut window, [&rows, &other]);
+        assert!(attached.is_ok() && subscribed.is_ok());
+        window.send(&earlier.encode(&rows).unwrap());
+        window.send(&Ask::ListCommands {}.encode(&other).unwrap());
+        let [got, _] = answers(&mut window, [&rows, &other]);
+        got.is_ok_and(|got| got["rows"].as_u64() > Some(0))
+    });
+    // Both at once: the rows are still being read when the project is local.
+    let args = json!({ "project": "shop" }).as_object().unwrap().clone();
+    let command = "project.local".to_owned();
+    let mut both = earlier.encode(&rows).unwrap();
+    both.extend(Ask::CallCommand { command, args }.encode(&other).unwrap());
+    window.send(&both);
+    let [got_rows, got_local] = answers(&mut window, [&rows, &other]);
+    let yes = got_local.expect("it worked, so it says yes");
+    assert_eq!(yes["result"], json!({}), "{yes}");
+    let got_rows = got_rows.map(|got| got["rows"].clone());
+    assert_eq!(got_rows, Err(Reason::NoSuchPane));
 }
 
 /// A third computer gave it, and says there from which project.
