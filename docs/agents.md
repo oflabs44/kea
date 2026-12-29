@@ -125,9 +125,13 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **To connect now,** run `kea machine connect`, or with a name. It ends every pause, waits, and says the address, or what each address said. It also works on a computer that cannot open a connection to the other one: then a window of Kea there that is connected to here lets its own server connect.
 - **A refused sign-in** is not tried again by itself, because your key agent can ask you each time. `kea machine list` says so, and `kea machine connect` tries again. So does each connection from that computer that gets through, such as that of the window after you unlocked your keys.
 - **A machine that sleeps** gets nothing, and the command says `not delivered` after some seconds. Kea keeps the message for later only when both are connected to your Cloudflare account (see below). When the connection breaks after the message was sent, the command says that nobody knows. The same text from the same pane within 10 minutes is not put in twice: the command says `already_sent`.
-- A limit is a guard against mistakes, not a wall: the agent runs under your account and has your SSH key.
+- A limit is a guard against mistakes, not a wall: the agent runs as your user and has your SSH key.
 
-**A worker on another machine:** `"$KEA_BIN" machine --help` has each line. `"$KEA_BIN" tab new --on pc -- claude '…'` needs no project there: the pane goes to a place for your own project, which [stands below it in the window](decisions/18-one-owner-and-helpers.md). Without a pane nobody sees it, and it goes when each of its tasks is done for 7 days, so the report can be read until then. From there, `--on` your machine goes to your own project. Update Kea on both machines together: an older `kea` cannot name the project of a new tab on a newer server. The orchestrator [hears of its task as at home](tasks.md), such as when it is completed.
+**A worker on another machine:** `"$KEA_BIN" machine --help` has each line. `"$KEA_BIN" tab new --on pc -- claude '…'` starts it in the same project, when that is remote and the other machine joined your account. Agents on two machines need a remote project ([decision 20](decisions/20-project-owns-conversations.md)).
+
+**A local project can still do it today, but this goes:** the pane gets a place for your project there, which [stands below it in the window](decisions/18-one-owner-and-helpers.md). Without a pane nobody sees it, and it goes when each of its tasks is done for 7 days, so the report can be read until then. From there, `--on` your machine goes to your own project.
+
+Update Kea on both machines together: an older `kea` cannot name the project of a new tab on a newer server. The orchestrator [hears of its task as at home](tasks.md), such as when it is completed.
 
 **When the other computer is off:** `kea send --on mac 14 '…'` leaves the message in your Cloudflare account and says `waiting`, when both computers are connected to it. The agent gets it when that computer is back. When there is no agent in that pane any more, you get a notification there.
 
