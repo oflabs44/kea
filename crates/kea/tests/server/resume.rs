@@ -3,13 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use kea_protocol::state::{Content, Life, PaneId, WorkerState};
 use kea_protocol::text::Text;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, eventually};
 use crate::editor::{Editors, neovims};
@@ -42,6 +43,16 @@ while read -r line; do
     my $b = "pid=$ARGV[0]:time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } qw(claude --resume forged))
       . ":cwd=" . encode_base64("/etc", "");
     print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' $$
+  # The end of a turn, as its link says it. The last answer comes into the file after that.
+  if [ "$line" = turn ]; then
+    file="$HOME/.claude/projects/-usr/$2.jsonl"
+    mkdir -p "${file%/*}" && echo question >"$file"
+    "$KEA_BIN" agent turn stopped "$2" "$file" && { sleep 0.1; echo answer >>"$file"; }
+    # Neither a tool speaks for it, nor is each file a conversation, nor each file that of this ID.
+    /bin/bash -c '"$KEA_BIN" agent turn done "$0" "$1"; echo "tool $?"' "$2" "$file"
+    "$KEA_BIN" agent turn done "$2" "$HOME/started"; echo "file $?"
+    "$KEA_BIN" agent turn done other "$file"; echo "id $?"
+  fi
   # A program that it runs, which speaks for it.
   [ "$line" != parent ] || parent
   echo "did $line"
@@ -541,4 +552,38 @@ fn the_conversation_of_a_pane_can_be_read_while_its_agent_runs() {
         .collect();
     assert_eq!(lines[0]["form"], 1);
     assert_eq!(lines[2]["text"], "It is 4.");
+}
+
+#[test]
+fn only_the_agent_says_the_end_of_its_turn_and_the_file_has_it_then() {
+    let (home, _server) = home(Way::Session);
+    let typed = tab(&home, &["--folder", "/usr"]);
+    let line = "claude x typed";
+    home.run(&["pane", "send", &typed.to_string(), line, "--enter"]);
+    let own = tab(&home, &["--folder", "/usr", "--", "claude", "x", "own"]);
+    have_said(&home, 2);
+    for (pane, id) in [(own, "own"), (typed, "typed")] {
+        let mut events = home.command(env!("CARGO_BIN_EXE_kea"));
+        let mut events = (events.args(["events", "--json"]))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
+        lines.next().unwrap().unwrap();
+        home.run(&["pane", "send", &pane.to_string(), "turn", "--enter"]);
+        let mut turns =
+            lines.map(|line| -> Value { serde_json::from_str(&line.unwrap()).unwrap() });
+        let turn = turns.find(|line| !line["turn"].is_null()).unwrap();
+        let file = home.path.join(format!(".claude/projects/-usr/{id}.jsonl"));
+        let wanted = json!({
+            "pane": pane, "agent": "claude", "conversation": id, "file": file, "ended": "stopped",
+        });
+        assert_eq!(turn["turn"], wanted);
+        assert_eq!(fs::read_to_string(file).unwrap(), "question\nanswer\n");
+        for refused in ["tool 1", "file 1", "id 1"] {
+            shows(&home, pane, refused);
+        }
+        events.kill().unwrap();
+        events.wait().unwrap();
+    }
 }

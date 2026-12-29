@@ -14,7 +14,7 @@ use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
     EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource,
-    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, encode_answer,
+    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, Turn, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -98,6 +98,7 @@ struct Connection {
     revisions: watch::Receiver<u64>,
     /// The tabs that windows go to, each with its client.
     tabs: broadcast::Receiver<(u64, TabId)>,
+    turns: broadcast::Receiver<Turn>,
     slow: Slow,
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
@@ -302,6 +303,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         waits: JoinSet::new(),
         revisions: core.revisions(),
         tabs: core.tabs_to_show(),
+        turns: core.turns(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
         caller,
         core,
@@ -433,6 +435,7 @@ impl Connection {
                 core,
                 id: own,
                 tabs,
+                turns,
                 reader,
                 buffer,
                 writer,
@@ -474,6 +477,13 @@ impl Connection {
                 shown = tabs.recv() => {
                     if let Ok((client, tab)) = shown && client == *own {
                         self.write(Event::Shows { tab }.encode())?;
+                    }
+                    continue;
+                }
+                // A slow client misses the oldest of very many.
+                turn = turns.recv(), if waits == 0 => {
+                    if let Ok(turn) = turn && self.hears_turn(turn.pane) {
+                        self.write(Event::Turn(turn).encode())?;
                     }
                     continue;
                 }
@@ -1292,6 +1302,16 @@ impl Connection {
         self.hears != Hears::All
             && matches!(self.subscription, Subscription::From(..))
             && self.level() < Level::Read
+    }
+
+    fn hears_turn(&self, pane: PaneId) -> bool {
+        let is_shown = |model: &Model| {
+            let project = model.project_with(pane);
+            project.is_ok_and(|at| self.hears.of(&model.projects[at]))
+        };
+        matches!(self.subscription, Subscription::From(..))
+            && self.level() >= Level::Read
+            && self.core.look(is_shown)
     }
 
     fn tell_changes(&mut self) -> io::Result<()> {

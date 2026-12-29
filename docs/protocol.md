@@ -594,7 +594,7 @@ An argument that the command does not have is refused with `invalid_params`. Thi
 
 ### The server itself
 
-- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show` and `server.stop`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
+- **A command starts a server when none runs**, with its output in `server.log` in the folder of the profile. `kea server start` does only that. `--on` starts one there in the same way. The command line does not start one for `events` (a script that runs it again and again would undo each `server.stop`), nor for `server.show`, `server.stop`, and what only the link of an agent says, such as `agent.turn`. When none runs, it takes the list of commands from its own program, which is the server that it would start. So help needs no server, and a word that is no command, or wrong arguments, start none. Whoever starts one first takes a lock on the file `starting` in that folder, and then looks again: so many at once start one server.
 - **`server.stop`** ends the server and no worker. A command that still waits is refused with `stopped`. If it had begun, it goes on: the next server ends a pane that was `ending`. When the server closes a connection before its hello, or with a request that it did not read, nothing was done. The command line takes that as no server.
 - **`server.show`** says which settings file the server reads (`settings`), how it was started (`begun`), how workers start (`workers`, and `workers_why` when neither systemd nor launchd starts them), and if programs go on after a logout (`lingering`). `claude` says if the link for Claude Code is `on`, `off`, or `failed`, and `claude_why` why it failed. Kea reads that and never changes it. The first program of each server also tells it, as a notice, when they do not.
 - **`worker.end`** ends all programs of an `orphan`, as [`pane.end`](#programs-in-panes) does. One that a project has is refused with `in_use`. It ends nothing while a Neovim of it has text that is not saved (`unsaved`) or does not answer (`no_answer`). The text of the error says how to save, and how to end that one by its process ID.
@@ -1274,6 +1274,35 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 - **Only the branch that counts:** what a `/rewind` left behind is not there.
 - **Left out without a word:** thinking, costs, permissions, and the bookkeeping of the agent. All else that the reader does not know is counted.
 - **A file whose lines have a form that Kea does not know is refused**, with the number of the line. Half of a conversation would look like all of it.
+
+**The end of a turn** is the event `agent.turn`, for each client that subscribed. An older client skips it:
+
+```json
+{"pane":3,"agent":"claude","conversation":"4b27","file":"/home/me/.claude/projects/-srv-shop/4b27.jsonl","ended":"done"}
+```
+
+- **`ended`** is `done` (the agent answered), `stopped` (the person stopped it), `failed` (an error, or the model refused), or `left`: no turn, the agent goes to another conversation or ends. The helpers inside an agent have no event.
+- **The link in the agent says it** with the command `agent.turn` (`ended`, `conversation`, `file`), and waits for nothing. The server takes it only from the agent itself: the program of a pane, or one that a shell there started, named `claude`, `codex`, or `pi`. So a tool of the agent is refused with `no_link`, and so is each caller of another machine. `file` must be a file of this agent with this ID, as `conversation.show` finds it. Only Claude Code says it now.
+- **The event comes when nobody wrote to the file for 300 ms,** after 3 seconds at most: Claude Code writes the last answer some 80 ms after its turn ended.
+- **It is a moment, and is not kept.** A client that was not there, or was too slow, does not hear it later. It has the same rules as the state: the level `read`, and nothing of a project that a window of the account does not see.
+- `kea events` prints a line for it, and with `--json` an object with only `turn`. Skip such a line when you follow the state.
+
+What a Claude Code says, tried with 2.1.356:
+
+| What happens | Event |
+| --- | --- |
+| A turn ends with an answer | `done` |
+| Esc, or Ctrl+C, in a turn | `stopped` |
+| The API gives an error | `failed` |
+| Work in the background wakes the agent, also a helper that ends | `done` for the turn that it began. The end of the helper itself: nothing |
+| `/clear`, `/resume` | `left`, with the conversation before |
+| `/exit`, or Ctrl+C twice | `left`. The pane can have ended before the event |
+| `/compact` | **Nothing**, but the file is another one after it |
+| Claude Code is killed | **Nothing** |
+| No server runs, or it starts again | **Nothing**, also not later |
+| `claude -p`, a Claude Code without the plugin of `kea guide claude`, one in `tmux`, or one with its files in another folder (`CLAUDE_CONFIG_DIR`) | **Nothing** (from the code, not tried) |
+
+So whoever needs the whole conversation also looks at the file itself: when a server starts, when a pane ends, and before the conversation goes to another computer.
 
 ### Tasks
 

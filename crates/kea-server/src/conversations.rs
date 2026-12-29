@@ -8,8 +8,10 @@ mod claude;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
 
+use kea_protocol::client::{Turn, TurnEnd};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::Content;
 use kea_protocol::text::Text;
@@ -19,14 +21,19 @@ use tokio::time::timeout;
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
-use crate::registry::{Answer, Lines, Registry, fields};
-use crate::resume::{KEEPS, is_id};
+use crate::registry::{Answer, Lines, Registry, choices, fields};
+use crate::resume::{self, KEEPS, is_id};
 use claude::{Index, Unreadable};
 
 /// The most text of one answer. In JSON it can take twice as much, and that still fits in a message.
 const MOST_TEXT: usize = 1 << 20;
 /// A file of 300 MB takes a second or two. A disk that does not answer takes for ever.
 const READS: Duration = Duration::from_secs(60);
+/// A file that nobody wrote to for so long has the whole turn.
+const RESTS: Duration = Duration::from_millis(300);
+const LONGEST_REST: Duration = Duration::from_secs(3);
+/// To find a file.
+const LOOKS: Duration = Duration::from_secs(5);
 
 /// So many read at the same time, so that many large ones do not take all disks and processors. A disk that does not
 /// answer holds one place.
@@ -74,9 +81,25 @@ pub fn add(all: &mut Registry) {
          send it to a file or `less`. With `--json`, each line is one JSON object. Only for Claude Code now",
         show,
     );
+    all.add_wait(
+        "agent.turn",
+        "For the link in an agent: says that its turn ended, or that it leaves its conversation",
+        turn,
+    );
 }
 
 fields! {
+    struct Nothing {}
+
+    struct Says {
+        /// How the turn ended. `left`: no turn, the agent leaves this conversation
+        ended: Ended,
+        /// The agent's own ID of the conversation
+        conversation: String,
+        /// The agent's own file with the conversation
+        file: Text,
+    }
+
     struct Wanted {
         /// The pane with the agent. Without it, an ID, or a file, in a pane of Kea: that pane
         pane: Option<PaneRef>,
@@ -208,8 +231,8 @@ fn of_pane(core: &Core, pane: &PaneRef) -> Result<String, Refusal> {
     }
 }
 
-/// The file with this ID, and what the caller should know about it.
-fn find(home: &Path, id: &str) -> Result<(PathBuf, Vec<String>), Refusal> {
+/// Each file with this ID: its agent, when it was written, and where it is.
+fn files(home: &Path, id: &str) -> Vec<(&'static str, Option<SystemTime>, PathBuf)> {
     let mut found = Vec::new();
     for keeps in &KEEPS {
         let folders = fs::read_dir(home.join(keeps.folder));
@@ -218,10 +241,101 @@ fn find(home: &Path, id: &str) -> Result<(PathBuf, Vec<String>), Refusal> {
             if let Ok(about) = file.metadata()
                 && about.is_file()
             {
-                found.push((about.modified().ok(), file));
+                found.push((keeps.agent, about.modified().ok(), file));
             }
         }
     }
+    found
+}
+
+/// Whether this file is the conversation of this agent with this ID.
+fn is_one(home: &Path, agent: &str, id: &str, file: &Path) -> bool {
+    let Ok(file) = file.canonicalize() else {
+        return false;
+    };
+    let is_it = |found: &Path| found.canonicalize().is_ok_and(|found| found == file);
+    is_id(id)
+        && files(home, id)
+            .iter()
+            .any(|(of, _, found)| *of == agent && is_it(found))
+}
+
+choices! {
+    Ended { Done = "done", Stopped = "stopped", Failed = "failed", Left = "left" }
+}
+
+#[derive(Clone, Copy)]
+enum Ended {
+    Done,
+    Stopped,
+    Failed,
+    Left,
+}
+
+/// Only an agent itself says it, and only of its own pane: so no pane is named, and nothing that it runs speaks for it.
+async fn turn(core: Arc<Core>, args: Says) -> Result<Answer<Nothing>, Refusal> {
+    let Some((pane, agent)) = resume::agent_that_calls(&core) else {
+        let why = "only an agent in a pane of Kea can say this, of itself";
+        return refuse(Reason::NoLink, why);
+    };
+    let Says {
+        ended,
+        conversation,
+        file,
+    } = args;
+    let (home, id) = (core.home.clone(), conversation.clone());
+    let path = PathBuf::from(std::ffi::OsString::from(file.clone()));
+    let look = tokio::task::spawn_blocking(move || is_one(&home, agent, &id, &path));
+    match timeout(LOOKS, look).await {
+        Ok(Ok(true)) => {}
+        Ok(_) => {
+            let why = format!("this is no file of a conversation of {agent} with this ID");
+            return refuse(Reason::InvalidParams, why);
+        }
+        Err(_) => return refuse(Reason::NoAnswer, "the disk does not answer"),
+    }
+    let rests = PathBuf::from(std::ffi::OsString::from(file.clone()));
+    let turn = Turn {
+        pane,
+        agent: agent.to_owned(),
+        conversation,
+        file,
+        ended: match ended {
+            Ended::Done => TurnEnd::Done,
+            Ended::Stopped => TurnEnd::Stopped,
+            Ended::Failed => TurnEnd::Failed,
+            Ended::Left => TurnEnd::Left,
+        },
+    };
+    // The agent can end now, and with it the program that asks.
+    tokio::task::spawn_blocking(move || {
+        rest(&rests);
+        core.tell_turn(turn);
+    });
+    Ok(Nothing {}.into())
+}
+
+/// Claude Code writes the last answer some 80 ms after it says that the turn ended. The next turn can write on for long,
+/// so this has an end.
+fn rest(file: &Path) {
+    let len = || file.metadata().map(|about| about.len()).ok();
+    let (begun, mut before) = (Instant::now(), len());
+    while begun.elapsed() < LONGEST_REST {
+        sleep(RESTS);
+        let now = len();
+        if now == before {
+            return;
+        }
+        before = now;
+    }
+}
+
+/// The file with this ID, and what the caller should know about it.
+fn find(home: &Path, id: &str) -> Result<(PathBuf, Vec<String>), Refusal> {
+    let mut found: Vec<_> = files(home, id)
+        .into_iter()
+        .map(|(_, modified, file)| (modified, file))
+        .collect();
     found.sort();
     let count = found.len();
     let Some((_, file)) = found.pop() else {

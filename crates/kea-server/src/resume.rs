@@ -17,7 +17,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use kea_protocol::state::{After, Life, PaneId, ProjectId, Terminal, WorkerId};
+use kea_protocol::state::{After, Content, Life, PaneId, ProjectId, Terminal, WorkerId};
 use kea_protocol::text::Text;
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use tokio::time::sleep;
 use crate::core::{Core, Phase};
 use crate::environment::quoted;
 use crate::file::{self, Saver};
+use crate::messages::Caller;
 use crate::pick::harmless;
 use crate::{commands, restart, sys};
 
@@ -326,12 +327,8 @@ impl Resumes {
         if came.abs_diff(report.time) > WINDOW {
             return;
         }
-        // One that is gone, or in another terminal, has nothing to bring back. And nothing that an agent started, such as
-        // a tool, speaks for it.
-        let is_here = sys::session_of(report.process) == Some(leader);
-        let owner = sys::process(report.process).filter(|owner| {
-            is_here && (report.process == leader || is_shell && owner.parent == leader)
-        });
+        // One that is gone, or in another terminal, has nothing to bring back.
+        let owner = in_front(report.process, (leader, is_shell));
         let args = sys::args_of(report.process);
         if let (Some(_), Ok(Says::Command(command))) = (owner, &report.says)
             && !is_of(command, &args)
@@ -414,11 +411,37 @@ impl Resumes {
 /// Whether a report with this command can be from the process with these `args`. What runs in the terminal of an agent
 /// can write one in its name, and must not take its place. Nor is another program an agent because it says so.
 fn is_of(command: &[String], args: &[String]) -> bool {
-    let trusted = |words: &[String]| {
-        let name = words.first()?.rsplit('/').next()?;
-        TRUSTED.into_iter().find(|trusted| *trusted == name)
-    };
     trusted(command) == trusted(args)
+}
+
+/// The agent that this command starts.
+fn trusted(words: &[String]) -> Option<&'static str> {
+    let name = words.first()?.rsplit('/').next()?;
+    TRUSTED.into_iter().find(|trusted| *trusted == name)
+}
+
+/// The process, when it is the program of a terminal, or one that a shell there started itself. Nothing that an agent
+/// started, such as a tool, speaks for it.
+fn in_front(process: u32, (leader, is_shell): (u32, bool)) -> Option<sys::Process> {
+    let is_here = sys::session_of(process) == Some(leader);
+    sys::process(process)
+        .filter(|found| is_here && (process == leader || is_shell && found.parent == leader))
+}
+
+/// The pane and the name of the agent that started the program which runs this command.
+pub fn agent_that_calls(core: &Core) -> Option<(PaneId, &'static str)> {
+    let chain = Caller::chain();
+    let process = *chain.get(1)?;
+    let (pane, leader) = core.look(|model| {
+        let of = |id: &u32| Some((model.pane_of_process(*id)?, *id));
+        let (pane, leader) = chain.iter().find_map(of)?;
+        let Content::Terminal(terminal) = &model.look(pane).ok()?.0.content else {
+            return None;
+        };
+        Some((pane, (leader, terminal.interactive)))
+    })?;
+    in_front(process, leader)?;
+    Some((pane, trusted(&sys::args_of(process))?))
 }
 
 /// Whether this can be the ID of a conversation. It is no option, and no way to another folder.

@@ -657,6 +657,9 @@ pub enum Event {
     /// The window of this client goes to this tab. The state with the tab can come later.
     #[serde(rename = "window.shows")]
     Shows { tab: TabId },
+    /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
+    #[serde(rename = "agent.turn")]
+    Turn(Turn),
     /// The rows of a picker, in the place of those before. While a search runs, more can come.
     #[serde(rename = "pick.rows")]
     Picked(Picked),
@@ -674,6 +677,35 @@ pub enum Event {
         waits: usize,
     },
     /// From a newer server. Skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The agent in a pane ended a turn, or left its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub pane: PaneId,
+    /// Such as `claude`.
+    pub agent: String,
+    /// The agent's own ID of it.
+    pub conversation: String,
+    /// The agent's own file with it. It has the whole turn, but for an agent that writes later than 300 ms.
+    pub file: Text,
+    pub ended: TurnEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    /// The agent answered.
+    Done,
+    /// The person stopped it.
+    Stopped,
+    /// By an error, or the model refused.
+    Failed,
+    /// No turn: the agent left this conversation, for another one or because it ends.
+    Left,
+    /// From a newer server.
     #[serde(other)]
     Unknown,
 }

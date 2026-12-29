@@ -313,7 +313,7 @@ profile = "main"
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |
-| `kea events` | Prints each change as it comes |
+| `kea events` | Prints each change as it comes, and each [end of a turn](protocol.md#conversations) of a Claude Code |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine connect pc`, `kea machine forget pc` | The other machines, which Kea each one is, and whether it is connected. Connects now, without waiting for the next try. Forgets which Kea it was |
 | `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |

@@ -72,6 +72,17 @@ function say_context($: EngineInterface) {
   told = told.then(say).catch(why => $.ui.log(`kea: ${why}`, { to: 'debug' }))
 }
 
+/** How a turn ended, in the words of Kea. */
+const ENDED = { answer: 'done', aborted: 'stopped', refusal: 'failed', error: 'failed' } as const
+
+/** Tells Kea that a turn ended, or that Claude Code leaves this conversation. Nothing waits for it. */
+async function say_turn($: EngineInterface, ended: 'done' | 'stopped' | 'failed' | 'left', id?: string) {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined || model === undefined) return
+  const [conversation, { transcriptPath }] = await Promise.all([id ?? $.session.id(), $.session.info()])
+  await $.process.run([kea, 'agent', 'turn', ended, conversation, transcriptPath], { timeoutMs: 2_000 })
+}
+
 /** For as long as this module lives. */
 async function follow($: EngineInterface) {
   let wait = FIRST_WAIT
@@ -179,6 +190,17 @@ export const register: Register = on => {
   // After each turn, and Kea can have forgotten it with the status.
   on('session.measure', ($, e, next) => {
     say_context($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Also after Esc and an error, where the settings hook `Stop` says nothing. A helper inside Claude Code has an `agentId`.
+  on('turn.complete', ($, e, next) => {
+    if (e.agentId === undefined) void say_turn($, ENDED[e.reason]).catch(() => {})
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.end', ($, e, next) => {
+    if (e.reason !== 'unload') void say_turn($, 'left', e.sessionId).catch(() => {})
     return next(e)
   }).catch(($, e, next) => next(e))
 

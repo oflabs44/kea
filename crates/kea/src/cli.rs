@@ -709,6 +709,18 @@ enum Alone {
     NeedsServer,
 }
 
+/// The link in an agent says or asks these again and again, which would undo each `server.stop`.
+const STARTS_NONE: [&str; 8] = [
+    "agent.context",
+    "agent.model",
+    "agent.turn",
+    "claude.sees",
+    "message.next",
+    "message.taken",
+    "server.show",
+    "server.stop",
+];
+
 /// `why`: that no server runs. Those that only look at the server or end it say that. And `events` and
 /// those of the links: what runs them again and again would undo each `server stop`.
 fn without_server(
@@ -751,7 +763,7 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees", "message.next", "message.taken"].contains(&&*command.name)
+            if STARTS_NONE.contains(&&*command.name)
                 // A server that starts now has no window and no question.
                 || gives_answer(command) =>
         {
