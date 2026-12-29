@@ -50,6 +50,20 @@ static FOR: Icon = Icon::svg(
     "about-for",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M12.5 13V9.5a3 3 0 0 0-3-3h-6M6.5 3.5l-3 3 3 3"/></svg>"#,
 );
+/// What a computer in front hides of the one behind it: its shape, and a small gap around it.
+static MACHINE_GAP: Icon = Icon::svg(
+    "about-machine-gap",
+    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" stroke="currentColor" stroke-width="4" d="M1.75 2.25h12.5v6.5l-2 2H1.75zM5 13.75h6"/></svg>"#,
+);
+/// The same for a Mac.
+static MAC_GAP: Icon = Icon::svg(
+    "about-mac-gap",
+    r#"<svg viewBox="0 0 16 16"><path fill="currentColor" stroke="currentColor" stroke-width="4" d="M3 3.25h10v5.5l-1.5 1.5H3zM1 12.75h14"/></svg>"#,
+);
+/// The column of the signs before the facts.
+const COLUMN: f32 = 20.0;
+/// How far the computer behind stands to the right of the one in front. The column of its card is so much wider.
+const PAIR_STEP: f32 = 7.0;
 /// A row that has a card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum About {
@@ -303,6 +317,8 @@ struct Says {
     subtitle: Option<String>,
     /// What it does or needs, who, and where.
     lines: Vec<Line>,
+    /// Two computers, one partly over the other, need more room than one sign.
+    has_pair: bool,
 }
 
 fn line(sign: &'static Icon, says: impl Into<String>, theme: &Theme) -> Line {
@@ -310,6 +326,25 @@ fn line(sign: &'static Icon, says: impl Into<String>, theme: &Theme) -> Line {
         sign: icon(sign, layout::icon::SMALL).color(rgb(theme.quiet)),
         says: says.into(),
     }
+}
+
+/// Two signs, one partly over the other. The front one starts where a sign alone does.
+fn pair(front: &'static Icon, back: &'static Icon, theme: &Theme) -> El {
+    let gap = match std::ptr::eq(front, &sidebar::MACHINE) {
+        true => &MACHINE_GAP,
+        false => &MAC_GAP,
+    };
+    let height = theme.font.line_height;
+    let size = layout::icon::SMALL;
+    let at = |sign, step: f32, color| {
+        let sign = icon(sign, size).color(rgb(color));
+        let left = (COLUMN - size) / 2.0 + step;
+        sign.pin(Some(left), Some((height - size) / 2.0), None, None)
+    };
+    el().size(COLUMN, height)
+        .child(at(back, PAIR_STEP, theme.quiet))
+        .child(at(gap, 0.0, theme.floats))
+        .child(at(front, 0.0, theme.quiet))
 }
 
 /// How the agent does, and since when.
@@ -369,11 +404,12 @@ impl Card<'_> {
             .py(12.0)
             .gap(8.0)
             .child(head);
+        let wider = if says.has_pair { PAIR_STEP } else { 0.0 };
         let facts = says.lines.into_iter().map(|line| {
             let says = text(line.says).font(body).color(rgb(theme.quiet));
             let says = says.wrap().max_lines(LINES).min_w(0.0);
-            let place = el().size(20.0, body.line_height).center();
-            row_of(place.child(line.sign), says.grow(1.0))
+            let place = el().size(COLUMN, body.line_height).center();
+            row_of(place.child(line.sign).mr(wider), says.grow(1.0))
         });
         let has_facts = facts.len() > 0;
         let facts = has_facts.then(|| col().w_full().gap(4.0).children(facts));
@@ -453,20 +489,37 @@ impl Card<'_> {
                 }),
             );
         }
+        // The one of the orchestrator first, so that its sign is in front.
+        let leads = (block.members.iter())
+            .find(|(.., project)| project.orchestrator.is_some())
+            .map(|&(at, ..)| &self.machines[at.0].name);
+        computers.sort_by_key(|at| {
+            let name = &self.machines[at.0].name;
+            (Some(name) != leads, name)
+        });
         let names: Vec<_> = (computers.iter())
             .map(|at| &self.machines[at.0].name[..])
             .collect();
+        // Two signs also for more: the names say the rest.
         let sign = match computers[..] {
             [] => None,
-            [at] => Some(sidebar::sign_of_machine(at)),
-            _ => Some(&sidebar::MACHINE),
+            [at] => Some(line(sidebar::sign_of_machine(at), "", theme).sign),
+            [front, back, ..] => Some(pair(
+                sidebar::sign_of_machine(front),
+                sidebar::sign_of_machine(back),
+                theme,
+            )),
         };
-        lines.extend(sign.map(|sign| line(sign, names.join(", "), theme)));
+        lines.extend(sign.map(|sign| Line {
+            sign,
+            says: names.join(", "),
+        }));
         lines.append(&mut folders);
         Some(Says {
             title: name_of(block.members[0].2).to_owned(),
             subtitle: goal.map(str::to_owned),
             lines,
+            has_pair: computers.len() > 1,
         })
     }
 
@@ -537,6 +590,7 @@ impl Card<'_> {
             title,
             subtitle,
             lines,
+            has_pair: false,
         })
     }
 }
@@ -684,7 +738,11 @@ mod tests {
         };
         terminal.state = Life::Ended(kea_client::Exit::Code(0));
         assert_eq!(named(&empty, &runs), ["mac"]);
-        assert_eq!(named(&runs, &hides), ["pc, mac"]);
+        assert_eq!(named(&runs, &hides), ["mac, pc"]);
+        // The one of the orchestrator comes first.
+        let mut leads = runs.clone();
+        leads.orchestrator = Some(PaneId(1));
+        assert_eq!(named(&leads, &hides), ["pc, mac"]);
         assert!(named(&empty, &ended).is_empty());
         // A local one says its computer, also with nothing that runs.
         let local = project(1, "shop", Vec::new());
