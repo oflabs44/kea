@@ -1,6 +1,7 @@
 //! Plugins, from outside. `KEA_TEST_NODE` is the folder of a Node 26: without it, and without a sandbox, these
 //! tests fail, so that nobody thinks that the sandbox was tested.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, UdpSocket};
@@ -13,7 +14,10 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, copy_program, eventually};
+use crate::messages::{DOES, asks};
 use crate::remote::Near;
+use crate::screens::with_project;
+use crate::workers::tab;
 
 fn node() -> PathBuf {
     let node = std::env::var_os("KEA_TEST_NODE");
@@ -773,6 +777,69 @@ fn the_weekly_limit_warns_once_and_believes_no_old_number() {
     assert!(told.contains("begins Thursday 14:00."), "{told}");
     let about = state(&home, "claude-week")["footer"][0]["ring"]["about"].clone();
     assert_eq!(about, "Claude weekly: 85%\nResets Thu 14:00");
+}
+
+/// A line that is missing in `plugin.json` fails only when its step comes, which can be the way back after a failure.
+#[test]
+fn the_refresh_may_run_each_line_that_it_has() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    let read = |name: &str| fs::read_to_string(Path::new(folder).join(name)).unwrap();
+    let (code, manifest) = (read("background.ts"), read("plugin.json"));
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    let may = manifest["run"].as_array().unwrap();
+    // Its own commands stand in the texts for the person.
+    let is_line = |text: &&str| {
+        let is_own = text.starts_with("kea refresh ");
+        (text.starts_with("kea ") || text.starts_with("sh ")) && !is_own
+    };
+    let has: BTreeSet<_> = code.split('"').filter(is_line).collect();
+    let may: BTreeSet<_> = may.iter().map(|line| line.as_str().unwrap()).collect();
+    assert_eq!(has, may);
+}
+
+/// The new conversation shows with the open tasks that it looked. A helper can report while it reads.
+#[test]
+fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let pane = tab(&home, DOES);
+    let gives = |title: &str| {
+        let task = asks(&home, pane, title, &format!("task create {title}"))();
+        task["task"].as_u64().unwrap()
+    };
+    let (prices, cart) = (gives("prices"), gives("cart"));
+    let kept = home.folder().join("plugin-state");
+    fs::create_dir_all(&kept).unwrap();
+    let begun = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let reads = json!({"is": "reads", "old": "one", "since": begun.as_secs(), "open": [prices, cart], "prompts": 1});
+    let seats = json!({pane.to_string(): {"refresh": reads}});
+    fs::write(kept.join("refresh.json"), seats.to_string()).unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+
+    // One is over since then, and one is new: it can have seen each of them, or not.
+    home.run(&["task", "cancel", &prices.to_string(), "no more"]);
+    let page = gives("page");
+    let pane = pane.to_string();
+    let took = |tasks: &str| {
+        home.kea(&["refresh", "took", &pane, tasks])
+            .status
+            .success()
+    };
+    for right in [
+        format!("{cart}"),
+        format!("{prices} {cart}"),
+        format!("{cart}, {page}"),
+    ] {
+        assert!(took(&right), "{right}");
+    }
+    let says = || home.call(&["refresh", "show"])["text"].to_string();
+    // No answer, so it can try again.
+    assert!(!took("all of them"));
+    assert!(says().contains("the new conversation reads"), "{}", says());
+    assert!(!took(&prices.to_string()));
+    assert!(says().contains("did not work: "), "{}", says());
+    let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
+    assert_eq!(told, format!("Pane {pane} keeps its conversation"));
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {

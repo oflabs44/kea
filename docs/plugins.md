@@ -13,6 +13,28 @@ kea claude-week left                   how much is left, and when the new week b
 
 Each Claude Code that starts in a new pane then tells it how much of the week is used, and a small ring in the foot of the sidebar shows it. The mouse over the ring shows the percent that is used, when the new week begins, and the age of the number when that is over an hour. You get one notification below 20%, and one below 10%. It needs a Claude subscription, and was tried with Claude Code 2.1.354 and later. When no ring comes after an answer, update Claude Code first. Kea runs the plugin from this folder, so leave it there. On Linux, you can also add a copy in `~/.local/opt/kea/plugins/claude-week`: each `just install` brings that copy up to date and loads it.
 
+## A fresh conversation for the orchestrator
+
+[`plugins/refresh`](../plugins/refresh) gives the [orchestrator](agents.md#who-leads-the-work) of a project a new conversation in the same pane, when its own gets full. It needs Claude Code with the link of `kea guide claude`.
+
+```text
+kea plugin add plugins/refresh     once on each machine
+kea refresh now 7                  begins, as soon as the orchestrator in pane 7 rests
+kea refresh show                   what happens now, and how the last one went
+kea refresh stop 7                 ends it. The old conversation goes on
+kea refresh back 7                 opens the conversation from before the last refresh again
+```
+
+1. **The old conversation writes** what is open into the README of the project, and says `ready`. From then on, messages for the pane [wait](agents.md#agents-that-write-to-each-other).
+2. **A new one reads** the README and the tasks in a hidden pane, and names the open tasks of the orchestrator. The plugin compares them with those of Kea. A new agent has the same options as the old one, such as its model.
+3. **It takes the place of the old one** in pane 7. The role, the tasks, and what is half typed there stay, and the messages arrive.
+
+- **Until the third step nothing of the old one changes.** When something fails, it goes on, you get a notification that says why, and the messages arrive there. You get none when it worked.
+- **What you type goes to the old one,** which answers. Then the round begins again when it rests, so that the new one knows of it.
+- **It waits as long as the agent does not rest for 20 seconds.** A command in its background counts as work. After an Esc, Claude Code hears nothing until somebody types to it, and so the refresh waits too.
+- **A new start of the server ends nothing.** After a restart of the computer, the pane has the conversation that it had last.
+- **The plugin reads the file of the old conversation** in the folder of Claude Code, only to count its prompts. So it sees that something came after `ready`.
+
 ## Make one
 
 ```text
