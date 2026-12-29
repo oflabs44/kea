@@ -280,6 +280,7 @@ impl Saved {
 
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
+        self.hand_over_from_gone(model);
         let now = tasks::now();
         self.holds.retain(|hold| {
             hold.left(now).is_some() && model.program_in(hold.pane) == Some(hold.program)
@@ -295,6 +296,41 @@ impl Saved {
         while self.messages.iter().filter(|kept| is_over(kept)).count() > MOST_KEPT {
             let oldest = self.messages.iter().position(is_over);
             self.messages.remove(oldest.expect("there are some"));
+        }
+    }
+
+    /// What waits for the pane that gave a task goes with the task to the orchestrator, when that pane is gone. It comes
+    /// behind what waits there already, and once: the orchestrator can have it already, when it follows the task.
+    fn hand_over_from_gone(&mut self, model: &Model) {
+        let before = self.tasks.clone();
+        tasks::hand_over_from_gone(&mut self.tasks, &model.projects);
+        for (old, new) in before.iter().zip(self.tasks.clone().iter()) {
+            let (Some(gone), Some(to)) = (old.giver.pane(), new.giver.pane()) else {
+                continue;
+            };
+            let Some(program) = self.agent_in(to, model).filter(|_| gone != to) else {
+                continue;
+            };
+            let is_for_gone = |kept: &mut Kept| {
+                let one = &kept.message;
+                (one.to, one.task, one.state) == (gone, Some(new.id), MessageState::Waiting)
+            };
+            let all: Vec<_> = self.messages.extract_if(.., is_for_gone).collect();
+            for Kept { mut message, .. } in all {
+                message.to = to;
+                let is_same = |kept: &Kept| {
+                    let one = &kept.message;
+                    let entry = |of: &Message| of.entry.map(|entry| entry.number);
+                    (one.to, one.task, entry(one), &one.text)
+                        == (to, message.task, entry(&message), &message.text)
+                };
+                // The one for who follows does not say that it is a question to them.
+                self.messages
+                    .retain(|one| !(is_same(one) && one.message.state == MessageState::Waiting));
+                if message.from != Some(to) && !self.messages.iter().any(is_same) {
+                    self.messages.push(Kept { program, message });
+                }
+            }
         }
     }
 
@@ -1268,9 +1304,10 @@ async fn taken(core: Arc<Core>, args: Took) -> Result<Answer<Nothing>, Refusal> 
         }
         let id = args.message;
         let of_kea = saved.find(id).is_ok_and(Message::is_of_kea);
-        for Kept { message: one, .. } in &mut saved.messages {
-            // Those before it came with it: see `next_for`.
-            let is_it = one.id == id || of_kea && one.is_of_kea() && one.id < id;
+        let place = saved.messages.iter().position(|one| one.message.id == id);
+        for (at, Kept { message: one, .. }) in saved.messages.iter_mut().enumerate() {
+            // Those before it came with it: see `next_for`. Not by the number, see `hand_over_from_gone`.
+            let is_it = one.id == id || of_kea && one.is_of_kea() && Some(at) < place;
             if is_it && one.to == link.pane && one.state == MessageState::Waiting {
                 one.state = MessageState::Taken;
             }

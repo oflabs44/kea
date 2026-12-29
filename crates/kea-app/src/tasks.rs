@@ -1,29 +1,26 @@
 //! The Board: what the tasks of a project do and did, as a page of this window alone, to read. The rows come from the
 //! state of each server. The long texts come from `task.show`, only for the chosen task.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 
 use kea_client::{Entry, EntryKind, Giver, Owner, ProjectId, Task, TaskState, WaitsFor};
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
 
-use crate::agent;
+use crate::agent::{self, Sign};
 use crate::button::{self, Is, Rank};
-use crate::draw::rgb;
+use crate::draw::{floating, rgb};
 use crate::editor::page::part;
-use crate::footer::{ago, passed};
+use crate::footer::ago;
 use crate::ground;
 use crate::layout::{self, EDGE, INNER, LINE, OVER, Rect, STEP, TITLE, round};
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE, Machine, On};
 use crate::order::Did;
-use crate::page;
 use crate::panel::{Choice, Lists, step};
 use crate::shortcuts::InList;
-use crate::sidebar::{
-    self, APART, BETWEEN, FIRST, SECOND, SIDE, TWO, Waiting, chevron, named, resting,
-};
+use crate::sidebar::{self, APART, BETWEEN, SIDE, Waiting, named, resting};
 use crate::team::{self, Teams};
 use crate::theme::{Theme, sized};
 use crate::tools;
@@ -43,15 +40,36 @@ static BACK: Icon = Icon::svg(
 );
 
 const LIST_KEY: &str = "tasks-list";
+/// The name of the project that the page shows.
+const WHOSE: &str = "tasks-whose";
+
+/// At the project that the page shows.
+static CHECK: Icon = Icon::svg(
+    "check",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="2" d="m3 8 3.5 3.5L13 5"/></svg>"#,
+);
 /// Of a project, in the switch.
 const MOST_NAME: usize = 24;
 /// From here on, the list and the chosen task are beside each other.
 const WIDE: f32 = 760.0;
 const LIST: f32 = 320.0;
-/// The time of an entry in a thread.
-const WHEN: f32 = 44.0;
-/// Longer lines are hard to read.
+/// Of a thread: longer lines are hard to read.
 const LONGEST: f32 = 680.0;
+/// The place of the sign of who wrote, and what is between it and the words.
+const BY: f32 = 24.0;
+const GAP: f32 = 12.0;
+/// Of the name of who wrote.
+const HEAD: f32 = 22.0;
+/// Notes of the same one within so many seconds share its name.
+const TOGETHER: u64 = 300;
+/// A brief with more lines or bytes shows its beginning first.
+const LONG: (usize, usize) = (10, 700);
+
+/// Of the person, where an agent has its own.
+static YOU: Icon = Icon::svg(
+    "you",
+    r#"<svg viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 14c.5-2.75 2.6-4.25 5.25-4.25s4.75 1.5 5.25 4.25"/></g></svg>"#,
+);
 
 /// In the order of the page.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,8 +104,8 @@ pub fn word(task: &Task) -> &'static str {
     }
 }
 
-/// `Chooses` becomes `Reads` with Enter or a click, and `Asks` with "Cancel". Escape goes one back, and another task
-/// is chosen in `Chooses`.
+/// `Chooses` becomes `Reads` with Enter or a click, `Asks` with "Cancel", and `Picks` with a click on the name of the
+/// project. Escape goes one back, and another task is chosen in `Chooses`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Does {
     Chooses,
@@ -97,6 +115,17 @@ enum Does {
     Asks {
         is_yes: bool,
     },
+    /// Whose tasks to show: the small list below the name of the project is open, at this line.
+    Picks {
+        nth: usize,
+    },
+}
+
+impl Does {
+    /// Whether the chosen task takes the place of the list, in a narrow window.
+    fn reads(self, is_narrow: bool) -> bool {
+        is_narrow && matches!(self, Does::Reads | Does::Asks { .. })
+    }
 }
 
 /// What `task.show` says of a task.
@@ -136,49 +165,11 @@ enum Texts {
     },
 }
 
-/// Of each task of a machine what `task.list` says last of it: the first line of its result, or of its newest entry. The
-/// state has it not.
-#[derive(Default)]
-enum Lasts {
-    #[default]
-    Nothing,
-    /// `of`: as the state had them. `before`: what was said before a change.
-    Asked {
-        of: Marks,
-        answer: Answer,
-        before: HashMap<u64, String>,
-    },
-    Here {
-        of: Marks,
-        says: HashMap<u64, String>,
-    },
-}
-
-/// Of each task its number, how many entries it had, and its state. With another one, its last line can be another too.
-type Marks = Vec<(u64, u64, &'static str)>;
-
-impl Lasts {
-    fn of(&self) -> Option<&Marks> {
-        match self {
-            Lasts::Nothing => None,
-            Lasts::Asked { of, .. } | Lasts::Here { of, .. } => Some(of),
-        }
-    }
-
-    fn says(&self) -> Option<&HashMap<u64, String>> {
-        match self {
-            Lasts::Nothing => None,
-            Lasts::Asked { before: says, .. } | Lasts::Here { says, .. } => Some(says),
-        }
-    }
-}
-
 /// Whose tasks have a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Of {
     All,
-    /// The project of the tab from before the page.
-    Project,
+    Project(On<ProjectId>),
 }
 
 pub struct Tasks {
@@ -190,7 +181,6 @@ pub struct Tasks {
     /// What is folded of the chosen task: how a finished one went, or the rest of a long brief.
     shows_rest: bool,
     texts: Texts,
-    lasts: HashMap<At, Lasts>,
 }
 
 pub type Item<'a> = (On<u64>, &'a Task);
@@ -258,10 +248,6 @@ impl Tasks {
         (self.at, self.does) = (Some(id), does);
     }
 
-    fn last(&self, id: On<u64>) -> Option<&String> {
-        self.lasts.get(&id.machine)?.says()?.get(&id.id)
-    }
-
     /// What `task.show` said of the chosen task, or before its last change.
     fn whole(&self) -> Option<Result<&Whole, &str>> {
         match &self.texts {
@@ -285,19 +271,19 @@ impl Window {
     /// It opens with the project that one comes from.
     pub fn open_tasks(&mut self, tx: &mut Tx) {
         let is_shown = self.shown_page() == Some(Which::Tasks);
+        let of = self.here().map_or(Of::All, Of::Project);
         match &mut self.tasks {
             None => {
                 self.tasks = Some(Tasks {
-                    of: Of::Project,
+                    of,
                     at: None,
                     nth: 0,
                     does: Does::Chooses,
                     shows_rest: false,
                     texts: Texts::Nothing,
-                    lasts: HashMap::new(),
                 });
             }
-            Some(page) if !is_shown => page.of = Of::Project,
+            Some(page) if !is_shown => page.of = of,
             Some(_) => {}
         }
         self.show_page(Which::Tasks, tx.clock());
@@ -332,20 +318,36 @@ impl Window {
         self.find(Lists::Tasks(only));
     }
 
-    /// The project that the page has alone.
-    fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
-        let (project, _) = self.project().filter(|_| page.of == Of::Project)?;
+    /// The project of the tab from before the page.
+    fn here(&self) -> Option<On<ProjectId>> {
+        let (project, _) = self.project()?;
         Some(project.machine.on(project.id.id))
     }
 
-    /// All tasks, or only those of this project.
+    /// The project that the page has alone.
+    fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
+        match page.of {
+            Of::All => None,
+            Of::Project(project) => Some(project),
+        }
+    }
+
+    /// All tasks, or only those of the project from before the page.
     pub fn turn_tasks(&mut self) {
-        let has_project = self.project().is_some();
+        let here = self.here();
         if let Some(page) = &mut self.tasks {
-            page.of = match page.of {
-                Of::All if has_project => Of::Project,
-                Of::All | Of::Project => Of::All,
+            page.of = match (page.of, here) {
+                (Of::All, Some(here)) => Of::Project(here),
+                (Of::All | Of::Project(_), _) => Of::All,
             };
+        }
+        self.show_tasks_of(None);
+    }
+
+    /// The tasks of this project, or of all. `None`: those that the page has.
+    fn show_tasks_of(&mut self, of: Option<Of>) {
+        if let Some(page) = &mut self.tasks {
+            page.of = of.unwrap_or(page.of);
             page.does = Does::Chooses;
         }
         self.take_tasks();
@@ -367,60 +369,8 @@ impl Window {
         work.flat_map(|work| work.tasks.iter().map(|task| task.since))
     }
 
-    /// After news of a server.
+    /// After news of a server: keeps a task chosen, and asks for its texts when it is another one than before.
     pub fn take_tasks(&mut self) -> bool {
-        // Both, each time.
-        self.take_chosen() | self.take_lasts()
-    }
-
-    /// Asks each machine again when something changed that a last line can come from.
-    fn take_lasts(&mut self) -> bool {
-        let Some(mut page) = self.tasks.take() else {
-            return false;
-        };
-        let mut is_new = false;
-        for (at, machine) in self.machines.iter().enumerate() {
-            let Some(work) = machine.server.now().filter(|work| !work.tasks.is_empty()) else {
-                continue;
-            };
-            let marks = work.tasks.iter();
-            let marks: Marks = marks.map(|t| (t.id, t.entries, word(t))).collect();
-            let lasts = page.lasts.entry(At(at)).or_default();
-            if lasts.of() != Some(&marks)
-                && let Some(answer) = self.call("task.list", At(at), None, Map::new())
-            {
-                let before = lasts.says().cloned().unwrap_or_default();
-                *lasts = Lasts::Asked {
-                    of: marks,
-                    answer,
-                    before,
-                };
-            }
-            if let Lasts::Asked { of, answer, before } = lasts
-                && let Some(ended) = answer.take()
-            {
-                let (of, before) = (std::mem::take(of), std::mem::take(before));
-                *lasts = match ended {
-                    Ended::Did(mut result) => {
-                        let tasks = result.remove("tasks").unwrap_or_default();
-                        let tasks: Vec<Task> = serde_json::from_value(tasks).unwrap_or_default();
-                        let says = tasks.into_iter().filter_map(|t| Some((t.id, t.last?)));
-                        let says = says.collect();
-                        Lasts::Here { of, says }
-                    }
-                    // The rows do without.
-                    Ended::Refused(_) => Lasts::Here { of, says: before },
-                    Ended::Lost => Lasts::Nothing,
-                };
-                is_new = true;
-            }
-        }
-        self.tasks = Some(page);
-        is_new
-    }
-
-    /// Keeps a task chosen, and asks for its texts when it is another one than before.
-    fn take_chosen(&mut self) -> bool {
         let Some(mut page) = self.tasks.take() else {
             return false;
         };
@@ -504,6 +454,20 @@ impl Window {
             },
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let lines = self.whose_lines().len();
+        if let Some(page) = &mut self.tasks
+            && let Does::Picks { nth } = &mut page.does
+        {
+            match does {
+                Some(InList::Close) => page.does = Does::Chooses,
+                Some(does) if does.steps().is_some() => {
+                    *nth = step(*nth, does.steps().unwrap_or(0), lines.saturating_sub(1));
+                }
+                Some(_) if !is_held => self.pick_whose(None),
+                _ => {}
+            }
+            return;
+        }
         // The two answers are beside each other, so each step and each arrow goes to the other one.
         if let Some(page) = &mut self.tasks
             && let Does::Asks { is_yes } = &mut page.does
@@ -527,7 +491,7 @@ impl Window {
         let Some((page, does)) = self.tasks.as_mut().zip(does) else {
             return;
         };
-        let reads = is_narrow && page.does != Does::Chooses;
+        let reads = page.does.reads(is_narrow);
         let scrolls = match does {
             InList::PageDown => Some(20.0),
             InList::PageUp => Some(-20.0),
@@ -572,6 +536,7 @@ impl Window {
             (_, Does::Asks { is_yes: true }) => self.cancel_task(tx),
             (_, Does::Asks { is_yes: false }) => page.does = Does::Reads,
             (_, Does::Chooses) if is_narrow => page.does = Does::Reads,
+            (_, Does::Picks { .. }) => {}
             _ => self.go_to_task(tx),
         }
     }
@@ -620,7 +585,9 @@ impl Window {
             return;
         };
         match page.does {
-            Does::Chooses | Does::Reads => page.does = Does::Asks { is_yes: false },
+            Does::Chooses | Does::Reads | Does::Picks { .. } => {
+                page.does = Does::Asks { is_yes: false };
+            }
             Does::Asks { .. } => {
                 page.does = Does::Reads;
                 self.change_task("cancel", tx);
@@ -634,67 +601,160 @@ impl Window {
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let is_narrow = at.w < WIDE;
-        let reads = is_narrow && page.does != Does::Chooses;
-        let bar = bar(buttons).window_drag();
-        let bar = if reads {
-            bar.child(back(theme)).child(spacer())
+        let reads = page.does.reads(is_narrow);
+        let room = at.h - TITLE;
+        let groups = groups(&self.machines, self.only(page));
+        // The list and its head on the left, and the chosen task on the right, with a line from the top to the bottom.
+        let left = match is_narrow {
+            true => buttons,
+            false => (buttons.0, 0.0),
+        };
+        let head = bar(left).window_drag();
+        let head = if reads {
+            head.child(back(theme)).child(spacer())
         } else {
             let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
-            let find = tools::lens("Find a task", theme).mr(STEP);
-            bar.child(sidebar::sign_of_page(Which::Tasks, theme.ink))
+            let find = tools::lens("Find a task", theme);
+            head.child(sidebar::sign_of_page(Which::Tasks, theme.ink))
                 .child(title.ml(STEP - OVER))
+                .child(self.whose(page).ml(STEP))
                 .children(self.wrong(at.w / 2.0))
                 .child(spacer())
                 .child(find.on_press(|s: &mut Window, tx: &mut Tx| s.find_task(tx)))
-                .children(self.whose(page))
         };
-        let groups = groups(&self.machines, self.only(page));
-        let room = at.h - TITLE;
-        let body = row().w_full().h(room);
         let body = if groups.is_empty() {
             let says = match page.of {
                 Of::All => "No tasks yet.",
-                Of::Project => "No tasks in this project.",
+                Of::Project(_) => "No tasks in this project.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
-            body.center().px(EDGE).child(says)
+            row().w_full().h(room).center().px(EDGE).child(says)
         } else if reads {
-            body.children(self.chosen_view(page, at.w, is_narrow))
+            row()
+                .w_full()
+                .h(room)
+                .children(self.chosen_view(page, at.w, is_narrow))
         } else if is_narrow {
-            body.child(self.list(page, &groups, at.w))
+            row().w_full().h(room).child(self.list(page, &groups, at.w))
         } else {
-            let width = at.w - LIST - SIDE;
-            let card = col().w(width).h(room - SIDE).padding(LINE);
-            let card = ground::outlined(card.radius(round::CARD), theme);
-            let card = card.children(self.chosen_view(page, width - 2.0 * LINE, is_narrow));
-            body.child(self.list(page, &groups, LIST)).child(card)
+            let width = at.w - LIST - LINE;
+            let list = col().w(LIST).h_full().child(head);
+            let list = list.child(el().h(room).child(self.list(page, &groups, LIST)));
+            let between = el().w(LINE).h_full().fill(rgb(theme.line));
+            let right = bar((0.0, buttons.1))
+                .window_drag()
+                .child(spacer())
+                .child(close);
+            let chosen = col().w(width).h_full().child(right);
+            let chosen = chosen.child(
+                col()
+                    .w_full()
+                    .h(room)
+                    .children(self.chosen_view(page, width, is_narrow)),
+            );
+            let all = row().w_full().h_full().label(NAME);
+            let all = all.child(list).child(between).child(chosen);
+            return all.children(self.whose_menu(page).into_iter().flatten());
         };
         let all = col().w_full().h_full().label(NAME);
-        all.child(bar.child(close)).child(body)
+        let all = all.child(head.child(close.ml(STEP))).child(body);
+        all.children(self.whose_menu(page).into_iter().flatten())
     }
 
-    /// The switch between all tasks and those of this project. The one that counts has the ground of a chosen row.
-    fn whose(&self, page: &Tasks) -> Option<El> {
-        let theme = &self.theme.on(&self.theme.grounds.page);
-        let (project, _) = self.project()?;
-        // One chooses it as a value in the settings, and a long name gives way.
-        let name: String = match project.id.name.chars().count() > MOST_NAME {
-            true => project
-                .id
-                .name
-                .chars()
-                .take(MOST_NAME)
-                .chain(['…'])
-                .collect(),
-            false => project.id.name.clone(),
+    /// All projects, and then each one with tasks, the one from before the page first.
+    fn whose_lines(&self) -> Vec<(Of, String)> {
+        let all = std::iter::once((Of::All, "All projects".to_owned()));
+        let projects = projects(&self.machines, self.here()).into_iter();
+        all.chain(projects.map(|(project, name)| (Of::Project(project), name)))
+            .collect()
+    }
+
+    fn open_whose(&mut self) {
+        let lines = self.whose_lines();
+        if let Some(page) = &mut self.tasks {
+            let nth = lines.iter().position(|(of, _)| *of == page.of);
+            page.does = Does::Picks {
+                nth: nth.unwrap_or(0),
+            };
+        }
+    }
+
+    /// The line at `nth`, or else the one that the keys are on.
+    fn pick_whose(&mut self, nth: Option<usize>) {
+        let Some(Does::Picks { nth: at }) = self.tasks.as_ref().map(|page| page.does) else {
+            return;
         };
-        let values = [(Of::All, "All projects".to_owned()), (Of::Project, name)];
-        let both = page::one_of(values, page.of, theme.line, theme, |s, of, _| {
-            if s.tasks.as_ref().is_some_and(|page| page.of != of) {
-                s.turn_tasks();
+        let of = self.whose_lines().get(nth.unwrap_or(at)).map(|(of, _)| *of);
+        self.show_tasks_of(of);
+    }
+
+    /// The small list below the name of the project, and what closes it with a click beside it.
+    fn whose_menu(&self, page: &Tasks) -> Option<[El; 2]> {
+        let Does::Picks { nth } = page.does else {
+            return None;
+        };
+        let theme = &self.theme.on(&self.theme.grounds.floats);
+        let lines = self.whose_lines().into_iter().enumerate();
+        let lines = lines.map(|(at, (of, name))| {
+            let check = (of == page.of)
+                .then(|| rune::icon(&CHECK, layout::icon::SMALL).color(rgb(theme.ink)));
+            let line = row()
+                .role("menuitemradio")
+                .label(name.clone())
+                .h(layout::SMALL_BUTTON)
+                .pl(6.0)
+                .pr(12.0)
+                .gap(6.0)
+                .items_center()
+                .radius(round::PART)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut Window| s.pick_whose(Some(at)))
+                .child(el().size(16.0, 16.0).center().children(check))
+                .child(text(name).font(theme.font).color(rgb(theme.ink)).nowrap());
+            match at == nth {
+                true => line.fill(ground::chosen(theme)),
+                false => line.hover_fill(ground::hover(theme)),
             }
         });
-        Some(both.role("group").label("Whose tasks").mr(STEP))
+        let menu = col().key("tasks-whose-menu").role("menu").padding(4.0);
+        let menu = floating(menu.children(lines.collect::<Vec<_>>()), theme);
+        let menu = menu.anchored(WHOSE, rune::Side::Bottom, rune::Align::Start, 4.0);
+        let beside = el().absolute(0.0, 0.0).w_full().h_full();
+        let beside = beside.anchored_backdrop(WHOSE).on_press(|s: &mut Window| {
+            if let Some(page) = &mut s.tasks {
+                page.does = Does::Chooses;
+            }
+        });
+        Some([beside, menu])
+    }
+
+    /// Whose tasks the page has: a quiet name behind its title, and a click opens the list of all projects.
+    fn whose(&self, page: &Tasks) -> El {
+        let theme = &self.theme.on(&self.theme.grounds.page);
+        let name = match page.of {
+            Of::All => None,
+            Of::Project(project) => project_name(&self.machines, project),
+        };
+        let name = name.unwrap_or_else(|| "All projects".to_owned());
+        let says = text(name).font(theme.medium).color(rgb(theme.quiet));
+        let sign = rune::icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet));
+        row()
+            .key(WHOSE)
+            .role("button")
+            .label("Whose tasks")
+            .h(layout::SMALL_BUTTON)
+            .px(6.0)
+            .gap(2.0)
+            .min_w(0.0)
+            .items_center()
+            .radius(round::PART)
+            .no_window_drag()
+            .cursor(rune::Cursor::Pointer)
+            .hover_group()
+            .hover_fill(ground::hover(theme))
+            .on_press(|s: &mut Window| s.open_whose())
+            .child(says.min_w(0.0).truncate().group_color(rgb(theme.ink)))
+            .child(sign.group_color(rgb(theme.ink)))
     }
 
     fn list(&self, page: &Tasks, groups: &[(Group, Vec<Item>)], width: f32) -> El {
@@ -717,7 +777,8 @@ impl Window {
         list.children(groups).scroll(ScrollSpec::default())
     }
 
-    /// Its title, and what one knows of it. What waits or is next is quiet.
+    /// Its title, on two lines at most, and one quiet fact below it: what it waits for, or who does it. What waits or is
+    /// next is quiet.
     fn task_row(
         &self,
         page: &Tasks,
@@ -733,37 +794,31 @@ impl Window {
             (TaskState::Next | TaskState::Waits { .. }, _) => theme.quiet,
             (TaskState::Working { .. } | TaskState::Done { .. }, _) => resting(theme),
         };
-        let says = match self.wanted(id, task) {
-            Some(wanted) => format!("waits for {wanted}"),
-            None => (page.last(id).cloned())
-                .or_else(|| who(teams, &self.machines, id.machine, task))
-                .unwrap_or_else(|| "nobody has it yet".to_owned()),
+        let says = match (self.wanted(id, task), &task.state) {
+            (Some(wanted), _) => format!("Waits for {wanted}"),
+            (None, TaskState::Next) => "Next".to_owned(),
+            (None, _) => who(teams, &self.machines, id.machine, task)
+                .unwrap_or_else(|| "Nobody has it yet".to_owned()),
         };
-        let small = |says: String| {
-            text(says)
-                .font(theme.small)
-                .color(rgb(theme.quiet))
-                .nowrap()
+        let says = match project {
+            Some(project) => format!("{project}  ·  {says}"),
+            None => says,
         };
-        let ring = is_working.then(|| agent::working(theme).ml(STEP));
-        let name = named(&task.title, sized(theme.medium, 1.0), color).grow(1.0);
-        let first = row().w_full().h(FIRST).items_center();
-        // Nearer to the title than to the edge.
-        let second = row()
-            .mt(TWO - 6.0 - FIRST - SECOND)
-            .w_full()
-            .h(SECOND)
-            .items_center()
-            .gap(STEP);
+        let title = text(task.title.clone()).font(sized(theme.medium, 1.0));
+        let title = title.color(rgb(color)).max_lines(2).min_w(0.0).grow(1.0);
+        let ring = is_working.then(|| el().pt(2.0).child(agent::working(theme)));
+        let fact = text(says.clone()).font(sized(theme.font, -0.5));
+        let fact = fact.color(rgb(theme.quiet)).min_w(0.0).truncate();
         let label = format!("{}, {}, {says}", task.title, word(task));
         let line = col()
             .key(key_of(id))
             .role("option")
             .label(label)
             .w_full()
-            .h(TWO)
             .pl(SIDE)
             .pr(12.0)
+            .py(STEP)
+            .gap(2.0)
             .radius(round::CONTROL)
             .focusable(false)
             .press_on_down()
@@ -773,14 +828,10 @@ impl Window {
             false => line.hover_fill(ground::hover(theme)),
         };
         let is_away = self.machines[id.machine.0].server.now().is_none();
+        let first = row().w_full().gap(STEP).child(title).children(ring);
         line.opacity(if is_away { 0.5 } else { 1.0 })
-            .child(first.child(name).children(ring))
-            .child(
-                second
-                    .children(project.map(small))
-                    .child(named(&says, theme.small, theme.quiet).grow(1.0))
-                    .child(small(ago(task.since, self.time))),
-            )
+            .child(first)
+            .child(fact)
     }
 
     /// What it waits for, as the end of a sentence.
@@ -798,20 +849,14 @@ impl Window {
         })
     }
 
-    /// All of the chosen task. Only its long texts come later, below all else, so that nothing moves.
+    /// All of the chosen task: its title and state above, and its thread below. Only the long texts come later, below
+    /// all else, so that nothing moves.
     fn chosen_view(&self, page: &Tasks, width: f32, is_narrow: bool) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
-        let quiet = |says: String| text(says).font(theme.font).color(rgb(theme.quiet));
-        let side = if is_narrow { INNER } else { 24.0 };
+        let side = if is_narrow { INNER } else { 32.0 };
         let room = (width - 2.0 * side).min(LONGEST).floor();
         let teams = Teams::new(&self.machines);
-        let passed = passed(task.since, self.time);
-        let state = match &task.state {
-            TaskState::Done { .. } => format!("Finished, {passed} ago"),
-            _ => format!("{}, {passed}", word(task)),
-        };
-        let from = wrote(&teams, id.machine, &task.giver);
         let does = who(&teams, &self.machines, id.machine, task).map(|name| {
             let pane = team::doer(&self.machines, id.machine, task);
             let pane = pane.filter(|pane| pane.machine != HERE && teams.called(*pane).is_some());
@@ -820,43 +865,41 @@ impl Window {
                 None => name,
             }
         });
-        let does = does.map_or_else(String::new, |does| format!("{does}, "));
-        let does = quiet(format!("{does}from {from}"));
-        let title = text(task.title.clone()).font(theme.question);
+        let facts = [
+            Some(word(task).to_owned()),
+            does,
+            Some(ago(task.since, self.time)),
+        ];
+        let facts = facts
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let facts = text(facts).font(theme.font).color(rgb(theme.quiet));
+        let title = text(task.title.clone()).font(sized(theme.strong, 4.0));
         let title = title.color(rgb(theme.ink)).wrap().w_full();
-        let does = does.min_w(0.0).truncate();
-        let facts = match is_narrow {
-            true => col().w_full(),
-            false => row().w_full().gap(EDGE),
-        };
-        let facts = facts.child(quiet(state).nowrap()).child(does);
         let words = col()
             .grow(1.0)
             .min_w(0.0)
             .gap(4.0)
             .child(title)
-            .child(facts);
+            .child(facts.min_w(0.0).truncate());
         let buttons = self.buttons(page, (id, task));
         let (beside, below) = match (page.does, is_narrow) {
             (Does::Asks { .. }, _) | (_, true) => (None, buttons),
             _ => (buttons, None),
         };
         let head = col()
-            .w_full()
+            .w(room + 2.0 * side)
             .px(side)
-            .pt(if is_narrow { STEP } else { 18.0 })
+            .pt(if is_narrow { STEP } else { 4.0 })
             .pb(EDGE)
             .gap(EDGE)
             .child(row().w_full().gap(EDGE).child(words).children(beside))
             .children(below);
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        // The most important of a task that waits.
-        let wanted = self.wanted(id, task).map(|wanted| {
-            let says = text(format!("For {wanted}")).font(theme.font);
-            says.color(rgb(theme.ink)).wrap().w(room)
-        });
-        let body = body.px(side).pb(20.0).gap(20.0).children(wanted);
-        let body = body.children(self.texts(page, id, room));
+        let body = body.px(side).pt(STEP).pb(32.0);
+        let body = body.children(self.texts(page, id, room - BY - GAP));
         let all = col().w(width).h_full().child(head);
         Some(all.child(body.scroll(ScrollSpec::default())))
     }
@@ -904,7 +947,8 @@ impl Window {
         (!all.is_empty()).then(|| line.children(all))
     }
 
-    /// Of a finished one the result, and how it went below it. Else why it waits, what to do, and the thread.
+    /// The thread as one conversation, the oldest first: the brief, what each one wrote, where the task is now, and its
+    /// result.
     fn texts(&self, page: &Tasks, id: On<u64>, width: f32) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: &str| {
@@ -918,123 +962,201 @@ impl Window {
             Err(why) => return Some(quiet(why).wrap().w(width)),
         };
         let task = &whole.task;
-        let says = |source: &str| written("task-text", source, width, theme);
-        let about = task.about.as_deref();
-        let has_thread = !whole.thread.is_empty();
-        let all = col().w(width).gap(20.0);
-        let all = match &task.state {
-            TaskState::Done { report, .. } => {
-                let result = report.as_deref().map(says);
-                let has_way = about.is_some() || task.done_when.is_some() || has_thread;
-                if !has_way && result.is_none() {
-                    return Some(quiet("Nothing more is written down."));
-                }
-                // Without a result, there is nothing to fold it below.
-                let folds = has_way && result.is_some();
-                let is_open = page.shows_rest || !folds;
-                let way = folds.then(|| fold("How it went", is_open, theme));
-                let way = way.into_iter().chain(is_open.then(|| {
-                    let about = about.map(says);
-                    let until = task.done_when.as_deref();
-                    let until = until.map(|until| done_when(until, width, theme));
-                    let thread = has_thread.then(|| self.thread(id, whole, width));
-                    let all = col().w_full().gap(20.0);
-                    all.children(about).children(until).children(thread)
-                }));
-                all.children(result)
-                    .child(col().w_full().gap(4.0).children(way))
-            }
-            state => {
-                let why = match state {
-                    TaskState::Waits {
-                        on: WaitsFor::Person(what) | WaitsFor::Outside(what),
-                        ..
-                    } => what.about.as_deref(),
-                    _ => None,
-                };
-                if why.is_none() && about.is_none() && task.done_when.is_none() && !has_thread {
-                    return Some(quiet("Nothing more is written down."));
-                }
-                // A long brief must not push the thread out of sight.
-                let short = about.and_then(beginning).filter(|_| has_thread);
-                let brief = about.map(|about| {
-                    let is_open = page.shows_rest;
-                    let shown = short.filter(|_| !is_open).unwrap_or(about);
-                    let name = if is_open { "Less" } else { "More" };
-                    let more = short.map(|_| fold(name, is_open, theme));
-                    col().w_full().gap(4.0).child(says(shown)).children(more)
-                });
-                let until = task.done_when.as_deref();
-                let until = until.map(|until| done_when(until, width, theme));
-                let thread = has_thread.then(|| self.thread(id, whole, width));
-                all.children(why.map(says))
-                    .children(brief)
-                    .children(until)
-                    .children(thread)
-            }
-        };
-        Some(all)
-    }
-
-    /// Notes are quiet. A question has its answers below it, wherever they came.
-    fn thread(&self, id: On<u64>, whole: &Whole, width: f32) -> El {
-        let theme = &self.theme.on(&self.theme.grounds.page);
-        let mut quiet = theme.clone();
-        quiet.colours.ink = theme.quiet;
-        let small = |says: String| text(says).font(theme.small).color(rgb(theme.quiet));
         let teams = Teams::new(&self.machines);
-        let doer = whole.task.pane();
-        let width = width - WHEN - EDGE;
-        // The notes of who does the task need no name.
-        let has_name = |entry: &Entry| {
-            let is_doer = doer.is_some() && entry.by.pane() == doer;
-            entry.kind != EntryKind::Note || !is_doer
+        let mut said = Vec::new();
+        if task.about.is_some() || task.done_when.is_some() {
+            said.push(Said::Brief);
+        }
+        if whole.gone > 0 {
+            said.push(Said::Gone);
+        }
+        // Where the task is now comes after all that was written until then. In the same second, an agent that takes a
+        // task writes after that, unless it was the answer that let it go on.
+        let is_working = matches!(task.state, TaskState::Working { .. });
+        let is_after = |entry: &Entry| match entry.since.cmp(&task.since) {
+            Ordering::Less => false,
+            Ordering::Equal => is_working && !matches!(entry.kind, EntryKind::Answer { .. }),
+            Ordering::Greater => true,
         };
-        let one = |entry: &Entry, theme: &Theme| {
-            let key = format!("task-entry-{}", entry.number);
-            let name = has_name(entry).then(|| small(wrote(&teams, id.machine, &entry.by)));
-            let name = name.map(|name| name.truncate());
-            let says = written(&key, &entry.text, width, theme);
-            col().w(width).children(name).child(says)
-        };
-        // What the task waits for stands above all else already.
-        let above = match &whole.task.state {
-            TaskState::Waits {
-                on: WaitsFor::Person(what) | WaitsFor::Outside(what),
-                ..
-            } => what.question.map(|number| (number, what.title.trim())),
+        let now = whole.thread.iter().position(is_after);
+        let now = now.unwrap_or(whole.thread.len());
+        said.extend(whole.thread[..now].iter().map(Said::Entry));
+        let report = match &task.state {
+            TaskState::Done { report, .. } => report.as_deref(),
             _ => None,
         };
-        let has = |number: u64| whole.thread.iter().any(|entry| entry.number == number);
-        let entries = whole.thread.iter().filter_map(|entry| {
-            let says = match entry.kind {
-                EntryKind::Note => one(entry, &quiet),
-                EntryKind::Answer { to } if has(to) => return None,
-                EntryKind::Answer { .. } => one(entry, theme),
-                EntryKind::Question if above == Some((entry.number, entry.text.trim())) => {
-                    return None;
+        said.push(match report {
+            Some(report) => Said::Result(report),
+            None => Said::Now,
+        });
+        said.extend(whole.thread[now..].iter().map(Said::Entry));
+        let doer = match (task.by(), &task.does_there) {
+            (_, Some(there)) => Giver::There {
+                from_there: there.clone(),
+            },
+            (Some(pane), None) => Giver::Pane { from: pane },
+            (None, None) => Giver::Nobody {},
+        };
+        let has_answer = |question: u64| {
+            let to = EntryKind::Answer { to: question };
+            whole.thread.iter().any(|entry| entry.kind == to)
+        };
+        let mut before: Option<(&Giver, u64)> = None;
+        let parts = said.iter().map(|said| {
+            let (by, since, says) = match said {
+                Said::Brief => (&task.giver, None, self.brief(page, task, width, theme)),
+                Said::Entry(entry) => {
+                    let key = format!("task-entry-{}", entry.number);
+                    let says = written(&key, &entry.text, width, theme);
+                    let open = entry.kind == EntryKind::Question && !has_answer(entry.number);
+                    let open = open.then(|| quiet("No answer yet").mt(4.0));
+                    let says = col().w(width).child(says).children(open);
+                    (&entry.by, Some(entry.since), says)
                 }
-                EntryKind::Question => {
-                    let to = EntryKind::Answer { to: entry.number };
-                    let answers = whole.thread.iter().filter(|answer| answer.kind == to);
-                    let answers: Vec<_> = answers.map(|answer| one(answer, theme)).collect();
-                    let open = answers
-                        .is_empty()
-                        .then(|| small("No answer yet".to_owned()));
-                    let says = col().gap(STEP).child(one(entry, theme));
-                    says.children(answers).children(open)
+                Said::Result(report) => {
+                    let says = written("task-result", report, width, theme);
+                    (&doer, Some(task.since), says)
+                }
+                Said::Gone => {
+                    let gone = quiet(&format!("{} older entries are gone", whole.gone));
+                    return (el().w(BY), gone.wrap().w(width), APART);
+                }
+                Said::Now => {
+                    before = None;
+                    return (el().w(BY), self.now_line(id, whole, width, theme), APART);
                 }
             };
-            // Level with the first line beside it.
-            let above = if has_name(entry) { 0.0 } else { 2.0 };
-            let when = small(ago(entry.since, self.time)).nowrap().w(WHEN);
-            let when = el().pt(above).child(when);
-            Some(row().w_full().gap(EDGE).child(when).child(says))
+            // A note right after another one of the same writer goes on below it.
+            let goes_on = matches!(
+                said,
+                Said::Entry(Entry {
+                    kind: EntryKind::Note,
+                    ..
+                })
+            ) && before.zip(since).is_some_and(|((was, then), now)| {
+                was == by && now.saturating_sub(then) <= TOGETHER
+            });
+            before = since.map(|since| (by, since));
+            if goes_on {
+                return (el().w(BY), says, STEP);
+            }
+            let word = match said {
+                Said::Entry(Entry {
+                    kind: EntryKind::Question,
+                    ..
+                }) => Some("Question"),
+                Said::Result(_) => Some("Result"),
+                _ => None,
+            };
+            let name = wrote(&teams, &self.machines, id.machine, by);
+            let name = text(name)
+                .font(sized(theme.strong, 1.0))
+                .color(rgb(theme.ink));
+            let word = word.map(|word| text(word).font(theme.medium).color(rgb(theme.ink)));
+            let when = since.map(|since| quiet(&ago(since, self.time)).nowrap());
+            let head = row().h(HEAD).gap(STEP).items_center();
+            let head = head
+                .child(name.min_w(0.0).truncate())
+                .children(word)
+                .children(when);
+            let sign = el()
+                .w(BY)
+                .h(HEAD)
+                .child(self.sign_of(&teams, id.machine, by));
+            (sign, col().w(width).gap(2.0).child(head).child(says), APART)
         });
-        let gone = (whole.gone > 0).then(|| small(format!("{} older ones are gone", whole.gone)));
-        let all = col().key("task-thread").w_full().gap(EDGE);
-        all.children(gone).children(entries)
+        let parts = parts.enumerate().map(|(nth, (sign, message, above))| {
+            let above = if nth == 0 { 0.0 } else { above };
+            row().w_full().pt(above).gap(GAP).child(sign).child(message)
+        });
+        let all = col().key("task-thread").w(width + BY + GAP);
+        Some(all.children(parts.collect::<Vec<_>>()))
     }
+
+    /// What to do, folded when it is long, and how one sees that it is done.
+    fn brief(&self, page: &Tasks, task: &Task, width: f32, theme: &Theme) -> El {
+        let about = task.about.as_deref();
+        let short = about.and_then(beginning);
+        let shown = about.map(|about| {
+            let shown = short.filter(|_| !page.shows_rest).unwrap_or(about);
+            written("task-text", shown, width, theme)
+        });
+        let more = short.map(|_| fold(page.shows_rest, theme));
+        let until = task.done_when.as_deref().map(|until| {
+            let name = text("Done when").font(theme.medium).color(rgb(theme.quiet));
+            let says = written("task-done-when", until, width, theme);
+            col().w(width).pt(EDGE + 2.0).child(name).child(says)
+        });
+        col()
+            .w(width)
+            .children(shown)
+            .children(more)
+            .children(until)
+    }
+
+    /// Where the task is now, as one quiet line in the thread.
+    fn now_line(&self, id: On<u64>, whole: &Whole, width: f32, theme: &Theme) -> El {
+        let task = &whole.task;
+        let teams = Teams::new(&self.machines);
+        let who = who(&teams, &self.machines, id.machine, task);
+        let who = who.unwrap_or_else(|| "Nobody".to_owned());
+        let (says, why) = match &task.state {
+            TaskState::Next => ("Nobody has it yet".to_owned(), None),
+            TaskState::Working { .. } => (format!("{who} works on it"), None),
+            TaskState::Done { .. } => (format!("{who} finished it"), None),
+            TaskState::Waits { on, .. } => {
+                let what = match on {
+                    WaitsFor::Person(what) | WaitsFor::Outside(what) => Some(what),
+                    WaitsFor::Task { .. } => None,
+                };
+                let asked = what.and_then(|what| what.question);
+                let wanted =
+                    match asked.filter(|number| whole.thread.iter().any(|e| e.number == *number)) {
+                        Some(_) => "the answer".to_owned(),
+                        None => self.wanted(id, task).unwrap_or_default(),
+                    };
+                (
+                    format!("{who} waits for {wanted}"),
+                    what.and_then(|what| what.about.as_deref()),
+                )
+            }
+        };
+        let says = format!("{says}  ·  {}", ago(task.since, self.time));
+        let says = text(says)
+            .font(theme.font)
+            .color(rgb(theme.quiet))
+            .wrap()
+            .w_full();
+        let why = why.map(|why| written("task-why", why, width, theme));
+        col().w(width).child(says).children(why)
+    }
+
+    /// The sign of who wrote something: of the agent in that pane, or of the person.
+    fn sign_of(&self, teams: &Teams, at: At, by: &Giver) -> El {
+        let theme = &self.theme.on(&self.theme.grounds.page);
+        let sign = match by {
+            Giver::Nobody {} => {
+                let you = rune::icon(&YOU, layout::icon::FULL).color(rgb(theme.ink));
+                return el().size(20.0, 20.0).center().child(you);
+            }
+            Giver::Pane { .. } | Giver::There { .. } => team::giver(&self.machines, at, by)
+                .and_then(|pane| teams.sign(pane))
+                .filter(|sign| sign.is_agent()),
+        };
+        sign.unwrap_or(Sign::Agent).view(None, true, theme)
+    }
+}
+
+/// One part of a thread as the page shows it.
+enum Said<'a> {
+    /// What to do, from who gave it, with how one sees that it is done.
+    Brief,
+    /// So many of the oldest entries fell out.
+    Gone,
+    Entry(&'a Entry),
+    /// Where the task is now: one quiet line.
+    Now,
+    Result(&'a str),
 }
 
 /// A long text that somebody wrote, as Markdown.
@@ -1044,25 +1166,16 @@ fn written(key: &str, source: &str, width: f32, theme: &Theme) -> El {
     memo(key.to_owned(), version, || part(source, width, theme))
 }
 
-/// How one sees that a task is done.
-fn done_when(says: &str, width: f32, theme: &Theme) -> El {
-    let name = text("Done when").font(theme.small);
-    let name = name.color(rgb(theme.quiet));
-    let says = written("task-done-when", says, width, theme);
-    col().w_full().child(name).child(says)
-}
-
-/// Opens and folds what is below it. The arrow keys do it too.
-fn fold(name: &'static str, is_open: bool, theme: &Theme) -> El {
-    let sign = el().ml(-OVER).child(chevron(is_open, theme));
-    let says = text(name).font(theme.font).color(rgb(theme.quiet));
+/// Opens and folds the rest of a long brief. The arrow keys do it too.
+fn fold(is_open: bool, theme: &Theme) -> El {
+    let name = if is_open { "Show less" } else { "Show more" };
+    let says = text(name).font(theme.medium).color(rgb(theme.quiet));
     row()
         .key("task-fold")
         .role("button")
         .label(name)
         .expanded(is_open)
         .h(layout::ROW)
-        .gap(4.0)
         .items_center()
         .hover_group()
         .cursor(rune::Cursor::Pointer)
@@ -1071,7 +1184,6 @@ fn fold(name: &'static str, is_open: bool, theme: &Theme) -> El {
                 page.shows_rest = !page.shows_rest;
             }
         })
-        .child(sign)
         .child(says.group_color(rgb(theme.ink)))
 }
 
@@ -1116,18 +1228,21 @@ fn called(teams: &Teams, pane: On<kea_client::PaneId>) -> String {
     name.unwrap_or_else(|| "a closed pane".to_owned())
 }
 
-/// Who gave a task, or wrote in its thread.
-fn wrote(teams: &Teams, at: At, by: &Giver) -> String {
-    match by {
-        Giver::Nobody {} => "you".to_owned(),
-        Giver::Pane { from } => called(teams, at.on(*from)),
-        Giver::There { from_there } => format!("an agent on {}", from_there.host),
+/// Who gave a task, or wrote in its thread: as the sidebar calls it, also on another machine that the window has.
+fn wrote(teams: &Teams, machines: &[Machine], at: At, by: &Giver) -> String {
+    match (team::giver(machines, at, by), by) {
+        (Some(pane), _) => called(teams, pane),
+        (None, Giver::There { from_there }) => format!("an agent on {}", from_there.host),
+        (None, Giver::Pane { .. } | Giver::Nobody {}) => "you".to_owned(),
     }
 }
 
-/// The first paragraph, and a title before it, when more comes below that.
+/// Of a long text the first paragraph, and a title before it, when more comes below that.
 fn beginning(source: &str) -> Option<&str> {
     let source = source.trim();
+    if source.lines().count() <= LONG.0 && source.len() <= LONG.1 {
+        return None;
+    }
     let mut ends = source.match_indices("\n\n").map(|(end, _)| end);
     let end = match source.starts_with('#') {
         true => ends.nth(1),
@@ -1198,4 +1313,43 @@ fn back(theme: &Theme) -> El {
         })
         .child(sign.group_color(rgb(theme.ink)))
         .child(name.group_color(rgb(theme.ink)))
+}
+
+/// Of each project that has tasks here, once: the one that counts for it, and its name, with the machine when it is
+/// another one. The project from before the page comes first.
+fn projects(machines: &[Machine], here: Option<On<ProjectId>>) -> Vec<(On<ProjectId>, String)> {
+    let shared = shared(machines);
+    let counts = |project| shared.get(&project).copied().unwrap_or(project);
+    let mut all: Vec<On<ProjectId>> = here.map(counts).into_iter().collect();
+    for (_, own) in groups(machines, None) {
+        for (id, task) in own {
+            let project = id.machine.on(task.project);
+            if !all.contains(&project) {
+                all.push(project);
+            }
+        }
+    }
+    let named = all.into_iter().map(|project| {
+        let name = project_name(machines, project).unwrap_or_else(|| "A project".to_owned());
+        (project, name)
+    });
+    named.collect()
+}
+
+/// As the sidebar has it, with the machine when it is another one than this window's.
+fn project_name(machines: &[Machine], project: On<ProjectId>) -> Option<String> {
+    let work = machines[project.machine.0].server.last()?;
+    let found = work.projects.iter().find(|one| one.id == project.id)?;
+    let name = match &found.owner {
+        Owner::Guest { guest_of } => &guest_of.project.name,
+        Owner::Here {} => &found.name,
+    };
+    let name: String = match name.chars().count() > MOST_NAME {
+        true => name.chars().take(MOST_NAME).chain(['…']).collect(),
+        false => name.clone(),
+    };
+    Some(match project.machine {
+        machine if machine == HERE || !found.place.is_local() => name,
+        machine => format!("{name}, {}", machines[machine.0].name),
+    })
 }

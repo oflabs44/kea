@@ -111,7 +111,7 @@ impl<'a> Teams<'a> {
         let mut newest: HashMap<On<PaneId>, (On<PaneId>, &Task)> = HashMap::new();
         for (at, work) in last(machines) {
             for task in &work.tasks {
-                let (Some(from), Some(by)) = (giver(machines, at, task), task.by()) else {
+                let (Some(from), Some(by)) = (giver(machines, at, &task.giver), task.by()) else {
                     continue;
                 };
                 let by = at.on(by);
@@ -314,6 +314,15 @@ impl<'a> Teams<'a> {
         Some(self.name(all.find(|agent| agent.id() == pane)?))
     }
 
+    /// What runs in this pane, as the sidebar shows it, if it is still there.
+    pub fn sign(&self, pane: On<PaneId>) -> Option<agent::Sign> {
+        let work = self.machines[pane.machine.0].server.last()?;
+        let mut all = (work.projects.iter()).flat_map(|project| panes(pane.machine, project));
+        let agent = all.find(|agent| agent.id() == pane)?;
+        let reported = self.reported(pane).map(|agent| &agent.reported);
+        Some(agent::Sign::of(&agent.pane.content, reported))
+    }
+
     /// Its own name, or that of a tab that has only this pane, or its role, or what runs in it.
     pub fn name(&self, agent: Agent) -> String {
         let of_tab = agent.tab.filter(|tab| shown(tab).count() == 1);
@@ -333,9 +342,9 @@ fn last(machines: &[Machine]) -> impl Iterator<Item = (At, &Work)> {
     machines.filter_map(|(at, machine)| Some((At(at), &**machine.server.last()?)))
 }
 
-/// The pane that gave a task of this machine.
-fn giver(machines: &[Machine], at: At, task: &Task) -> Option<On<PaneId>> {
-    match &task.giver {
+/// The pane that gave a task of this machine, or wrote in its thread. `None` also when the window does not have its machine.
+pub fn giver(machines: &[Machine], at: At, by: &Giver) -> Option<On<PaneId>> {
+    match by {
         Giver::Pane { from } => Some(at.on(*from)),
         Giver::There { from_there } => {
             let is_it = |work: &Work| work.machine.as_ref() == Some(&from_there.machine);
