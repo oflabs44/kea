@@ -323,7 +323,7 @@ impl Trouble {
     /// `is_slow` and `time`: as for [`listed`].
     fn of(server: &Server, is_slow: bool, time: u64) -> Option<Trouble> {
         let says = server.trouble()?;
-        if *server == Server::Connecting && !is_slow {
+        if matches!(server, Server::Connecting(_)) && !is_slow {
             return None;
         }
         let mut rest = says.chars();
@@ -605,8 +605,7 @@ fn rows<'a>(
                 let known = ids().filter_map(|pane| teams.shows(pane, seen));
                 let (work, rest): (Vec<_>, Vec<_>) =
                     known.partition(|status| *status == ProgramStatus::Working);
-                // Nobody knows whether one still works whose machine is away.
-                working += if is_old(at) { 0 } else { work.len() };
+                working += work.len();
                 // Those that work are a number, so only the others have a sign.
                 status.extend(rest);
                 all.extend(panes);
@@ -1288,7 +1287,6 @@ impl Row<'_> {
     /// At the right end of the first line, the same in each row: how the agent does.
     fn end(&self, theme: &Theme) -> El {
         let state = self.status.and_then(|status| state(status, theme));
-        let state = state.map(|sign| sign.opacity(if self.is_unsure() { 0.35 } else { 1.0 }));
         // The cross takes the place of the state, so nothing moves.
         let closes = self.closes.map(|closes| self.cross(closes, theme));
         let state = state.map(|state| match closes {
@@ -1335,11 +1333,6 @@ impl Row<'_> {
             })
     }
 
-    /// It worked when its machine went away.
-    fn is_unsure(&self) -> bool {
-        self.is_old && self.status == Some(ProgramStatus::Working)
-    }
-
     /// As it was last, because its machine is away. The machine beside it stays easy to read.
     fn aged(&self, part: El) -> El {
         part.opacity(if self.is_old { 0.5 } else { 1.0 })
@@ -1347,7 +1340,7 @@ impl Row<'_> {
 
     /// The name of a tab or an agent, which begins `left` from the edge of the row. One that is known to work moves.
     fn written(&self, left: f32, font: TextStyle, ink: Rgb, shimmer: Shimmer, theme: &Theme) -> El {
-        if self.status != Some(ProgramStatus::Working) || self.is_old {
+        if self.status != Some(ProgramStatus::Working) {
             return named(&self.name, font, ink).group_color(rgb(theme.ink));
         }
         // After the name: the sign of its files, the state, and the edge.
@@ -1366,8 +1359,7 @@ impl Row<'_> {
         let mut label = self.name.to_string();
         for more in [
             self.leads.then_some("orchestrator"),
-            // Nobody knows whether one still works whose machine is away.
-            (self.status.filter(|_| !self.is_unsure())).map(word),
+            self.status.map(word),
             under.as_deref(),
             place.as_deref(),
             self.kept.map(Kept::word),
@@ -1638,9 +1630,11 @@ pub fn chevron(is_open: bool, theme: &Theme) -> El {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::had;
     use crate::window::tests::{hidden, machine, project, tab};
-    use kea_client::Task;
+    use kea_client::{Layout, Task, Text};
     use serde_json::json;
+    use std::sync::Arc;
 
     pub fn status(pane: u64, status: serde_json::Value) -> PaneStatus {
         let mut status = status;
@@ -2199,24 +2193,33 @@ pub mod tests {
     }
 
     #[test]
-    fn an_agent_whose_machine_went_away_does_not_say_that_it_works() {
+    fn an_agent_whose_machine_went_away_says_no_state() {
         let mut work = Work {
             projects: vec![project(1, "shop", vec![tab(10, &[1])])],
             ..Work::default()
         };
-        work.statuses = vec![status(1, json!({ "state": "working" }))];
-        let mut machines = [
-            machine("mac", Work::default()),
-            machine("pc", owned('b', work)),
-        ];
-        let unsure = |machines: &[Machine]| {
-            let rows = listed(machines, None, &Folded::default(), &HashSet::new(), true, 0).rows;
-            let agent = rows.iter().find(|row| row.status.is_some()).unwrap();
-            agent.is_unsure()
-        };
-        assert!(!unsure(&machines));
-        machines[1].server = lost(&machines[1]);
-        assert!(unsure(&machines));
+        for state in ["working", "blocked"] {
+            work.statuses = vec![status(1, json!({ "state": state }))];
+            let mut machines = [
+                machine("mac", Work::default()),
+                machine("pc", owned('b', work.clone())),
+            ];
+            for is_folded in [false, true] {
+                let mut folded = Folded::default();
+                if is_folded {
+                    folded.turn(At(1).on(ProjectId(1)));
+                }
+                let says = |machines: &[Machine]| {
+                    let rows = listed(machines, None, &folded, &HashSet::new(), true, 0).rows;
+                    let mut rows = rows.iter();
+                    rows.any(|row| row.status.is_some() || row.beside.is_some())
+                };
+                machines[1].server = Server::Known(Arc::new(owned('b', work.clone())));
+                assert!(says(&machines));
+                machines[1].server = lost(&machines[1]);
+                assert!(!says(&machines));
+            }
+        }
     }
 
     #[test]
@@ -2290,6 +2293,66 @@ pub mod tests {
         let (rows, away, _) = said(&machines);
         assert_eq!(rows, all(true)[..2]);
         assert_eq!(away, [own]);
+    }
+
+    #[test]
+    fn a_new_window_has_the_rows_of_before_and_its_file_says_no_more_than_they_show() {
+        let folder = std::env::temp_dir().join(format!("kea-had-{}", std::process::id()));
+        let [mac, mut pc] = far_team();
+        let shop = &mut pc.projects[0];
+        shop.folders = vec![Text::Utf8("/secret/folder".to_owned())];
+        shop.notes_folder = Some(Text::Utf8("/secret/notes".to_owned()));
+        shop.tabs.push(tab(90, &[91, 92]));
+        let Layout::Split { parts, .. } = &mut shop.tabs.last_mut().unwrap().layout else {
+            panic!("two panes");
+        };
+        let contents = [
+            json!({ "terminal": { "program": 1, "command": "/secret/bin/fish", "state": { "running": { "pid": 1 } } } }),
+            json!({ "newer": "secret" }),
+        ];
+        for (part, content) in parts.iter_mut().zip(contents) {
+            let Layout::Pane(pane) = &mut part.layout else {
+                panic!("a pane");
+            };
+            pane.folder = Text::Utf8("/secret/folder".to_owned());
+            pane.content = serde_json::from_value(content).unwrap();
+        }
+        for task in &mut pc.tasks {
+            task.title = "secret".to_owned();
+        }
+        let asks = json!({ "state": "blocked", "app": "pi", "asks": "secret", "model": "secret" });
+        pc.statuses.push(status(92, asks));
+
+        let id = pc.machine.clone().unwrap();
+        let mut file = had::File::new(&folder, &id);
+        file.has(&pc);
+        file.ends();
+        let path = folder.join(format!("{}.json", String::from(id.clone())));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&path.metadata().unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
+
+        let mut machines = [machine("mac", mac), machine("pc", pc)];
+        let rows = |machines: &[Machine]| {
+            let listed = listed(machines, None, &Folded::default(), &HashSet::new(), true, 0);
+            let rows = listed.rows.iter();
+            let rows =
+                rows.map(|row| (row.is, row.tree, row.name.to_string(), row.sign, row.is_old));
+            rows.collect::<Vec<_>>()
+        };
+        machines[1].server = lost(&machines[1]);
+        let before = rows(&machines);
+        assert!(before.iter().any(|row| row.4));
+        let (_, work) = had::File::new(&folder, &id).read().unwrap();
+        machines[1].server = Server::Connecting(Some(Arc::new(work)));
+        assert_eq!(rows(&machines), before);
+
+        had::keep_only(&folder, std::slice::from_ref(&id));
+        assert!(path.exists());
+        had::keep_only(&folder, &[]);
+        assert!(!path.exists());
+        std::fs::remove_dir(&folder).unwrap();
     }
 
     /// A machine as one sees it.
@@ -2437,7 +2500,7 @@ pub mod tests {
             let mut machines = window(&pc, &mac);
             machines[mac_at.0].server = lost(&machines[mac_at.0]);
             let mut away = seen.clone();
-            away[3] = "├ build Needs you (Merge it) @ (crossed) mac ~".to_owned();
+            away[3] = "├ build (Merge it) @ (crossed) mac ~".to_owned();
             away[5] = from(here, "└ logs @ (crossed) mac ~");
             assert_eq!(said_of(&machines, lead, &open), away);
             assert_eq!(after(&machines, on(pc_at, 2)), Some(pc_at.on(TabId(30))));
@@ -2459,7 +2522,7 @@ pub mod tests {
                 assert_eq!(names(&machines), order);
             }
             // The window never knew the machine of its orchestrator.
-            machines[pc_at.0].server = Server::Connecting;
+            machines[pc_at.0].server = Server::Connecting(None);
             assert_eq!(names(&machines), ["shop", "logs", "build"]);
 
             // The project of its orchestrator is gone: it stands where the guests stand.
@@ -2577,7 +2640,7 @@ pub mod tests {
         );
         // The owner is not there, and then it is there without the project.
         let first = ["site", "server"];
-        machines[1].server = Server::Connecting;
+        machines[1].server = Server::Connecting(None);
         let away = ["shop (not connected)", "tests"];
         assert_eq!(places(&machines), [first, away].concat());
         machines[1] = machine("mac", owned('a', Work::default()));

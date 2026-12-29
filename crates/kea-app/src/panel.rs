@@ -302,7 +302,8 @@ fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
         lines.push(line(command, place, finds, Choice::Act(command.action)));
     }
     let others = machines.iter().enumerate().skip(1);
-    let others = others.filter(|(_, machine)| !matches!(machine.server, Server::Over { .. }));
+    let others =
+        others.filter(|(_, machine)| !matches!(machine.server, Server::Over { .. } | Server::Left));
     lines.extend(others.map(|(at, machine)| {
         let name = format!("Connect to {} again", machine.name);
         Line {

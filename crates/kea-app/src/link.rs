@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use kea_client::dropped::What;
 use kea_client::{
-    Command, Connection, Error, FooterWord, Look, Machine, MachineId, Notification, PaneId,
-    PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey, Question, Refused, Role,
-    StateCopy, Status, TabId, Task, Text,
+    Command, Computer, Connection, Error, FooterWord, Look, Machine, MachineId, Notification,
+    PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey, Question, Reason,
+    Refused, Role, StateCopy, Status, TabId, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -23,6 +23,7 @@ use tokio::time::sleep;
 
 use crate::editor::stream as editor;
 use crate::footer;
+use crate::had;
 use crate::pane::{self, Half, Reader};
 use crate::search;
 
@@ -41,16 +42,32 @@ pub enum Way {
         kea: PathBuf,
         profile: String,
     },
-    There(Machine),
+    There {
+        machine: Box<Machine>,
+        /// For one that the window knows only from the account. `None`: it is in the settings.
+        account: Option<OfAccount>,
+        /// The folder for what it had: see [`had`].
+        had: PathBuf,
+    },
+}
+
+/// Such a computer says nothing of its local projects, but for the work there of those that are here.
+#[derive(Clone)]
+pub struct OfAccount {
+    /// The only Kea that is right.
+    pub machine: MachineId,
+    pub here: MachineId,
 }
 
 /// The server of a machine as the window knows it. `Connecting` becomes one of the others. `Known` and
 /// `Silent` take turns, and become `Away` or `Over` when the connection ends. `Away` becomes `Known`, or
 /// `Over`, which is the end. The window starts a server only as it opens: one that is gone later can be one that
-/// somebody ended.
+/// somebody ended. Each of them becomes `Left` when the computer leaves the account, and `Connecting` when it is there
+/// again.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Server {
-    Connecting,
+    /// The first try, with what it had when an earlier window or this one was connected last.
+    Connecting(Option<Arc<Work>>),
     Known(Arc<Work>),
     /// Connected, but nothing has come for 2 seconds: the line is slow, or cut.
     Silent(Arc<Work>),
@@ -70,6 +87,8 @@ pub enum Server {
         why: String,
         work: Option<Arc<Work>>,
     },
+    /// It is not in the account any more, and nothing shows it.
+    Left,
 }
 
 /// Why no try can help.
@@ -104,6 +123,8 @@ pub struct Work {
     pub footer: Vec<FooterWord>,
     /// What the plugins that run can show in a pane.
     pub views: Vec<PluginView>,
+    /// The other computers of the account, as this machine knows them.
+    pub computers: Vec<Computer>,
 }
 
 impl Server {
@@ -111,14 +132,18 @@ impl Server {
     pub fn now(&self) -> Option<&Arc<Work>> {
         match self {
             Server::Known(work) | Server::Silent(work) => Some(work),
-            Server::Connecting | Server::Away { .. } | Server::Over { .. } => None,
+            Server::Connecting(_) | Server::Away { .. } | Server::Over { .. } | Server::Left => {
+                None
+            }
         }
     }
 
     /// What there is now, or was when the connection ended.
     pub fn last(&self) -> Option<&Arc<Work>> {
         match self {
-            Server::Away { work, .. } | Server::Over { work, .. } => work.as_ref(),
+            Server::Connecting(work) | Server::Away { work, .. } | Server::Over { work, .. } => {
+                work.as_ref()
+            }
             _ => self.now(),
         }
     }
@@ -126,8 +151,8 @@ impl Server {
     /// What is wrong with the connection, in two words.
     pub fn trouble(&self) -> Option<&'static str> {
         Some(match self {
-            Server::Known(_) => return None,
-            Server::Connecting
+            Server::Known(_) | Server::Left => return None,
+            Server::Connecting(_)
             | Server::Away {
                 is_hurried: true, ..
             } => "Connecting…",
@@ -143,7 +168,7 @@ impl Server {
     /// The same with the reason. `time`: as [`footer::time`].
     pub fn reason(&self, time: u64) -> Option<String> {
         match self {
-            Server::Known(_) | Server::Connecting => None,
+            Server::Known(_) | Server::Connecting(_) | Server::Left => None,
             Server::Silent(_) => Some("Nothing has come from it for 2 seconds.".to_owned()),
             Server::Away { since, why, .. } => {
                 let passed = footer::passed(*since, time);
@@ -246,7 +271,7 @@ impl Link {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let (tell, server) = watch::channel(Server::Connecting);
+        let (tell, server) = watch::channel(Server::Connecting(None));
         let (list, commands) = watch::channel(None);
         let (tab, shows) = watch::channel(None);
         let (is_home, home) = watch::channel(None);
@@ -264,7 +289,12 @@ impl Link {
             readers: JoinSet::new(),
             machine: match &way {
                 Way::Here { .. } => None,
-                Way::There(machine) => Some(machine.clone()),
+                Way::There { machine, .. } => Some(Machine::clone(machine)),
+            },
+            had: None,
+            account: match &way {
+                Way::There { account, .. } => account.clone(),
+                Way::Here { .. } => None,
             },
         };
         std::thread::spawn(move || runtime.block_on(follower.run(way)));
@@ -280,7 +310,7 @@ impl Link {
     /// Without a server: the test says what the server has, and gets what the window wants.
     #[cfg(test)]
     pub fn fake() -> (Link, watch::Sender<Server>, mpsc::UnboundedReceiver<Want>) {
-        let (tell, server) = watch::channel(Server::Connecting);
+        let (tell, server) = watch::channel(Server::Connecting(None));
         let (want, wanted) = mpsc::unbounded_channel();
         let commands = watch::channel(None).1;
         let link = Link {
@@ -291,6 +321,11 @@ impl Link {
             want,
         };
         (link, tell, wanted)
+    }
+
+    /// Ends the connection and all tries.
+    pub fn close(&mut self) {
+        self.want = mpsc::unbounded_channel().0;
     }
 
     /// False: the connection has ended, and none comes any more.
@@ -313,6 +348,9 @@ struct Follower {
     readers: JoinSet<()>,
     /// `None`: this one.
     machine: Option<Machine>,
+    /// Of another machine, once the window knows which Kea it is.
+    had: Option<had::File>,
+    account: Option<OfAccount>,
 }
 
 /// The window is gone.
@@ -329,7 +367,7 @@ impl Follower {
                 Ok(not_started) => self.here(&socket, not_started).await,
                 Err(closed) => Err(closed),
             },
-            Way::There(machine) => self.there(&machine).await,
+            Way::There { machine, had, .. } => self.there(&machine, &had).await,
         };
         let Ok((end, why)) = end else { return };
         let why = clean(&why);
@@ -387,18 +425,54 @@ impl Follower {
         }
     }
 
-    async fn there(&mut self, machine: &Machine) -> Result<(End, String), Closed> {
-        let (tell, wake, start) = (self.tell.clone(), self.wake.clone(), footer::time());
+    async fn there(&mut self, machine: &Machine, folder: &Path) -> Result<(End, String), Closed> {
+        let account = self.account.clone();
+        let only = account.as_ref().map(|account| &account.machine);
+        let known = only.cloned().or(machine.identity().ok().flatten());
+        self.had = known.map(|known| had::File::new(folder, &known));
+        // From when it was in the settings, it can have local projects.
+        let may_show = |work: &Work| match &account {
+            Some(OfAccount { here, .. }) => {
+                (work.projects.iter()).all(|project| project.is_shown_to(Some(here)))
+            }
+            None => true,
+        };
+        let before = self.had.as_mut().and_then(had::File::read);
+        let before = before.filter(|(_, work)| may_show(work));
+        if before.is_none() {
+            self.had.iter_mut().for_each(had::File::remove);
+        }
+        let start = before.as_ref().map_or_else(footer::time, |(seen, _)| *seen);
+        if let Some((_, work)) = before {
+            self.says(Server::Connecting(Some(Arc::new(work))));
+        }
+        let (tell, wake, line) = (self.tell.clone(), self.wake.clone(), self.line.clone());
+        let says = format!(
+            "{} is not connected. Kea connects by itself",
+            machine.name()
+        );
         let tries = move |status: &Status| {
             if let Status::Waiting { why, .. } = status {
+                // A row that is only remembered can be open already.
+                line.send_replace(Line::Down(says.clone()));
                 away(&tell, &wake, start, why);
             }
         };
-        let mut link = self.meanwhile(machine.wait(Role::App, tries)).await?;
+        let first = async {
+            match only {
+                Some(only) => machine.wait_for(only, Role::App, tries).await,
+                None => machine.wait(Role::App, tries).await,
+            }
+        };
+        let mut link = self.meanwhile(first).await?;
         loop {
             let lost = match link {
                 Ok(ref link) => {
                     self.asks_home(link.connection().clone());
+                    let met = link.connection().identity();
+                    if !self.had.as_ref().is_some_and(|had| had.is_of(met)) {
+                        self.had = Some(had::File::new(folder, met));
+                    }
                     self.follow(link.connection()).await?
                 }
                 Err(error) => {
@@ -409,6 +483,11 @@ impl Follower {
             let name = machine.name();
             let says = format!("Lost the connection to {name}. Kea connects again by itself");
             self.line.send_replace(Line::Down(says));
+            match &lost {
+                // That computer limits this one now, so nothing of it may show.
+                Error::Refused(refused) if refused.reason == Reason::NotAllowed => self.forget(),
+                _ => self.had.iter_mut().for_each(had::File::ends),
+            }
             let now = footer::time();
             away(&self.tell, &self.wake, now, &lost);
             let (tell, wake) = (self.tell.clone(), self.wake.clone());
@@ -445,6 +524,16 @@ impl Follower {
                 },
             }
         }
+    }
+
+    fn forget(&mut self) {
+        self.had.iter_mut().for_each(had::File::remove);
+        self.copy = StateCopy::default();
+        // Whoever comes next says what is wrong.
+        self.tell.send_if_modified(|now| {
+            *now = Server::Connecting(None);
+            false
+        });
     }
 
     fn hurry(&self) {
@@ -491,8 +580,18 @@ impl Follower {
     async fn follow(&mut self, connection: &Connection) -> Result<Error, Closed> {
         connection.looks(self.look.borrow_and_update().clone());
         let after = self.copy.position().cloned();
-        let mut changes = match connection.subscribe(after).await {
+        let changes = match self.account.is_some() {
+            true => connection.subscribe_account(after).await,
+            false => connection.subscribe(after).await,
+        };
+        let mut changes = match changes {
             Ok(changes) => changes,
+            // It would say more than it may, so the window does not ask in another way.
+            Err(Error::Refused(refused)) if refused.reason == Reason::UnknownMessage => {
+                let why =
+                    "the Kea there is too old to show its projects of the account. Update it there";
+                return Ok(Error::Unreachable(why.to_owned()));
+            }
             Err(error) => return Ok(error),
         };
         self.line.send_replace(Line::Up(connection.clone()));
@@ -519,7 +618,7 @@ impl Follower {
                         self.copy = StateCopy::default();
                         return Ok(error);
                     }
-                    self.says(Server::Known(Arc::new(Work {
+                    let work = Arc::new(Work {
                         machine: Some(connection.identity().clone()),
                         projects: shown(self.copy.projects()),
                         order: self.copy.order().to_vec(),
@@ -529,7 +628,12 @@ impl Follower {
                         notifications: self.copy.notifications().to_vec(),
                         footer: self.copy.footer().to_vec(),
                         views: self.copy.views().to_vec(),
-                    })));
+                        computers: self.copy.computers().to_vec(),
+                    });
+                    if let Some(had) = &mut self.had {
+                        had.has(&work);
+                    }
+                    self.says(Server::Known(work));
                     has.send_replace(self.copy.position().map_or(0, |position| position.revision));
                 }
                 Ok(()) = self.look.changed() => {

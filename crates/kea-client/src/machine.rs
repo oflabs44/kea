@@ -139,6 +139,15 @@ impl Machine {
         }
     }
 
+    /// Another computer of the person's account, with the name that it says it has, which can be any text. It is
+    /// reached only over a connection that it made to the server here, so [`Machine::wait_for`] must say which Kea it
+    /// is.
+    pub fn of_account(profile: &Profile, host: &str, id: &MachineId) -> Result<Machine, String> {
+        let mut machine = settings::by_name(profile, host, &String::from(id.clone()))?;
+        machine.through(profile.socket()?);
+        Ok(machine)
+    }
+
     /// The pane that this program says it runs in.
     pub fn caller(&self) -> Option<&There> {
         self.caller.as_deref()
@@ -280,6 +289,16 @@ impl Machine {
     /// that stays open: the machine can sleep now and come later. It starts no server there.
     pub async fn wait(&self, role: Role, mut tell: impl FnMut(&Status)) -> Result<Link, Error> {
         self.reach(&role, Status::Trying(1), None, &mut tell).await
+    }
+
+    /// The same, but only this Kea is right, and nothing is remembered.
+    pub async fn wait_for(
+        &self,
+        only: &MachineId,
+        role: Role,
+        mut tell: impl FnMut(&Status),
+    ) -> Result<Link, Error> {
+        (self.reach(&role, Status::Trying(1), Some(only), &mut tell)).await
     }
 
     /// The way to it, from this state to its end. `only`: the one Kea that is right, whatever is remembered.
@@ -539,7 +558,9 @@ impl Machine {
             return Error::NoServer;
         }
         let is_wrong = |(_, e): &(String, Error)| matches!(e, Error::WrongMachine(_));
-        let (all, any) = (failed.iter().all(is_wrong), failed.iter().any(is_wrong));
+        let any = failed.iter().any(is_wrong);
+        // One without an address can still make a connection to here.
+        let all = any && failed.iter().all(is_wrong);
         let refused = |(_, e): &(String, Error)| matches!(e, Error::SignInRefused(_));
         let refused = failed.iter().any(refused);
         let mut why: String = (failed.iter())
@@ -555,7 +576,7 @@ impl Machine {
         if let Some(no_back) = no_back {
             why += &format!("\n  a connection from there to here: {no_back}");
         }
-        if matches!(self.from, From::Name) {
+        if matches!(self.from, From::Name) && !self.addresses.is_empty() {
             why += &format!(
                 "\n'{}' is in no settings file, so ssh got it as it is. See 'kea machine --help'",
                 self.name
