@@ -72,7 +72,9 @@ fn it_is_done_only_when_the_link_saw_it() {
     assert!(!off.status.success());
     let why = String::from_utf8(off.stderr).unwrap();
     assert!(
-        why.contains("off for the project, but this conversation is still connected: a dialog"),
+        why.contains(&format!(
+            "off for the project, but pane {pane} is still connected"
+        )),
         "{why}"
     );
     assert!(why.contains("Disconnect this session"), "{why}");
@@ -90,7 +92,10 @@ fn what_an_agent_that_works_cannot_do_now_happens_when_it_rests() {
     assert_eq!(is(&home), json!(["on", null]));
     let (_, reason, why) = home.fails(&["project", "remote-control", "shop", "off"]);
     assert_eq!(reason, "no_link");
-    assert!(why.contains("does not know if"), "{why}");
+    assert!(
+        why.contains(&format!("does not know if pane {pane}")),
+        "{why}"
+    );
     says(&home, pane, "one", "off", "");
     asks(&home, pane, "stopped", "message stopped")();
     let (_, reason, why) = home.fails(&on);
@@ -129,4 +134,75 @@ fn each_conversation_and_each_new_server_gets_what_the_project_wants_once() {
         next(&home, pane, "three", "off", "20"),
         json!(["on", "shop"])
     );
+}
+
+#[test]
+fn off_looks_at_each_agent_of_the_project() {
+    let (home, _server, before) = leads();
+    let now = tab(&home, DOES);
+    says(&home, before, "one", "on", "");
+    says(&home, now, "two", "off", "");
+    home.run(&["pane", "orchestrator", &now.to_string()]);
+
+    let ends_with = |old: &str| {
+        says(&home, before, "one", old, "");
+        let off = switches(&home, "off");
+        assert_eq!(next(&home, now, "two", "off", "20"), json!(["off", "shop"]));
+        says(&home, now, "two", "off", "");
+        let off = off.join().unwrap();
+        let why = String::from_utf8(off.stderr).unwrap();
+        assert_eq!(off.status.success(), old == "off", "{old}: {why}");
+        why
+    };
+    let why = ends_with("on");
+    assert!(
+        why.contains(&format!("pane {before} is still connected")),
+        "{why}"
+    );
+    let shown = home.run(&["project", "remote-control", "shop"]);
+    let why = shown["why"].as_str().unwrap();
+    assert!(why.contains(&format!("pane {before} is still")), "{why}");
+    for old in ["asked", "unknown"] {
+        let why = ends_with(old);
+        assert!(
+            why.contains(&format!("does not know if pane {before}")),
+            "{old}: {why}"
+        );
+    }
+    ends_with("off");
+
+    // Also when nobody leads.
+    says(&home, before, "one", "on", "");
+    home.run(&["pane", "orchestrator", &now.to_string(), "--off"]);
+    let off = ["project", "remote-control", "shop", "off"];
+    assert_eq!(home.fails(&off).1, "no_answer");
+}
+
+#[test]
+fn an_agent_that_began_to_work_gets_it_again_and_an_open_command_is_not_off() {
+    let (home, _server, pane) = leads();
+    says(&home, pane, "one", "off", "");
+    let on = switches(&home, "on");
+    assert_eq!(next(&home, pane, "one", "off", "20"), json!(["on", "shop"]));
+    // The link saw that a turn began.
+    says(&home, pane, "one", "asked", "");
+    says(&home, pane, "one", "off", "");
+    let on = on.join().unwrap();
+    let why = String::from_utf8(on.stderr).unwrap();
+    assert!(why.contains("when it rests"), "{why}");
+    assert_eq!(next(&home, pane, "one", "off", "20"), json!(["on", "shop"]));
+
+    // It runs the command now, and that takes long.
+    says(&home, pane, "one", "asked", " --why slow");
+    assert_eq!(is(&home), json!(["on", "asked"]));
+    let off = switches(&home, "off");
+    assert_eq!(
+        next(&home, pane, "one", "asked", "20"),
+        json!(["off", "shop"])
+    );
+    says(&home, pane, "one", "asked", " --why open");
+    let off = off.join().unwrap();
+    assert!(!off.status.success());
+    let why = String::from_utf8(off.stderr).unwrap();
+    assert!(why.contains("can still connect"), "{why}");
 }

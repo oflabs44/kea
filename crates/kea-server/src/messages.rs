@@ -28,7 +28,7 @@ use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::opening::Opening;
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
-use crate::remote_control::Linked;
+use crate::remote_control::{Connection, Linked};
 use crate::resume::is_id;
 use crate::threads::Threads;
 use crate::{file, opening, remote_control, sys, tasks, threads};
@@ -814,8 +814,8 @@ fields! {
         timeout: Option<Time>,
         /// The ID of the conversation that the agent has. With it, the link says that it can open another one
         conversation: Option<String>,
-        /// Whether remote control is on in the agent now. With it, the link says that it can switch it
-        remote_control: Option<RemoteControl>,
+        /// How remote control is in the agent now. With it, the link says that it can switch it
+        remote_control: Option<Connection>,
         /// Why the link could not switch it
         why: Option<String>,
     }

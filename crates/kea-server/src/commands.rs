@@ -517,7 +517,7 @@ fields! {
         agent: Option<Harness>,
         /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
         model: Option<String>,
-        /// The person can follow the orchestrator from their phone: its remote control is on from each start. Only Claude Code has it. 'project remote-control' changes it later
+        /// The person can follow the orchestrator from their phone: its remote control is on from each start. Only Claude Code has it. An agent may ask for it only when the person asked for it. 'project remote-control' changes it later
         remote_control: Option<bool>,
     }
 

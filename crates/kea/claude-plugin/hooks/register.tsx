@@ -1,7 +1,7 @@
 // Written by `kea guide claude`. It shows the file that the person looks at in Kea above the input of
 // Claude Code, tells the model of it with each prompt, and puts the messages of other agents in.
 // Adapted from Kea v1 (`claude-plugin/hooks/register.tsx`).
-import type { EngineInterface, PromptOrigin, Register } from 'claude-code'
+import type { CommandRunResult, EngineInterface, PromptOrigin, Register } from 'claude-code'
 
 /** What `kea claude sees` says. */
 type Sees = { label: string; file?: string; line?: number }
@@ -134,37 +134,114 @@ async function rest($: EngineInterface) {
 
 type Switch = 'on' | 'off'
 
-/** Whether the person can follow this conversation from another device now. */
-async function remote_control($: EngineInterface): Promise<Switch | undefined> {
-  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
-  if (breakdown?.isPersistedOffBox === undefined) return undefined
-  return breakdown.isPersistedOffBox ? 'on' : 'off'
-}
+/** The remote control of this conversation. Claude Code says only if it is connected now, and `off` must be sure. */
+type Remote =
+  /** This module just started, and Claude Code can connect by itself, such as after `--resume`. */
+  | 'new'
+  /** Nobody is connected, and nothing here can still connect. */
+  | 'off'
+  /** A `/remote-control` is open here, and can still connect. */
+  | 'asked'
+  | 'on'
+  /** The person ended it in the dialog, and it is still connected for a moment. */
+  | 'ending'
+  /** Not connected now, but Claude Code can connect again by itself, such as after a lost network. */
+  | 'unknown'
 
-/** Which conversation is here, and whether its remote control is on. */
-async function has($: EngineInterface): Promise<string[]> {
-  const remote = await remote_control($).catch(() => undefined)
-  return [`--conversation=${await $.session.id()}`, ...(remote === undefined ? [] : [`--remote-control=${remote}`])]
-}
+let remote: Remote = 'new'
+let began: number | undefined
 
+const LONGEST_START = 60_000
 const LONGEST_SWITCH = 15_000
+/** What `/remote-control` answers after "Disconnect this session". With other words, `off` stays unsure. */
+const DISCONNECTED = 'Remote Control disconnected'
+
+/** Looks how it is now. */
+async function look($: EngineInterface): Promise<Remote> {
+  const now = await $.clock.now()
+  began ??= now
+  // Claude Code says `true` too when it cannot tell.
+  const is = (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.isPersistedOffBox
+  if (is === undefined) return 'unknown'
+  if (is) remote = remote === 'ending' ? 'ending' : 'on'
+  else if (remote === 'ending') remote = 'off'
+  else if (remote === 'on') remote = 'unknown'
+  else if (remote === 'new' && now - began >= LONGEST_START) remote = 'off'
+  return remote
+}
+
+/** Somebody runs `/remote-control` here, and `run` ends with it: also when its dialog closed. */
+async function ask($: EngineInterface, run: () => Promise<CommandRunResult>): Promise<CommandRunResult> {
+  await look($).catch(() => {})
+  if (remote !== 'on') remote = 'asked'
+  void say_conversation($).catch(() => {})
+  let done: CommandRunResult | undefined
+  try {
+    done = await run()
+    return done
+  } finally {
+    if (done?.text?.includes(DISCONNECTED)) remote = 'ending'
+    // It connects a moment later, or never.
+    else if (remote === 'asked') remote = 'unknown'
+    void settle($).catch(() => {})
+  }
+}
+
+/** Kea hears it when it changed, and not a minute later. */
+async function settle($: EngineInterface) {
+  const before = remote
+  for (let waited = 0; waited < LONGEST_SWITCH && (await look($)) === before; waited += FIRST_WAIT) {
+    await $.clock.sleep(FIRST_WAIT)
+  }
+  await say_conversation($)
+}
+
+/** In the words of Kea. */
+const SAYS = { new: 'unknown', off: 'off', asked: 'asked', on: 'on', ending: 'on', unknown: 'unknown' } as const
+
+/** Which conversation is here, and how its remote control is. */
+async function has($: EngineInterface): Promise<string[]> {
+  const is = await look($).catch((): Remote => 'unknown')
+  return [`--conversation=${await $.session.id()}`, `--remote-control=${SAYS[is]}`]
+}
 
 /** Kea wants it so for its project, named `name`. It types nothing, and what somebody has half typed stays. */
 async function switch_remote_control($: EngineInterface, to: Switch, name: string) {
   let why: string | undefined
   try {
+    const before = await look($)
     // With one that is on, the command would open a dialog.
-    if ((await remote_control($)) === to) return say_conversation($)
-    if (to === 'on') {
-      // The first time ever, it opens a dialog, and does not end before somebody answered.
-      void $.command.run({ command: 'remote-control', args: name }).catch(no => (why = `${no}`))
-    } else {
+    if (before === to) return say_conversation($)
+    if (to === 'off') {
       // Claude Code has no other way for this conversation alone. A setting could end it too, but it is one for all
       // conversations of the person.
       why = 'only the person can end this connection'
+    } else if (before === 'asked') {
+      why = 'a /remote-control is open there already'
+    } else {
+      // Kea knows it before it runs, so that nobody hears "off" meanwhile.
+      remote = 'asked'
+      await say_conversation($).catch(() => {})
+      // Claude Code would keep the command until the turn ends, and nobody can take it back. Kea asks again.
+      const now = await $.session.info().catch(() => undefined)
+      if (stopped || now?.state?.status !== 'idle') {
+        if (remote === 'asked') remote = before
+        return say_conversation($)
+      }
+      // The first time ever, it opens a dialog, and does not end before somebody answered.
+      void $.command.run({ command: 'remote-control', args: name }).then(
+        () => {
+          if (remote === 'asked') remote = 'unknown'
+        },
+        no => {
+          // It did not run.
+          if (remote === 'asked') remote = before
+          why = `${no}`
+        },
+      )
     }
     for (let waited = 0; why === undefined && waited < LONGEST_SWITCH; waited += FIRST_WAIT) {
-      if ((await remote_control($)) === to) return say_conversation($)
+      if ((await look($)) === to) return say_conversation($)
       await $.clock.sleep(FIRST_WAIT)
     }
   } catch (no) {
@@ -174,7 +251,7 @@ async function switch_remote_control($: EngineInterface, to: Switch, name: strin
   $.ui.log(
     to === 'on'
       ? `Kea could not switch remote control on here: ${why}`
-      : 'Remote control is off for this project, but this conversation is still connected. To end it: "Disconnect this session" in /remote-control, or archive the session on the phone',
+      : 'Remote control is off for this project, but this conversation is still connected, or can connect again. To end it: "Disconnect this session" in /remote-control, or archive the session on the phone',
   )
   return say_conversation($, why)
 }
@@ -370,7 +447,7 @@ export const register: Register = on => {
 
   on('command.run', ($, e, next) => {
     void hear($, e.origin).catch(() => {})
-    return next(e)
+    return e.command === 'remote-control' ? ask($, () => next(e)) : next(e)
   }).catch(($, e, next) => next(e))
 
   on('prompt.submit', async ($, e, next) => {
