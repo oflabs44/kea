@@ -371,9 +371,9 @@ impl Resumes {
             // It knows best, also when it says that there is nothing.
             kept.from = From::Start;
             if let Ok(Says::Command(command)) = report.says {
-                let folders = sys::variable_of(report.process, kea_claude::PLUGINS);
-                let folders = folders.unwrap_or_default();
-                let (command, unknown) = match agreed(command, &args, &folders) {
+                let own = |name| sys::variable_of(report.process, name).unwrap_or_default();
+                let (folders, home) = (own(kea_claude::PLUGINS), own("HOME"));
+                let (command, unknown) = match agreed(command, &args, &folders, &home) {
                     Agreed::As(command) => (command, None),
                     Agreed::Unknown(option) => (Vec::new(), Some(option)),
                     Agreed::Not => return,
@@ -485,8 +485,9 @@ enum Agreed {
 
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
 /// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
-/// something, so with it nothing comes back. `folders`: the list of plugin folders in the environment of the process.
-fn agreed(command: Vec<String>, args: &[String], folders: &str) -> Agreed {
+/// something, so with it nothing comes back. `folders` and `home`: the list of plugin folders and the home folder in the
+/// environment of the process.
+fn agreed(command: Vec<String>, args: &[String], folders: &str, home: &str) -> Agreed {
     let command = by_name(command);
     let words: Vec<_> = command.iter().map(String::as_str).collect();
     let options = match words[..] {
@@ -505,8 +506,15 @@ fn agreed(command: Vec<String>, args: &[String], folders: &str) -> Agreed {
         return Agreed::Not;
     }
     // Claude Code that starts itself again, such as after `/tui`, says the folders of the environment as options too.
-    let folders: Vec<_> = std::env::split_paths(folders).collect();
-    let given = |folder: &str| folders.iter().any(|one| one.as_os_str() == folder);
+    // The environment can have `~`, which the option has resolved. Paths are equal with and without a slash at the end.
+    let resolved = |folder: &Path| match folder.strip_prefix("~") {
+        Ok(rest) => Path::new(home).join(rest),
+        Err(_) => folder.to_owned(),
+    };
+    let folders: Vec<_> = std::env::split_paths(folders)
+        .map(|folder| resolved(&folder))
+        .collect();
+    let given = |folder: &str| folders.contains(&resolved(Path::new(folder)));
     match options.among(args, given) {
         Agreed::As(said_again) => Agreed::As([&command[..1], &said_again, &command[1..]].concat()),
         other => other,
@@ -936,7 +944,7 @@ mod tests {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let agreed = |report: &str, args: &str| {
             let (report, args) = (words(report), words(args));
-            let command = is_of(&report, &args).then(|| agreed(report, &args, "/k:/w"));
+            let command = is_of(&report, &args).then(|| agreed(report, &args, "/k:~/w/:~", "/h"));
             match command {
                 Some(Agreed::As(command)) => command.join(" "),
                 Some(Agreed::Unknown(option)) => format!("unknown {option}"),
@@ -985,7 +993,7 @@ mod tests {
             // As Claude Code starts itself again: what the environment gives is left out.
             (
                 goes_on,
-                "/a/claude --resume 7 --plugin-dir /k --plugin-dir /own --plugin-dir=/w --no-chrome",
+                "/a/claude --resume 7 --plugin-dir /k/ --plugin-dir /own --plugin-dir=/h/w --plugin-dir /h --no-chrome",
                 "claude --plugin-dir /own --no-chrome --resume 7",
             ),
             // Not the agent, or nobody knows its arguments.
@@ -1007,7 +1015,7 @@ mod tests {
             assert_eq!(agreed(report, args), wanted, "{report}, of {args}");
         }
         // One that is gone.
-        assert_eq!(super::agreed(words(goes_on), &[], ""), Agreed::Not);
+        assert_eq!(super::agreed(words(goes_on), &[], "", ""), Agreed::Not);
     }
 
     #[test]

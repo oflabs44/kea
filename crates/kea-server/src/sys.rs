@@ -409,11 +409,22 @@ pub fn host_name() -> String {
 mod args_tests {
     use super::*;
 
+    /// The program of the test below.
+    #[test]
+    fn sleeps_when_asked() {
+        if std::env::var_os("KEA_TEST_SLEEPS").is_some() {
+            std::thread::sleep(Duration::from_secs(1000));
+        }
+    }
+
     #[test]
     fn the_words_of_a_process_stay_whole() {
-        let mut sleeps = Command::new("sleep")
-            .arg("1000")
-            .env("KEA_TEST_ONE", "a=b:c")
+        // Not a program of Apple, such as `sleep`: macOS hides the environment of those.
+        let program = std::env::current_exe().unwrap();
+        let mut sleeps = Command::new(&program)
+            .args(["--exact", "sys::args_tests::sleeps_when_asked"])
+            .env("KEA_TEST_SLEEPS", "a=b:c")
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -421,10 +432,12 @@ mod args_tests {
         while args.is_empty() && std::time::Instant::now() < until {
             args = args_of(sleeps.id());
         }
-        let one = variable_of(sleeps.id(), "KEA_TEST_ONE");
+        let one = variable_of(sleeps.id(), "KEA_TEST_SLEEPS");
         sleeps.kill().unwrap();
         sleeps.wait().unwrap();
-        assert_eq!(args, ["sleep", "1000"]);
+        let program = program.to_string_lossy();
+        let name = "sys::args_tests::sleeps_when_asked";
+        assert_eq!(args, [&program, "--exact", name]);
         assert_eq!(one.as_deref(), Some("a=b:c"));
         let own: Vec<_> = std::env::args().collect();
         assert_eq!(args_of(std::process::id()), own);
