@@ -1902,7 +1902,7 @@ pub mod tests {
             "- sh",
             "+ 1 hidden",
             "v bar",
-            "- sh (for sh)",
+            "- sh (for sh) @ mac",
         ];
         assert_eq!(said(&work, 1, &folded), open);
         folded.turn(HERE.on(ProjectId(1)));
@@ -1912,9 +1912,9 @@ pub mod tests {
         work.projects[0].tabs.remove(0);
         let alone = [
             "v shop",
-            "- sh",
-            "├ sh (task 1)",
-            "└ sh* (task 5)",
+            "- sh @ mac",
+            "├ sh (task 1) @ mac",
+            "└ sh* (task 5) @ mac",
             "+ 1 hidden",
             "v bar",
             "- sh",
