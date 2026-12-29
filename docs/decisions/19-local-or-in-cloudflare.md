@@ -2,7 +2,11 @@
 
 Decided by Oladayo on 28 December 2026: "just buld the projects in artifacts! do not make any rule!" And: "we could only have a checkbox for local and if it is not local then it is then done in cloudflare".
 
-**Added by [decision 20](20-project-owns-conversations.md):** the conversations of a project live where the project lives. That is not built.
+**Added by [decision 20](20-project-owns-conversations.md)** (29 December 2026; not built):
+
+- A project in the account is called **remote**. Its conversations are there too, and so is its code that is not pushed.
+- Made local, a project is deleted in the account, also its Git repository, after everything arrived and one line said so. Below, "Made local, or removed" says what Kea does today.
+- Removing a project deletes nothing. Today, its tasks and threads go.
 
 ## Decision
 
@@ -24,7 +28,7 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - **A computer is off, or has no network:** it goes on alone, and does the rest when it is back. That counts for names and for removed projects too.
 - **Two computers take the same task:** the first one has it. The other one is refused, or hears it when it is connected again.
 - **Made local, or removed:** the project goes from the other computers. Where it has panes or open tasks, it stays, as a local one of that computer. The folders and the repository stay, because Kea deletes no work.
-- **A project of today with helpers on another computer goes to the account:** nothing starts again. What it had there is in the project now, with the same panes, programs, and tasks, and the lead hears each result once. A task that was done before stays only where it was done.
+- **A local project with helpers on another computer goes to the account** (such helpers [end with decision 20](20-project-owns-conversations.md)): nothing starts again. What it had there is in the project now, with the same panes, programs, and tasks, and the lead hears each result once. A task that was done before stays only where it was done.
 - **In the window, it is one project,** also when it is on two computers. Its tabs and agents say where they run. Those of another computer are there when the window is connected to that one, as before (`[machines]` in the settings).
 - **A newer Kea can bring a newer Worker.** `kea cloud show` then says to run `kea cloud login` again. While the login is valid, that asks nothing.
 
@@ -35,7 +39,3 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - An older Kea does not know where the project is, and drops that when it saves. The project then counts as removed on that computer. So update all computers, and do not go back.
 - Git 2.38 or newer. For the login also Node.js 22.19 or newer, with pnpm or npm: they run `cf`, Cloudflare's own tool.
 - The login asks Cloudflare for four rights: to read the user and the accounts, to write Workers, and to write Artifacts. It is only for Kea, in the folder of the profile, and a login of your own with `cf` stays as it is.
-
-## Later
-
-Starting an agent on another computer with unfinished code.
