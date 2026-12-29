@@ -1900,15 +1900,17 @@ fn a_local_project_never_shows_in_the_copy_of_it_in_an_account() {
     first.first_joins(&one);
     one.call(&["project", "new", "shop", "--local"]);
     one.call(&["project", "local", "shop", "--off"]);
-    eventually("the first has it", || first.names() == ["shop"]);
-    second.first_joins(&one);
-    eventually("the second has it", || second.names() == ["shop"]);
     let agreed_on = |known: &str| {
         let account = fs::read_to_string(one.folder().join("cloud.json")).unwrap();
         let account: Value = serde_json::from_str(&account).unwrap();
         account["known"].to_string().contains(known)
     };
-    eventually("both agree on it", || agreed_on("shop"));
+    eventually("the first has it", || first.names() == ["shop"]);
+    // Also written down: nobody can join another account in that moment.
+    eventually("the first agrees on it", || agreed_on("shop"));
+    second.first_joins(&one);
+    eventually("the second has it", || second.names() == ["shop"]);
+    eventually("the second agrees on it", || agreed_on("shop"));
     one.call(&["project", "local", "shop"]);
     eventually("it is only here", || second.names().is_empty());
 

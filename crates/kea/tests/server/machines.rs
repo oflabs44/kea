@@ -1196,6 +1196,7 @@ fn a_command_that_stays_rests_after_a_refused_sign_in() {
             echo refused >> "$near/refused"
             echo 'me@pc: Permission denied (publickey).' >&2; exit 255
         fi
+        echo through >> "$near/through"
         far"#,
     );
     let _near_server = near.serve();
@@ -1207,6 +1208,11 @@ fn a_command_that_stays_rests_after_a_refused_sign_in() {
     let mut follow = follow.unwrap();
     eventually("it follows", || {
         fs::metadata(&output).is_ok_and(|file| file.len() > 0)
+    });
+    // Two of the server, and one of the command. The server would try again after one that is refused while the command
+    // gets through: the keys can be unlocked by then.
+    eventually("no connection is on its way", || {
+        fs::read_to_string(near.path.join("through")).is_ok_and(|all| all.lines().count() == 3)
     });
     fs::write(near.path.join("locked"), "").unwrap();
     near.end_every_ssh();
