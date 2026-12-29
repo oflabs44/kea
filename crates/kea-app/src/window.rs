@@ -66,7 +66,7 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Block, Folded, HeldOver, Landing, Shimmer, Sidebar, Waiting};
+use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Waiting};
 use crate::tasks::Tasks;
 use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -187,7 +187,8 @@ pub struct Window {
     kept_of: Vec<MachineId>,
     pub theme: Theme,
     shown: Shown,
-    pub folded: Folded,
+    /// The project at the bottom of the sidebar that is open: only while the person is there.
+    open: Option<On<ProjectId>>,
     /// Of the project that the person drags in the sidebar, while it would move.
     pub landing: Option<(ProjectKey, Landing)>,
     /// The same, of a drag that ended because the keys went, and when.
@@ -893,14 +894,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let has_sidebar = area.x > 0.0;
     let mut card = None;
     let sidebar = has_sidebar.then(|| {
-        let listed = sidebar::listed(
-            &s.machines,
-            s.focus(),
-            &s.folded,
-            &s.seen,
-            s.is_slow,
-            s.time,
-        );
+        let listed = sidebar::listed(&s.machines, s.focus(), s.open, &s.seen, s.is_slow, s.time);
         let about = about::Card {
             machines: &s.machines,
             rows: &listed.rows,
@@ -1310,7 +1304,7 @@ impl Window {
             theme: Theme::new(&settings.now, colours.now.clone()),
             colours,
             shown,
-            folded: Folded::default(),
+            open: None,
             landing: None,
             cut: None,
             glides: false,
@@ -2241,7 +2235,11 @@ impl Window {
         let focus = self.focus();
         let mut order = self.project_places();
         let before = std::mem::replace(&mut self.machines[at.0].server, server);
-        self.folded.keep(&sidebar::blocks(&self.machines));
+        // One that left the bottom comes back there as one row.
+        let open = self.open.and_then(|open| self.block_of(open));
+        if !open.is_some_and(|block| block.section == Section::Bottom) {
+            self.open = None;
+        }
         // One that comes or goes changes no order.
         let mut after = self.project_places();
         after.retain(|(_, key)| order.iter().any(|(_, one)| one == key));
@@ -2337,12 +2335,10 @@ impl Window {
 
     /// The person went to the pane that has the keys now.
     fn went(&mut self, now: f64) {
-        if let Some(project) = self.project_in_front() {
-            let blocks = sidebar::blocks(&self.machines);
-            if let Some(block) = blocks.iter().find(|block| block.has(project)) {
-                self.folded.went(block);
-            }
-        }
+        // Another one at the bottom is one row again.
+        let block = self.block_in_front();
+        let block = block.filter(|block| block.section == Section::Bottom);
+        self.open = block.map(|block| block.head());
         if let Some(empty) = &mut self.empty {
             empty.does.went(now);
         }
@@ -4023,8 +4019,8 @@ impl Window {
             }
             Action::Fold => {
                 if let Some(block) = self.block_in_front() {
-                    let (head, section) = (block.turns(&self.folded), block.section);
-                    self.folded.turn(head, section);
+                    let head = block.head();
+                    self.turn_project(head, tx);
                 }
             }
             Action::ProjectUp => self.shift_project(-1),
@@ -4080,16 +4076,55 @@ impl Window {
         own.map(|(_, key)| key).collect()
     }
 
-    fn project_in_front(&self) -> Option<On<ProjectId>> {
-        let (project, _) = self.project()?;
-        Some(project.machine.on(project.id.id))
-    }
-
     /// The project of the shown tab, as the sidebar has it.
     fn block_in_front(&self) -> Option<Block<'_>> {
-        let project = self.project_in_front()?;
+        let (project, _) = self.project()?;
+        self.block_of(project.machine.on(project.id.id))
+    }
+
+    fn block_of(&self, project: On<ProjectId>) -> Option<Block<'_>> {
         let mut blocks = sidebar::blocks(&self.machines).into_iter();
         blocks.find(|block| block.has(project))
+    }
+
+    /// Folds a project, or opens it.
+    pub fn turn_project(&mut self, project: On<ProjectId>, tx: &mut Tx) {
+        let Some(block) = self.block_of(project) else {
+            return;
+        };
+        let (key, is_folded) = (block.key(), block.is_folded(self.open));
+        match (block.section, key) {
+            (Section::Bottom, key) => {
+                self.open = is_folded.then_some(project);
+                // The bottom can be too low for all that opens there.
+                if let Some(key) = key {
+                    tx.scroll_into_view(sidebar::place_of(&key));
+                }
+            }
+            (Section::List, Some(key)) => {
+                let mut args = Map::new();
+                if is_folded {
+                    args.insert("off".to_owned(), json!(true));
+                }
+                self.change_project("project.fold", &key, args);
+            }
+            (Section::List, None) => {}
+        }
+    }
+
+    /// The server of this machine keeps how the sidebar is, also for the projects of the others.
+    fn change_project(
+        &self,
+        command: &'static str,
+        project: &ProjectKey,
+        mut args: Map<String, Value>,
+    ) {
+        args.insert("project".to_owned(), json!(project));
+        let among = self.project_places().into_iter().map(|(_, key)| key);
+        args.insert("among".to_owned(), json!(among.collect::<Vec<_>>()));
+        let failed = self.failed.0.clone();
+        let failed = Box::new(move |why| drop(failed.send(why)));
+        drop(self.want(command.into(), HERE, args, failed));
     }
 
     /// Where a project lands that somebody holds there. `is_below`: over the lower half of another one.
@@ -4111,7 +4146,6 @@ impl Window {
         Landing::new((section, &all), project, to)
     }
 
-    /// The server of this machine keeps the order, also for the projects of the others.
     pub fn move_project(&self, project: &ProjectKey, landing: Landing) {
         let (to, value) = match landing {
             Landing::Before(next) => ("before", json!(next)),
@@ -4119,14 +4153,8 @@ impl Window {
             Landing::Into(Section::Bottom) => ("bottom", json!(true)),
             Landing::Into(Section::List) => ("top", json!(true)),
         };
-        let mut args = Map::new();
-        args.insert("project".to_owned(), json!(project));
-        args.insert(to.to_owned(), value);
-        let among = self.project_places().into_iter().map(|(_, key)| key);
-        args.insert("among".to_owned(), json!(among.collect::<Vec<_>>()));
-        let failed = self.failed.0.clone();
-        let failed = Box::new(move |why| drop(failed.send(why)));
-        drop(self.want("project.move".into(), HERE, args, failed));
+        let args = Map::from_iter([(to.to_owned(), value)]);
+        self.change_project("project.move", project, args);
     }
 
     /// Drops the project also where the desktop takes the keys for a moment when somebody lets go, as Sway does: Rune
@@ -6423,7 +6451,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.press("new-tab-0-1001");
         let args = json!({ "project": 1001, "app": "empty" });
         assert_eq!(fake.called(), [("tab.new", args)]);
-        assert_eq!(fake.window.state.folded, Folded::default());
+        assert_eq!(fake.called(), []);
     }
 
     #[test]
@@ -6968,11 +6996,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.types("b");
             assert_eq!(fake.typed_into(), [pane]);
         }
-        // Folded, `bar` is where the first tab was, and the window still shows the same tab.
-        fake.press("project-0-1");
-        fake.press("project-0-2");
-        assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
-        assert_eq!(fake.called(), []);
     }
 
     #[test]
@@ -8431,6 +8454,16 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.waits_for(1.0);
     }
 
+    fn folds(fake: &mut Fake, folded: Vec<ProjectKey>) {
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let work = Work {
+            folded,
+            ..Work::clone(work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+    }
+
     fn drag(fake: &mut Fake, from: &str, to: (f32, f32)) {
         let from = middle(fake, from);
         fake.window.pointer_move(from.0, from.1);
@@ -8520,7 +8553,16 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-0-1", near);
         assert!(is_open(&fake));
         release(&mut fake, near);
+        // The server keeps it, so a new window has it too.
+        let args = json!({ "project": shop, "among": all });
+        assert_eq!(fake.called(), [("project.fold", args)]);
+        folds(&mut fake, vec![shop.clone()]);
         assert!(!is_open(&fake));
+        fake.press("project-0-1");
+        let args = json!({ "project": shop, "off": true, "among": all });
+        assert_eq!(fake.called(), [("project.fold", args)]);
+        folds(&mut fake, Vec::new());
+        assert!(is_open(&fake));
         assert_eq!(moves(&mut fake), [] as [Value; 0]);
 
         // What has a press of its own is no handle, and it still works after a drag.
@@ -8559,7 +8601,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let y = |fake: &Fake, key: &str| middle(fake, key).1;
         let place = y(&fake, "project-0-2");
         assert!(y(&fake, "project-1-1") < 100.0 && place > 580.0);
-        fake.press("project-1-1");
+        folds(&mut fake, vec![key_of('b', 1)]);
         assert_eq!(y(&fake, "project-0-2"), place);
 
         // One is open at a time, and a second click folds it.
@@ -8676,7 +8718,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
             let y = |fake: &Fake, key: &str| middle(fake, key).1;
             let (first, last) = (y(&fake, "project-0-1"), y(&fake, "project-1-1"));
-            order_is(&mut fake, vec![bar, shop, site]);
+            order_is(&mut fake, vec![bar.clone(), shop, site]);
             // The tab goes with its project.
             let (head, tab) = (y(&fake, "project-1-1"), y(&fake, "tab-1-10"));
             assert_eq!(head < last - 1.0 && head > first + 1.0, !is_calm);
@@ -8691,7 +8733,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             }
             assert!((before - first).abs() < 0.1 && !fake.window.animating());
             let tab = y(&fake, "tab-0-10");
-            fake.press("project-1-1");
+            folds(&mut fake, vec![bar.clone()]);
             assert!(y(&fake, "tab-0-10") < tab - 10.0);
             let folded = y(&fake, "tab-0-10");
             fake.waits_for(0.5);

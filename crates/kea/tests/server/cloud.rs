@@ -494,6 +494,24 @@ fn says_one_turn(home: &Home) -> (String, PathBuf) {
     (claude.to_str().unwrap().to_owned(), file)
 }
 
+/// It has another key then.
+#[test]
+fn a_project_keeps_its_place_in_the_sidebar_when_it_goes_to_the_account_and_back() {
+    let one = Home::new();
+    let server = one.serve();
+    let cloud = Cloud::start(&one);
+    cloud.first_joins(&one);
+    one.call(&["project", "new", "shop", "--local"]);
+    one.call(&["project", "move", "shop", "--bottom"]);
+    one.call(&["project", "fold", "shop"]);
+    for flags in [&["--off"][..], &[]] {
+        one.call(&[&["project", "local", "shop"], flags].concat());
+        let state = server.client().state();
+        let key = state.projects[0].key(&state.machine);
+        assert_eq!([&state.bottom, &state.folded], [&vec![key.clone()]; 2]);
+    }
+}
+
 /// The account gives a new ID, and the other computer a new number. Its conversations are of the same project.
 #[test]
 fn a_project_that_comes_back_has_its_conversations() {

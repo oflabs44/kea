@@ -882,6 +882,9 @@ pub struct Changed {
     /// Those at the bottom of the sidebar, always whole: see [`crate::state::State::bottom`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bottom: Vec<ProjectKey>,
+    /// The folded ones, always whole: see [`crate::state::State::folded`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<ProjectKey>,
     /// The projects that are new or different, whole.
     pub changed: Vec<Project>,
     /// Every worker, always all of them.

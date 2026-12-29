@@ -95,6 +95,12 @@ pub fn all() -> Registry {
          window of this computer, and `project list` has the same order",
         project_move,
     );
+    all.add(
+        "project.fold",
+        "Fold a project in the sidebar, so that it is one row, or open it again. It stays so after a new start. It is \
+         for the window of this computer, with a key as for `project move`",
+        project_fold,
+    );
     all.add_work(
         "project.remove",
         "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
@@ -601,6 +607,15 @@ fields! {
         /// To the top of the list
         top: Option<bool>,
         /// For the window: the keys of all projects that it shows, in their order
+        among: ProjectKeys,
+    }
+
+    struct ProjectFold {
+        /// The project
+        project: ProjectRef,
+        /// It is open again
+        off: Option<bool>,
+        /// For the window: the keys of all projects that it shows
         among: ProjectKeys,
     }
 
@@ -2977,6 +2992,13 @@ fn project_move(draft: &mut Draft, args: ProjectMove) -> Result<Nothing, Refusal
     Ok(Nothing {})
 }
 
+fn project_fold(draft: &mut Draft, args: ProjectFold) -> Result<Nothing, Refusal> {
+    let is_folded = args.off != Some(true);
+    let among = args.among.0;
+    (draft.model).fold(&args.project, is_folded, &among, &draft.machine)?;
+    Ok(Nothing {})
+}
+
 async fn project_remove(
     core: Arc<Core>,
     args: ProjectRemove,
@@ -3079,7 +3101,7 @@ fn remove_project(draft: &mut Draft, project: &ProjectRef) -> Result<(), Refusal
         return refuse(Reason::NotEmpty, why);
     }
     let gone = draft.model.projects.remove(at).key(&draft.machine);
-    draft.model.forget_place(&gone);
+    draft.model.forget_in_sidebar(&gone);
     Ok(())
 }
 

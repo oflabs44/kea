@@ -822,6 +822,9 @@ pub struct State {
     /// Those that the person fixed to the bottom of the sidebar, in their order there. None of them is in `order`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bottom: Vec<ProjectKey>,
+    /// Those of the list that the person folded. At the bottom, a window says itself which one is open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<ProjectKey>,
     /// Every worker that the server knows of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,

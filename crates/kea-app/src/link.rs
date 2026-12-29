@@ -114,6 +114,8 @@ pub struct Work {
     pub order: Vec<ProjectKey>,
     /// Those at the bottom of the sidebar, in their order there.
     pub bottom: Vec<ProjectKey>,
+    /// Those that are folded in the list.
+    pub folded: Vec<ProjectKey>,
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
     pub questions: Vec<Question>,
@@ -625,6 +627,7 @@ impl Follower {
                         projects: shown(self.copy.projects()),
                         order: self.copy.order().to_vec(),
                         bottom: self.copy.bottom().to_vec(),
+                        folded: self.copy.folded().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
                         tasks: self.copy.tasks().to_vec(),

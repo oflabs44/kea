@@ -215,6 +215,8 @@ pub struct Model {
     pub order: Vec<ProjectKey>,
     /// Those at the bottom of the sidebar. A key is in one of the two at most.
     pub bottom: Vec<ProjectKey>,
+    /// Those that are folded in the list.
+    pub folded: Vec<ProjectKey>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
     /// What programs say that they do. It is never saved: the next server reads it again from what
@@ -371,7 +373,8 @@ impl Model {
         let old = project.key(machine);
         let before = std::mem::replace(&mut project.place, place);
         let new = project.key(machine);
-        for key in self.order.iter_mut().chain(&mut self.bottom) {
+        let all = self.order.iter_mut().chain(&mut self.bottom);
+        for key in all.chain(&mut self.folded) {
             if *key == old {
                 *key = new.clone();
             }
@@ -383,9 +386,35 @@ impl Model {
         self.order.contains(key) || self.bottom.contains(key)
     }
 
-    pub fn forget_place(&mut self, gone: &ProjectKey) {
-        self.order.retain(|key| key != gone);
-        self.bottom.retain(|key| key != gone);
+    fn forget_place(&mut self, project: &ProjectKey) {
+        self.order.retain(|key| key != project);
+        self.bottom.retain(|key| key != project);
+    }
+
+    /// The project is gone, so the sidebar knows nothing of it any more.
+    pub fn forget_in_sidebar(&mut self, gone: &ProjectKey) {
+        self.forget_place(gone);
+        self.folded.retain(|key| key != gone);
+    }
+
+    /// `among`: as for [`Model::move_project`].
+    pub fn fold(
+        &mut self,
+        project: &ProjectRef,
+        is_folded: bool,
+        among: &[ProjectKey],
+        machine: &MachineId,
+    ) -> Result<(), Refusal> {
+        let key = self.key(project, machine)?;
+        let is_known = self.position(project).is_ok() || among.contains(&key);
+        if !is_known && !self.has_place(&key) {
+            return refuse(Reason::NoSuchProject, "there is no such project");
+        }
+        self.folded.retain(|one| *one != key);
+        if is_folded {
+            self.folded.push(key);
+        }
+        Ok(())
     }
 
     /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
@@ -2929,6 +2958,7 @@ mod tests {
             })],
             order: Vec::new(),
             bottom: Vec::new(),
+            folded: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             linked: BTreeMap::new(),
@@ -2970,6 +3000,7 @@ mod tests {
                 projects: Vec::new(),
                 order: Vec::new(),
                 bottom: Vec::new(),
+                folded: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
                 linked: BTreeMap::new(),
@@ -3007,6 +3038,7 @@ mod tests {
             projects: Vec::new(),
             order: Vec::new(),
             bottom: Vec::new(),
+            folded: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
             linked: BTreeMap::new(),

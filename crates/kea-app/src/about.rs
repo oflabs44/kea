@@ -626,8 +626,7 @@ mod tests {
             ..Work::default()
         };
         let machines = [machine("pc", work)];
-        let folded = sidebar::Folded::default();
-        let listed = sidebar::listed(&machines, None, &folded, &HashSet::new(), true, 0);
+        let listed = sidebar::listed(&machines, None, None, &HashSet::new(), true, 0);
         let card = Card {
             machines: &machines,
             rows: &listed.rows,
@@ -654,8 +653,7 @@ mod tests {
                 ..Work::default()
             };
             let machines = [machine("pc", work(here)), machine("mac", work(there))];
-            let folded = sidebar::Folded::default();
-            let listed = sidebar::listed(&machines, None, &folded, &HashSet::new(), true, 0);
+            let listed = sidebar::listed(&machines, None, None, &HashSet::new(), true, 0);
             let card = Card {
                 machines: &machines,
                 rows: &listed.rows,

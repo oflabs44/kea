@@ -329,6 +329,7 @@ fn changed(revision: u64) -> Changed {
         projects: Vec::new(),
         order: Vec::new(),
         bottom: Vec::new(),
+        folded: Vec::new(),
         changed: Vec::new(),
         workers: Vec::new(),
         statuses: Vec::new(),

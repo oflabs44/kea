@@ -416,3 +416,33 @@ fn a_project_stays_at_the_bottom_until_the_person_brings_it_back() {
     home.call(&["project", "remove", "d"]);
     assert_eq!(server.client().state().bottom, []);
 }
+
+#[test]
+fn a_folded_project_is_folded_after_a_restart_too() {
+    let home = Home::new();
+    let server = home.serve();
+    for name in ["a", "b"] {
+        home.call(&["project", "new", "--local", name]);
+    }
+    let state = server.client().state();
+    let key = |at: usize| state.projects[at].key(&state.machine);
+    home.call(&["project", "fold", "a"]);
+    home.call(&["project", "fold", "b"]);
+    home.call(&["project", "fold", "b"]);
+    assert_eq!(
+        home.fails(&["project", "fold", "nope"]).1,
+        "no_such_project"
+    );
+    server.kill();
+    let server = home.serve();
+    assert_eq!(server.client().state().folded, [key(0), key(1)]);
+    home.call(&["project", "fold", "a", "--off"]);
+    assert_eq!(server.client().state().folded, [key(1)]);
+
+    // One of another computer, as a window names it.
+    let far = format!("{}:7", "f".repeat(32));
+    let args = json!({ "project": far, "among": [far] });
+    server.client().call("project.fold", args).unwrap();
+    home.call(&["project", "remove", "b"]);
+    assert_eq!(server.client().state().folded, [ProjectKey::from(far)]);
+}

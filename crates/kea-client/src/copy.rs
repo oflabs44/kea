@@ -16,6 +16,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         projects,
         order,
         bottom,
+        folded,
         mut changed,
         workers,
         statuses,
@@ -37,6 +38,7 @@ pub fn join(before: Changed, after: Changed) -> Changed {
         projects,
         order,
         bottom,
+        folded,
         changed,
         workers,
         statuses,
@@ -58,6 +60,7 @@ pub struct StateCopy {
     projects: Vec<Project>,
     order: Vec<ProjectKey>,
     bottom: Vec<ProjectKey>,
+    folded: Vec<ProjectKey>,
     workers: Vec<Worker>,
     statuses: Vec<PaneStatus>,
     seen: Option<Seen>,
@@ -87,6 +90,11 @@ impl StateCopy {
     /// The projects at the bottom of it.
     pub fn bottom(&self) -> &[ProjectKey] {
         &self.bottom
+    }
+
+    /// Those that the person folded.
+    pub fn folded(&self) -> &[ProjectKey] {
+        &self.folded
     }
 
     pub fn workers(&self) -> &[Worker] {
@@ -139,6 +147,7 @@ impl StateCopy {
             projects,
             order,
             bottom,
+            folded,
             changed,
             workers,
             statuses,
@@ -161,6 +170,7 @@ impl StateCopy {
         self.projects = projects;
         self.order = order;
         self.bottom = bottom;
+        self.folded = folded;
         self.workers = workers;
         self.statuses = statuses;
         self.seen = seen.map(|seen| *seen);
