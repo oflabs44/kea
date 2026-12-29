@@ -7,12 +7,12 @@ use std::ops::Range;
 use kea_client::theme::{self, CONTRAST, mix};
 use kea_nvim::screen::Cell;
 use kea_term::Rgb;
-use rune::{El, TextStyle, el, row, text};
+use rune::{El, el, row, text};
 
 use super::gutter::Part;
 use super::look::{Look, Mark};
 use crate::draw::rgb;
-use crate::theme::Theme;
+use crate::theme::{Theme, in_row};
 
 /// With fewer cells than this, words that are cut say nothing.
 const LEAST: usize = 12;
@@ -100,10 +100,7 @@ impl Words {
         if self.says.is_empty() {
             return None;
         }
-        let font = TextStyle {
-            size: theme.font.size.min(h * 0.6),
-            ..theme.font
-        };
+        let font = in_row(theme.font, h);
         let left = (self.col + 1) as f32 * w;
         let says = text(self.says.clone()).font(font).color(rgb(self.color));
         let more = (self.more > 0).then(|| {

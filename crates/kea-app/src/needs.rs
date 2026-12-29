@@ -11,7 +11,7 @@ use crate::layout::{EDGE, ROW, Rect, SMALL_BUTTON, STEP, TITLE, round};
 use crate::machine::{At, Machine, On};
 use crate::sidebar;
 use crate::team::Teams;
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::window::{Window, cross};
 
 /// So long an agent waits before its row comes, in seconds. One that goes on by itself shows nothing.
@@ -162,7 +162,7 @@ pub fn view(
         return None;
     }
     // As in the card of the sidebar.
-    let body = sized(theme.font, -1.0);
+    let body = theme.font;
     let tall = theme.medium.line_height + LINES + body.line_height + 2.0 * STEP;
     let shown = shown(whole.len(), tall, below);
     let width = WIDTH.min(area.w - 2.0 * EDGE);

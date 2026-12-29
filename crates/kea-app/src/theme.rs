@@ -16,15 +16,23 @@ pub struct Theme {
     pub grounds: Grounds,
     /// The one of [`Theme::grounds`] that the words and layers of this theme are for.
     pub ground: Ground,
-    /// For Kea's own words, and for the name of what is active.
+    /// The styles of Kea's own words, from small to large: see [`size`]. This one is for all that is not below.
     pub font: TextStyle,
     pub strong: TextStyle,
-    /// For the name of what one chose in a list.
+    /// For what stands out from the words around it: the title of a pane or a card, and a button.
     pub medium: TextStyle,
-    /// For a second line below a name.
-    pub small: TextStyle,
-    /// For what one asks a person, larger than the rest.
-    pub question: TextStyle,
+    /// For what is quiet beside a text that one reads, such as a time in a thread.
+    pub aside: TextStyle,
+    /// For the name of a row that one goes to.
+    pub name: TextStyle,
+    /// For the name of a group of rows.
+    pub group: TextStyle,
+    /// For a field that one looks for something with.
+    pub field: TextStyle,
+    /// For what one asks a person, and who wrote a text.
+    pub title: TextStyle,
+    /// For what a whole page is about, such as a task.
+    pub head: TextStyle,
     /// For the name of a key.
     pub key: TextStyle,
     /// For terminals.
@@ -73,6 +81,23 @@ pub fn look(colours: &Colours) -> Look {
     }
 }
 
+/// The sizes of Kea's own words, in points more than the size of the person, which is 14 by default. There are no
+/// others: `docs/design/README.md` says why.
+pub mod size {
+    /// Nothing is smaller: its letters are as high as those of the text of macOS.
+    pub const BODY: f32 = 0.0;
+    pub const NAME: f32 = 1.0;
+    /// Also the text of a Markdown page.
+    pub const TITLE: f32 = 2.0;
+    pub const HEAD: f32 = 4.0;
+    /// The second and the first heading of a Markdown page.
+    pub const CHAPTER: f32 = 8.0;
+    pub const PAGE: f32 = 15.0;
+}
+
+/// Code in a text, to the size of that text: so the small letters of both fonts are equally high.
+pub const CODE: f32 = 0.93;
+
 /// As in the design: a text of 13 has rows of 18.
 const ROWS: f64 = 18.0 / 13.0;
 
@@ -81,11 +106,12 @@ pub fn row_of(size: f32) -> f32 {
     row(f64::from(size), ROWS)
 }
 
-/// A font of the UI in another size, from the one that the person set.
-pub fn sized(style: TextStyle, more: f32) -> TextStyle {
-    let size = style.size + more;
-    let new = TextStyle::new(size, style.weight).family(style.family);
-    new.lh(row_of(size))
+/// For words in a row of code, which can be too low for them.
+pub fn in_row(style: TextStyle, height: f32) -> TextStyle {
+    TextStyle {
+        size: style.size.min(height * 0.7),
+        ..style
+    }
 }
 
 /// Every row begins on a whole point, so that lines stay sharp.
@@ -96,12 +122,11 @@ fn row(size: f64, line_height: f64) -> f32 {
 impl Theme {
     pub fn new(settings: &Settings, colours: Colours) -> Theme {
         let family = Family::intern(&settings.ui_font.family);
-        let ui = |more, weight| {
-            let size = settings.ui_font.size + more;
+        let ui = |more: f32, weight| {
+            let size = settings.ui_font.size + f64::from(more);
             let style = TextStyle::new(size as f32, weight).family(family);
             style.lh(row(size, ROWS))
         };
-        let font = ui(0.0, 400.0);
         // The ligatures of the font that comes with the app are as wide as their characters, so each stays in its
         // cells.
         let code = Family::intern(&format!("{}, {MONO}", settings.font.family));
@@ -115,12 +140,16 @@ impl Theme {
             ground: grounds.content,
             grounds,
             colours,
-            font,
-            strong: ui(0.0, 600.0),
-            medium: ui(0.0, 500.0),
-            small: ui(-1.5, 400.0),
-            question: ui(2.0, 600.0),
-            key: ui(0.0, 600.0).family(code),
+            font: ui(size::BODY, 400.0),
+            strong: ui(size::BODY, 600.0),
+            medium: ui(size::BODY, 500.0),
+            aside: ui(size::NAME, 400.0),
+            name: ui(size::NAME, 500.0),
+            group: ui(size::NAME, 600.0),
+            field: ui(size::TITLE, 400.0),
+            title: ui(size::TITLE, 600.0),
+            head: ui(size::HEAD, 600.0),
+            key: ui(size::BODY, 600.0).family(code),
             mono: mono(settings.terminal.line_height),
             text: mono(settings.line_height),
             current_line: settings.current_line,

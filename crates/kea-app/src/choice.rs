@@ -255,7 +255,7 @@ pub fn show(shown: Shown, theme: &Theme) -> El {
     if !opens.is_empty() {
         let (question, height) = words(
             QUESTION.to_owned(),
-            theme.question,
+            theme.title,
             theme.ink,
             width - 2.0 * INSIDE,
         );
@@ -315,7 +315,7 @@ pub fn start(
         Some(name) => format!("No project on {name} yet"),
         None => "No project yet".to_owned(),
     };
-    let (says, height) = words(says, theme.question, theme.ink, width - 2.0 * INSIDE);
+    let (says, height) = words(says, theme.title, theme.ink, width - 2.0 * INSIDE);
     let is = if has_keys { Is::Chosen } else { Is::Ready };
     let new = button("New project", Rank::Main, is, theme)
         .key("new-project-here")

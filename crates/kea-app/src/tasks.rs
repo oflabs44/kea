@@ -22,7 +22,7 @@ use crate::panel::{Choice, Lists, step};
 use crate::shortcuts::InList;
 use crate::sidebar::{self, APART, BETWEEN, SIDE, Waiting, named, resting};
 use crate::team::{self, Teams};
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::tools;
 use crate::window::{Which, Window, bar, cross};
 
@@ -627,7 +627,7 @@ impl Window {
                 Of::All => "No tasks yet.",
                 Of::Project(_) => "No tasks in this project.",
             };
-            let says = text(says).font(theme.font).color(rgb(theme.quiet));
+            let says = text(says).font(theme.aside).color(rgb(theme.quiet));
             row().w_full().h(room).center().px(EDGE).child(says)
         } else if reads {
             row()
@@ -762,7 +762,7 @@ impl Window {
         let is_mixed = self.only(page).is_none();
         let teams = Teams::new(&self.machines);
         let groups = groups.iter().enumerate().map(|(nth, (group, own))| {
-            let name = named(group.name(), sized(theme.strong, 0.5), theme.ink);
+            let name = named(group.name(), theme.group, theme.ink);
             let head = row().h(layout::ROW).px(SIDE).items_center().child(name);
             let rows = own.iter().map(|item| {
                 let project = is_mixed.then(|| project_of(&self.machines, item.0, item.1));
@@ -804,10 +804,10 @@ impl Window {
             Some(project) => format!("{project}  ·  {says}"),
             None => says,
         };
-        let title = text(task.title.clone()).font(sized(theme.medium, 1.0));
+        let title = text(task.title.clone()).font(theme.name);
         let title = title.color(rgb(color)).max_lines(2).min_w(0.0).grow(1.0);
         let ring = is_working.then(|| el().pt(2.0).child(agent::working(theme)));
-        let fact = text(says.clone()).font(sized(theme.font, -0.5));
+        let fact = text(says.clone()).font(theme.aside);
         let fact = fact.color(rgb(theme.quiet)).min_w(0.0).truncate();
         let label = format!("{}, {}, {says}", task.title, word(task));
         let line = col()
@@ -875,8 +875,8 @@ impl Window {
             .flatten()
             .collect::<Vec<_>>()
             .join("  ·  ");
-        let facts = text(facts).font(theme.font).color(rgb(theme.quiet));
-        let title = text(task.title.clone()).font(sized(theme.strong, 4.0));
+        let facts = text(facts).font(theme.aside).color(rgb(theme.quiet));
+        let title = text(task.title.clone()).font(theme.head);
         let title = title.color(rgb(theme.ink)).wrap().w_full();
         let words = col()
             .grow(1.0)
@@ -953,7 +953,7 @@ impl Window {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let quiet = |says: &str| {
             text(says.to_owned())
-                .font(theme.font)
+                .font(theme.aside)
                 .color(rgb(theme.quiet))
         };
         let whole = match page.whole()? {
@@ -1049,10 +1049,8 @@ impl Window {
                 _ => None,
             };
             let name = wrote(&teams, &self.machines, id.machine, by);
-            let name = text(name)
-                .font(sized(theme.strong, 1.0))
-                .color(rgb(theme.ink));
-            let word = word.map(|word| text(word).font(theme.medium).color(rgb(theme.ink)));
+            let name = text(name).font(theme.title).color(rgb(theme.ink));
+            let word = word.map(|word| text(word).font(theme.name).color(rgb(theme.ink)));
             let when = since.map(|since| quiet(&ago(since, self.time)).nowrap());
             let head = row().h(HEAD).gap(STEP).items_center();
             let head = head
@@ -1083,7 +1081,7 @@ impl Window {
         });
         let more = short.map(|_| fold(page.shows_rest, theme));
         let until = task.done_when.as_deref().map(|until| {
-            let name = text("Done when").font(theme.medium).color(rgb(theme.quiet));
+            let name = text("Done when").font(theme.name).color(rgb(theme.quiet));
             let says = written("task-done-when", until, width, theme);
             col().w(width).pt(EDGE + 2.0).child(name).child(says)
         });
@@ -1123,7 +1121,7 @@ impl Window {
         };
         let says = format!("{says}  ·  {}", ago(task.since, self.time));
         let says = text(says)
-            .font(theme.font)
+            .font(theme.aside)
             .color(rgb(theme.quiet))
             .wrap()
             .w_full();
@@ -1169,7 +1167,7 @@ fn written(key: &str, source: &str, width: f32, theme: &Theme) -> El {
 /// Opens and folds the rest of a long brief. The arrow keys do it too.
 fn fold(is_open: bool, theme: &Theme) -> El {
     let name = if is_open { "Show less" } else { "Show more" };
-    let says = text(name).font(theme.medium).color(rgb(theme.quiet));
+    let says = text(name).font(theme.name).color(rgb(theme.quiet));
     row()
         .key("task-fold")
         .role("button")
