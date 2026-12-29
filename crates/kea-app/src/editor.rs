@@ -30,8 +30,7 @@ use kea_nvim::{Value, field};
 use kea_term::{Cell, CursorShape, Rgb, Width};
 use rune::text::advance;
 use rune::{
-    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, Tx, WheelEvent, col, el, grid,
-    icon, text,
+    Drag, El, GridRow, Mods, Phase, PointerButton, Shape, Tx, WheelEvent, col, el, grid, icon, text,
 };
 use tokio::sync::oneshot;
 
@@ -47,7 +46,7 @@ use crate::pane::Contact;
 use crate::scrollbar::{Part as Seen, ScrollBar};
 use crate::shortcuts::InList;
 use crate::terminal::{Shows, unfinished};
-use crate::theme::Theme;
+use crate::theme::{Theme, in_row};
 use crate::window::{Window, cell};
 use card::{Pointer, Shown};
 use gutter::{Change, Gutter, Line, Part};
@@ -1602,11 +1601,7 @@ impl Sheet {
                 1 => "1 line".to_owned(),
                 lines => format!("{lines} lines"),
             };
-            // In a low row, the words are smaller too.
-            let font = TextStyle {
-                size: theme.font.size.min(h * 0.6),
-                ..theme.font
-            };
+            let font = in_row(theme.small, h);
             let width = advance(&says, font) + 2.0 * CHIP;
             let free = 1.5 * w;
             let wanted = col as f32 * w + free;

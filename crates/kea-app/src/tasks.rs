@@ -22,7 +22,7 @@ use crate::panel::{Choice, Lists, step};
 use crate::shortcuts::InList;
 use crate::sidebar::{self, APART, BETWEEN, SIDE, Waiting, named, resting};
 use crate::team::{self, Teams};
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::tools;
 use crate::window::{Which, Window, bar, cross};
 
@@ -762,7 +762,7 @@ impl Window {
         let is_mixed = self.only(page).is_none();
         let teams = Teams::new(&self.machines);
         let groups = groups.iter().enumerate().map(|(nth, (group, own))| {
-            let name = named(group.name(), sized(theme.strong, 0.5), theme.ink);
+            let name = named(group.name(), theme.group, theme.ink);
             let head = row().h(layout::ROW).px(SIDE).items_center().child(name);
             let rows = own.iter().map(|item| {
                 let project = is_mixed.then(|| project_of(&self.machines, item.0, item.1));
@@ -804,10 +804,10 @@ impl Window {
             Some(project) => format!("{project}  ·  {says}"),
             None => says,
         };
-        let title = text(task.title.clone()).font(sized(theme.medium, 1.0));
+        let title = text(task.title.clone()).font(theme.name);
         let title = title.color(rgb(color)).max_lines(2).min_w(0.0).grow(1.0);
         let ring = is_working.then(|| el().pt(2.0).child(agent::working(theme)));
-        let fact = text(says.clone()).font(sized(theme.font, -0.5));
+        let fact = text(says.clone()).font(theme.font);
         let fact = fact.color(rgb(theme.quiet)).min_w(0.0).truncate();
         let label = format!("{}, {}, {says}", task.title, word(task));
         let line = col()
@@ -876,7 +876,7 @@ impl Window {
             .collect::<Vec<_>>()
             .join("  ·  ");
         let facts = text(facts).font(theme.font).color(rgb(theme.quiet));
-        let title = text(task.title.clone()).font(sized(theme.strong, 4.0));
+        let title = text(task.title.clone()).font(theme.head);
         let title = title.color(rgb(theme.ink)).wrap().w_full();
         let words = col()
             .grow(1.0)
@@ -1049,9 +1049,7 @@ impl Window {
                 _ => None,
             };
             let name = wrote(&teams, &self.machines, id.machine, by);
-            let name = text(name)
-                .font(sized(theme.strong, 1.0))
-                .color(rgb(theme.ink));
+            let name = text(name).font(theme.group).color(rgb(theme.ink));
             let word = word.map(|word| text(word).font(theme.medium).color(rgb(theme.ink)));
             let when = since.map(|since| quiet(&ago(since, self.time)).nowrap());
             let head = row().h(HEAD).gap(STEP).items_center();

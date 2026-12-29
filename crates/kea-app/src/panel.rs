@@ -14,9 +14,7 @@ use kea_client::{
 use kea_nvim::command::{CommandLine, Kind, List, Source};
 use kea_nvim::talk::{self, Answer};
 use rune::text::measure;
-use rune::{
-    El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
-};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::agent::{self, Sign, word};
 use crate::call::Call;
@@ -802,11 +800,7 @@ impl Panel {
     /// `count`: of what was found, or the machine.
     fn field(&self, count: Option<String>, theme: &Theme) -> El {
         let asks = self.asks();
-        let font = TextStyle {
-            weight: theme.font.weight,
-            ..theme.question
-        };
-        let field = text_input(&self.typed, font)
+        let field = text_input(&self.typed, theme.field)
             .key("find")
             .label(asks.clone())
             .single_line()
@@ -1108,7 +1102,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
             height.min(most as f32 * measure("M", &[], font, None).1)
         }
     };
-    let mut head = height(says, theme.question, 4) + 2.0 * ABOVE;
+    let mut head = height(says, theme.title, 4) + 2.0 * ABOVE;
     if !more.is_empty() {
         head += height(more, theme.font, 8) + 4.0;
     }
@@ -1191,7 +1185,7 @@ pub fn question(asked: &Asked, id: On<PaneId>, home: &Home, shows: &Shows) -> Op
         .gap(4.0)
         .child(
             text(says.to_owned())
-                .font(theme.question)
+                .font(theme.title)
                 .color(rgb(theme.ink))
                 .w_full()
                 .wrap()

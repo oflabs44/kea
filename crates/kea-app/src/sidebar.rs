@@ -33,7 +33,7 @@ use crate::page;
 use crate::panel::{Choice, Lists};
 use crate::tasks;
 use crate::team::{self, Agent, LEAD, Of, Stands, Teams, shown};
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::tools::{self, Names, Tool};
 use crate::window::{Which, Window, cross};
 
@@ -85,9 +85,9 @@ const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
 const OVER_STATE: f32 = (layout::SMALL_BUTTON - STATE) / 2.0;
 /// A row that says its computer has two lines: the first one in its top [`FIRST`], and the computer below the name.
-pub const TWO: f32 = 46.0;
+pub const TWO: f32 = 48.0;
 pub const FIRST: f32 = 30.0;
-pub const SECOND: f32 = 16.0;
+pub const SECOND: f32 = 18.0;
 /// The band of light over the name of an agent that works: how wide it is with its soft sides, and how far it goes. That
 /// is the same for each name, also a short one, so that all of them are one movement.
 const BAND: f32 = 40.0;
@@ -1225,7 +1225,7 @@ fn dragged(row: El, key: &ProjectKey, name: &str) -> El {
     let row = row.drag_payload(key.clone());
     row.drag_preview(move |s: &Window| {
         let theme = &s.theme;
-        let name = named(&name, sized(theme.strong, 0.5), theme.ink);
+        let name = named(&name, theme.group, theme.ink);
         let card = rune::row().w_full().h_full().px(SIDE).items_center();
         let card = card.radius(round::CONTROL).fill(rgb(theme.floats));
         ground::lifted(ground::outlined(card, theme), theme).child(name)
@@ -1459,7 +1459,7 @@ impl Row<'_> {
                 self.filled(line, ink, shimmer, theme)
             }
             Is::Done(id) => {
-                let name = named(&self.name, sized(theme.font, -1.0), theme.quiet);
+                let name = named(&self.name, theme.font, theme.quiet);
                 line.key(format!("done-{}-{}", id.machine.0, id.id.0))
                     .pl(words)
                     .on_press(move |s: &mut Window| s.find(Lists::Done(id)))
@@ -1489,11 +1489,7 @@ impl Row<'_> {
             let sign = sign.view(self.status, true, theme).opacity(strength);
             self.aged(row().mr(STEP).child(sign))
         });
-        let font = match self.tree {
-            Tree::None => sized(theme.medium, 1.0),
-            Tree::On { .. } => sized(theme.medium, 0.5),
-        };
-        let name = self.written(words, font, ink, shimmer, theme);
+        let name = self.written(words, theme.name, ink, shimmer, theme);
         let name = row().grow(1.0).min_w(0.0).items_center().child(name);
         line.pl(left)
             .children(sign)
@@ -1541,7 +1537,7 @@ impl Row<'_> {
 
     /// The name of a project, and what one must know of its agents, as far as there is room.
     fn heading(&self, theme: &Theme) -> El {
-        let (strong, font) = (sized(theme.strong, 0.5), sized(theme.font, -1.0));
+        let (strong, font) = (theme.group, theme.small);
         let wide = |says: &str, font| measure(says, &[], font, None).0.ceil();
         // The plus, the sign of the state, and the two signs behind the name.
         let ends = STEP + STATE + layout::SMALL_BUTTON + 2.0 * (layout::icon::TINY + GAP);

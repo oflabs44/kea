@@ -6414,7 +6414,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let all = fake.window.elements();
         let of = |key: &str| ends(&all, key);
         let high = |key: &str| of(key).1 - of(key).0;
-        assert_eq!((high("tab-0-10"), high("tab-1-10")), (32.0, 46.0));
+        assert_eq!((high("tab-0-10"), high("tab-1-10")), (32.0, 48.0));
         assert_eq!(of("tab-1-11").0, of("tab-1-10").1 + 2.0);
         let top = of("tab-0-10").0;
         fake.window

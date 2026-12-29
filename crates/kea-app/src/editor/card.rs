@@ -24,7 +24,7 @@ use crate::layout::{LINE, Rect, round};
 use crate::machine::On;
 use crate::panel::{LINE_HEIGHT, PAD, one_of};
 use crate::shortcuts::InList;
-use crate::theme::Theme;
+use crate::theme::{CODE, Theme};
 use crate::window::Window;
 
 /// A line of a text has so many letters at most, and code has more room.
@@ -783,7 +783,7 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
             Mark::Slanted if says.text[at.start..].starts_with('@') => span.color(rgb(theme.quiet)),
             Mark::Slanted => span.italic(),
             Mark::Struck => span.color(rgb(theme.quiet)),
-            Mark::Code => span.mono().size(theme.font.size * 0.95),
+            Mark::Code => span.mono().size(theme.font.size * CODE),
         }
     });
     let link: Color = rgb(theme.active);

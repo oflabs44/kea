@@ -28,7 +28,8 @@ use crate::ground;
 use crate::layout::{INNER, LINE, Rect, round};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::terminal::Shows;
-use crate::theme::Theme;
+use crate::theme::size::{CHAPTER, HEAD, NAME, PAGE, TITLE};
+use crate::theme::{CODE, Theme};
 use crate::window::Window;
 
 /// Above a comment.
@@ -75,10 +76,10 @@ impl Fonts {
         };
         Fonts {
             theme: theme.clone(),
-            text: size(2.0, 1.6, theme.font),
-            heads: [(15.0, 1.22), (8.0, 1.34), (4.0, 1.42), (2.0, 1.6)]
+            text: size(TITLE, 1.6, theme.font),
+            heads: [(PAGE, 1.22), (CHAPTER, 1.34), (HEAD, 1.42), (TITLE, 1.6)]
                 .map(|(more, line)| size(more, line, theme.strong)),
-            table: size(1.0, 1.5, theme.font),
+            table: size(NAME, 1.5, theme.font),
             code: size(0.0, 1.55, theme.text),
         }
     }
@@ -88,15 +89,8 @@ impl Fonts {
 /// as those of a page, and its headings smaller. A link to a file leads nowhere there, so it is only text.
 pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     let mut fonts = Fonts::new(theme);
-    let own = |more: f32, style: TextStyle| {
-        let style = TextStyle {
-            size: style.size + more,
-            ..style
-        };
-        style.lh((style.size * 1.55).round())
-    };
-    fonts.table = own(1.0, theme.font);
-    fonts.heads = [4.0, 2.0, 2.0, 2.0].map(|more| own(more, theme.strong));
+    let [.., head, title] = fonts.heads;
+    fonts.heads = [head, title, title, title];
     let mut blocks = read_message(source);
     for block in &mut blocks {
         match block {
@@ -285,7 +279,7 @@ fn spans(says: &Text, font: TextStyle, theme: &Theme) -> Vec<Span> {
         match mark {
             Mark::Strong => Some(span.bold()),
             Mark::Slanted => Some(span.italic()),
-            Mark::Code => Some(span.mono().size(font.size * 0.9)),
+            Mark::Code => Some(span.mono().size(font.size * CODE)),
             Mark::Struck => None,
         }
     });
