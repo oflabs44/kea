@@ -121,6 +121,9 @@ struct Said {
     time: u64,
     command: Vec<String>,
     folder: Option<Text>,
+    /// Why there is no command: an option of the agent that is not known here.
+    #[serde(default)]
+    unknown: Option<String>,
 }
 
 /// What comes into a pane in the place of what is lost.
@@ -320,6 +323,13 @@ impl Resumes {
         (!kept.command.is_empty()).then(|| kept.comes(terminal.interactive).0)
     }
 
+    /// The option that keeps the agent in this terminal from saying how it goes on.
+    pub fn unknown(&self, terminal: &Terminal) -> Option<String> {
+        let said = self.get(terminal.program)?.said;
+        let first = said.into_iter().min_by_key(|said| said.started)?;
+        first.unknown
+    }
+
     /// A program wrote this report, which came at that time, in seconds since 1970. `leader`: the process of the pane.
     /// `is_shell`: a person types into it.
     fn hear(&self, program: ProgramId, (leader, is_shell): (u32, bool), body: &[u8], came: u64) {
@@ -360,15 +370,21 @@ impl Resumes {
             };
             // It knows best, also when it says that there is nothing.
             kept.from = From::Start;
-            if let Ok(Says::Command(command)) = report.says
-                && let Some(command) = agreed(command, &args)
-            {
+            if let Ok(Says::Command(command)) = report.says {
+                let folders = sys::variable_of(report.process, kea_claude::PLUGINS);
+                let folders = folders.unwrap_or_default();
+                let (command, unknown) = match agreed(command, &args, &folders) {
+                    Agreed::As(command) => (command, None),
+                    Agreed::Unknown(option) => (Vec::new(), Some(option)),
+                    Agreed::Not => return,
+                };
                 kept.said.push(Said {
                     process: report.process,
                     started: owner.started,
                     leads: report.process == leader,
                     time: report.time,
                     command,
+                    unknown,
                     // Not the one of the report: with a folder come other settings, which can allow more.
                     folder: sys::folder_of(report.process).map(Into::into),
                 });
@@ -457,10 +473,20 @@ pub fn is_id(id: &str) -> bool {
     !id.starts_with('-') && (1..=100).contains(&id.len()) && id.chars().all(is_plain)
 }
 
+/// What comes of a command that was reported.
+#[derive(Debug, PartialEq)]
+enum Agreed {
+    As(Vec<String>),
+    /// The agent has this option, which is not known here.
+    Unknown(String),
+    /// It does not come back so.
+    Not,
+}
+
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
 /// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
-/// something, so with it nothing comes back. `None`: it does not come back so.
-fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
+/// something, so with it nothing comes back. `folders`: the list of plugin folders in the environment of the process.
+fn agreed(command: Vec<String>, args: &[String], folders: &str) -> Agreed {
     let command = by_name(command);
     let words: Vec<_> = command.iter().map(String::as_str).collect();
     let options = match words[..] {
@@ -468,16 +494,23 @@ fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
         ["claude", "--resume", id] if is_id(id) => CLAUDE,
         ["codex", "resume", id] | ["codex", "resume", id, "--no-daemon"] if is_id(id) => CODEX,
         ["pi", "--session", id] if is_id(id) => PI,
-        ["claude" | "codex" | "pi", ..] => return None,
-        _ => return Some(command),
+        ["claude" | "codex" | "pi", ..] => return Agreed::Not,
+        _ => return Agreed::As(command),
     };
     // An empty word is what a program leaves that writes a title over its arguments.
-    let (_, args) = args.split_first()?;
+    let Some((_, args)) = args.split_first() else {
+        return Agreed::Not;
+    };
     if args.iter().any(String::is_empty) {
-        return None;
+        return Agreed::Not;
     }
-    let said_again = options.among(args)?;
-    Some([&command[..1], &said_again, &command[1..]].concat())
+    // Claude Code that starts itself again, such as after `/tui`, says the folders of the environment as options too.
+    let folders: Vec<_> = std::env::split_paths(folders).collect();
+    let given = |folder: &str| folders.iter().any(|one| one.as_os_str() == folder);
+    match options.among(args, given) {
+        Agreed::As(said_again) => Agreed::As([&command[..1], &said_again, &command[1..]].concat()),
+        other => other,
+    }
 }
 
 /// The options of an agent that are known here.
@@ -490,11 +523,22 @@ struct Options {
     left_out: &'static [&'static str],
 }
 
+/// The option of Claude Code for one folder of a plugin.
+const PLUGIN_DIR: &str = "--plugin-dir";
+
 const CLAUDE: Options = Options {
-    with_value: &["--model", "--effort", "--permission-mode", "--agent"],
+    with_value: &[
+        "--model",
+        "--effort",
+        "--permission-mode",
+        "--agent",
+        PLUGIN_DIR,
+    ],
     alone: &[
         "--dangerously-skip-permissions",
         "--allow-dangerously-skip-permissions",
+        "--chrome",
+        "--no-chrome",
     ],
     left_out: &["--resume", "-r", "--continue", "-c", "--session-id"],
 };
@@ -510,30 +554,41 @@ const PI: Options = Options {
 };
 
 impl Options {
-    /// Those to say again. A first message is left out: it must not be said twice. `None`: one is not known.
-    fn among(&self, args: &[String]) -> Option<Vec<String>> {
+    /// Those to say again. A first message is left out: it must not be said twice. `given`: a plugin folder that the
+    /// environment gives again, so it is left out too.
+    fn among(&self, args: &[String], given: impl Fn(&str) -> bool) -> Agreed {
         let mut again = Vec::new();
         let mut args = args.iter();
         while let Some(arg) = args.next().filter(|arg| *arg != "--") {
             if !arg.starts_with('-') {
                 continue;
             }
-            let (name, has_value) = match arg.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (arg.as_str(), false),
+            let (name, joined) = match arg.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (arg.as_str(), None),
             };
             if self.with_value.contains(&name) {
-                again.push(arg.clone());
-                if !has_value {
-                    again.push(args.next()?.clone());
+                let next = match joined {
+                    Some(_) => None,
+                    None => match args.next() {
+                        Some(next) => Some(next),
+                        None => return Agreed::Not,
+                    },
+                };
+                let value = joined.or(next.map(String::as_str));
+                if name != PLUGIN_DIR || !value.is_some_and(&given) {
+                    again.push(arg.clone());
+                    again.extend(next.cloned());
                 }
             } else if self.alone.contains(&name) {
                 again.push(arg.clone());
             } else if !self.left_out.contains(&name) {
-                return None;
+                // Without spaces: a first message can begin with `-`.
+                let name = name.split_whitespace().next().unwrap_or_default();
+                return Agreed::Unknown(name.to_owned());
             }
         }
-        Some(again)
+        Agreed::As(again)
     }
 }
 
@@ -881,10 +936,12 @@ mod tests {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let agreed = |report: &str, args: &str| {
             let (report, args) = (words(report), words(args));
-            let command = is_of(&report, &args).then(|| agreed(report, &args));
-            command
-                .flatten()
-                .map_or("nothing".to_owned(), |command| command.join(" "))
+            let command = is_of(&report, &args).then(|| agreed(report, &args, "/k:/w"));
+            match command {
+                Some(Agreed::As(command)) => command.join(" "),
+                Some(Agreed::Unknown(option)) => format!("unknown {option}"),
+                Some(Agreed::Not) | None => "nothing".to_owned(),
+            }
         };
         let goes_on = "claude --resume 7";
         for (report, args, wanted) in [
@@ -913,10 +970,24 @@ mod tests {
             ("codex resume 8", "claude", "nothing"),
             ("claude", "lazygit", "nothing"),
             // What it forbids would get lost.
-            (goes_on, "claude --disallowedTools Bash", "nothing"),
-            (goes_on, "claude Do --disallowedTools=Bash", "nothing"),
-            ("codex resume 8", "codex -s read-only", "nothing"),
-            ("pi --session 9", "pi --no-tools", "nothing"),
+            (
+                goes_on,
+                "claude --disallowedTools Bash",
+                "unknown --disallowedTools",
+            ),
+            (
+                goes_on,
+                "claude Do --disallowedTools=Bash",
+                "unknown --disallowedTools",
+            ),
+            ("codex resume 8", "codex -s read-only", "unknown -s"),
+            ("pi --session 9", "pi --no-tools", "unknown --no-tools"),
+            // As Claude Code starts itself again: what the environment gives is left out.
+            (
+                goes_on,
+                "/a/claude --resume 7 --plugin-dir /k --plugin-dir /own --plugin-dir=/w --no-chrome",
+                "claude --plugin-dir /own --no-chrome --resume 7",
+            ),
             // Not the agent, or nobody knows its arguments.
             (goes_on, "-bash", "nothing"),
             (goes_on, "bash /opt/claude", "nothing"),
@@ -936,7 +1007,7 @@ mod tests {
             assert_eq!(agreed(report, args), wanted, "{report}, of {args}");
         }
         // One that is gone.
-        assert_eq!(super::agreed(words(goes_on), &[]), None);
+        assert_eq!(super::agreed(words(goes_on), &[], ""), Agreed::Not);
     }
 
     #[test]
@@ -966,6 +1037,7 @@ mod tests {
             time: 0,
             command: words(line),
             folder: None,
+            unknown: None,
         };
         let comes = |command: &str, is_shell, said: Vec<Said>| {
             let kept = Kept {

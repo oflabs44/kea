@@ -205,17 +205,30 @@ pub fn folder_of(process: u32) -> Option<OsString> {
 
 /// What a process was started with, each word whole. Empty: nobody knows.
 pub fn args_of(process: u32) -> Vec<String> {
-    let words = |bytes: &[u8], count| {
-        let all = bytes.split(|byte| *byte == 0).take(count);
+    started_with(process).0
+}
+
+/// A variable of the environment that a process was started with.
+pub fn variable_of(process: u32, name: &str) -> Option<String> {
+    let value = |one: String| Some(one.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+    started_with(process).1.into_iter().find_map(value)
+}
+
+/// The words and the environment that a process was started with.
+fn started_with(process: u32) -> (Vec<String>, Vec<String>) {
+    let words = |bytes: &[u8]| {
+        let all = bytes.split(|byte| *byte == 0);
         all.map(|word| String::from_utf8_lossy(word).into_owned())
-            .collect()
+            .collect::<Vec<_>>()
     };
     #[cfg(target_os = "linux")]
     {
-        let all = std::fs::read(format!("/proc/{process}/cmdline")).unwrap_or_default();
-        // It has none for a moment while it starts.
-        all.strip_suffix(b"\0")
-            .map_or_else(Vec::new, |all| words(all, usize::MAX))
+        let read = |name| {
+            let all = std::fs::read(format!("/proc/{process}/{name}")).unwrap_or_default();
+            // It has none for a moment while it starts.
+            all.strip_suffix(b"\0").map_or_else(Vec::new, words)
+        };
+        (read("cmdline"), read("environ"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -228,14 +241,17 @@ pub fn args_of(process: u32) -> Vec<String> {
         let done =
             unsafe { libc::sysctl(name.as_mut_ptr(), 3, to, &mut size, std::ptr::null_mut(), 0) };
         all.truncate(size);
-        // Their number, the path of the program, zeros, and then the words.
+        // Their number, the path of the program, zeros, the words, and then the environment.
         let Some((count, rest)) = all.split_first_chunk().filter(|_| done == 0) else {
-            return Vec::new();
+            return Default::default();
         };
         let path = rest.iter().position(|byte| *byte == 0).unwrap_or(0);
         let rest = &rest[path..];
         let zeros = rest.iter().take_while(|byte| **byte == 0).count();
-        words(&rest[zeros..], i32::from_ne_bytes(*count).max(0) as usize)
+        let mut args = words(&rest[zeros..]);
+        let count = i32::from_ne_bytes(*count).max(0) as usize;
+        let environment = args.split_off(count.min(args.len()));
+        (args, environment)
     }
 }
 
@@ -395,15 +411,21 @@ mod args_tests {
 
     #[test]
     fn the_words_of_a_process_stay_whole() {
-        let mut sleeps = Command::new("sleep").args(["1000"]).spawn().unwrap();
+        let mut sleeps = Command::new("sleep")
+            .arg("1000")
+            .env("KEA_TEST_ONE", "a=b:c")
+            .spawn()
+            .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(10);
         let mut args = args_of(sleeps.id());
         while args.is_empty() && std::time::Instant::now() < until {
             args = args_of(sleeps.id());
         }
+        let one = variable_of(sleeps.id(), "KEA_TEST_ONE");
         sleeps.kill().unwrap();
         sleeps.wait().unwrap();
         assert_eq!(args, ["sleep", "1000"]);
+        assert_eq!(one.as_deref(), Some("a=b:c"));
         let own: Vec<_> = std::env::args().collect();
         assert_eq!(args_of(std::process::id()), own);
     }
