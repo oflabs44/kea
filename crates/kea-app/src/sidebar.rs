@@ -46,6 +46,8 @@ const MARK: f32 = 2.0;
 const END: f32 = 16.0;
 /// Between the list and the projects at the bottom.
 const ABOVE_BOTTOM: f32 = 16.0;
+/// Between the last row at the bottom and the line above the foot: as much as is above the icons of the foot.
+const ABOVE_FOOT: f32 = (FOOT - tools::SIZE) / 2.0 - BETWEEN;
 
 static FOLDED: Icon = Icon::svg(
     "folded",
@@ -1135,8 +1137,8 @@ impl Sidebar<'_> {
         all.child(top).child(rest).children(trouble).child(bottom)
     }
 
-    /// The projects at the bottom, and how much of the height they take: `most` at most. While somebody drags one and
-    /// there is none, it is an empty place.
+    /// The projects at the bottom with the line below them, and how much of the height they take. The rows take `most`
+    /// at most. While somebody drags one and there is none, it is an empty place.
     fn bottom(&self, rows: &[Row], most: f32, theme: &Theme) -> (Option<El>, f32) {
         let all = col().w_full().key("bottom");
         if rows.is_empty() {
@@ -1151,11 +1153,16 @@ impl Sidebar<'_> {
         }
         let Lines { lines, height, .. } = self.lines(rows, theme);
         let all = all.children(lines);
+        // The line is part of what the bottom takes.
+        let most = most - ABOVE_FOOT - LINE;
         let (all, height) = match height <= most {
             true => (all, height),
             false => (all.h(most).scroll(ScrollSpec::default()), most),
         };
-        (Some(all.mt(ABOVE_BOTTOM)), ABOVE_BOTTOM + height)
+        // Below the area that scrolls, so it stays.
+        let line = ground::across(theme).mt(ABOVE_FOOT);
+        let all = col().w_full().child(all.mt(ABOVE_BOTTOM)).child(line);
+        (Some(all), ABOVE_BOTTOM + height + ABOVE_FOOT + LINE)
     }
 
     /// Projects with all their rows.
