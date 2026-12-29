@@ -1942,9 +1942,9 @@ fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_ro
         "seq 5000; exec sleep 1000",
     ]);
     let pane = PaneName::Id(serde_json::from_value(tab["pane"].clone()).unwrap());
-    // The answers to what has these numbers. Events come between.
-    fn answers(window: &mut Client, ids: [&RequestId; 2]) -> [Result<Value, Reason>; 2] {
-        let mut got = [None, None];
+    // The answers to what has these numbers, and whether the first one came first. Events come between.
+    fn answers(window: &mut Client, ids: [&RequestId; 2]) -> ([Result<Value, Reason>; 2], bool) {
+        let (mut got, mut is_in_order) = ([None, None], false);
         while got.iter().any(Option::is_none) {
             let (id, answer) = match window.next().unwrap() {
                 FromServer::Answer { id, result } => (Some(id), Ok(result)),
@@ -1953,8 +1953,9 @@ fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_ro
             };
             let at = ids.iter().position(|one| id.as_ref() == Some(one));
             got[at.expect("an answer to what was asked")] = Some(answer);
+            is_in_order |= got[0].is_some() && got[1].is_none();
         }
-        got.map(Option::unwrap)
+        (got.map(Option::unwrap), is_in_order)
     }
     let stream = StreamId(1);
     let attach = Ask::Attach {
@@ -1970,30 +1971,41 @@ fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_ro
         rows: EARLIER_ROWS,
     };
     let (rows, other) = (RequestId::Number(1), RequestId::Number(2));
-    let mut window = server.client();
-    eventually("it has rows from before", || {
-        window = server.client();
-        let subscribe = Ask::SubscribeAccount { after: None };
-        window.send(&subscribe.encode(&other).unwrap());
-        window.send(&attach.encode(&rows).unwrap());
-        let [attached, subscribed] = answers(&mut window, [&rows, &other]);
-        assert!(attached.is_ok() && subscribed.is_ok());
-        window.send(&earlier.encode(&rows).unwrap());
-        window.send(&Ask::ListCommands {}.encode(&other).unwrap());
-        let [got, _] = answers(&mut window, [&rows, &other]);
-        got.is_ok_and(|got| got["rows"].as_u64() > Some(0))
-    });
-    // Both at once: the rows are still being read when the project is local.
+    let with_rows = || {
+        let mut window = server.client();
+        eventually("it has rows from before", || {
+            window = server.client();
+            let subscribe = Ask::SubscribeAccount { after: None };
+            window.send(&subscribe.encode(&other).unwrap());
+            window.send(&attach.encode(&rows).unwrap());
+            let ([attached, subscribed], _) = answers(&mut window, [&rows, &other]);
+            assert!(attached.is_ok() && subscribed.is_ok());
+            window.send(&earlier.encode(&rows).unwrap());
+            window.send(&Ask::ListCommands {}.encode(&other).unwrap());
+            let ([got, _], _) = answers(&mut window, [&rows, &other]);
+            got.is_ok_and(|got| got["rows"].as_u64() > Some(0))
+        });
+        window
+    };
     let args = json!({ "project": "shop" }).as_object().unwrap().clone();
     let command = "project.local".to_owned();
-    let mut both = earlier.encode(&rows).unwrap();
-    both.extend(Ask::CallCommand { command, args }.encode(&other).unwrap());
-    window.send(&both);
-    let [got_rows, got_local] = answers(&mut window, [&rows, &other]);
-    let yes = got_local.expect("it worked, so it says yes");
-    assert_eq!(yes["result"], json!({}), "{yes}");
-    let got_rows = got_rows.map(|got| got["rows"].clone());
-    assert_eq!(got_rows, Err(Reason::NoSuchPane));
+    let local = Ask::CallCommand { command, args };
+    // Kea does both at once. Rows that were read before the project is local still go out, and then it is asked again.
+    eventually("the project is local while its rows are read", || {
+        home.call(&["project", "local", "shop", "--off"]);
+        let mut window = with_rows();
+        let mut both = earlier.encode(&rows).unwrap();
+        both.extend(local.encode(&other).unwrap());
+        window.send(&both);
+        let ([got_rows, got_local], is_rows_first) = answers(&mut window, [&rows, &other]);
+        let yes = got_local.expect("it worked, so it says yes");
+        assert_eq!(yes["result"], json!({}), "{yes}");
+        match got_rows {
+            Ok(_) => assert!(is_rows_first, "it got rows of a local project"),
+            Err(reason) => assert_eq!(reason, Reason::NoSuchPane),
+        }
+        got_rows.is_err()
+    });
 }
 
 #[test]
