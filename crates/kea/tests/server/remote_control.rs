@@ -141,8 +141,9 @@ fn off_looks_at_each_agent_of_the_project() {
     let (home, _server, before) = leads();
     let now = tab(&home, DOES);
     says(&home, before, "one", "on", "");
-    says(&home, now, "two", "off", "");
+    // Before its link is there, so that no message about its role comes first.
     home.run(&["pane", "orchestrator", &now.to_string()]);
+    says(&home, now, "two", "off", "");
 
     let ends_with = |old: &str| {
         says(&home, before, "one", old, "");
@@ -227,8 +228,11 @@ fn off_is_not_sure_beside_a_claude_without_a_link() {
     let off = ["project", "remote-control", "shop", "off"];
     home.run(&off);
     let claude = home.path.join("claude");
-    std::os::unix::fs::symlink("/bin/sleep", &claude).unwrap();
-    let other = tab(&home, &format!("'{}' 1000; :", claude.display()));
+    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    let other = tab(
+        &home,
+        &format!("'{}' -c 'sleep 1000; :'; :", claude.display()),
+    );
     crate::client::eventually("Kea sees it", || !home.kea(&off).status.success());
     let (_, reason, why) = home.fails(&off);
     assert_eq!(reason, "no_answer");
