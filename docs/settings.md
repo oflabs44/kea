@@ -89,8 +89,8 @@ link = true
 
 [new_project]
 # What the box "New project" begins with. The window writes your last choice here when the project is made: the agent
-# ("claude", "pi", or "none"), and for each agent its own model. A word that the box does not know, such as a model
-# that is gone, counts as the default. `kea project new` does not look here.
+# ("claude" or "pi"), and for each agent its own model. A word that the box does not know, such as a model
+# that is gone, such as "none", counts as the default. `kea project new` does not look here.
 agent = "claude"
 # "default" (Claude's own), "opus", "sonnet", "haiku", or "fable".
 claude_model = "default"

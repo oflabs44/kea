@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use crate::client::{Home, Server};
+use crate::client::{Home, NO_AGENT, Server};
 use crate::remote::Near;
 
 #[test]
@@ -116,6 +116,8 @@ fn serve_with_path(home: &Home, path: &str) -> Server {
     );
     fs::write(&login, script).unwrap();
     fs::set_permissions(&login, fs::Permissions::from_mode(0o755)).unwrap();
+    // As the server of a person: a new project starts its agent, also when the command names none.
+    fs::remove_file(home.path.join(NO_AGENT)).unwrap();
     let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
     kea.arg("serve").env("SHELL", login);
     Server::start(kea, home.socket())
@@ -169,12 +171,24 @@ fn a_new_project_starts_its_agent_and_the_shell_goes_on_after_it() {
         screen().contains(&format!("in-{folder}"))
     });
 
-    // Without a folder of its own, it is in the small folder, and has no `--model`.
+    // Without `--agent`, it is Claude. Without a folder of its own, it is in the small folder, and has no `--model`.
     fs::remove_file(&ran).unwrap();
-    let new = home.run(&["project", "new", "--local", "garden", "--agent", "claude"]);
+    let new = home.run(&["project", "new", "--local", "garden"]);
     crate::client::eventually("the agent runs", || ran.exists());
     let notes = new["notes_folder"].as_str().unwrap();
     assert_eq!(fs::read_to_string(&ran).unwrap(), format!("{notes}\n"));
+    let shown = home.call(&["project", "show", "garden"]);
+    assert_eq!(shown["project"]["orchestrator"], new["pane"]);
+
+    // `--model` alone chooses the model of Claude.
+    fs::remove_file(&ran).unwrap();
+    let new = home.run(&["project", "new", "--local", "pond", "--model", "opus"]);
+    crate::client::eventually("the agent runs", || ran.exists());
+    let notes = new["notes_folder"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(&ran).unwrap(),
+        format!("<--model>\n<opus>\n{notes}\n")
+    );
 
     // From another machine, it runs on this one.
     fs::remove_file(&ran).unwrap();
@@ -192,13 +206,44 @@ fn a_new_project_starts_its_agent_and_the_shell_goes_on_after_it() {
 }
 
 #[test]
+fn a_folder_that_becomes_a_project_starts_its_orchestrator_and_only_then() {
+    let home = Home::new();
+    let ran = an_agent(&home, "claude");
+    let agents = home.path.join("agents");
+    let _server = serve_with_path(&home, &format!("{}:/usr/bin:/bin", agents.display()));
+    let code = home.path.join("code");
+    fs::create_dir(&code).unwrap();
+    let folder = code.to_str().unwrap();
+
+    let opened = home.run(&["project", "open", folder]);
+    crate::client::eventually("the agent runs", || ran.exists());
+    assert_eq!(fs::read_to_string(&ran).unwrap(), format!("{folder}\n"));
+    let shown = home.call(&["project", "show", "code"]);
+    let project = &shown["project"];
+    assert_eq!(project["orchestrator"], opened["pane"]);
+    assert_eq!(project["tabs"][0]["name"], "Orchestrator");
+    // In the place of the empty pane, not beside it.
+    assert_eq!(project["tabs"][0]["layout"]["pane"]["id"], opened["pane"]);
+    assert_eq!(project["tabs"].as_array().unwrap().len(), 1);
+
+    // The folder has a project now, so it only opens.
+    let again = home.run(&["project", "open", folder]);
+    assert_eq!(
+        (&again["tab"], &again["pane"]),
+        (&opened["tab"], &json!(null))
+    );
+    let shown = home.call(&["project", "show", "code"]);
+    assert_eq!(shown["project"]["tabs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn an_agent_that_does_not_start_leaves_a_whole_project_and_says_so() {
     let home = Home::new();
     let _server = serve_with_path(&home, home.path.to_str().unwrap());
     // What is wrong in the words makes nothing.
     for wrong in [
         &["--agent", "codex"][..],
-        &["--model", "opus"],
+        &["--model="],
         &["--agent", "pi", "--model=--approve"],
         &["--agent", "pi", "--model="],
     ] {
@@ -229,6 +274,19 @@ fn an_agent_that_does_not_start_leaves_a_whole_project_and_says_so() {
         "/bin/sleep",
         "100",
     ]);
+
+    let code = home.path.join("code");
+    fs::create_dir(&code).unwrap();
+    let out = home.kea(&["--json", "project", "open", code.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let opened: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(opened["why"], "'claude' was not found");
+    let shown = home.call(&["project", "show", "code"]);
+    assert_eq!(shown["project"]["orchestrator"], opened["pane"]);
+    assert_eq!(
+        shown["project"]["tabs"][0]["layout"]["pane"]["content"],
+        "empty"
+    );
 }
 
 fn names(home: &Home) -> Vec<String> {

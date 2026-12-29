@@ -127,8 +127,8 @@ pub struct NewProject {
     pub pi_model: String,
 }
 
-/// The words of the agents, and the one for the empty pane.
-pub const AGENTS: &[&str] = &["claude", "pi", "none"];
+/// The words of the agents.
+pub const AGENTS: &[&str] = &["claude", "pi"];
 /// The agent takes its own model.
 pub const OWN_DEFAULT: &str = "default";
 /// The short names that Claude Code itself resolves, so no version is written here.

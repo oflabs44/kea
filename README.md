@@ -36,7 +36,7 @@ To try the server, start it, and use it from a second terminal. It keeps its sta
 mise exec -- cargo run -p kea -- serve
 mise exec -- cargo run -p kea -- --help             # with every command of the server
 mise exec -- cargo run -p kea -- project open .      # makes a project of this folder, or goes to it
-mise exec -- cargo run -p kea -- project new shop   # an empty one, with a README in ~/kea/shop
+mise exec -- cargo run -p kea -- project new shop   # with its orchestrator, and a README in ~/kea/shop
 mise exec -- cargo run -p kea -- tab new shop
 mise exec -- cargo run -p kea -- project list
 mise exec -- cargo run -p kea -- project show shop

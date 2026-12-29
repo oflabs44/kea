@@ -512,7 +512,7 @@ fields! {
         folder: Folders,
         /// Only on this computer. Without it, the project is in your Cloudflare account, and so on all your computers: its small folder is a Git repository there, and Kea keeps it the same on each
         local: Option<bool>,
-        /// Start this agent in a first tab: in the first `folder`, or else in the small folder. When it ends, the shell of the user goes on there. Without it, nothing starts
+        /// The orchestrator, which starts in a first tab: in the first `folder`, or else in the small folder. When it ends, the shell of the user goes on there. Without it: `claude`
         agent: Option<Harness>,
         /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
         model: Option<String>,
@@ -523,9 +523,9 @@ fields! {
         project: ProjectId,
         /// Its small folder, with README.md for the goal, decisions, and notes. No code goes there
         notes_folder: Text,
-        /// With `agent`: its tab
+        /// The tab of the agent
         tab: Option<TabId>,
-        /// With `agent`: its pane
+        /// The pane of the agent
         pane: Option<PaneId>,
         /// The agent did not start: `missing` when the machine does not have it. The project is there all the same, and `pane` is empty: `kea pane start` fills it
         agent_failed: Option<AgentFailed>,
@@ -549,10 +549,16 @@ fields! {
     }
 
     struct OpenedProject {
-        /// The first project with this folder, or a new one. When another project has the name of the folder, it gets a number: `shop 2`
+        /// The first project with this folder, or a new one, which starts its orchestrator, `claude`, in its first tab. When another project has the name of the folder, it gets a number: `shop 2`
         project: ProjectId,
         /// Its first tab
         tab: TabId,
+        /// The pane of the orchestrator of a new project
+        pane: Option<PaneId>,
+        /// The agent did not start: `missing` when the machine does not have it. The project is there all the same, and `pane` is empty: `kea pane start` fills it
+        agent_failed: Option<AgentFailed>,
+        /// Why it did not start
+        why: Option<String>,
     }
 
     struct Projects {
@@ -2533,7 +2539,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         agent,
         model,
     } = args;
-    let program = agent_program(agent, model)?;
+    let lead = lead(agent, model)?;
     let (folders, goal) = (folder.0, goal.unwrap_or_default());
     if goal.len() > notes::LONGEST_GOAL {
         let why = format!("a goal has {} bytes at most", notes::LONGEST_GOAL);
@@ -2557,13 +2563,17 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
     let made = make_notes(&core, name.clone(), goal).await?;
     let notes_folder = Text::from(made.clone().into_os_string());
     let begins_in = folders.first().unwrap_or(&notes_folder).clone();
-    let project = core.act(|draft| {
+    let made_in_state = core.act(|draft| {
         let project = draft.model.new_project(name, folders);
         let new = draft.model.project(&ProjectRef::Id(project))?;
         (new.notes_folder, new.place) = (Some(notes_folder.clone()), own);
-        Ok(project)
+        let tab = lead
+            .as_ref()
+            .map(|_| orchestrator_tab(&mut draft.model, project, begins_in))
+            .transpose()?;
+        Ok((project, tab))
     });
-    let project = project.inspect_err(|_| notes::unmake(&made))?;
+    let (project, tab) = made_in_state.inspect_err(|_| notes::unmake(&made))?;
     let mut new = NewProject {
         project,
         notes_folder,
@@ -2572,10 +2582,59 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         agent_failed: None,
         why: None,
     };
-    let Some(program) = program else {
+    let (Some(lead), Some((tab, pane))) = (lead, tab) else {
         return Ok(new.into());
     };
-    let word = agent.map_or("", Harness::word);
+    (new.tab, new.pane) = (Some(tab), Some(pane));
+    let started = start_orchestrator(core, pane, lead).await;
+    (new.agent_failed, new.why) = (started.failed, started.why);
+    Ok(Answer {
+        result: new,
+        notices: started.notices,
+    })
+}
+
+/// The agent that a new project starts, and its program. A new project always has an orchestrator: without a word of
+/// an agent, it is Claude. `None`: only for a test.
+fn lead(
+    agent: Option<Harness>,
+    model: Option<String>,
+) -> Result<Option<(Harness, Vec<Text>)>, Refusal> {
+    if agent.is_none() && model.is_none() && starts_no_agent() {
+        return Ok(None);
+    }
+    let agent = agent.unwrap_or(Harness::Claude);
+    Ok(Some((agent, agent_program(agent, model)?)))
+}
+
+/// The tab of the orchestrator of a new project, with an empty pane yet. In the same step as the project, so that no
+/// command sees one without the other.
+fn orchestrator_tab(
+    model: &mut Model,
+    project: ProjectId,
+    folder: Text,
+) -> Result<(TabId, PaneId), Refusal> {
+    let project = ProjectRef::Id(project);
+    let name = Some("Orchestrator".to_owned());
+    let (tab, pane) = model.new_tab(&project, name, folder, None)?;
+    // Before the agent runs, so that it hears it at its start.
+    model.orchestrates(pane, true)?;
+    Ok((tab, pane))
+}
+
+/// What became of the start of an orchestrator.
+struct Started {
+    failed: Option<AgentFailed>,
+    why: Option<String>,
+    notices: Vec<String>,
+}
+
+/// Starts the orchestrator in its pane. When it does not start, the pane stays, empty, and so does the project.
+async fn start_orchestrator(
+    core: Arc<Core>,
+    pane: PaneId,
+    (agent, program): (Harness, Vec<Text>),
+) -> Started {
     let opening = Opening {
         app: None,
         view: None,
@@ -2587,45 +2646,41 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         begins: None,
         again: None,
     };
-    // From here on, the project stays. The pane too, empty, when the agent does not start.
-    let started = open(core, opening, Model::empty, |draft, runs| {
-        let project = ProjectRef::Id(project);
-        let name = Some("Orchestrator".to_owned());
-        let (tab, pane) = (draft.model).new_tab(&project, name, begins_in, runs)?;
-        (new.tab, new.pane) = (Some(tab), Some(pane));
-        // Before the agent runs, so that it hears it at its start.
-        draft.model.orchestrates(pane, true)?;
-        Ok((pane, Nothing {}))
-    })
-    .await;
-    let notices = match started {
-        Ok(answer) => answer.notices,
+    match start_in(core, pane, opening).await {
+        Ok(answer) => Started {
+            failed: None,
+            why: None,
+            notices: answer.notices,
+        },
         Err(refusal) => {
             let (failed, why) = match refusal.cause {
-                Some(Cause::NotFound) => (AgentFailed::Missing, format!("'{word}' was not found")),
+                Some(Cause::NotFound) => {
+                    let why = format!("'{}' was not found", agent.word());
+                    (AgentFailed::Missing, why)
+                }
                 None => (AgentFailed::Other, refusal.why),
             };
-            (new.agent_failed, new.why) = (Some(failed), Some(why));
-            Vec::new()
+            Started {
+                failed: Some(failed),
+                why: Some(why),
+                notices: Vec::new(),
+            }
         }
-    };
-    Ok(Answer {
-        result: new,
-        notices,
-    })
+    }
+}
+
+/// For tests of other things: with this file in the home folder, a new project starts no agent when the command names
+/// none, so that no test starts a real one. A file, because a server that a command starts gets only the variables of
+/// [`environment::NEEDED`]. A release build does not know it.
+const NO_AGENT: &str = ".kea-test-no-agent";
+
+fn starts_no_agent() -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    cfg!(debug_assertions) && home.is_some_and(|home| home.join(NO_AGENT).exists())
 }
 
 /// The program and its arguments. No shell reads the model, and it cannot be another option of the agent.
-fn agent_program(
-    agent: Option<Harness>,
-    model: Option<String>,
-) -> Result<Option<Vec<Text>>, Refusal> {
-    let Some(agent) = agent else {
-        return match model {
-            Some(_) => refuse(Reason::InvalidParams, "`model` is only for an `agent`"),
-            None => Ok(None),
-        };
-    };
+fn agent_program(agent: Harness, model: Option<String>) -> Result<Vec<Text>, Refusal> {
     let mut program = vec![agent.word().to_owned()];
     if let Some(model) = model {
         if model.is_empty() || model.starts_with('-') || model.contains(char::is_control) {
@@ -2634,7 +2689,7 @@ fn agent_program(
         }
         program.extend(["--model".to_owned(), model]);
     }
-    Ok(Some(program.into_iter().map(Text::Utf8).collect()))
+    Ok(program.into_iter().map(Text::Utf8).collect())
 }
 
 async fn project_notes(
@@ -2731,26 +2786,51 @@ async fn project_open(
         true => Vec::new(),
         false => same_folders(&core, &own).await,
     };
-    let opened = core.act(|draft| {
+    let lead = lead(None, None)?;
+    let (mut opened, lead) = core.act(|draft| {
         let model = &mut draft.model;
         let find = |names: &[PathBuf]| model.projects.iter().find(|project| has(project, names));
-        let (project, tab) = match find(&named).or_else(|| find(&linked)) {
-            Some(project) => (project.id, project.tabs.first().map(|tab| tab.id)),
+        let found = find(&named).or_else(|| find(&linked));
+        let found = found.map(|project| (project.id, project.tabs.first().map(|tab| tab.id)));
+        // Only a new project starts its orchestrator.
+        let (project, tab, lead) = match found {
+            Some((project, tab)) => (project, tab, None),
             None => {
                 let name = model.name_for(&own);
-                (model.new_project(name, vec![folder.clone()]), None)
+                let project = model.new_project(name, vec![folder.clone()]);
+                (project, None, lead)
             }
         };
-        let tab = match tab {
-            Some(tab) => tab,
-            None => {
+        let (tab, pane) = match (tab, &lead) {
+            (Some(tab), _) => (tab, None),
+            (None, Some(_)) => {
+                let (tab, pane) = orchestrator_tab(model, project, folder)?;
+                (tab, Some(pane))
+            }
+            (None, None) => {
                 let project = ProjectRef::Id(project);
-                model.new_tab(&project, None, folder, None)?.0
+                (model.new_tab(&project, None, folder, None)?.0, None)
             }
         };
-        Ok(OpenedProject { project, tab })
+        let opened = OpenedProject {
+            project,
+            tab,
+            pane,
+            agent_failed: None,
+            why: None,
+        };
+        Ok((opened, lead))
     })?;
-    Ok(opened.into())
+    let mut notices = Vec::new();
+    if let (Some(lead), Some(pane)) = (lead, opened.pane) {
+        let started = start_orchestrator(core, pane, lead).await;
+        (opened.agent_failed, opened.why) = (started.failed, started.why);
+        notices = started.notices;
+    }
+    Ok(Answer {
+        result: opened,
+        notices,
+    })
 }
 
 /// The folders of all projects that are this one by another name. All are asked at once, so many on a disk that is

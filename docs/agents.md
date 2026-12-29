@@ -50,21 +50,23 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 ```sh
 "$KEA_BIN" project new shop --goal 'A checkout page for socks' --folder ~/code/shop
-"$KEA_BIN" tab new shop -- claude 'Read the README of your project, and begin'
+"$KEA_BIN" send 7 'Read the README of your project, and begin'
 ```
 
-The first command answers with the number of the project and its small folder.
+The first command answers with the number of the project, its small folder, and the pane of its [orchestrator](#the-orchestrator-of-a-new-project), here 7.
 
 **Where it is:** in your Cloudflare account, and so on each of your computers: its small folder is a Git repository there, and Kea keeps it the same. Connect them once: `kea cloud login` on one, and on each other one the command that `kea cloud invite` prints. With `--local`, or the checkbox "Local" in the window, a project is only on this computer. `kea project local shop` changes that later, and with `--off` it goes to the account. In the window, that is "Make this project local, or end that" in the command panel ([decision 19](decisions/19-local-or-in-cloudflare.md)).
 
-**With an agent that waits for you:** `kea project new shop --folder ~/code/shop --agent claude --model opus`. The box "New project" of the window does the same with its rows "Agent" and "Model".
+### The orchestrator of a new project
 
-- `--agent` is `claude` or `pi`. Without it, the command starts nothing. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude. "None" gives the list of an empty pane.
+Each new project starts an agent, which is its orchestrator from the start: of `project new`, of the box "New project" of the window, and of `project open` or "Open a folder as a project" for a folder that no project has, which starts Claude. It waits for you. `--agent` and `--model` only choose which one: `kea project new shop --model opus`. The box has the rows "Agent" and "Model".
+
+- `--agent` is `claude` or `pi`. Without it, it is Claude. The box begins with your last choice of the agent and its model, also after a restart ([in the settings](settings.md#all-of-them-with-their-defaults)), and the first time with Claude.
 - `--model` goes to the agent as it is, so it is a word that the agent knows: `opus`, `sonnet`, `haiku`, or `fable` for Claude, and `provider/id` for Pi. Without it, the agent takes its own default.
 - The agent runs in the first tab, in the first folder of the project, or else in its small folder. It gets no first prompt: it [hears the goal at its start](#how-an-agent-learns-of-it), when you ran `kea guide claude` or `kea guide pi`. When it ends, your shell goes on there, [as after one from the list](#when-an-agent-ends).
 - Claude Code can ask whether you trust the folder. Kea does not answer that for you. To be asked only once for all new projects, start `claude` once in your folder for projects (`~/kea`) and say yes there: [that counts for the folders below it](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust), but not for a Git repository. So a project whose first folder is a repository asks once for that one.
 - **When the agent does not start,** the project is there all the same, with an empty pane. The window says why in that pane. The command says it in `agent_failed` and `why`, and ends with code 1.
-- With `--on`, or in the box for another machine, the agent runs there. A Kea there from before this refuses, and makes no project.
+- With `--on`, or in the box for another machine, the agent runs there. A Kea there from before agents refuses, and makes no project. One from before each new project had an orchestrator starts none without `--agent`.
 
 `--goal -` reads a longer goal from the input, and `--folder` can come more than once, or not at all. Each folder must be there. With `--on <machine>`, the project, its folders, and its README are on that machine.
 
