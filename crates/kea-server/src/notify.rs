@@ -35,6 +35,8 @@ const MOST_ACTIONS: usize = 3;
 /// In characters. With them, the whole list fits into one message beside the largest state.
 const LONGEST_TITLE: usize = 100;
 const LONGEST_TEXT: usize = 1000;
+/// Of a card about a task. The task has the whole text.
+const LONGEST_GIST: usize = 120;
 /// In bytes.
 const LONGEST_DETAILS: usize = 16 << 10;
 const LONGEST_LABEL: usize = 30;
@@ -421,11 +423,35 @@ fn now() -> u64 {
 
 /// Safe to show, with a sign where it is cut.
 fn cut(text: &str, most: usize) -> String {
-    let text = harmless(text);
+    // A card has no lines: a break of one would be a sign for something unknown.
+    let text = harmless(&text.trim().replace("\r\n", " ").replace('\n', " "));
     match text.char_indices().nth(most) {
         Some(_) => text.chars().take(most - 1).chain(['…']).collect(),
         None => text,
     }
+}
+
+/// What a text of an agent is about, for one short line: its first line, without the marks of Markdown.
+pub fn gist(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim);
+    let line = lines.find(|line| !line.is_empty() && !line.starts_with("```"));
+    let line = line.unwrap_or_default();
+    // A list, a heading, or a quote begins with its marks.
+    let line = line.trim_start_matches(['#', '>']).trim_start();
+    let line = line
+        .strip_prefix("- ")
+        .or(line.strip_prefix("* "))
+        .unwrap_or(line);
+    let mut line = line.replace("**", "").replace('`', "");
+    // A link is its words.
+    while let Some(middle) = line.find("](")
+        && let Some(start) = line[..middle].rfind('[')
+        && let Some(end) = line[middle..].find(')')
+    {
+        let words = line[start + 1..middle].to_owned();
+        line.replace_range(start..=middle + end, &words);
+    }
+    cut(&line, LONGEST_GIST)
 }
 
 /// Raw output: its lines and tabs stay.

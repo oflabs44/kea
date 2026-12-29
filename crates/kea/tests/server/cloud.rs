@@ -13,9 +13,10 @@ use std::thread;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    Ask, Changed, Commands, FromServer, Kind, PaneName, PickSource, RequestId, StreamId,
+    Ask, Changed, Commands, DropFile, Event, FromServer, Kind, PaneName, PickSource, PickState,
+    RequestId, StreamId, encode_input,
 };
-
+use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
@@ -1500,6 +1501,8 @@ fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
     for no in [
         Ask::GetState {},
         Ask::Subscribe { after: None },
+        Ask::Connections { reached: None },
+        Ask::Connect { name: None },
         Ask::Attach {
             stream: StreamId(1),
             pane,
@@ -1534,6 +1537,147 @@ fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
     let command = "task.show".to_owned();
     let shown = ask(Ask::CallCommand { command, args }).unwrap();
     assert!(shown.to_string().contains("secret"), "{shown}");
+}
+
+#[test]
+fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    let files = home.path.join("files");
+    fs::create_dir(&files).unwrap();
+    fs::write(files.join("prices"), "").unwrap();
+    home.call(&["folder", "add", "shop", files.to_str().unwrap()]);
+    let pane = home.call(&["tab", "new", "shop", "--", "cat"])["pane"].take();
+    let project = server.client().state().projects[0].id;
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    window.changed();
+    // The answer, or the event, that `is` takes. The others can come between.
+    fn until<T>(window: &mut Client, mut is: impl FnMut(FromServer) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = is(window.next().unwrap()) {
+                return found;
+            }
+        }
+    }
+    let mut last = 100;
+    let mut ask = |window: &mut Client, ask: Ask| {
+        last += 1;
+        window.send(&ask.encode(&RequestId::Number(last)).unwrap());
+        until(window, |one| match one {
+            FromServer::Answer { result, .. } => Some(Ok(result)),
+            FromServer::Refused(refused) => Some(Err(refused.reason)),
+            _ => None,
+        })
+    };
+    let stream = StreamId(1);
+    let name = PaneName::Id(serde_json::from_value(pane.clone()).unwrap());
+    let attach = Ask::Attach {
+        stream,
+        pane: name.clone(),
+        size: None,
+        from: None,
+    };
+    ask(&mut window, attach).unwrap();
+    let files = Ask::OpenPick {
+        source: PickSource::Files,
+        project: Some(project),
+        all: true,
+    };
+    ask(&mut window, files).unwrap();
+    let begin = Ask::BeginDrop {
+        pane: name,
+        program: None,
+        files: vec![DropFile {
+            name: "dropped".to_owned(),
+            size: 1,
+        }],
+    };
+    let begun = ask(&mut window, begin).unwrap();
+    let types = |window: &mut Client, text: &str| {
+        window.send(&encode_input(stream, text.as_bytes()).unwrap());
+    };
+    let screen = || home.run(&["capture", &pane.to_string()]).to_string();
+    types(&mut window, "before\n");
+    eventually("it takes what is typed", || screen().contains("before"));
+    let picks = |window: &mut Client, number: u64| {
+        crate::pick::query(window, number, "", 0, 10);
+        until(window, |one| match one {
+            FromServer::Event(Event::Picked(one))
+                if one.number == number && one.state != PickState::Runs =>
+            {
+                Some((one.state, one.rows.len()))
+            }
+            _ => None,
+        })
+    };
+    let (state, rows) = picks(&mut window, 1);
+    assert!(state == PickState::Done && rows > 0);
+
+    home.call(&["project", "local", "shop"]);
+    let reason = until(&mut window, |one| match one {
+        FromServer::Event(Event::Over { reason, .. }) => Some(reason),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::NoSuchPane);
+    types(&mut window, "after\n");
+    assert_eq!(picks(&mut window, 2), (PickState::Failed, 0));
+    let piece = Ask::SendDrop {
+        drop: begun["drop"].as_u64().unwrap(),
+        bytes: "YQ==".to_owned(),
+    };
+    assert_eq!(ask(&mut window, piece), Err(Reason::InvalidParams));
+    // A key of here comes after all that.
+    home.call(&["pane", "send", &pane.to_string(), "here", "--enter"]);
+    eventually("it takes what is typed here", || screen().contains("here"));
+    assert!(!screen().contains("after") && !screen().contains("dropped"));
+}
+
+/// A third computer gave it, and says there from which project.
+#[test]
+fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = with_shop(&home);
+    let mut giver = server.client();
+    let project = giver.state().projects[0].id;
+    let there = json!({
+        "machine": "0123456789abcdef0123456789abcdef", "host": "studio", "pane": 3,
+        "project": { "id": 7, "name": "secret" },
+    });
+    let there = serde_json::from_value(there).unwrap();
+    giver.ask(&Ask::Caller(there)).unwrap();
+    let args = json!({ "text": "Prices", "project": project });
+    let id = giver.get("task.create", args, "task");
+    let args = json!({ "number": id, "text": "With tax" });
+    giver.call("task.reply", args).unwrap();
+    // The person here can see it.
+    let here = home.call(&["task", "read", &id.to_string()]).to_string();
+    assert!(here.contains("secret"), "{here}");
+
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    let changed = window.changed();
+    let mut told = vec![serde_json::to_string(&changed).unwrap()];
+    for (command, args) in [
+        ("task.list", json!({})),
+        ("task.read", json!({ "task": id })),
+    ] {
+        let mut window = server.client();
+        window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+        window.changed();
+        let result = window.call(command, args).unwrap().result;
+        told.push(json!(result).to_string());
+    }
+    eventually("the account has the task and its thread", || {
+        !cloud.account.lock().unwrap().entries.is_empty()
+    });
+    let account = cloud.account.lock().unwrap();
+    told.push(json!([account.tasks, account.entries]).to_string());
+    for one in told {
+        assert!(one.contains("studio") && !one.contains("secret"), "{one}");
+    }
 }
 
 #[test]

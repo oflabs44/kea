@@ -67,7 +67,7 @@ use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Landing, Shimmer, Sidebar, Waiting};
-use crate::tasks::{Of, Tasks};
+use crate::tasks::Tasks;
 use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
@@ -2748,10 +2748,6 @@ impl Window {
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Edit(edit) => self.edit(edit, tx),
                 Choice::Task(id) => self.read_task(id, tx),
-                Choice::Board(project) => {
-                    let of = project.map_or(Of::All, Of::Project);
-                    self.show_tasks_of(Some(of));
-                }
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 Choice::NewProject(machine) => self.new_project(machine, tx),
                 Choice::NewTab(project) => self.new_tab(project, tx),
@@ -6518,6 +6514,45 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         fake.window.update(|s, tx| s.open_tasks(tx));
         assert_eq!(fake.window.state.chosen_id(), Some(2));
+    }
+
+    #[test]
+    fn the_name_of_the_project_opens_a_small_list_to_show_the_tasks_of_all() {
+        let mut fake = Fake::new(1, pane(1));
+        let other = json!({ "state": "next", "project": 2000 });
+        fake.has_tasks(&[(1, other, 1), (2, json!({ "state": "next" }), 2)]);
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.frame();
+        let has_menu = |fake: &Fake| {
+            let all = fake.window.elements();
+            all.iter()
+                .any(|one| one.key.as_deref() == Some("tasks-whose-menu"))
+        };
+        let opens = |fake: &mut Fake| {
+            let (top, end) = ends(&fake.window.elements(), "tasks-whose");
+            let all = fake.window.elements();
+            let name = all
+                .iter()
+                .find(|one| one.key.as_deref() == Some("tasks-whose"));
+            let x = name.unwrap().rect[0] + 8.0;
+            fake.window.pointer_down(x, (top + end) / 2.0);
+            fake.window.pointer_up(x, (top + end) / 2.0);
+            fake.frame();
+        };
+        opens(&mut fake);
+        assert!(has_menu(&fake));
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        assert!(!has_menu(&fake));
+        assert!(fake.window.state.tasks.is_some());
+        // It opens at the project that shows, and "All projects" is above it.
+        opens(&mut fake);
+        fake.system_key(rune::Key::Up);
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        assert!(!has_menu(&fake));
+        fake.system_key(rune::Key::Up);
+        assert_eq!(fake.window.state.chosen_id(), Some(1));
     }
 
     #[test]

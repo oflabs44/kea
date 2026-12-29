@@ -236,6 +236,7 @@ impl Saved {
 
     /// What the end of a pane means for its messages. It can be found out again, so it need not be saved at once.
     fn settle(&mut self, model: &Model) {
+        tasks::hand_over_from_gone(&mut self.tasks, &model.projects);
         for Kept { program, message } in &mut self.messages {
             if message.state == MessageState::Waiting
                 && model.program_in(message.to) != Some(*program)
