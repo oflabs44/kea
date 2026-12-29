@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{DropFile, MOST_DROPPED, MOST_DROPPED_FILES};
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
 use kea_protocol::text::Text;
 use kea_protocol::worker::ProgramId;
 use tokio::task::spawn_blocking;
@@ -33,6 +34,13 @@ pub struct Copying {
     meant: Terminal,
     /// The first ones are whole.
     files: Vec<Landing>,
+}
+
+impl Copying {
+    pub fn pane(&self) -> PaneId {
+        let (PaneRef::Id(pane) | PaneRef::Own(pane, _)) = self.pane;
+        pane
+    }
 }
 
 struct Landing {

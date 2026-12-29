@@ -287,6 +287,11 @@ impl Shared {
             },
         };
         let on = |pane: Option<PaneId>| pane.map(|pane| there(own, Some(pane)));
+        // Each computer of the account gets it.
+        let without_local = |mut there: There| {
+            there.hide_local(None);
+            there
+        };
         Body {
             number: known.map_or(task.id, |known| known.number),
             title: task.title.clone(),
@@ -296,8 +301,11 @@ impl Shared {
             from: match &task.giver {
                 Giver::There { from_there } => Some(from_there.clone()),
                 giver => on(giver.pane()),
-            },
-            by: task.does_there.clone().or_else(|| on(task.by())),
+            }
+            .map(without_local),
+            by: (task.does_there.clone())
+                .or_else(|| on(task.by()))
+                .map(without_local),
             state,
         }
     }
@@ -658,6 +666,8 @@ fn unsent_entries(
         };
         for one in thread.kept().iter().filter(|one| one.seq.is_none()) {
             let entry = &one.entry;
+            let mut by = entry.by.clone();
+            by.hide_local(None);
             let kind = match entry.kind {
                 EntryKind::Note => EntryIs::Note,
                 EntryKind::Question => EntryIs::Question,
@@ -677,9 +687,9 @@ fn unsent_entries(
             };
             let body = EntryBody {
                 number: entry.number,
-                from: match &entry.by {
-                    Giver::There { from_there } => Some(from_there.clone()),
-                    Giver::Pane { from } => Some(there(own, Some(*from))),
+                from: match by {
+                    Giver::There { from_there } => Some(from_there),
+                    Giver::Pane { from } => Some(there(own, Some(from))),
                     Giver::Nobody {} => None,
                 },
                 since: entry.since,
@@ -1017,11 +1027,12 @@ pub fn post_silence(
 /// The same for a message of an agent.
 pub fn post_text(
     saved: &mut Saved,
-    from: There,
+    mut from: There,
     (to, pane): (MachineId, PaneId),
     text: String,
     answers: Option<u64>,
 ) -> Result<(), Refusal> {
+    from.hide_local(Some(&to));
     let what = What::Text {
         from: from.into(),
         pane,

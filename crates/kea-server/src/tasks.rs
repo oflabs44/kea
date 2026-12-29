@@ -1481,6 +1481,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
         let hidden = model.projects.iter().filter(|one| !Hears::caller_of(one));
         let hidden: Vec<_> = hidden.map(|project| project.id).collect();
         tasks.retain(|task| !hidden.contains(&task.project));
+        Hears::caller_hides(|to| tasks.iter_mut().for_each(|task| task.hide_local(to)));
         settle(&mut tasks, model);
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
@@ -1519,7 +1520,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
 
 async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     let chain = Caller::chain();
-    let (task, thread, gone) = core.look(|model| {
+    let (mut task, mut thread, gone) = core.look(|model| {
         let saved = core.messages.read(model);
         let settled = |task: &Task| {
             let mut one = vec![task.clone()];
@@ -1553,6 +1554,10 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
         };
         refuse(Reason::InvalidParams, why)
     })?;
+    Hears::caller_hides(|to| {
+        task.hide_local(to);
+        thread.iter_mut().for_each(|entry| entry.by.hide_local(to));
+    });
     let after = args.after;
     let shown = Shown {
         task,
