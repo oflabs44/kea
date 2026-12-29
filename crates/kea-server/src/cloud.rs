@@ -562,10 +562,9 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
             let mut all = model.projects.iter();
             let project = all.find(|project| project.place.id() == Some(&one.id))?;
             Some(Named {
-                id: project.id,
-                name: project.name.clone(),
                 names: vec![one.id.clone(), one.origin.clone()?],
                 is_guess: false,
+                ..Named::of(&model.projects, project, &core.machine)
             })
         };
         list.iter().filter_map(named).collect()

@@ -70,10 +70,13 @@ pub struct Named {
     pub names: Vec<String>,
     /// Only the account knows where one in it was made. Until it says so, this is a guess.
     pub is_guess: bool,
+    /// The others that are in Kea now. Their folders are theirs, whatever names those have: a project that left the account
+    /// can stay here while the same one comes again.
+    pub others: Vec<ProjectId>,
 }
 
 impl Named {
-    pub fn of(project: &Project, machine: &MachineId) -> Named {
+    pub fn of(all: &[Arc<Project>], project: &Project, machine: &MachineId) -> Named {
         let key = String::from(project.key(machine));
         let names = match (&project.owner, &project.place) {
             (Owner::Guest { guest_of }, _) => {
@@ -90,6 +93,9 @@ impl Named {
             name: project.name.clone(),
             names,
             is_guess: !project.place.is_local(),
+            others: (all.iter().map(|one| one.id))
+                .filter(|id| *id != project.id)
+                .collect(),
         }
     }
 }
@@ -378,9 +384,18 @@ impl Store {
     /// Its folder, and those that it had with another number.
     fn folders_of(&self, project: &Named) -> Vec<PathBuf> {
         let (own, names) = (self.own(project.id), self.names_of(project));
-        let is_it = |one: &PathBuf| *one != own && share(&names_in(one), &names);
-        let others: Vec<_> = self.projects().into_iter().filter(is_it).collect();
+        let others = (self.left(project)).filter(|one| share(&names_in(one), &names));
+        let others: Vec<_> = others.collect();
         [vec![own], others].concat()
+    }
+
+    /// The folders of no project that is in Kea now.
+    fn left(&self, project: &Named) -> impl Iterator<Item = PathBuf> {
+        let here = [&project.others[..], &[project.id]].concat();
+        let is_left = move |one: &PathBuf| {
+            number_of(one).is_some_and(|number| !here.contains(&ProjectId(number)))
+        };
+        self.projects().into_iter().filter(is_left)
     }
 
     pub fn has_folder(&self, project: ProjectId) -> bool {
@@ -407,8 +422,7 @@ impl Store {
         make(&own)?;
         // Those that it had with another number go with it. Its own is last: until then, the next time does it again.
         let old = old.map_or_else(Vec::new, |old| old.names);
-        let is_other = |one: &PathBuf| *one != own && share(&names_in(one), &old);
-        let others = self.projects().into_iter().filter(is_other);
+        let others = (self.left(project)).filter(|one| share(&names_in(one), &old));
         let bytes = serde_json::to_vec(&now).expect("it has only string keys");
         for folder in others.chain([own.clone()]) {
             file::swap(&folder, PROJECT, &bytes)?;
@@ -682,7 +696,14 @@ fn put(new: &Path, to: &Path, mut content: impl Read, kept: &Kept) -> Result<(),
     let folder = to.parent().ok_or(Trouble::Damaged("a strange name"))?;
     make(folder)?;
     let written = (|| {
-        let mut file = private(new)?;
+        // Another program can write in this folder too. So only a new file, and never one behind a link.
+        match fs::remove_file(new) {
+            Err(why) if why.kind() != ErrorKind::NotFound => return Err(why.into()),
+            _ => {}
+        }
+        let mut file = (OpenOptions::new().write(true).create_new(true))
+            .mode(0o600)
+            .open(new)?;
         let (mut hash, mut bytes) = (Sha256::new(), vec![0; 1 << 20]);
         loop {
             let read = content.read(&mut bytes)?;
@@ -1310,6 +1331,7 @@ mod tests {
             name: "shop".to_owned(),
             names: vec!["here:7".to_owned()],
             is_guess: false,
+            others: Vec::new(),
         }
     }
 
@@ -1505,6 +1527,14 @@ mod tests {
         place.store().tidy(&saved, &home);
         assert_eq!(left(), 1);
 
+        // Nor does it write through a link that somebody put there.
+        let other = place.root.join("other");
+        fs::write(&other, "other").unwrap();
+        std::os::unix::fs::symlink(&other, store.draft_of(&place.file()).unwrap()).unwrap();
+        store.put_back(&saved, &home).unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        assert_eq!(fs::read_to_string(place.file()).unwrap(), text);
+
         // Nor does a name lead out of the folder.
         let mut strange = saved.clone();
         strange.file = "agent/../../../out.jsonl".to_owned();
@@ -1560,6 +1590,7 @@ mod tests {
             name: "shop".to_owned(),
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             is_guess,
+            others: Vec::new(),
         };
         store.name(&named(7, &["first", "there:3"], false)).unwrap();
         // What the account said counts more than a guess.
@@ -1589,6 +1620,35 @@ mod tests {
         (store.save(&which, Some(&own), &home, Some(&place.file()))).unwrap();
         assert_eq!(store.all(None).len(), 1);
         assert!(finds(&own) && !finds(&named(11, &["third", "there:3"], false)));
+    }
+
+    /// One update of the account says both: a project that stays here is not in it any more, and it is there again.
+    #[test]
+    fn two_projects_of_one_place_never_share_a_folder() {
+        let place = Place::new("twins");
+        place.write(&said("p1", "", "One"));
+        place.save();
+        let store = place.store();
+        let named = |id, names: &[&str]| Named {
+            id: ProjectId(id),
+            name: "shop".to_owned(),
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            is_guess: false,
+            others: [7, 9]
+                .map(ProjectId)
+                .into_iter()
+                .filter(|other| other.0 != id)
+                .collect(),
+        };
+        store.name(&named(7, &["first", "there:3"])).unwrap();
+        let back = named(9, &["second", "there:3"]);
+        store.name(&back).unwrap();
+        let finds = |project: &Named| store.find(Some(project), "own").unwrap().is_some();
+        assert!(!finds(&back), "it is of the one that stayed");
+        let stays = named(7, &["here:7"]);
+        store.name(&stays).unwrap();
+        assert!(finds(&stays) && !finds(&back));
+        assert_eq!(names_in(&store.own(ProjectId(9))), back.names);
     }
 
     #[test]

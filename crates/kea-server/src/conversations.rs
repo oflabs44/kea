@@ -382,7 +382,7 @@ fn not_saved<T>(project: Option<&Named>) -> Result<T, Refusal> {
 fn project_of(core: &Core, project: &ProjectRef) -> Result<Named, Refusal> {
     core.look(|model| {
         let project = &model.projects[model.position(project)?];
-        Ok(Named::of(project, &core.machine))
+        Ok(Named::of(&model.projects, project, &core.machine))
     })
 }
 

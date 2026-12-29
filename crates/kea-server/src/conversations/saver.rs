@@ -97,7 +97,7 @@ pub fn look(core: &Core) -> Look {
 pub fn projects(core: &Core) -> Vec<Named> {
     core.look(|model| {
         let all = model.projects.iter();
-        all.map(|project| Named::of(project, &core.machine))
+        all.map(|project| Named::of(&model.projects, project, &core.machine))
             .collect()
     })
 }
