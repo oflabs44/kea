@@ -91,6 +91,7 @@ pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     let mut fonts = Fonts::new(theme);
     let [.., head, title] = fonts.heads;
     fonts.heads = [head, title, title, title];
+    fonts.table = fonts.text;
     let mut blocks = read_message(source);
     for block in &mut blocks {
         match block {

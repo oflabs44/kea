@@ -1049,7 +1049,7 @@ impl Window {
                 _ => None,
             };
             let name = wrote(&teams, &self.machines, id.machine, by);
-            let name = text(name).font(theme.group).color(rgb(theme.ink));
+            let name = text(name).font(theme.title).color(rgb(theme.ink));
             let word = word.map(|word| text(word).font(theme.name).color(rgb(theme.ink)));
             let when = since.map(|since| quiet(&ago(since, self.time)).nowrap());
             let head = row().h(HEAD).gap(STEP).items_center();

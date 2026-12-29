@@ -25,11 +25,11 @@ pub struct Theme {
     pub aside: TextStyle,
     /// For the name of a row that one goes to.
     pub name: TextStyle,
-    /// For the name of a group of rows, and of who wrote something.
+    /// For the name of a group of rows.
     pub group: TextStyle,
     /// For a field that one looks for something with.
     pub field: TextStyle,
-    /// For what one asks a person.
+    /// For what one asks a person, and who wrote a text.
     pub title: TextStyle,
     /// For what a whole page is about, such as a task.
     pub head: TextStyle,

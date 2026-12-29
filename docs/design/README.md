@@ -65,11 +65,11 @@ Oladayo accepted this look, "look D", on 28 December 2026. It takes the place of
   | Style | Size | Rows | Weight | For |
   | --- | --- | --- | --- | --- |
   | `font`, `medium`, `strong` | 14 | 19 | 400, 500, 600 | All else: rows, facts, times, hints, forms, buttons, the title of a pane or a card |
-  | `aside`, `name`, `group` | 15 | 20 | 400, 500, 600 | What is quiet beside a text that one reads, as on the Board. The name of a row in the sidebar and on the Board, of a group of rows, and of who wrote something |
-  | `field`, `title` | 16 | 22 | 400, 600 | A field that looks for something, and what one asks a person |
+  | `aside`, `name`, `group` | 15 | 20 | 400, 500, 600 | What is quiet beside a text that one reads, as on the Board. The name of a row in the sidebar and on the Board, and of a group of rows |
+  | `field`, `title` | 16 | 22 | 400, 600 | A field that looks for something, what one asks a person, and who wrote a text |
   | `head` | 18 | 24 | 600 | What a whole page is about, such as a task |
 
-  A Markdown page and the thread of a task have a text of 16, with rows of 26. Its headings are 29, 22, 18, and 16, and those in a thread 18 and 16. Code in a text is 0.93 of its size, so that the small letters of both fonts are equally high. In a row of code, words get smaller when the row is too low for them. A view of a plugin begins with `font`, and may name any size.
+  A Markdown page and the thread of a task have a text of 16, with rows of 26. Its headings are 29, 22, 18, and 16, and those in a thread 18 and 16. A table has 15 on a page, and 16 in a thread. Code in a text is 0.93 of its size, so that the small letters of both fonts are equally high. In a row of code, words get smaller when the row is too low for them. A view of a plugin begins with `font`, and may name any size.
 
 Tried and rejected: a footer line, a light that crosses the name of an agent that works, a sidebar that floats as a card, a second bar with the tabs, titles that sit on the lines, a list "waiting for you" as a place of its own (an inbox can be a plugin later), a window without a sidebar, marks with different shapes.
 
