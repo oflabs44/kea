@@ -1522,6 +1522,13 @@ fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
     ] {
         ask(no.clone()).expect_err(&format!("{no:?}"));
     }
+    // A conversation has no project of its own here, so nobody knows whether it is one of a local project.
+    for args in [json!({ "id": "own" }), json!({ "file": file })] {
+        let args = args.as_object().unwrap().clone();
+        let command = "conversation.show".to_owned();
+        let why = ask(Ask::CallCommand { command, args }).unwrap_err();
+        assert!(why.contains("only from the account"), "{why}");
+    }
 
     // And all of it once the project is in the account.
     home.call(&["project", "local", "secret", "--off"]);

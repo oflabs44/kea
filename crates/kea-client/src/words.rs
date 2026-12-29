@@ -234,6 +234,17 @@ pub fn arguments(command: &Command, words: &[OsString], caller: &Caller) -> Resu
     {
         set(&mut args, field, own, caller)?;
     }
+    // `kea conversation show` in a pane is about the agent there.
+    if command.name == "conversation.show"
+        && positions.len() == 0
+        && !["pane", "id", "file"]
+            .iter()
+            .any(|name| args.contains_key(*name))
+        && let Some(own) = &caller.pane
+        && let Some(field) = command.args.iter().find(|field| field.name == "pane")
+    {
+        set(&mut args, field, own, caller)?;
+    }
     // `kea editor show` in a pane is about an editor in the project of that pane.
     if !args.contains_key("pane")
         && !args.contains_key("from")

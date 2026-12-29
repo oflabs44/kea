@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName};
+use kea_protocol::client::{Called, Changed, Command, Kind, Look, PaneName, Turn};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
@@ -24,6 +24,7 @@ use crate::Others;
 use crate::claude::Claude;
 use crate::cloud::Cloud;
 use crate::commands;
+use crate::conversations::Reads;
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
@@ -67,6 +68,7 @@ pub struct Core {
     pub messages: Messages,
     pub watches: Watches,
     pub resumes: Resumes,
+    pub conversations: Reads,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -77,6 +79,7 @@ pub struct Core {
     look_of: Mutex<Option<u64>>,
     /// The client that goes to a tab, and the tab.
     tabs: broadcast::Sender<(u64, TabId)>,
+    turns: broadcast::Sender<Turn>,
     /// Whether that look is a light one. `None`: no window said it yet.
     is_light: watch::Sender<Option<bool>>,
     /// How many windows are open. Only they show a question.
@@ -195,6 +198,7 @@ impl Core {
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),
+            conversations: Reads::default(),
             resumes: Resumes::load(&starter.folder)?,
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,
@@ -202,6 +206,7 @@ impl Core {
             clients: AtomicU64::new(0),
             look_of: Mutex::new(None),
             tabs: broadcast::Sender::new(16),
+            turns: broadcast::Sender::new(256),
             is_light: watch::Sender::new(None),
             windows: AtomicUsize::new(0),
             colours: tokio::sync::Mutex::new(()),
@@ -675,6 +680,16 @@ impl Core {
     /// Those that come from now on.
     pub fn ends(&self) -> broadcast::Receiver<(Terminal, Exit)> {
         self.ends.subscribe()
+    }
+
+    pub fn tell_turn(&self, turn: Turn) {
+        // Mostly nobody waits.
+        let _ = self.turns.send(turn);
+    }
+
+    /// Those that end from now on.
+    pub fn turns(&self) -> broadcast::Receiver<Turn> {
+        self.turns.subscribe()
     }
 
     pub fn link(&self, worker: &WorkerId) -> Option<Link> {

@@ -23,14 +23,14 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
 use crate::cloud::work;
-use crate::conversation::Opening;
 use crate::core::{Core, Phase};
 use crate::model::{Model, PaneRef, Refusal, refuse};
+use crate::opening::Opening;
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
 use crate::resume::is_id;
 use crate::threads::Threads;
-use crate::{conversation, file, sys, tasks, threads};
+use crate::{file, opening, sys, tasks, threads};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
@@ -1209,13 +1209,13 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
         return Ok(nothing.into());
     }
     // It does one after the other, so it is done with the last one, also when its answer was lost.
-    conversation::settle(&core, &link, "it did not say why");
+    opening::settle(&core, &link, "it did not say why");
     // The link asks again then, and gets what waited.
     let hold = saved.holds.iter().find(|hold| hold.pane == pane);
     let hold = hold.and_then(|hold| hold.left(tasks::now()));
     let most = hold.map_or(most, |left| most.min(Duration::from_secs(left)));
     let came = until(&core, |saved| {
-        if let Some(conversation) = conversation::take(&core, &link) {
+        if let Some(conversation) = opening::take(&core, &link) {
             return Some(Next {
                 message: None,
                 text: None,

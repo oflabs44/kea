@@ -30,9 +30,10 @@ pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
     Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
     PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
-    ToMachine, Tried, Tries, same_host,
+    ToMachine, Tried, Tries, Turn, TurnEnd, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
+pub use kea_protocol::conversation;
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};
@@ -53,7 +54,7 @@ use kea_protocol::worker::Done;
 pub use kea_protocol::worker::{Exit, ProgramId, Size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub use copy::StateCopy;
 pub use keys::{Calls, KeysFile, NewPane, Placed, Wrong};
@@ -314,6 +315,11 @@ impl Connection {
     pub async fn subscribe_account(&self, after: Option<Position>) -> Result<Changes, Error> {
         let Done {} = self.ask(Ask::SubscribeAccount { after }).await?;
         Ok(Changes(self.clone()))
+    }
+
+    /// The turns of agents that end from now on. They come only with [`Changes`], and an older server says none.
+    pub fn turns(&self) -> broadcast::Receiver<Turn> {
+        self.shared.turns.0.subscribe()
     }
 
     /// Shows the terminal of a pane. `size`: that of this client, or nothing for one that only

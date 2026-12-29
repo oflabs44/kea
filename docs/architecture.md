@@ -93,7 +93,7 @@ Agreed with Oladayo on 29 December 2026 ([decision 20](decisions/20-project-owns
 
 ### Conversations
 
-**Decided, and not built.** Today each conversation is only in the files of its agent, on the machine where that ran.
+**Decided, and mostly not built.** Today each conversation is only in the files of its agent, on the machine where that ran. `kea conversation show 7` reads one from there into [the common form](protocol.md#conversations), for Claude Code.
 
 - **Kea saves a conversation after each finished turn, in two forms.** The common form is the same for Claude Code, Codex, and Pi: for people, clients, and other agents. The agent's own file is for the same agent, which goes on from it with its whole memory. Without internet, it is sent later.
 - **It is active on exactly one server at a time.**
@@ -288,6 +288,7 @@ profile = "main"
 | `kea agent open 3 <conversation>` | Opens another conversation in the pane of a Claude Code that rests, in the same process. Refused when another pane has it |
 | `kea notify "The build failed" --action "Show it = edit src/main.rs"` | Tells the person something, with what they can do about it. `notify list` has the last ones, and `kea events` says what the person did |
 | `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
+| `kea conversation show 3` | What the person and the agent in a pane said and did: all of it, also long outputs. With `--id` or `--file`, one that no pane has. With `--json`, [the common form](protocol.md#conversations). Only for Claude Code now |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
@@ -314,7 +315,7 @@ profile = "main"
 | `kea attach 3` | Shows a pane in your terminal and sends it your keys. `Ctrl+Q` twice detaches |
 | `kea pane set-size 3 120 40` | Gives a terminal 120 columns and 40 rows, until a client shows it |
 | `kea pane reset 3` | An empty screen from now on. It also brings back one that a crash switched off |
-| `kea events` | Prints each change as it comes |
+| `kea events` | Prints each change as it comes, and each [end of a turn](protocol.md#conversations) of a Claude Code |
 | `kea project list --on pc` | Every command does its work on another machine with `--on` |
 | `kea machine list`, `kea machine connect pc`, `kea machine forget pc` | The other machines, which Kea each one is, and whether it is connected. Connects now, without waiting for the next try. Forgets which Kea it was |
 | `kea settings list`, `get font.size`, `set font.size 15` | How the window looks and moves: the settings file of the machine where you run it. In the window: a page for all of them (`settings.show`), "Open the settings file" (`settings.open`), and "Open the keys file" (`keys.open`) for the keys |
