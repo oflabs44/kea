@@ -33,6 +33,7 @@ pub use kea_protocol::client::{
     ToMachine, Tried, Tries, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
+pub use kea_protocol::conversation;
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
 use kea_protocol::hello::{self, Agreement};

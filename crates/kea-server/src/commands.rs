@@ -59,8 +59,8 @@ use crate::restart::{self, No, restart};
 use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
-    cloud, comments, dropped, editor, ending, engine, environment, file, messages, notify,
-    orchestrator, plugin, questions, servers, setup, shell, tasks,
+    cloud, comments, conversations, dropped, editor, ending, engine, environment, file, messages,
+    notify, orchestrator, plugin, questions, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -297,6 +297,7 @@ pub fn all() -> Registry {
     cloud::add(&mut all);
     servers::add(&mut all);
     claude::add(&mut all);
+    conversations::add(&mut all);
     questions::add(&mut all);
     comments::add(&mut all);
     messages::add(&mut all);

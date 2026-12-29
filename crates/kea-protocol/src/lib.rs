@@ -15,6 +15,7 @@
 
 pub mod agent;
 pub mod client;
+pub mod conversation;
 pub mod frame;
 pub mod handover;
 pub mod hello;

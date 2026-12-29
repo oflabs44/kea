@@ -40,6 +40,22 @@ pub const TOKEN: &str = "OSC7577_TOKEN";
 /// Agents that come back by themselves when they said how. Anything else waits for the person.
 const TRUSTED: [&str; 3] = ["claude", "codex", "pi"];
 
+/// Where an agent keeps its conversations. `<folder>/*/<ID>.<ending>` is one, and what has no place in that file, such as
+/// a long output or the work of a helper inside the agent, is in the folder `<ID>` beside it.
+pub struct Keeps {
+    pub agent: &'static str,
+    /// Below the home of the person.
+    pub folder: &'static str,
+    pub ending: &'static str,
+}
+
+/// The agents whose conversations Kea can read.
+pub const KEEPS: [Keeps; 1] = [Keeps {
+    agent: "claude",
+    folder: ".claude/projects",
+    ending: "jsonl",
+}];
+
 /// How far the time of a report may be from the one at which it came, in seconds.
 const WINDOW: u64 = 60;
 /// Between two looks at what ended. An end that both see was no shutdown: that ends the server too.
@@ -116,6 +132,26 @@ pub struct Again {
 }
 
 impl Again {
+    /// The agent and the ID of its conversation, as the program said it. `None`: it said none.
+    pub fn conversation(&self) -> Option<(&str, &str)> {
+        if self.from != From::Report {
+            return None;
+        }
+        let word = |at: usize| match self.command.get(at)? {
+            Text::Utf8(word) => Some(&word[..]),
+            Text::Bytes(_) => None,
+        };
+        let agent = word(0)?;
+        let before = match agent {
+            "claude" => "--resume",
+            "codex" => "resume",
+            "pi" => "--session",
+            _ => return None,
+        };
+        let at = (1..self.command.len()).find(|at| word(*at) == Some(before))?;
+        Some((agent, word(at + 1).filter(|id| is_id(id))?))
+    }
+
     /// The whole command for a person: each word as a shell takes it, with a sign for each character that a terminal
     /// would obey, or that turns or hides others.
     pub fn line(&self) -> String {
@@ -385,15 +421,17 @@ fn is_of(command: &[String], args: &[String]) -> bool {
     trusted(command) == trusted(args)
 }
 
+/// Whether this can be the ID of a conversation. It is no option, and no way to another folder.
+pub fn is_id(id: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
+}
+
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
 /// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
 /// something, so with it nothing comes back. `None`: it does not come back so.
 fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
     let command = by_name(command);
-    let is_id = |id: &str| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
-    };
     let words: Vec<_> = command.iter().map(String::as_str).collect();
     let options = match words[..] {
         ["claude"] => CLAUDE,

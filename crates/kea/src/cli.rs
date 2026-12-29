@@ -911,6 +911,12 @@ async fn once(
         copied.await.map_err(Failure::Other)?;
         return Ok(Done::said(if json { "{}\n" } else { "" }));
     }
+    if command.name == "conversation.show" {
+        let shown = crate::conversation::show(line.connection(), args, json).await;
+        let written = shown.map_err(failure)?;
+        written.map_err(|e| Failure::Other(format!("cannot write the output: {e}")))?;
+        return Ok(Done::said(""));
+    }
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
         None => patiently(line.connection(), command, args, json).await,
