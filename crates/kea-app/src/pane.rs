@@ -12,12 +12,13 @@ use std::time::Duration;
 use kea_client::{
     Before, Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Size, Stream,
 };
-use kea_term::{Colors, MouseAction, MouseEvent, Screen, View};
+use kea_term::{Colors, MouseAction, MouseEvent, Name, Screen, View};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::earlier::{Earlier, More, Part};
+use crate::image::{self, Wants};
 use crate::link::{Line, Wake};
 use crate::select::{Place, Selection, Text, Unit};
 
@@ -69,6 +70,8 @@ pub struct Shown {
     is_short: bool,
     /// How many pictures came on this stream.
     pictures: u64,
+    /// What the screen said last about its images.
+    images: u64,
     draws: Draws,
     /// The window has not drawn all of it.
     pub is_new: bool,
@@ -111,6 +114,7 @@ impl Shown {
             seen: Seen::default(),
             is_short: false,
             pictures: 0,
+            images: 0,
             draws: Draws::Now,
             is_new: true,
             trouble: None,
@@ -468,6 +472,10 @@ impl Shown {
             was_held = is_held;
         }
         self.drop_cut();
+        let images = self.screen.images_changed()?;
+        if std::mem::replace(&mut self.images, images) != images {
+            image::look(&self.screen)?;
+        }
         Ok(())
     }
 }
@@ -528,6 +536,7 @@ pub struct Pane {
     shown: Arc<Mutex<Shown>>,
     /// Somebody scrolls back, and needs earlier rows. Or the picture lacks some.
     asks: Arc<Notify>,
+    wants: Arc<Wants>,
     tell: mpsc::UnboundedSender<Tell>,
     moved: Moved,
     size: watch::Sender<Option<Size>>,
@@ -537,6 +546,7 @@ pub struct Pane {
 pub struct Reader {
     shown: Arc<Mutex<Shown>>,
     asks: Arc<Notify>,
+    wants: Arc<Wants>,
     told: mpsc::UnboundedReceiver<Tell>,
     /// The last [`Tell::Released`], until the server took it.
     released: Option<MouseEvent>,
@@ -552,9 +562,11 @@ impl Pane {
         let (tell, told) = mpsc::unbounded_channel();
         let (size, sizes) = watch::channel(None);
         let asks = Arc::new(Notify::new());
+        let wants = Arc::<Wants>::default();
         let reader = Reader {
             shown: shown.clone(),
             asks: asks.clone(),
+            wants: wants.clone(),
             told,
             released: None,
             size: sizes,
@@ -562,6 +574,7 @@ impl Pane {
         let pane = Pane {
             shown,
             asks,
+            wants,
             tell,
             moved: Moved::default(),
             size,
@@ -588,6 +601,11 @@ impl Pane {
         if shown.is_short && shown.is_at_end() {
             self.asks.notify_one();
         }
+    }
+
+    /// The window shows these images and does not have them.
+    pub fn ask_images(&self, names: Vec<Name>) {
+        self.wants.ask(names);
     }
 
     pub fn shown(&self) -> MutexGuard<'_, Shown> {
@@ -686,6 +704,7 @@ impl Half for Reader {
         let Reader {
             shown,
             asks,
+            wants,
             told,
             released,
             size,
@@ -698,6 +717,15 @@ impl Half for Reader {
             }
             why = send(shown, &mut input, told, released, size, is_whole, &holds) => Stop::Over(why),
             e = look_back(shown, asks, &before, wake) => Stop::Over(e.to_string()),
+            // With the connection, whose end the first one tells.
+            _ = async {
+                let came = || {
+                    lock(shown).is_new = true;
+                    wake();
+                };
+                wants.get(&before, came).await;
+                std::future::pending::<()>().await
+            } => Stop::Lost,
         };
         match unsure(&holds, &input) {
             Some(says) if matches!(stop, Stop::Lost) => {
@@ -905,7 +933,10 @@ async fn read(
             }
             Some(Err(_)) => return Ok(Stop::Lost),
             Some(Ok(News::Screen { size, bytes, .. })) => {
-                let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
+                let (cols, rows) = (size.cols.get(), size.rows.get());
+                let mut screen = Screen::new(cols, rows)?;
+                screen.resize(cols, rows, (size.cell_width, size.cell_height))?;
+                screen.take_names();
                 screen.set_colors(&shown.colors)?;
                 screen.hear_copies()?;
                 shown.keep()?;
@@ -992,7 +1023,7 @@ async fn look_back(
         let came = before.next(picture, count as u64).await;
         let mut shown = lock(shown);
         let (part, older, cols) = match came {
-            Ok(came) => match Part::new(&came, &shown.colors) {
+            Ok(came) => match Part::new(&came, &shown.colors, shown.screen.cell()) {
                 Ok(part) => (part, came.more, came.cols.get()),
                 Err(e) => return e,
             },
@@ -1121,7 +1152,11 @@ mod tests {
             server.write((0..200).map(line).collect::<String>().as_bytes());
             let mut picture = Vec::new();
             let has = kea_term::Has::ScreenOnly;
-            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            assert!(
+                server
+                    .picture(has, kea_term::Images::Names, usize::MAX, &mut picture)
+                    .unwrap()
+            );
             let (pane, _reader) = Pane::new(crate::theme::Theme::default().terminal()).unwrap();
             let mut shown = pane.shown();
             shown.read(&picture).unwrap();

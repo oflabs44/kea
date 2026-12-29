@@ -622,6 +622,10 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         for (theirs, name) in [
             ("KEA_PANE=9@00000000", "KEA_PANE"),
             ("TERM=dumb", "TERM"),
+            (
+                "CLAUDE_CODE_FORCE_TERMINAL_IMAGES=0",
+                "CLAUDE_CODE_FORCE_TERMINAL_IMAGES",
+            ),
             ("TMUX=xyzzy", "TMUX"),
             ("KEA_ONE=1", "KEA_ONE"),
         ] {
@@ -649,6 +653,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         assert_eq!(all("GIVEN"), ["xyzzy"]);
         assert_eq!(all("BOTH"), ["last"]);
         assert_eq!(all("TERM"), ["xterm-256color"]);
+        assert_eq!(all("CLAUDE_CODE_FORCE_TERMINAL_IMAGES"), ["1"]);
         assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
         assert_eq!(all("KEA_PANE").len(), 1);
     }

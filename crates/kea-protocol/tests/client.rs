@@ -5,8 +5,8 @@
 //! never change one after the compatibility promise starts.
 
 use kea_protocol::client::{
-    Called, Command, Commands, Earlier, Event, FromClient, FromServer, Kind, Piece, RequestId,
-    Role, StreamId, Tell, encode_answer, encode_input, encode_output, read_result,
+    Called, Command, Commands, Earlier, Event, FromClient, FromServer, ImagePiece, Kind, Piece,
+    RequestId, Role, StreamId, Tell, encode_answer, encode_input, encode_output, read_result,
 };
 use kea_protocol::frame::{Frame, split};
 use kea_protocol::rpc::Reason;
@@ -57,6 +57,7 @@ fn saved_messages_of_version_1_keep_their_bytes() {
                 .or_else(|| answer::<Called>(&id, &result))
                 .or_else(|| answer::<State>(&id, &result))
                 .or_else(|| answer::<Earlier>(&id, &result))
+                .or_else(|| answer::<ImagePiece>(&id, &result))
                 .expect(line),
             other => panic!("{line}: {other:?}"),
         };

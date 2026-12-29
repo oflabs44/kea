@@ -29,6 +29,7 @@ pub fn of_ask(ask: &Ask) -> Level {
         | Ask::SubscribeAccount { .. }
         | Ask::Attach { .. }
         | Ask::Earlier { .. }
+        | Ask::Image { .. }
         | Ask::AttachEditor { .. } => Level::Read,
         // It searches in the text of files.
         // A caller of another machine can do neither, whatever its level: see `connection.rs`.

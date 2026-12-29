@@ -31,6 +31,10 @@ pub const NEEDED: [&str; 11] = [
 /// What Kea's terminals are.
 pub const TERM: &str = "xterm-256color";
 
+/// Claude Code asks the terminal if it can show images only when no hook is active. With this it knows. Tried with
+/// 2.1.356. Not for Neovim, whose terminal shows none.
+const CLAUDE_IMAGES: &str = "CLAUDE_CODE_FORCE_TERMINAL_IMAGES";
+
 /// Whether a variable belongs to the terminal, multiplexer, or service that asked, and would tell
 /// the new program that it runs there. Adapted from Kea v1 (`src/pty.rs`, see `NOTICE.md`), with
 /// what systemd sets (`systemd.exec(5)`).
@@ -39,7 +43,7 @@ fn foreign(name: &str) -> bool {
         "KEA_", "REX_", "HERDR_", "ZELLIJ", "KITTY_", "WEZTERM_", "GHOSTTY_", "KONSOLE_", "VSCODE_",
     ];
     // Whole names where a person can have one that begins the same, such as `LISTEN_PORT`.
-    const NAMES: [&str; 50] = [
+    const NAMES: [&str; 51] = [
         "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
@@ -50,6 +54,7 @@ fn foreign(name: &str) -> bool {
         "ITERM_SESSION_ID",
         "ALACRITTY_WINDOW_ID",
         "VTE_VERSION",
+        CLAUDE_IMAGES,
         "WINDOWID",
         "WT_SESSION",
         "WT_PROFILE_ID",
@@ -172,6 +177,8 @@ pub fn for_pane(
     let own = Text::Utf8(own_pane(pane, worker));
     let mut all = for_program(base, starter);
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
+    let images = Text::Utf8(CLAUDE_IMAGES.to_owned());
+    all.0.push((images, Text::Utf8("1".to_owned())));
     if let Some(port) = claude {
         let name = Text::Utf8(kea_claude::VARIABLE.to_owned());
         all.0.push((name, Text::Utf8(port.to_string())));

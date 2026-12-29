@@ -19,6 +19,7 @@ mod footer;
 mod glide;
 mod ground;
 mod had;
+mod image;
 mod keys;
 mod kinds;
 mod layout;

@@ -168,6 +168,7 @@ impl Hears {
             | Ask::Lend(_)
             | Ask::Join { .. }
             | Ask::Earlier { .. }
+            | Ask::Image { .. }
             | Ask::SendDrop { .. }
             | Ask::Unknown => Ok(()),
             Ask::GetState {} | Ask::Subscribe { .. } => not_here(),

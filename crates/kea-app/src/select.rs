@@ -363,7 +363,11 @@ mod tests {
         server.write(output.as_bytes());
         let (mut screen, mut picture) = (Screen::new(10, 4).unwrap(), Vec::new());
         let has = kea_term::Has::ScreenOnly;
-        assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+        assert!(
+            server
+                .picture(has, kea_term::Images::Names, usize::MAX, &mut picture)
+                .unwrap()
+        );
         screen.write(&picture);
         let mut mark = server.mark().unwrap();
         let mut earlier = Earlier::new(More::Open);
@@ -379,7 +383,7 @@ mod tests {
                 goes_on: part.goes_on,
             };
             let colors = Theme::default().terminal();
-            match Part::new(&came, &colors).unwrap() {
+            match Part::new(&came, &colors, (0, 0)).unwrap() {
                 Some(part) => earlier.add(part, &screen).unwrap(),
                 None => return (screen, earlier),
             }
@@ -459,7 +463,11 @@ mod tests {
             let mut mark = server.mark().unwrap();
             let (mut window, mut picture) = (Screen::new(20, 6).unwrap(), Vec::new());
             let has = kea_term::Has::ScreenOnly;
-            assert!(server.picture(has, usize::MAX, &mut picture).unwrap());
+            assert!(
+                server
+                    .picture(has, kea_term::Images::Names, usize::MAX, &mut picture)
+                    .unwrap()
+            );
             window.write(&picture);
             let mut earlier = Earlier::new(More::Open);
             let rows = 1 + random(30);
@@ -480,7 +488,7 @@ mod tests {
                     window.resize(cols, 6, (0, 0)).unwrap();
                     earlier.resize((cols, 6)).unwrap();
                 }
-                if let Some(part) = Part::new(&came, &colors).unwrap() {
+                if let Some(part) = Part::new(&came, &colors, (0, 0)).unwrap() {
                     earlier.add(part, &window).unwrap();
                 }
                 if came.more == 0 {

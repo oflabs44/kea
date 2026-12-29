@@ -13,8 +13,8 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
-    EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource,
-    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, Turn, encode_answer,
+    EditorRoom, Event, FromClient, ImagePiece, Level, Look, PICK_BYTES, PICK_ROWS, PaneName,
+    PickSource, PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, Turn, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -238,6 +238,7 @@ enum Finished {
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
     Earlier(RequestId, Option<PaneName>, Result<Earlier, Refusal>),
+    Image(RequestId, Option<PaneName>, Result<ImagePiece, Refusal>),
     /// Files that a client copies here can come now.
     BeginDrop(RequestId, Result<Copying, Refusal>),
     /// A piece of them is on the disk. The drop comes back until all are there.
@@ -963,6 +964,12 @@ impl Connection {
                     false => self.done(id, earlier),
                 }
             }
+            Finished::Image(id, pane, piece) => {
+                match pane.is_some_and(|pane| self.hears.hides_pane(&self.core, &pane)) {
+                    true => self.refuse(Some(id), Reason::NoSuchPane, "there is no such pane"),
+                    false => self.done(id, piece),
+                }
+            }
             Finished::BeginDrop(id, begun) => {
                 let begun = begun.map(|copying| {
                     self.last_drop += 1;
@@ -1236,6 +1243,17 @@ impl Connection {
                 tokio::spawn(async move {
                     let earlier = commands::earlier(&core, stream, picture, part, rows).await;
                     let _ = tell.send(Finished::Earlier(id, pane, earlier)).await;
+                });
+                Ok(())
+            }
+            Ask::Image { stream, name, from } => {
+                let stream = self.streams.find(stream).cloned();
+                let pane = stream.as_ref().map(|stream| stream.pane.clone());
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let piece = commands::image(&core, stream, &name, from).await;
+                    let _ = tell.send(Finished::Image(id, pane, piece)).await;
                 });
                 Ok(())
             }

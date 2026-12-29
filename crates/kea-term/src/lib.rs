@@ -7,11 +7,14 @@
 //! `NOTICE.md`).
 #![expect(unsafe_code, reason = "the library has a C interface")]
 
+mod image;
 mod keys;
 mod mouse;
 mod select;
 mod view;
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
@@ -20,23 +23,24 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use libghostty_vt_sys as ffi;
 
+pub use image::{Has as ImageHas, Image, Images, MOST_IMAGES, Name, Sending};
 pub use keys::{Key, without_keys};
 pub use mouse::{MouseAction, MouseButton, MouseEvent};
-pub use view::{Cell, Colors, Cursor, CursorShape, Rgb, Underline, View, WheelTo, Width};
+pub use view::{
+    Cell, Colors, Cursor, CursorShape, Layer, Piece, Rgb, Underline, View, WheelTo, Width,
+};
 
 /// The most rows that are kept from before the screen. The library drops a whole page at once, so
 /// it can have some hundred fewer.
 pub const MOST_LINES: usize = 10_000;
 /// The most memory for them. Only wide lines with many colours get there first.
 const MOST_BYTES: usize = 16 << 20;
-/// Nobody can draw images yet. So a program that asks for them hears no, and they take no memory.
-const IMAGES: u64 = 0;
 /// Of a sequence that the library does not know. The protocol for going on wants as much, and up to here the library
 /// takes no memory for it.
 const MOST_UNKNOWN: usize = 2048;
 
 /// The most bytes of a sequence that is not finished. The library keeps them, because it can copy a
-/// terminal in the middle of one only when it has them. Longer ones are images or very long titles.
+/// terminal in the middle of one only when it has them. Longer ones are very long titles, or images in one sequence.
 const MOST_UNFINISHED: usize = 1 << 20;
 
 /// The most text that a program can put into a clipboard, in bytes: what fits into a sequence of 1 MiB, which has it
@@ -153,6 +157,12 @@ pub struct Screen {
     /// What the callbacks got. From `Box::into_raw`, so that they and this type reach it the same
     /// way.
     heard: *mut Heard,
+    /// The width and height of a cell in pixels, 0 when nobody knows them.
+    cell: (u16, u16),
+    /// Its images can have a name in the place of their pixels.
+    takes_names: bool,
+    most_images: u64,
+    made: image::Kept,
 }
 
 #[derive(Default)]
@@ -252,6 +262,7 @@ pub enum Has {
 
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Result<Screen, Error> {
+        image::install();
         let mut raw = ptr::null_mut();
         // SAFETY: The pointer to write to is valid, and NULL is the default allocator.
         check("ghostty_terminal_new", unsafe {
@@ -260,6 +271,10 @@ impl Screen {
         let screen = Screen {
             terminal: Handle(raw),
             heard: Box::into_raw(Box::default()),
+            cell: (0, 0),
+            takes_names: false,
+            most_images: MOST_IMAGES,
+            made: image::Kept::default(),
         };
         let answer: unsafe extern "C" fn(ffi::Terminal, *mut c_void, *const u8, usize) = on_answer;
         let status: unsafe extern "C" fn(
@@ -282,8 +297,9 @@ impl Screen {
             *mut c_void,
             *const ffi::TerminalUnknownSequence,
         ) = on_unknown;
-        let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, IMAGES);
+        let (most_lines, most_bytes, images) = (MOST_LINES, MOST_BYTES, MOST_IMAGES);
         let (most_unfinished, most_unknown) = (MOST_UNFINISHED, MOST_UNKNOWN);
+        // To read an image from a file or from shared memory stays off, as the library has it.
         let options: [(ffi::TerminalOption::Type, *const c_void); 11] = [
             (ffi::TerminalOption::USERDATA, screen.heard.cast()),
             (ffi::TerminalOption::WRITE_PTY, answer as *const c_void),
@@ -330,7 +346,7 @@ impl Screen {
 
     /// Reads output, and gives the answers to what it asked the terminal.
     pub fn write(&mut self, output: &[u8]) -> Vec<u8> {
-        self.terminal.write(output);
+        self.write_with_images(output);
         self.answers()
     }
 
@@ -376,6 +392,7 @@ impl Screen {
         check("ghostty_terminal_resize", unsafe {
             ffi::ghostty_terminal_resize(self.terminal.0, cols, rows, width, height)
         })?;
+        self.cell = cell;
         Ok(self.answers())
     }
 
@@ -387,9 +404,15 @@ impl Screen {
     /// `out` is of the caller, because a picture can have many MB, and the next one can use the same
     /// memory. An error too: the text alone has more than `most` bytes. The rest is not counted.
     ///
-    /// Not in it: images, the marks of shell prompts, a cursor that the program saved itself
+    /// Not in it: the images behind the alternate screen, the marks of shell prompts, a cursor that the program saved itself
     /// (ESC 7), and what the alternate screen had before the program left it.
-    pub fn picture(&self, has: Has, most: usize, out: &mut Vec<u8>) -> Result<bool, Error> {
+    pub fn picture(
+        &self,
+        has: Has,
+        images: Images,
+        most: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, Error> {
         out.clear();
         let terminal = &self.terminal;
         let Some(unfinished) = terminal.unfinished()? else {
@@ -413,6 +436,12 @@ impl Screen {
             out.extend(&modes.before);
         }
         terminal.content(has, most, out)?;
+        let text = out.len();
+        self.write_images(images, None, out)?;
+        if out.len() > most {
+            // The rows count more.
+            out.truncate(text);
+        }
         out.extend(&modes.after);
         out.extend(terminal.colors()?);
         out.extend(terminal.cursor_shape()?);
@@ -495,6 +524,11 @@ impl Screen {
         Ok(x)
     }
 
+    /// The width and height of a cell in pixels, 0 when nobody knows them.
+    pub fn cell(&self) -> (u16, u16) {
+        self.cell
+    }
+
     /// Its columns and rows.
     pub fn size(&self) -> Result<(u16, u16), Error> {
         // SAFETY: Both are a `uint16_t`.
@@ -567,6 +601,14 @@ impl Screen {
                     break;
                 }
                 Err(_) => count /= 2,
+            }
+        }
+        if count > 0 {
+            let ids = terminal.shown_images((end - count) as u32, end as u32 - 1)?;
+            if !ids.is_empty() {
+                let text = std::mem::take(&mut output);
+                self.write_images(Images::Names, Some(&ids), &mut output)?;
+                output.extend(text);
             }
         }
         Ok(Some(Earlier {
@@ -992,16 +1034,51 @@ impl Handle {
         Ok(())
     }
 
-    /// A flag of this row about lines that were too long.
+    /// The images whose [`image::PLACEHOLDER`] is in these rows, by the 24 bits of their number that are its colour.
+    fn shown_images(&self, first: u32, last: u32) -> Result<BTreeSet<u32>, Error> {
+        let mut ids = BTreeSet::new();
+        // SAFETY: COLS is a `uint16_t`.
+        let cols = unsafe { self.get::<u16>(ffi::TerminalData::COLS) }?;
+        for y in first..=last {
+            if !self.row_says(
+                ffi::RowData::KITTY_VIRTUAL_PLACEHOLDER,
+                ffi::PointTag::SCREEN,
+                y,
+            )? {
+                continue;
+            }
+            for x in 0..cols {
+                let at = self.cell(ffi::PointTag::SCREEN, x, y)?;
+                let mut style = ffi::Style::default();
+                // SAFETY: The reference is of now, and so is the pointer to write to.
+                check("ghostty_grid_ref_style", unsafe {
+                    ffi::ghostty_grid_ref_style(&raw const at, &raw mut style)
+                })?;
+                let color = style.fg_color;
+                ids.extend(match color.tag as ffi::StyleColorTag::Type {
+                    // SAFETY: With this tag, the library set `palette`.
+                    ffi::StyleColorTag::PALETTE => Some(u32::from(unsafe { color.value.palette })),
+                    ffi::StyleColorTag::RGB => {
+                        // SAFETY: With this tag, the library set `rgb`.
+                        let c = unsafe { color.value.rgb };
+                        Some(u32::from_be_bytes([0, c.r, c.g, c.b]))
+                    }
+                    _ => None,
+                });
+            }
+        }
+        Ok(ids)
+    }
+
+    /// A flag of this row: about lines that were too long, or whether it can have images.
     fn row_says(
         &self,
         what: ffi::RowData::Type,
         tag: ffi::PointTag::Type,
         y: u32,
     ) -> Result<bool, Error> {
-        debug_assert!([ffi::RowData::WRAP, ffi::RowData::WRAP_CONTINUATION].contains(&what));
         let (at, mut row, mut says) = (self.cell(tag, 0, y)?, 0, false);
-        // SAFETY: The reference is of now, and both flags are a `bool`.
+        // SAFETY: The reference is of now, and all these flags are a `bool`.
         unsafe {
             let got = ffi::ghostty_grid_ref_row(&raw const at, &raw mut row);
             check("ghostty_grid_ref_row", got)?;
@@ -1332,6 +1409,7 @@ pub fn harmless(text: &str) -> String {
         let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}');
         c.is_control() || turns
     };
+    let text = image::without_placeholders(text).map_or(Cow::Borrowed(text), Cow::Owned);
     text.chars().filter(|c| !harms(*c)).collect()
 }
 
@@ -1505,7 +1583,7 @@ mod tests {
 
     fn picture(screen: &Screen, has: Has) -> Result<Option<Vec<u8>>, Error> {
         let mut out = Vec::new();
-        let is_whole = screen.picture(has, usize::MAX, &mut out)?;
+        let is_whole = screen.picture(has, Images::None, usize::MAX, &mut out)?;
         Ok(is_whole.then_some(out))
     }
 
@@ -1884,8 +1962,6 @@ mod tests {
         assert_eq!(screen.write(b"ab\x1b[6"), b"");
         assert_eq!(screen.write(b"n"), b"\x1b[1;3R");
         assert_eq!(screen.write(b"x"), b"");
-        // No images, so that a program does not send any.
-        assert_eq!(screen.write(b"\x1b_Gi=1,a=q,s=1,v=1,f=24;AAAA\x1b\\"), b"");
         // Half a sequence is forgotten.
         screen.write(b"\x1b]2;half");
         screen.cancel();

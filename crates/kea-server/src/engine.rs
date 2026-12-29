@@ -28,7 +28,10 @@ use kea_protocol::client::EARLIER_BYTES;
 use kea_protocol::frame::MAX_FRAME;
 use kea_protocol::state::{Need, Reported, Status, WorkerId};
 use kea_protocol::worker::{Place, ProgramId, Size, Time};
-use kea_term::{Earlier, Error, Has, Key, Look, Mark, Screen, Shown, Wrapped};
+use kea_term::{
+    Earlier, Error, Has, Images, Key, Look, MOST_IMAGES, Mark, Name, Screen, Sending, Shown,
+    Wrapped,
+};
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use crate::commands::first_size;
@@ -65,6 +68,8 @@ const SELDOM: Duration = Duration::from_secs(1);
 const RESTS: u32 = 20;
 /// The largest picture that fits in a frame, with room for what is around it.
 const MOST_PICTURE: usize = MAX_FRAME - 256;
+/// The most memory for the images of all terminals, in bytes. Those that have some share it.
+const ALL_IMAGES: u64 = 256 << 20;
 /// How long the buffer for pictures stays when no picture needs much of it.
 const UNUSED: Duration = Duration::from_secs(30);
 /// The library reads so much of a picture in one call.
@@ -168,6 +173,8 @@ pub struct Wanted {
 enum Reader {
     /// `None`: the terminal cannot say where that picture was.
     Earlier(Wanted, oneshot::Sender<Result<Option<Earlier>, String>>),
+    /// The PNG of an image. `None`: it is gone.
+    Image(Name, oneshot::Sender<Result<Option<Arc<Vec<u8>>>, String>>),
     Capture(How, oneshot::Sender<Result<Capture, String>>),
     Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
     Leaves(oneshot::Sender<Result<Begins, String>>),
@@ -279,6 +286,17 @@ impl Engine {
     ) -> Result<Option<Earlier>, String> {
         let (tell, read) = oneshot::channel();
         self.give(terminal, Job::Read(Reader::Earlier(wanted, tell)));
+        read.await.unwrap_or_else(|_| gone())
+    }
+
+    /// The PNG of an image that a picture named. `None`: it is gone.
+    pub async fn image(
+        &self,
+        terminal: Terminal,
+        name: Name,
+    ) -> Result<Option<Arc<Vec<u8>>>, String> {
+        let (tell, read) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Image(name, tell)));
         read.await.unwrap_or_else(|_| gone())
     }
 
@@ -406,6 +424,11 @@ struct State {
     /// For the last picture of each client: its number, where the rows before it end, and where those before each part
     /// that the client got end. The program can write and the size can change between two parts.
     marks: Vec<(Weak<Stream>, u64, Vec<Mark>)>,
+    sending: Sending,
+    /// The clients that got a picture while an image was on its way. It is not in that, so they need another one.
+    halves: Vec<Weak<Stream>>,
+    /// What [`Screen::images_changed`] said last, and whether there are some.
+    images: (u64, bool),
     link: Link,
 }
 
@@ -526,7 +549,10 @@ impl Screens {
     fn give_pictures(&mut self) {
         let now = Instant::now();
         for (terminal, _) in self.pictures.extract_if(.., |_, when| *when <= now) {
-            if let Some(state) = self.states.get_mut(&terminal) {
+            // Otherwise the next output asks for it again.
+            if let Some(state) = self.states.get_mut(&terminal)
+                && !state.is_in_an_image()
+            {
                 state.give_picture(&self.guard, &terminal, &mut self.buffer);
             }
         }
@@ -590,9 +616,14 @@ impl Screens {
                 Job::Close => {
                     let state = self.states.remove(&terminal);
                     self.pictures.remove(&terminal);
+                    let had_images = state.as_ref().is_some_and(|state| state.images.1);
                     self.guard.with(&terminal, |_| drop(state));
+                    if had_images {
+                        sys::give_memory_back();
+                    }
                 }
             }
+            self.share_images(&terminal);
             let waits = self
                 .rows
                 .get(&terminal)
@@ -601,6 +632,27 @@ impl Screens {
                 self.turns.push_back(terminal);
                 return;
             }
+        }
+    }
+
+    /// Gives each terminal that has images its part of the memory for them, when those of this one changed.
+    fn share_images(&mut self, terminal: &Terminal) {
+        let Some(state) = self.states.get_mut(terminal) else {
+            return;
+        };
+        let changed = state.screen.images_changed().unwrap_or(0);
+        if changed == state.images.0 {
+            return;
+        }
+        let has = |_: &_| state.screen.images().is_ok_and(|images| !images.is_empty());
+        state.images = (changed, self.guard.with(terminal, has));
+        let count = self.states.values().filter(|state| state.images.1).count();
+        let part = MOST_IMAGES.min(ALL_IMAGES / count.max(1) as u64);
+        for (terminal, state) in self.states.iter_mut().filter(|(_, state)| state.images.1) {
+            // Without memory for it, the one before stays.
+            let _ = self
+                .guard
+                .with(terminal, |_| state.screen.limit_images(part));
         }
     }
 
@@ -652,6 +704,9 @@ impl Screens {
             phase: Phase::Live,
             viewers: Vec::new(),
             marks: Vec::new(),
+            sending: Sending::default(),
+            halves: Vec::new(),
+            images: (0, false),
             link,
         };
         self.states.insert(terminal.clone(), state);
@@ -710,6 +765,7 @@ impl Screens {
                 });
                 // Without one, the old screen goes on, and what was between is missing in it.
                 state.lost = made.is_err();
+                state.sending = Sending::default();
                 state.kept = after;
                 state.look_at_status(None);
             }
@@ -756,6 +812,8 @@ impl Screens {
 
 fn blank(size: Size, look: Option<&Look>) -> Result<Screen, Error> {
     let mut screen = Screen::new(size.cols.get(), size.rows.get())?;
+    let cell = (size.cell_width, size.cell_height);
+    screen.resize(size.cols.get(), size.rows.get(), cell)?;
     if let Some(look) = look {
         screen.set_look(look)?;
     }
@@ -835,6 +893,12 @@ impl State {
         }
     }
 
+    /// A picture would have only half of what the program sends now. The worker drops output at 8 MiB, so an image that
+    /// is longer than what is left until there does not count.
+    fn is_in_an_image(&self) -> bool {
+        self.sending.is_open() && self.at.0.saturating_sub(self.kept.0) < MUCH + MUCH / 2
+    }
+
     /// All that was to be left out is behind this screen. With a picture, that is so for the next
     /// server too.
     fn leave_behind(&mut self, guard: &Guard, terminal: &Terminal, buffer: &mut Buffer) {
@@ -851,7 +915,10 @@ impl State {
         let begin = sys::busy();
         let mut bytes = buffer.take();
         let fits = [Has::All, Has::ScreenOnly].into_iter().any(|has| {
-            let picture = |_: &_| self.screen.picture(has, MOST_PICTURE, &mut bytes);
+            let picture = |_: &_| {
+                self.screen
+                    .picture(has, Images::Whole, MOST_PICTURE, &mut bytes)
+            };
             let made = guard.with(terminal, picture);
             made == Ok(true) && bytes.len() <= MOST_PICTURE
         });
@@ -886,6 +953,12 @@ impl State {
             (self.link).resumes(terminal.1, report, sys::seconds_since_1970(time));
         }
         self.at = Place(at.0 + bytes.len() as u64);
+        self.sending.read(bytes);
+        if !self.halves.is_empty() && !self.sending.is_open() {
+            let halves = std::mem::take(&mut self.halves);
+            let streams = halves.iter().filter_map(Weak::upgrade);
+            streams.for_each(|stream| stream.miss(self.at));
+        }
         self.say(terminal, answers, time);
     }
 
@@ -951,7 +1024,10 @@ impl State {
             && self.viewers.iter().any(|(from, _)| self.at >= *from)
         {
             let mut bytes = buffer.take();
-            let picture = |_: &_| (self.screen).picture(Has::ScreenOnly, usize::MAX, &mut bytes);
+            let picture = |_: &_| {
+                let (has, images) = (Has::ScreenOnly, Images::Names);
+                self.screen.picture(has, images, usize::MAX, &mut bytes)
+            };
             let made = guard.with(terminal, picture);
             let mut pictured = Vec::new();
             for (_, stream) in self.viewers.extract_if(.., |(from, _)| self.at >= *from) {
@@ -963,6 +1039,10 @@ impl State {
                     Ok(false) => stream.not_pictured(self.at),
                     Err(_) => stream.has_no_screen(),
                 }
+            }
+            if self.sending.is_open() {
+                let halves = pictured.iter().map(|(stream, _)| Arc::downgrade(stream));
+                self.halves.extend(halves);
             }
             guard.with(terminal, |_| self.mark(pictured));
             buffer.put(bytes);
@@ -1027,6 +1107,10 @@ impl State {
             Reader::Earlier(wanted, tell) => {
                 let earlier = guard.with(terminal, |_| self.earlier(&wanted));
                 let _ = tell.send(earlier.map_err(|e| e.to_string()));
+            }
+            Reader::Image(name, tell) => {
+                let png = guard.with(terminal, |_| self.screen.png(name));
+                let _ = tell.send(png.map_err(|e| e.to_string()));
             }
             Reader::Encode(typed, tell) => {
                 let encoded = guard.with(terminal, |_| match typed {
@@ -1221,6 +1305,36 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         };
         assert_eq!(picture.capacity(), room);
+    }
+
+    #[test]
+    fn a_picture_waits_for_the_rest_of_an_image() {
+        let engine = engine();
+        let (link, mut said) = Link::to_nobody();
+        engine.open(terminal(), None, Takes::Everything, link);
+        let mut begin = b"some text\r\n".repeat(MUCH as usize / 11 + 1);
+        // 400 bytes in Base64, in two parts.
+        let pixels = "A".repeat(268);
+        begin.extend(b"\x1b_Ga=T,U=1,q=2,f=32,s=10,v=10,c=2,r=1,i=5,m=1;");
+        begin.extend(pixels.bytes().chain(*b"\x1b\\"));
+        engine.tell(terminal(), output(0, &begin), None);
+        read(&engine);
+        assert_eq!(said(), None);
+        let rest = format!("\x1b_Gm=0;{}==\x1b\\", &pixels[2..]);
+        engine.tell(
+            terminal(),
+            output(begin.len() as u64, rest.as_bytes()),
+            None,
+        );
+        let until = Instant::now() + Duration::from_secs(60);
+        let picture = loop {
+            if let Some(picture) = said() {
+                break String::from_utf8(picture).unwrap();
+            }
+            assert!(Instant::now() < until, "no picture came");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(picture.contains("\x1b_Ga=p,"));
     }
 
     /// Also when small pictures go on using it.

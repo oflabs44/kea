@@ -406,6 +406,16 @@ pub enum Ask {
         /// The most rows that it wants now. More than [`EARLIER_ROWS`] count as so many.
         rows: u64,
     },
+    /// A part of an image that a picture of this stream only names. Answer: [`ImagePiece`]. An older server refuses it,
+    /// and names none.
+    #[serde(rename = "stream.image")]
+    Image {
+        stream: StreamId,
+        /// As the picture says it: 32 hexadecimal digits, made of the pixels.
+        name: String,
+        /// How many bytes of its PNG came already.
+        from: u64,
+    },
     /// Shows an editor: a picture of its pane, and then what changes, as Neovim's own events. It is a
     /// stream like that of a terminal. Answer: [`crate::worker::Done`].
     #[serde(rename = "editor.attach")]
@@ -494,6 +504,18 @@ pub struct Earlier {
     /// The line of the last one goes on in the row below it. An older server never says it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes_on: bool,
+}
+
+/// So many bytes of an image come at once, for the same reason.
+pub const IMAGE_PIECE: usize = 64 << 10;
+
+/// The next bytes of the PNG of an image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePiece {
+    /// In Base64.
+    pub bytes: String,
+    /// How many come after them.
+    pub more: u64,
 }
 
 /// A colour: red, green, and blue.

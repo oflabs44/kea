@@ -4,6 +4,8 @@
 use std::fs;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use kea_client::{
     Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, StateCopy,
     Stream,
@@ -14,7 +16,7 @@ use kea_protocol::client::{
 use kea_protocol::client::{encode_input, encode_output};
 #[cfg(target_os = "linux")]
 use kea_protocol::frame;
-use kea_term::{Screen, Wrapped};
+use kea_term::{Image, ImageHas, Screen, Wrapped};
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use tokio::time::Instant;
@@ -56,6 +58,8 @@ pub struct View {
     pub input: Input,
     /// How many times it began again.
     begins: usize,
+    /// As the window does.
+    takes_names: bool,
 }
 
 impl View {
@@ -68,6 +72,7 @@ impl View {
             output,
             input,
             begins: 0,
+            takes_names: false,
         }
     }
 
@@ -76,6 +81,9 @@ impl View {
         match self.output.next().await.unwrap() {
             News::Screen { size, .. } => {
                 self.screen = Screen::new(size.cols.get(), size.rows.get()).unwrap();
+                if self.takes_names {
+                    self.screen.take_names();
+                }
                 self.size = size;
                 self.begins += 1;
             }
@@ -153,6 +161,70 @@ fn a_picture_goes_on_without_a_gap() {
             assert_eq!(gap, None);
         }
         assert_eq!(views[0].rows(), captured(&connection, pane).await);
+    });
+}
+
+/// A window that comes late gets the text first, with the name of the image, and then its pixels in pieces. So does one
+/// that comes while the program sends it.
+#[test]
+fn an_image_comes_to_a_client_that_is_late() {
+    let (home, _server) = home();
+    // Noise, so that its PNG is longer than one piece.
+    let noise = (0..200_u32 * 200 * 4).scan(1_u32, |last, _| {
+        *last = last.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        Some((*last >> 24) as u8)
+    });
+    let image = Image {
+        width: 200,
+        height: 200,
+        rgba: noise.collect(),
+    };
+    let data = BASE64_STANDARD.encode(&image.rgba);
+    let (first, rest) = data.split_at(4096);
+    let mut chunks: Vec<_> = (rest.as_bytes().chunks(4096))
+        .map(|chunk| format!("\x1b_Gm=1;{}\x1b\\", str::from_utf8(chunk).unwrap()))
+        .collect();
+    let last = chunks.pop().unwrap().replace("m=1", "m=0");
+    let begin = format!("\x1b_Ga=T,U=1,q=2,f=32,s=200,v=200,c=2,r=1,i=5,m=1;{first}\x1b\\");
+    fs::write(home.path.join("begin"), begin + &chunks.concat()).unwrap();
+    fs::write(home.path.join("last"), last).unwrap();
+    let script = r#"cat "$0begin"; echo half; until [ -e "$0go" ]; do sleep 0.02; done
+        cat "$0last"; printf '\033[38;5;5m\364\216\273\256\n'; echo whole; sleep 1000"#;
+    let pane = tab(&home, script);
+    shows(&home, pane, "half");
+    block_on(async {
+        let connection = open(&home).await;
+        let attach = || async {
+            let mut view = View::attach(&connection, pane, None).await;
+            view.takes_names = true;
+            view
+        };
+        let mut early = attach().await;
+        early.shows("half").await;
+        fs::write(home.path.join("go"), "").unwrap();
+        early.shows("whole").await;
+        let mut late = attach().await;
+        late.shows("whole").await;
+        for mut view in [early, late] {
+            // The one that saw only half of it gets another picture.
+            while view.screen.images().unwrap().is_empty() {
+                assert_eq!(view.next().await, None);
+            }
+            let Some(ImageHas::Name(name)) = view.screen.image(5).unwrap() else {
+                panic!("it came whole");
+            };
+            assert_eq!(name, image.name());
+            let before = view.output.before();
+            let png = before.image(name.to_string()).await.unwrap().unwrap();
+            assert!(png.len() > kea_protocol::client::IMAGE_PIECE);
+            assert_eq!(Image::from_png(&png), Ok(image.clone()));
+            for wrong in ["0".repeat(32), "../../etc/passwd".to_owned()] {
+                let refused = before.image(wrong).await;
+                assert!(
+                    matches!(refused, Err(Error::Refused(why)) if why.reason == Reason::NoScreen)
+                );
+            }
+        }
     });
 }
 
