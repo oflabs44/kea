@@ -1168,6 +1168,56 @@ fn a_connection_that_gets_through_ends_the_rest_after_a_refused_sign_in() {
     assert!(refused.lines().count() <= 2, "{refused}");
 }
 
+/// The window keeps to the same, by the same code of `kea-client`.
+#[test]
+fn a_command_that_stays_rests_after_a_refused_sign_in() {
+    let (far, _server) = home();
+    let near = Near::new(&far, &["pc"]);
+    near.settings(&format!(
+        "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n",
+        far.profile()
+    ));
+    near.host(
+        "pc",
+        r#"if [ -e "$near/locked" ]; then
+            echo refused >> "$near/refused"
+            echo 'me@pc: Permission denied (publickey).' >&2; exit 255
+        fi
+        far"#,
+    );
+    let _near_server = near.serve();
+    let (output, errors) = (near.path.join("events"), near.path.join("errors"));
+    let mut follow = near.command(env!("CARGO_BIN_EXE_kea"));
+    follow.args(["events", "--on", "pc"]);
+    follow.stdout(fs::File::create(&output).unwrap());
+    let follow = follow.stderr(fs::File::create(&errors).unwrap()).spawn();
+    let mut follow = follow.unwrap();
+    eventually("it follows", || {
+        fs::metadata(&output).is_ok_and(|file| file.len() > 0)
+    });
+    fs::write(near.path.join("locked"), "").unwrap();
+    near.end_every_ssh();
+    let refused = || {
+        let refused = fs::read_to_string(near.path.join("refused")).unwrap_or_default();
+        refused.lines().count()
+    };
+    // One of the server, and one of the command.
+    eventually("both are refused", || refused() >= 2);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(refused(), 2);
+    let said = || fs::read_to_string(&errors).unwrap_or_default();
+    assert!(said().contains("kea machine connect pc"), "{}", said());
+
+    fs::remove_file(near.path.join("locked")).unwrap();
+    let out = near.kea(&["machine", "connect", "pc"]);
+    assert!(out.status.success(), "{}", said_by(&out));
+    eventually("the command is back too", || {
+        said().contains("connected to pc again")
+    });
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+}
+
 /// What `kea machine connect` says of its one machine, and how it ended.
 fn connects(out: &Output) -> (Option<i32>, Value) {
     let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));

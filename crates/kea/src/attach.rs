@@ -16,7 +16,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::cli::{Done, Failure, Line, clean, clean_lines, exit_code, how_it_ended};
+use crate::cli::{Done, Failure, Line, by_hand, clean, clean_lines, exit_code, how_it_ended};
 use filter::Filter;
 use keys::{Keys, Typed};
 use tty::Tty;
@@ -311,7 +311,10 @@ impl Attached<'_> {
             loop {
                 let back = link.again(lost, |status| {
                     if let Status::Waiting { pause, why, .. } = status {
-                        let next = format!("The next try is in {} s.", pause.as_secs_f32());
+                        let next = match why {
+                            Error::SignInRefused(_) => by_hand(machine.name()),
+                            _ => format!("The next try is in {} s.", pause.as_secs_f32()),
+                        };
                         tell.send_replace(format!("{why}\n{next}"));
                     }
                 });

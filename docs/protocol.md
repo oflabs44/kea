@@ -546,7 +546,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 
 #### Coming back
 
-`kea-client` connects again by itself (`Link::again`): at once, and then with pauses of 0.5, 1, 2, 4, 8, and 10 seconds, without an end. The pauses go on growing when the new connection is lost too, and begin anew after one that lived for 10 seconds. So a far side that is sick does not get one sign-in after the other. Only another Kea at every address, or a version that does not fit, ends it. The right one is that of the lost connection, also when somebody forgot the machine meanwhile. A refused key does not, because a program that keeps keys can be locked after a sleep. **It never starts a server**, or it would undo a `server.stop`.
+`kea-client` connects again by itself (`Link::again`): at once, and then with pauses of 0.5, 1, 2, 4, 8, and 10 seconds, without an end. The pauses go on growing when the new connection is lost too, and begin anew after one that lived for 10 seconds. So a far side that is sick does not get one sign-in after the other. Only another Kea at every address, or a version that does not fit, ends it. The right one is that of the lost connection, also when somebody forgot the machine meanwhile. A refused key does not end it, because a program that keeps keys can be locked after a sleep. **After a refused sign-in**, the window, `kea attach`, and the other commands that stay keep to the rule of [the server](#the-way-back): the next try is an hour later, because each one can ask the person for their key. It comes at once when the person asks the window to connect, or when the server of this computer gets a connection to that machine that it did not have, which it looks for every 5 seconds with `connection.peek`. So `kea machine connect` helps here too, for a machine that the server stays connected to. **It never starts a server**, or it would undo a `server.stop`.
 
 | | While it is away | After it |
 | --- | --- | --- |
@@ -566,6 +566,7 @@ Neither SSH nor TCP notices soon that the network is gone. So a client from anot
 | `connection.lend` | `machine`, `host` | `{}`, and then [the way back](#the-way-back) |
 | `connection.join` | `name`, `machine`, optional | `{}`, and then the bytes of the other server |
 | `connection.list` | `reached`, optional: see [the way back](#the-way-back) | `to`: `name`, `machine`, `link`. `from`: `machine`, `host`, `link`. A `link` has `state`: `connecting`, `connected` with `over` (the address, only in `to`), `away` with `since` (seconds since 1970) and sometimes `why`, `sign_in_refused` with `why`, `too_old`, or `itself` |
+| `connection.peek` | `name` | As `connection.list`, but `to` has only this machine, `from` is empty, and no try is made |
 | `connection.connect` | `name`, optional: without it, all | `machines`: `name`, `to` and `from`, each a `link` as in `connection.list` and both optional, and `asked`. See [the way back](#the-way-back) |
 | `commands.list` | | `commands`: a description of each |
 | `commands.describe` | `command`: a name | One description |

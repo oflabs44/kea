@@ -94,7 +94,7 @@ impl Hears {
             | Ask::Unknown => Ok(()),
             Ask::GetState {} | Ask::Subscribe { .. } => not_here(),
             // The machines of the settings here, and each question tries to reach them.
-            Ask::Connections { .. } | Ask::Connect { .. } => not_here(),
+            Ask::Connections { .. } | Ask::Peek { .. } | Ask::Connect { .. } => not_here(),
             Ask::Attach { pane, .. }
             | Ask::AttachEditor { pane, .. }
             | Ask::BeginDrop { pane, .. } => self.pane(core, pane.clone()),
