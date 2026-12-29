@@ -13,10 +13,10 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, AgentRole, Axis, Computer, Content, Direction, Editor, FooterWord, Guest,
-    HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project,
-    ProjectId, ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task, Terminal, View,
-    Was, Window, Worker, WorkerId, WorkerState,
+    After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FooterWord,
+    Guest, HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView,
+    Project, ProjectId, ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task,
+    Terminal, View, Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -187,6 +187,13 @@ pub struct Neovim {
     pub panes: Vec<(PaneId, Editor)>,
 }
 
+/// See `agent.model` and `agent.context`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Linked {
+    pub model: Option<String>,
+    pub context: Option<Context>,
+}
+
 /// Cheap to copy, because only the projects that change are copied whole.
 #[derive(Clone)]
 pub struct Model {
@@ -200,9 +207,9 @@ pub struct Model {
     /// What programs say that they do. It is never saved: the next server reads it again from what
     /// the workers kept.
     pub statuses: Vec<PaneStatus>,
-    /// The model of the agent in a pane, as its link said it. It goes with the status, and is never saved:
-    /// the link says it again. It can be here before the first status of its program.
-    pub models: BTreeMap<PaneId, String>,
+    /// What the link of the agent in a pane says of it. It goes with the status, and is never saved: the link
+    /// says it again. It can be here before the first status of its program.
+    pub linked: BTreeMap<PaneId, Linked>,
     pub person: Person,
     /// The pane that had the keys of a tab before the one that has them now. It is never saved.
     pub before: BTreeMap<TabId, PaneId>,
@@ -1574,7 +1581,7 @@ impl Model {
             (Some(reported), None) => self.statuses.push(PaneStatus { pane, reported }),
             (None, Some(at)) => {
                 self.statuses.remove(at);
-                self.models.remove(&pane);
+                self.linked.remove(&pane);
             }
             (None, None) => {}
         }
@@ -1687,9 +1694,9 @@ impl Model {
             Err(_) => false,
         });
         self.statuses = statuses;
-        let mut models = std::mem::take(&mut self.models);
-        models.retain(|pane, _| self.runs(*pane));
-        self.models = models;
+        let mut linked = std::mem::take(&mut self.linked);
+        linked.retain(|pane, _| self.runs(*pane));
+        self.linked = linked;
     }
 
     /// What is known of the person goes with the panes.
@@ -2829,7 +2836,7 @@ mod tests {
             order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
-            models: BTreeMap::new(),
+            linked: BTreeMap::new(),
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),
@@ -2869,7 +2876,7 @@ mod tests {
                 order: Vec::new(),
                 workers: Vec::new(),
                 statuses: Vec::new(),
-                models: BTreeMap::new(),
+                linked: BTreeMap::new(),
                 person: Person::default(),
                 before: BTreeMap::new(),
                 questions: Vec::new(),
@@ -2905,7 +2912,7 @@ mod tests {
             order: Vec::new(),
             workers: Vec::new(),
             statuses: Vec::new(),
-            models: BTreeMap::new(),
+            linked: BTreeMap::new(),
             person: Person::default(),
             before: BTreeMap::new(),
             questions: Vec::new(),

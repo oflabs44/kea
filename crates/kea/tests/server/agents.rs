@@ -135,6 +135,52 @@ fn a_model_shows_with_the_status_and_goes_with_it() {
 }
 
 #[test]
+fn how_full_a_conversation_is_goes_with_it_and_is_never_said_as_0() {
+    let (home, server) = home();
+    let pane = tab(&home, SAYS);
+    shows(&home, pane, "ready");
+    let at = pane.to_string();
+    let context = |more: &[&str]| {
+        let out = home.kea(&[&["agent", "context", "--pane", &at], more].concat());
+        out.status.success()
+    };
+    let shown = || agents(&home).first().map(|agent| agent["context"].clone());
+    say(&home, pane, r"\033]7501;state=idle\033\\");
+    shows(&home, pane, "said 1");
+    assert_eq!(shown(), Some(Value::Null));
+    assert!(context(&["--tokens", "150000", "--window", "200000"]));
+    let full = json!({"tokens": 150_000, "window": 200_000, "percent": 75});
+    assert_eq!(shown(), Some(full.clone()));
+    // What is no fill changes nothing.
+    for odd in [
+        &["--tokens", "0", "--window", "200000"][..],
+        &["--tokens", "5", "--window", "0"],
+        &["--tokens", "18446744073709551615", "--window", "200000"],
+        &["--tokens", "5"],
+    ] {
+        assert!(!context(odd), "{odd:?}");
+    }
+    assert_eq!(shown(), Some(full));
+    // A new conversation of the same agent, and then one that a smaller model has now.
+    assert!(context(&[]));
+    assert_eq!(shown(), Some(Value::Null));
+    assert!(context(&["--tokens", "300000", "--window", "200000"]));
+    assert_eq!(shown().unwrap()["percent"], json!(100));
+
+    // The next server does not know it until the link says it again.
+    server.kill();
+    let _server = home.serve();
+    assert_eq!(shown(), Some(Value::Null));
+    assert!(context(&["--tokens", "1000", "--window", "200000"]));
+    assert_eq!(shown().unwrap()["percent"], json!(1));
+    // The next agent in this pane does not have the number of the one before.
+    say(&home, pane, r"\033]7501;state=clear\033\\");
+    say(&home, pane, r"\033]7501;state=idle\033\\");
+    shows(&home, pane, "said 3");
+    assert_eq!(shown(), Some(Value::Null));
+}
+
+#[test]
 fn a_status_in_two_writes_outlives_the_server_and_is_seen_from_another_machine() {
     let (home, server) = home();
     let script = r#"printf '\033]7501;state=blo'; sleep 0.3; printf 'cked:kind=question:app=pi:msg=V2hpY2g/\033\\'

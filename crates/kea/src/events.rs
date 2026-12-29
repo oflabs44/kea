@@ -284,7 +284,14 @@ fn new_tasks(revision: u64, before: &[Task], now: &[Task]) -> String {
 /// A line for each program that has another status, or none any more.
 fn new_statuses(revision: u64, before: &[PaneStatus], now: &[PaneStatus]) -> String {
     let mut text = String::new();
-    for new in now.iter().filter(|new| !before.contains(new)) {
+    // How full it is changes with each turn, and is no other status.
+    let without = |status: &PaneStatus| {
+        let mut status = status.clone();
+        status.reported.context = None;
+        status
+    };
+    let known: Vec<_> = before.iter().map(without).collect();
+    for new in now.iter().filter(|new| !known.contains(&without(new))) {
         let status = status(new.reported.status);
         text += &format!("{revision}  pane {} says: {status}\n", new.pane.0);
     }

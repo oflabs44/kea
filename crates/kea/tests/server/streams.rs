@@ -202,7 +202,8 @@ fn one_connection_types_into_many_panes_and_runs_commands() {
         for (n, view) in views.iter_mut().enumerate() {
             view.input.send(format!("I am {n}\r").as_bytes()).await;
         }
-        assert_eq!(connection.commands().await.unwrap()[0].name, "agent.list");
+        let commands = connection.commands().await.unwrap();
+        assert!(commands.iter().any(|command| command.name == "agent.list"));
         for (n, view) in views.iter_mut().enumerate() {
             let line = format!("I am {n}");
             // The echo, and what `cat` wrote.
