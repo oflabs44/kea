@@ -699,8 +699,8 @@ fn full(
         MOST_LINES
     };
     // ---- The head ----
-    // All rows of a card are 20 high, with the font of 13.
-    let row_height = (theme.font.size * 1.54).round();
+    // Its sentences have more room between the rows than one line has.
+    let row_height = theme.title.line_height;
     let title = theme.medium.lh(row_height);
     let height = row_height;
     let from = match times(note) {

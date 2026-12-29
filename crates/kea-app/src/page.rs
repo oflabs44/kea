@@ -27,7 +27,7 @@ use crate::panel::{Choice, step};
 use crate::shortcuts::InList;
 use crate::sidebar;
 use crate::terminal::{Shows, Terminal};
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::window::{Which, Window, bar, cell, cross};
 
 pub const NAME: &str = "Settings";
@@ -385,7 +385,7 @@ impl Window {
         let all: Vec<_> = shown().iter().enumerate().collect();
         for group in all.chunk_by(|(_, a), (_, b)| a.group == b.group) {
             let name = text(format!("{:?}", group[0].1.group));
-            let name = name.font(sized(theme.strong, 1.0)).color(rgb(theme.ink));
+            let name = name.font(theme.group).color(rgb(theme.ink));
             let name = row().h(ROW).mt(5.0).items_center().child(name);
             let rows = group.iter().map(|(at, setting)| {
                 let (row, height) = self.row(page, *at, setting, theme);

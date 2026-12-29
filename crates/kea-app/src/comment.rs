@@ -2,7 +2,7 @@
 
 use kea_client::{CommentId, CommentState, Content, PaneId, TabId, Text};
 use rune::text::measure;
-use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, el, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, auto_grow, col, el, row, text, text_input};
 use serde_json::{Map, Value, json};
 
 use crate::draw::{floating, rgb};
@@ -13,7 +13,7 @@ use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, On};
 use crate::panel::{ABOVE, PAD};
 use crate::running::What;
-use crate::theme::Theme;
+use crate::theme::{Theme, in_row};
 use crate::window::{Hears, Window};
 use kea_client::theme::mix;
 
@@ -80,10 +80,7 @@ impl Writing {
         let theme = &theme.on(&theme.grounds.floats);
         let (left, top, bottom) = (lines.x, lines.y, lines.y + lines.h);
         let width = WIDEST.min(lines.w).max(200.0).floor();
-        let font = TextStyle {
-            weight: theme.font.weight,
-            ..theme.question
-        };
+        let font = theme.field;
         let (_, height) = measure(&self.typed.text, &[], font, Some(width - 2.0 * PAD));
         let line = font.line_px();
         let failed = match &self.saves {
@@ -161,11 +158,9 @@ pub fn row_of(
     // A thin gap parts it from the code and from the next one.
     let top = if noted.begins { 2.0 } else { 0.0 };
     let height = h - top - if ends { 2.0 } else { 0.0 };
-    let font = TextStyle {
-        size: theme.font.size.min(h * 0.7),
-        ..theme.font
-    };
-    let says = text(noted.text.clone()).font(font).nowrap();
+    let says = text(noted.text.clone())
+        .font(in_row(theme.font, h))
+        .nowrap();
     let band = strip(says, noted.is_gone && noted.begins, (width, height), theme);
     band.items_center().absolute(x, y + top)
 }

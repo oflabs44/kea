@@ -179,7 +179,7 @@ fn card(
     let quiet = theme.on(&theme.grounds.floats).quiet;
     let lines = says.lines().enumerate().map(|(nth, line)| match nth {
         0 => (line, first, theme.ink),
-        _ => (line, theme.small, quiet),
+        _ => (line, theme.font, quiet),
     });
     let lines: Vec<_> = lines.collect();
     let widths = lines.iter().map(|(line, font, _)| advance(line, *font));

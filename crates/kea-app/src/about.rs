@@ -18,7 +18,7 @@ use crate::layout;
 use crate::machine::{HERE, Machine, On};
 use crate::sidebar::{self, Block, Is, Owned, Row, Waiting, blocks};
 use crate::team::Teams;
-use crate::theme::{Theme, sized};
+use crate::theme::Theme;
 use crate::window::Window;
 
 /// At most so wide.
@@ -352,7 +352,7 @@ impl Card<'_> {
         let says = self.says(about, row, file, home, theme)?;
         let gap = sidebar::SIDE + BESIDE;
         let width = WIDTH.min(self.width - sidebar::WIDTH - BESIDE - 8.0);
-        let body = sized(theme.font, -1.0);
+        let body = theme.font;
         let title = text(says.title).font(theme.medium).color(rgb(theme.ink));
         let title = title.wrap().max_lines(TITLE_LINES);
         let subtitle = says.subtitle.map(|subtitle| {
