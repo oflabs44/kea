@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use kea_protocol::client::{
-    Ask, Changed, Commands, DropFile, Event, FromServer, Kind, PaneName, PickSource, PickState,
-    RequestId, StreamId, encode_input,
+    Ask, Changed, Commands, DropFile, EARLIER_ROWS, Event, FromServer, Kind, PaneName, PickSource,
+    PickState, RequestId, StreamId, encode_input,
 };
 use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
@@ -1571,6 +1571,18 @@ fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
             _ => None,
         })
     };
+    let call = |command: &str, args: Value| Ask::CallCommand {
+        command: command.to_owned(),
+        args: args.as_object().unwrap().clone(),
+    };
+    // The name that it asked with is gone then, and that is no reason to keep the answer.
+    home.call(&["project", "new", "old"]);
+    let args = json!({ "project": "old", "name": "new" });
+    ask(&mut window, call("project.rename", args)).unwrap();
+    // It waits for the end of the program.
+    let waits = RequestId::Number(1);
+    let wait = call("pane.wait", json!({ "pane": pane }));
+    window.send(&wait.encode(&waits).unwrap());
     let stream = StreamId(1);
     let name = PaneName::Id(serde_json::from_value(pane.clone()).unwrap());
     let attach = Ask::Attach {
@@ -1632,6 +1644,119 @@ fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
     home.call(&["pane", "send", &pane.to_string(), "here", "--enter"]);
     eventually("it takes what is typed here", || screen().contains("here"));
     assert!(!screen().contains("after") && !screen().contains("dropped"));
+    home.call(&["pane", "end", &pane.to_string()]);
+    let reason = until(&mut window, |one| match one {
+        FromServer::Refused(refused) if refused.id == Some(waits.clone()) => Some(refused.reason),
+        FromServer::Answer { id, result } if id == waits => panic!("it got {result}"),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::NoSuchProject);
+}
+
+#[test]
+fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_rows() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    let tab = home.call(&[
+        "tab",
+        "new",
+        "shop",
+        "--",
+        "sh",
+        "-c",
+        "seq 5000; exec sleep 1000",
+    ]);
+    let pane = PaneName::Id(serde_json::from_value(tab["pane"].clone()).unwrap());
+    // The answers to what has these numbers. Events come between.
+    fn answers(window: &mut Client, ids: [&RequestId; 2]) -> [Result<Value, Reason>; 2] {
+        let mut got = [None, None];
+        while got.iter().any(Option::is_none) {
+            let (id, answer) = match window.next().unwrap() {
+                FromServer::Answer { id, result } => (Some(id), Ok(result)),
+                FromServer::Refused(refused) => (refused.id, Err(refused.reason)),
+                _ => continue,
+            };
+            let at = ids.iter().position(|one| id.as_ref() == Some(one));
+            got[at.expect("an answer to what was asked")] = Some(answer);
+        }
+        got.map(Option::unwrap)
+    }
+    let stream = StreamId(1);
+    let attach = Ask::Attach {
+        stream,
+        pane,
+        size: None,
+        from: None,
+    };
+    let earlier = Ask::Earlier {
+        stream,
+        picture: 1,
+        part: 0,
+        rows: EARLIER_ROWS,
+    };
+    let (rows, other) = (RequestId::Number(1), RequestId::Number(2));
+    let mut window = server.client();
+    eventually("it has rows from before", || {
+        window = server.client();
+        let subscribe = Ask::SubscribeAccount { after: None };
+        window.send(&subscribe.encode(&other).unwrap());
+        window.send(&attach.encode(&rows).unwrap());
+        let [attached, subscribed] = answers(&mut window, [&rows, &other]);
+        assert!(attached.is_ok() && subscribed.is_ok());
+        window.send(&earlier.encode(&rows).unwrap());
+        window.send(&Ask::ListCommands {}.encode(&other).unwrap());
+        let [got, _] = answers(&mut window, [&rows, &other]);
+        got.is_ok_and(|got| got["rows"].as_u64() > Some(0))
+    });
+    // Both at once: the rows are still being read when the project is local.
+    let args = json!({ "project": "shop" }).as_object().unwrap().clone();
+    let command = "project.local".to_owned();
+    let mut both = earlier.encode(&rows).unwrap();
+    both.extend(Ask::CallCommand { command, args }.encode(&other).unwrap());
+    window.send(&both);
+    let [got_rows, got_local] = answers(&mut window, [&rows, &other]);
+    let yes = got_local.expect("it worked, so it says yes");
+    assert_eq!(yes["result"], json!({}), "{yes}");
+    let got_rows = got_rows.map(|got| got["rows"].clone());
+    assert_eq!(got_rows, Err(Reason::NoSuchPane));
+}
+
+#[test]
+fn such_a_window_asks_of_a_folder_that_a_local_project_has_around_it() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    let code = home.path.join("code");
+    let shop = code.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    let file = shop.join("prices");
+    fs::write(&file, "tax").unwrap();
+    home.call(&["project", "new", "secret", "--local"]);
+    for (project, folder) in [("secret", &code), ("shop", &shop)] {
+        home.call(&["folder", "add", project, folder.to_str().unwrap()]);
+    }
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    window.changed();
+    for (command, args) in [
+        ("pick.preview", json!({ "file": file })),
+        ("project.open", json!({ "folder": shop })),
+    ] {
+        let id = RequestId::Number(1);
+        let ask = Ask::CallCommand {
+            command: command.to_owned(),
+            args: args.as_object().unwrap().clone(),
+        };
+        window.send(&ask.encode(&id).unwrap());
+        loop {
+            match window.next().unwrap() {
+                FromServer::Answer { .. } => break,
+                FromServer::Refused(refused) => panic!("{command}: {}", refused.why),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A third computer gave it, and says there from which project.

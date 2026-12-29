@@ -237,7 +237,7 @@ enum Finished {
     Connect(RequestId, Tries),
     /// The pane of a stream can be shown now, or not.
     Attach(RequestId, Attach, Result<(), Refusal>),
-    Earlier(RequestId, Result<Earlier, Refusal>),
+    Earlier(RequestId, Option<PaneName>, Result<Earlier, Refusal>),
     /// Files that a client copies here can come now.
     BeginDrop(RequestId, Result<Copying, Refusal>),
     /// A piece of them is on the disk. The drop comes back until all are there.
@@ -955,7 +955,13 @@ impl Connection {
             Finished::Command(id, called) => self.done(id, called),
             Finished::Commands(id, commands) => self.done(id, Ok(commands)),
             Finished::Connect(id, tries) => self.done(id, Ok(tries)),
-            Finished::Earlier(id, earlier) => self.done(id, earlier),
+            // Its pane can have become hidden while its rows were read.
+            Finished::Earlier(id, pane, earlier) => {
+                match pane.is_some_and(|pane| self.hears.hides_pane(&self.core, &pane)) {
+                    true => self.refuse(Some(id), Reason::NoSuchPane, "there is no such pane"),
+                    false => self.done(id, earlier),
+                }
+            }
             Finished::BeginDrop(id, begun) => {
                 let begun = begun.map(|copying| {
                     self.last_drop += 1;
@@ -1053,8 +1059,25 @@ impl Connection {
         Ok(Done {})
     }
 
-    /// Runs a command for this client.
-    fn calls<F: Future>(&self, called: F) -> impl Future<Output = F::Output> + use<F> {
+    /// Runs a command for this client. It can wait long, so what it named is looked at again before the answer.
+    /// `hides`: it can hide that by its own doing, and then its yes, which says nothing of it, still goes out.
+    fn calls<R, F>(
+        &self,
+        named: Vec<ProjectId>,
+        hides: bool,
+        called: F,
+    ) -> impl Future<Output = Result<R, Refusal>> + use<R, F>
+    where
+        F: Future<Output = Result<R, Refusal>>,
+    {
+        let (core, asked) = (self.core.clone(), self.hears.clone());
+        let called = async move {
+            let called = called.await;
+            if !(hides && called.is_ok()) {
+                asked.still(&core, &named)?;
+            }
+            called
+        };
         let hears = match &self.caller {
             Caller::Machine(there, Level::Message) => Hears::Account(Some(there.machine.clone())),
             _ => self.hears.clone(),
@@ -1075,9 +1098,11 @@ impl Connection {
         if let Err(refusal) = self.allowed(levels::of_ask(&ask)) {
             return self.done(id, Err::<Done, _>(refusal));
         }
-        if let Err(refusal) = self.hears.allow(&core, &ask) {
-            return self.done(id, Err::<Done, _>(refusal));
-        }
+        let named = match self.hears.allow(&core, &ask) {
+            Ok(named) => named,
+            Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+        };
+        let hides = matches!(&ask, Ask::CallCommand { command, .. } if command == "project.local");
         match ask {
             // They do not get here: see `hands_over`.
             Ask::Lend(_) | Ask::Join { .. } => Ok(()),
@@ -1127,23 +1152,25 @@ impl Connection {
                     let why = "one client can wait at most 256 times at once";
                     return self.refuse(Some(id), Reason::NoRoom, why);
                 }
-                let called = async move { (id, core.call(&command, args).await) };
-                self.waits.spawn(self.calls(called));
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, hides, called);
+                self.waits.spawn(async move { (id, called.await) });
                 Ok(())
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
-                tokio::spawn(self.calls(async move {
-                    let called = core.call(&command, args).await;
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, hides, called);
+                tokio::spawn(async move {
                     // The client can be gone.
-                    let _ = tell.send(Finished::Command(id, called)).await;
-                }));
+                    let _ = tell.send(Finished::Command(id, called.await)).await;
+                });
                 Ok(())
             }
             Ask::CallCommand { command, args } => {
-                let called = core.call(&command, args);
-                let called = self.calls(called).await;
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, hides, called).await;
                 self.done(id, called)
             }
             Ask::GetState {} => {
@@ -1202,11 +1229,12 @@ impl Connection {
                 rows,
             } => {
                 let stream = self.streams.find(stream).cloned();
+                let pane = stream.as_ref().map(|stream| stream.pane.clone());
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
                     let earlier = commands::earlier(&core, stream, picture, part, rows).await;
-                    let _ = tell.send(Finished::Earlier(id, earlier)).await;
+                    let _ = tell.send(Finished::Earlier(id, pane, earlier)).await;
                 });
                 Ok(())
             }

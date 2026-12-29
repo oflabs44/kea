@@ -54,7 +54,7 @@ impl Hears {
 
     /// Whether what is open must end, because its pane is now in a project that is hidden.
     pub fn hides_pane(&self, core: &Core, pane: &PaneName) -> bool {
-        *self != Hears::All && self.pane(core, pane.clone()).is_err()
+        *self != Hears::All && self.pane(core, pane.clone(), &mut Vec::new()).is_err()
     }
 
     /// The same for a picker. One whose question is gone goes on until the client closes it.
@@ -66,21 +66,42 @@ impl Hears {
             _ => None,
         };
         pane.is_some_and(|pane| self.hides_pane(core, &PaneName::Id(pane)))
-            || *self != Hears::All && project.is_some_and(|project| !self.has(core, project))
+            || *self != Hears::All
+                && project.is_some_and(|project| !self.has(core, project, &mut Vec::new()))
     }
 
-    /// Whether the connection may ask this. What is hidden is refused as what is not there.
-    pub fn allow(&self, core: &Core, ask: &Ask) -> Result<(), Refusal> {
-        match self {
-            Hears::All => Ok(()),
+    /// Whether the connection may ask this. What is hidden is refused as what is not there. Gives the projects that it
+    /// names, for [`Hears::still`].
+    pub fn allow(&self, core: &Core, ask: &Ask) -> Result<Vec<ProjectId>, Refusal> {
+        let mut named = Vec::new();
+        if *self != Hears::All {
             // Also what says why it is refused.
-            Hears::Account(_) => {
-                HEARS.sync_scope(self.clone(), || self.allow_for_account(core, ask))
-            }
+            HEARS.sync_scope(self.clone(), || {
+                self.allow_for_account(core, ask, &mut named)
+            })?;
+        }
+        Ok(named)
+    }
+
+    /// Whether the answer of a command can still go out: none of what it named is hidden by now. Not [`Hears::allow`]
+    /// again, because what a command named can be gone by its own doing.
+    pub fn still(&self, core: &Core, named: &[ProjectId]) -> Result<(), Refusal> {
+        let is_hidden = |model: &Model| {
+            let mut all = model.projects.iter();
+            all.any(|project| named.contains(&project.id) && !self.of(project))
+        };
+        match core.look(is_hidden) {
+            true => refuse(Reason::NoSuchProject, "there is no such project"),
+            false => Ok(()),
         }
     }
 
-    fn allow_for_account(&self, core: &Core, ask: &Ask) -> Result<(), Refusal> {
+    fn allow_for_account(
+        &self,
+        core: &Core,
+        ask: &Ask,
+        named: &mut Vec<ProjectId>,
+    ) -> Result<(), Refusal> {
         match ask {
             // They say nothing of a project, or go on with what this connection opened.
             Ask::SubscribeAccount { .. }
@@ -97,27 +118,33 @@ impl Hears {
             Ask::Connections { .. } | Ask::Peek { .. } | Ask::Connect { .. } => not_here(),
             Ask::Attach { pane, .. }
             | Ask::AttachEditor { pane, .. }
-            | Ask::BeginDrop { pane, .. } => self.pane(core, pane.clone()),
+            | Ask::BeginDrop { pane, .. } => self.pane(core, pane.clone(), named),
             Ask::OpenPick {
                 source, project, ..
             } => {
                 match source {
-                    PickSource::Question(id) => self.question(core, *id)?,
-                    PickSource::List(pane) => self.pane(core, PaneName::Id(*pane))?,
+                    PickSource::Question(id) => self.question(core, *id, named)?,
+                    PickSource::List(pane) => self.pane(core, PaneName::Id(*pane), named)?,
                     _ => {}
                 }
                 match project {
-                    Some(project) => self.project(core, &ProjectRef::Id(*project)),
+                    Some(project) => self.project(core, &ProjectRef::Id(*project), named),
                     None => Ok(()),
                 }
             }
-            Ask::CallCommand { command, args } => self.command(core, command, args),
+            Ask::CallCommand { command, args } => self.command(core, command, args, named),
         }
     }
 
     /// Each project, tab, pane, task, question, and notification that it names must be one to hear of, and a command
     /// that names none is only one of these.
-    fn command(&self, core: &Core, command: &str, args: &Object) -> Result<(), Refusal> {
+    fn command(
+        &self,
+        core: &Core,
+        command: &str,
+        args: &Object,
+        named: &mut Vec<ProjectId>,
+    ) -> Result<(), Refusal> {
         let mut names_one = false;
         for field in core.describe(command)?.args {
             let Some(value) = args.get(&field.name).filter(|value| !value.is_null()) else {
@@ -132,7 +159,7 @@ impl Hears {
                 one => std::slice::from_ref(one),
             };
             for value in values {
-                names_one |= self.names(core, command, &field.name, &kind, value)?;
+                names_one |= self.names(core, command, &field.name, &kind, value, named)?;
             }
         }
         let is_open = match command {
@@ -160,18 +187,19 @@ impl Hears {
         field: &str,
         kind: &Kind,
         value: &Value,
+        named: &mut Vec<ProjectId>,
     ) -> Result<bool, Refusal> {
         let group = command.split('.').next().unwrap_or_default();
         match (kind, group, field) {
             (Kind::Project, ..) => {
                 if let Some(project) = ProjectRef::read(value.clone()) {
-                    self.project(core, &project)?;
+                    self.project(core, &project, named)?;
                 }
             }
             (Kind::Tab, ..) => {
                 if let Some(tab) = TabId::read(value.clone()) {
                     let is_hidden = |model: &Model| {
-                        (model.project_of_tab(tab)).is_some_and(|at| !self.at(model, at))
+                        (model.project_of_tab(tab)).is_some_and(|at| !self.at(model, at, named))
                     };
                     if core.look(is_hidden) {
                         return refuse(Reason::NoSuchTab, "there is no such tab");
@@ -179,10 +207,10 @@ impl Hears {
                 }
             }
             (Kind::Pane, ..) => match value.as_str() {
-                Some(name) => self.pane(core, PaneName::Text(name.to_owned()))?,
+                Some(name) => self.pane(core, PaneName::Text(name.to_owned()), named)?,
                 None => {
                     if let Some(PaneRef::Id(id)) = PaneRef::read(value.clone()) {
-                        self.pane(core, PaneName::Id(id))?;
+                        self.pane(core, PaneName::Id(id), named)?;
                     }
                 }
             },
@@ -195,14 +223,14 @@ impl Hears {
                         .find(|task| Some(task.id) == value.as_u64());
                     task.map(|task| task.project)
                 });
-                if project.is_some_and(|project| !self.has(core, project)) {
+                if project.is_some_and(|project| !self.has(core, project, named)) {
                     let why = format!("there is no task {value}");
                     return refuse(Reason::InvalidParams, why);
                 }
             }
             (Kind::Number, "pick", "question") => {
                 if let Some(id) = value.as_u64() {
-                    self.question(core, QuestionId(id))?;
+                    self.question(core, QuestionId(id), named)?;
                 }
             }
             (Kind::Number, "notify", "notification" | "notifications") => {
@@ -213,7 +241,7 @@ impl Hears {
                         let project = one
                             .project
                             .and_then(|id| model.position(&ProjectRef::Id(id)).ok());
-                        !project.is_some_and(|at| self.at(model, at))
+                        !project.is_some_and(|at| self.at(model, at, named))
                     })
                 };
                 if core.look(is_hidden) {
@@ -225,7 +253,7 @@ impl Hears {
                 if !matches!(command, "pick.folders" | "project.new") =>
             {
                 if let Some(path) = Text::read(value.clone()) {
-                    self.path(core, path)?;
+                    self.path(core, path, named)?;
                 }
                 return Ok(false);
             }
@@ -234,23 +262,31 @@ impl Hears {
         Ok(true)
     }
 
-    fn at(&self, model: &Model, at: usize) -> bool {
+    fn at(&self, model: &Model, at: usize, named: &mut Vec<ProjectId>) -> bool {
+        named.push(model.projects[at].id);
         self.of(&model.projects[at])
     }
 
-    fn has(&self, core: &Core, project: ProjectId) -> bool {
-        self.project(core, &ProjectRef::Id(project)).is_ok()
+    fn has(&self, core: &Core, project: ProjectId, named: &mut Vec<ProjectId>) -> bool {
+        self.project(core, &ProjectRef::Id(project), named).is_ok()
     }
 
-    fn project(&self, core: &Core, project: &ProjectRef) -> Result<(), Refusal> {
-        core.look(|model| match self.at(model, model.position(project)?) {
-            true => Ok(()),
-            false => refuse(Reason::NoSuchProject, "there is no such project"),
-        })
+    fn project(
+        &self,
+        core: &Core,
+        project: &ProjectRef,
+        named: &mut Vec<ProjectId>,
+    ) -> Result<(), Refusal> {
+        core.look(
+            |model| match self.at(model, model.position(project)?, named) {
+                true => Ok(()),
+                false => refuse(Reason::NoSuchProject, "there is no such project"),
+            },
+        )
     }
 
     /// One that is not there is for the command to refuse: it can be in a list of what was there.
-    fn pane(&self, core: &Core, pane: PaneName) -> Result<(), Refusal> {
+    fn pane(&self, core: &Core, pane: PaneName, named: &mut Vec<ProjectId>) -> Result<(), Refusal> {
         let id = match core.numbered(pane)? {
             PaneName::Id(id) => Some(id),
             // `7`, or `7@` and the worker.
@@ -261,7 +297,7 @@ impl Hears {
         };
         let is_hidden = |model: &Model| {
             let project = id.and_then(|id| model.project_with(id).ok());
-            project.is_some_and(|at| !self.at(model, at))
+            project.is_some_and(|at| !self.at(model, at, named))
         };
         match core.look(is_hidden) {
             true => refuse(Reason::NoSuchPane, "there is no such pane"),
@@ -269,13 +305,18 @@ impl Hears {
         }
     }
 
-    fn question(&self, core: &Core, id: QuestionId) -> Result<(), Refusal> {
+    fn question(
+        &self,
+        core: &Core,
+        id: QuestionId,
+        named: &mut Vec<ProjectId>,
+    ) -> Result<(), Refusal> {
         let pane = core.look(|model| model.pane_that_asks(id))?;
-        self.pane(core, PaneName::Id(pane))
+        self.pane(core, PaneName::Id(pane), named)
     }
 
     /// A file in a folder of a hidden project, when no other project has that folder too.
-    fn path(&self, core: &Core, path: Text) -> Result<(), Refusal> {
+    fn path(&self, core: &Core, path: Text, named: &mut Vec<ProjectId>) -> Result<(), Refusal> {
         let path = PathBuf::from(OsString::from(path));
         let is_in = |project: &Project| {
             let mut folders = project.folders.iter().chain(&project.notes_folder);
@@ -284,6 +325,8 @@ impl Hears {
         let is_hidden = core.look(|model| {
             let (own, hidden): (Vec<_>, Vec<_>) =
                 model.projects.iter().partition(|project| self.of(project));
+            let all = own.iter().filter(|project| is_in(project));
+            named.extend(all.map(|project| project.id));
             hidden.iter().any(|project| is_in(project)) && !own.iter().any(|project| is_in(project))
         });
         match is_hidden {
