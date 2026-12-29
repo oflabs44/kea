@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::{self, Sign};
 use crate::button::{self, Is, Rank};
-use crate::draw::rgb;
+use crate::draw::{floating, rgb};
 use crate::editor::page::part;
 use crate::footer::ago;
 use crate::ground;
@@ -40,6 +40,14 @@ static BACK: Icon = Icon::svg(
 );
 
 const LIST_KEY: &str = "tasks-list";
+/// The name of the project that the page shows.
+const WHOSE: &str = "tasks-whose";
+
+/// At the project that the page shows.
+static CHECK: Icon = Icon::svg(
+    "check",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="2" d="m3 8 3.5 3.5L13 5"/></svg>"#,
+);
 /// Of a project, in the switch.
 const MOST_NAME: usize = 24;
 /// From here on, the list and the chosen task are beside each other.
@@ -96,8 +104,8 @@ pub fn word(task: &Task) -> &'static str {
     }
 }
 
-/// `Chooses` becomes `Reads` with Enter or a click, and `Asks` with "Cancel". Escape goes one back, and another task
-/// is chosen in `Chooses`.
+/// `Chooses` becomes `Reads` with Enter or a click, `Asks` with "Cancel", and `Picks` with a click on the name of the
+/// project. Escape goes one back, and another task is chosen in `Chooses`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Does {
     Chooses,
@@ -107,6 +115,17 @@ enum Does {
     Asks {
         is_yes: bool,
     },
+    /// Whose tasks to show: the small list below the name of the project is open, at this line.
+    Picks {
+        nth: usize,
+    },
+}
+
+impl Does {
+    /// Whether the chosen task takes the place of the list, in a narrow window.
+    fn reads(self, is_narrow: bool) -> bool {
+        is_narrow && matches!(self, Does::Reads | Does::Asks { .. })
+    }
 }
 
 /// What `task.show` says of a task.
@@ -148,7 +167,7 @@ enum Texts {
 
 /// Whose tasks have a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Of {
+enum Of {
     All,
     Project(On<ProjectId>),
 }
@@ -326,7 +345,7 @@ impl Window {
     }
 
     /// The tasks of this project, or of all. `None`: those that the page has.
-    pub fn show_tasks_of(&mut self, of: Option<Of>) {
+    fn show_tasks_of(&mut self, of: Option<Of>) {
         if let Some(page) = &mut self.tasks {
             page.of = of.unwrap_or(page.of);
             page.does = Does::Chooses;
@@ -435,6 +454,20 @@ impl Window {
             },
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let lines = self.whose_lines().len();
+        if let Some(page) = &mut self.tasks
+            && let Does::Picks { nth } = &mut page.does
+        {
+            match does {
+                Some(InList::Close) => page.does = Does::Chooses,
+                Some(does) if does.steps().is_some() => {
+                    *nth = step(*nth, does.steps().unwrap_or(0), lines.saturating_sub(1));
+                }
+                Some(_) if !is_held => self.pick_whose(None),
+                _ => {}
+            }
+            return;
+        }
         // The two answers are beside each other, so each step and each arrow goes to the other one.
         if let Some(page) = &mut self.tasks
             && let Does::Asks { is_yes } = &mut page.does
@@ -458,7 +491,7 @@ impl Window {
         let Some((page, does)) = self.tasks.as_mut().zip(does) else {
             return;
         };
-        let reads = is_narrow && page.does != Does::Chooses;
+        let reads = page.does.reads(is_narrow);
         let scrolls = match does {
             InList::PageDown => Some(20.0),
             InList::PageUp => Some(-20.0),
@@ -503,6 +536,7 @@ impl Window {
             (_, Does::Asks { is_yes: true }) => self.cancel_task(tx),
             (_, Does::Asks { is_yes: false }) => page.does = Does::Reads,
             (_, Does::Chooses) if is_narrow => page.does = Does::Reads,
+            (_, Does::Picks { .. }) => {}
             _ => self.go_to_task(tx),
         }
     }
@@ -551,7 +585,9 @@ impl Window {
             return;
         };
         match page.does {
-            Does::Chooses | Does::Reads => page.does = Does::Asks { is_yes: false },
+            Does::Chooses | Does::Reads | Does::Picks { .. } => {
+                page.does = Does::Asks { is_yes: false };
+            }
             Does::Asks { .. } => {
                 page.does = Does::Reads;
                 self.change_task("cancel", tx);
@@ -565,7 +601,7 @@ impl Window {
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let is_narrow = at.w < WIDE;
-        let reads = is_narrow && page.does != Does::Chooses;
+        let reads = page.does.reads(is_narrow);
         let room = at.h - TITLE;
         let groups = groups(&self.machines, self.only(page));
         // The list and its head on the left, and the chosen task on the right, with a line from the top to the bottom.
@@ -617,10 +653,79 @@ impl Window {
                     .children(self.chosen_view(page, width, is_narrow)),
             );
             let all = row().w_full().h_full().label(NAME);
-            return all.child(list).child(between).child(chosen);
+            let all = all.child(list).child(between).child(chosen);
+            return all.children(self.whose_menu(page).into_iter().flatten());
         };
         let all = col().w_full().h_full().label(NAME);
-        all.child(head.child(close.ml(STEP))).child(body)
+        let all = all.child(head.child(close.ml(STEP))).child(body);
+        all.children(self.whose_menu(page).into_iter().flatten())
+    }
+
+    /// All projects, and then each one with tasks, the one from before the page first.
+    fn whose_lines(&self) -> Vec<(Of, String)> {
+        let all = std::iter::once((Of::All, "All projects".to_owned()));
+        let projects = projects(&self.machines, self.here()).into_iter();
+        all.chain(projects.map(|(project, name)| (Of::Project(project), name)))
+            .collect()
+    }
+
+    fn open_whose(&mut self) {
+        let lines = self.whose_lines();
+        if let Some(page) = &mut self.tasks {
+            let nth = lines.iter().position(|(of, _)| *of == page.of);
+            page.does = Does::Picks {
+                nth: nth.unwrap_or(0),
+            };
+        }
+    }
+
+    /// The line at `nth`, or else the one that the keys are on.
+    fn pick_whose(&mut self, nth: Option<usize>) {
+        let Some(Does::Picks { nth: at }) = self.tasks.as_ref().map(|page| page.does) else {
+            return;
+        };
+        let of = self.whose_lines().get(nth.unwrap_or(at)).map(|(of, _)| *of);
+        self.show_tasks_of(of);
+    }
+
+    /// The small list below the name of the project, and what closes it with a click beside it.
+    fn whose_menu(&self, page: &Tasks) -> Option<[El; 2]> {
+        let Does::Picks { nth } = page.does else {
+            return None;
+        };
+        let theme = &self.theme.on(&self.theme.grounds.floats);
+        let lines = self.whose_lines().into_iter().enumerate();
+        let lines = lines.map(|(at, (of, name))| {
+            let check = (of == page.of)
+                .then(|| rune::icon(&CHECK, layout::icon::SMALL).color(rgb(theme.ink)));
+            let line = row()
+                .role("menuitemradio")
+                .label(name.clone())
+                .h(layout::SMALL_BUTTON)
+                .pl(6.0)
+                .pr(12.0)
+                .gap(6.0)
+                .items_center()
+                .radius(round::PART)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut Window| s.pick_whose(Some(at)))
+                .child(el().size(16.0, 16.0).center().children(check))
+                .child(text(name).font(theme.font).color(rgb(theme.ink)).nowrap());
+            match at == nth {
+                true => line.fill(ground::chosen(theme)),
+                false => line.hover_fill(ground::hover(theme)),
+            }
+        });
+        let menu = col().key("tasks-whose-menu").role("menu").padding(4.0);
+        let menu = floating(menu.children(lines.collect::<Vec<_>>()), theme);
+        let menu = menu.anchored(WHOSE, rune::Side::Bottom, rune::Align::Start, 4.0);
+        let beside = el().absolute(0.0, 0.0).w_full().h_full();
+        let beside = beside.anchored_backdrop(WHOSE).on_press(|s: &mut Window| {
+            if let Some(page) = &mut s.tasks {
+                page.does = Does::Chooses;
+            }
+        });
+        Some([beside, menu])
     }
 
     /// Whose tasks the page has: a quiet name behind its title, and a click opens the list of all projects.
@@ -634,7 +739,7 @@ impl Window {
         let says = text(name).font(theme.medium).color(rgb(theme.quiet));
         let sign = rune::icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet));
         row()
-            .key("tasks-whose")
+            .key(WHOSE)
             .role("button")
             .label("Whose tasks")
             .h(layout::SMALL_BUTTON)
@@ -647,7 +752,7 @@ impl Window {
             .cursor(rune::Cursor::Pointer)
             .hover_group()
             .hover_fill(ground::hover(theme))
-            .on_press(|s: &mut Window| s.find(Lists::Board(s.here())))
+            .on_press(|s: &mut Window| s.open_whose())
             .child(says.min_w(0.0).truncate().group_color(rgb(theme.ink)))
             .child(sign.group_color(rgb(theme.ink)))
     }
@@ -1211,7 +1316,7 @@ fn back(theme: &Theme) -> El {
 
 /// Of each project that has tasks here, once: the one that counts for it, and its name, with the machine when it is
 /// another one. The project from before the page comes first.
-pub fn projects(machines: &[Machine], here: Option<On<ProjectId>>) -> Vec<(On<ProjectId>, String)> {
+fn projects(machines: &[Machine], here: Option<On<ProjectId>>) -> Vec<(On<ProjectId>, String)> {
     let shared = shared(machines);
     let counts = |project| shared.get(&project).copied().unwrap_or(project);
     let mut all: Vec<On<ProjectId>> = here.map(counts).into_iter().collect();
