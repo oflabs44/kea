@@ -6,12 +6,14 @@ use std::path::Path;
 
 use kea_client::{Content, Editor, Need, Pane, ProgramStatus, Reported, Terminal};
 use kea_nvim::talk::Level;
+use kea_term::Rgb;
 use rune::{El, Icon, LineCap, Shape, canvas, el, icon};
 
 use crate::draw::rgb;
 use crate::editor::talk;
 use crate::files::File;
 use crate::footer;
+use crate::ground;
 use crate::layout;
 use crate::logos;
 use crate::shortcuts::Runs;
@@ -196,25 +198,44 @@ impl Sign {
             false => theme.ink,
         };
         let place = el().size(20.0, 20.0).center();
-        let sign = match self {
-            Self::Note(level) => return place.children(talk::sign(level, theme)),
-            Self::Empty => icon(&PLUS, layout::icon::FULL).color(rgb(color)),
-            Self::Terminal => icon(&TERMINAL, layout::icon::FULL).color(rgb(color)),
-            Self::View => icon(&VIEW, layout::icon::FULL).color(rgb(color)),
-            Self::Agent => icon(&AGENT, layout::icon::FULL).color(rgb(color)),
-            Self::Page => icon(&PAGE, layout::icon::FULL).color(rgb(color)),
+        place.child(self.icon((layout::icon::FULL, layout::icon::TINY), color, theme))
+    }
+
+    /// Where a chat has the picture of who writes.
+    pub fn picture(self, theme: &Theme) -> El {
+        // With a logo of 20, each cell of that of Pi is 5 points wide.
+        pictured(self.icon((22.0, 20.0), theme.ink, theme), theme)
+    }
+
+    /// `size`: of a sign, and of a logo, which fills its box.
+    fn icon(self, (size, logo): (f32, f32), color: Rgb, theme: &Theme) -> El {
+        match self {
+            Self::Note(level) => el().children(talk::sign(level, theme)),
+            Self::Empty => icon(&PLUS, size).color(rgb(color)),
+            Self::Terminal => icon(&TERMINAL, size).color(rgb(color)),
+            Self::View => icon(&VIEW, size).color(rgb(color)),
+            Self::Agent => icon(&AGENT, size).color(rgb(color)),
+            Self::Page => icon(&PAGE, size).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
             // its edges are sharp.
-            Self::Pi => icon(&PI, layout::icon::TINY),
+            Self::Pi => icon(&PI, logo),
             // The same for any other logo. One without colours of its own has that of the text.
-            Self::Own(logo) => match logos::get(logo) {
-                Some(logo) => icon(logo, layout::icon::TINY).color(rgb(theme.ink)),
-                None => icon(&AGENT, layout::icon::FULL).color(rgb(color)),
+            Self::Own(own) => match logos::get(own) {
+                Some(own) => icon(own, logo).color(rgb(theme.ink)),
+                None => icon(&AGENT, size).color(rgb(color)),
             },
-            Self::File(file) => icon(file.icon(), layout::icon::FULL),
-        };
-        place.child(sign)
+            Self::File(file) => icon(file.icon(), size),
+        }
     }
+}
+
+/// How large the place of a picture is: two lines of a chat.
+pub const PICTURE: f32 = 36.0;
+
+pub fn pictured(sign: El, theme: &Theme) -> El {
+    let place = el().size(PICTURE, PICTURE).center();
+    let place = place.radius(layout::round::CONTROL);
+    place.fill(ground::control(theme)).child(sign)
 }
 
 /// Whether the files that some panes show are saved.

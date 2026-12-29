@@ -5,6 +5,7 @@ mod agent;
 mod button;
 mod call;
 mod choice;
+mod clock;
 mod closing;
 mod command;
 mod comment;
