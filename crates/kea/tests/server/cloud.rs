@@ -451,13 +451,31 @@ fn two_computers_ask_for_a_repository_that_is_just_being_made() {
     });
 }
 
+/// A Claude that says the end of one turn, in the conversation `own`, and is gone. And the file of that conversation.
+fn says_one_turn(home: &Home) -> (String, PathBuf) {
+    let bin = home.path.join("bin");
+    let path = format!("export PATH={}:/usr/bin:/bin\n", bin.display());
+    fs::write(home.path.join(".profile"), path).unwrap();
+    let talks = home.path.join(".claude/projects/-usr");
+    fs::create_dir_all(&talks).unwrap();
+    let line =
+        json!({ "type": "user", "uuid": "p1", "cwd": "/usr", "message": { "content": "One" } });
+    let file = talks.join("own.jsonl");
+    fs::write(&file, format!("{line}\n")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/bash\n[ \"$0\" = claude ] || exec -a claude /bin/bash -c \"$(tail -n +3 \"$0\")\" claude \"$@\"\n\
+                  \"$KEA_BIN\" agent turn done own \"$HOME/.claude/projects/-usr/own.jsonl\"\nsleep 1\n";
+    let claude = bin.join("claude");
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    (claude.to_str().unwrap().to_owned(), file)
+}
+
 /// The account gives a new ID, and the other computer a new number. Its conversations are of the same project.
 #[test]
 fn a_project_that_comes_back_has_its_conversations() {
     let (one, two) = (Home::new(), Home::new());
-    let bin = two.path.join("bin");
-    let path = format!("export PATH={}:/usr/bin:/bin\n", bin.display());
-    fs::write(two.path.join(".profile"), path).unwrap();
+    let (claude, file) = says_one_turn(&two);
     let (_first, _second) = (one.serve(), two.serve());
     let cloud = Cloud::start(&one);
     cloud.first_joins(&one);
@@ -466,24 +484,11 @@ fn a_project_that_comes_back_has_its_conversations() {
     one.call(&["project", "local", "shop", "--off"]);
     eventually("it is there", || named(&two, "shop").is_some());
 
-    let talks = two.path.join(".claude/projects/-usr");
-    fs::create_dir_all(&talks).unwrap();
-    let line =
-        json!({ "type": "user", "uuid": "p1", "cwd": "/usr", "message": { "content": "One" } });
-    let file = talks.join("own.jsonl");
-    fs::write(&file, format!("{line}\n")).unwrap();
-    // It says the end of a turn, and is gone.
-    fs::create_dir_all(&bin).unwrap();
-    let script = "#!/bin/bash\n[ \"$0\" = claude ] || exec -a claude /bin/bash -c \"$(tail -n +3 \"$0\")\" claude \"$@\"\n\
-                  \"$KEA_BIN\" agent turn done own \"$HOME/.claude/projects/-usr/own.jsonl\"\nsleep 1\n";
-    fs::write(bin.join("claude"), script).unwrap();
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
     let has = |two: &Home| {
         let list = two.run(&["conversation", "list", "shop"]);
         list["conversations"].as_array().unwrap().len() == 1
     };
-    let claude = bin.join("claude");
-    let pane = two.run(&["tab", "new", "shop", "--", claude.to_str().unwrap()])["pane"].to_string();
+    let pane = two.run(&["tab", "new", "shop", "--", &claude])["pane"].to_string();
     eventually("it is saved", || has(&two));
     two.kea(&["pane", "end", &pane]);
     let panes = |two: &Home| {
@@ -1882,4 +1887,54 @@ fn the_command_that_a_task_waits_for_stays_on_its_computer() {
     assert_eq!(task(&two, id)["on"]["title"], "test -e /secret");
     let account = cloud.account.lock().unwrap();
     assert!(!json!(account.tasks).to_string().contains("secret"));
+}
+
+/// Somebody keeps a project for this computer, and an account from before still has a copy of it. Both are from the same
+/// place, and still nothing that was said here shows in that copy.
+#[test]
+fn a_local_project_never_shows_in_the_copy_of_it_in_an_account() {
+    let (one, two) = (Home::new(), Home::new());
+    let (claude, _) = says_one_turn(&one);
+    let _server = one.serve();
+    let (first, second) = (Cloud::start(&one), Cloud::start(&two));
+    first.first_joins(&one);
+    one.call(&["project", "new", "shop", "--local"]);
+    one.call(&["project", "local", "shop", "--off"]);
+    eventually("the first has it", || first.names() == ["shop"]);
+    second.first_joins(&one);
+    eventually("the second has it", || second.names() == ["shop"]);
+    let agreed_on = |known: &str| {
+        let account = fs::read_to_string(one.folder().join("cloud.json")).unwrap();
+        let account: Value = serde_json::from_str(&account).unwrap();
+        account["known"].to_string().contains(known)
+    };
+    eventually("both agree on it", || agreed_on("shop"));
+    one.call(&["project", "local", "shop"]);
+    eventually("it is only here", || second.names().is_empty());
+
+    let count = |name: &str| {
+        let list = one.run(&["conversation", "list", name]);
+        list["conversations"].as_array().unwrap().len()
+    };
+    let pane = one.run(&["tab", "new", "shop", "--", &claude])["pane"].to_string();
+    eventually("it is saved", || count("shop") == 1);
+    one.kea(&["pane", "end", &pane]);
+
+    eventually("it left the second for good", || agreed_on("{}"));
+    first.first_joins(&one);
+    eventually("the copy is here", || named(&one, "shop 2").is_some());
+    let copy = named(&one, "shop 2").unwrap()["id"].to_string();
+    let is_named = || {
+        let file = one.folder().join("conversations").join(&copy);
+        file.join("project.json").exists()
+    };
+    eventually("Kea wrote down which project it is", is_named);
+    assert_eq!(count("shop 2"), 0);
+    one.call(&["project", "remove", "shop"]);
+    assert_eq!(count("shop 2"), 0);
+    let shown = ["conversation", "show", "--id", "own"];
+    let of_copy = [&shown[..], &["--project", "shop 2"]].concat();
+    assert!(!one.kea(&of_copy).status.success());
+    let out = one.kea(&shown);
+    assert!(out.status.success(), "{out:?}");
 }

@@ -25,13 +25,14 @@ use crate::commands;
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
+use crate::opening;
 use crate::registry::{Answer, Lines, Registry, choices, fields};
 use crate::resume::{self, Again, KEEPS, is_id};
 use claude::{Index, Unreadable};
 use store::{Mark, Trouble, Unread, Which};
 
 pub use saver::{Saves, changed, look, name, start};
-pub use store::{Named, Store};
+pub use store::{Named, Store, Whose};
 
 /// The most text of one answer. In JSON it can take twice as much, and that still fits in a message.
 const MOST_TEXT: usize = 1 << 20;
@@ -465,7 +466,7 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     }
     let project = project.map(|project| project_of(&core, &project));
     let project = project.transpose()?;
-    is_free(&core.look(|model| model.all_terminals()), &core, &id)?;
+    core.look(|model| is_free(model, &core, &id))?;
     let (store, home, own) = (core.saves.store.clone(), core.home.clone(), id.clone());
     let projects = saver::projects(&core);
     let saved = on_the_disk(&core, move || {
@@ -495,7 +496,7 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     // Looked at again in the step that makes the pane: two in one conversation would write over each other.
     let check = {
         let core = core.clone();
-        move |terminals: &Terminals| is_free(terminals, &core, &id)
+        move |model: &Model| is_free(model, &core, &id)
     };
     let mut answer = commands::tab_with(core, project, folder, again, check).await?;
     answer.notices.extend(notice);
@@ -506,11 +507,13 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     })
 }
 
-/// Whether no agent that runs has this conversation.
-fn is_free(terminals: &Terminals, core: &Core, id: &str) -> Result<(), Refusal> {
-    let mut all = saver::of_terminals(terminals, &core.resumes).into_values();
+/// Whether no agent that runs has this conversation, or gets it just now.
+fn is_free(model: &Model, core: &Core, id: &str) -> Result<(), Refusal> {
+    let mut all = saver::of_terminals(&model.all_terminals(), &core.resumes).into_values();
     let pane = all.find_map(|(which, pane)| pane.filter(|_| which.id == id));
-    match pane {
+    // In this order: when it is open there, it is with the link before it goes from the others.
+    let pane = pane.or_else(|| opening::pane_for(core, id));
+    match pane.or_else(|| core.messages.read(model).panes_with(id).next()) {
         Some(PaneId(pane)) => {
             let why = format!("the agent in pane {pane} has this conversation now");
             refuse(Reason::InvalidParams, why)
@@ -598,8 +601,11 @@ async fn turn(core: Arc<Core>, args: Says) -> Result<Answer<Nothing>, Refusal> {
     } = args;
     let (home, id) = (core.home.clone(), conversation.clone());
     let path = PathBuf::from(std::ffi::OsString::from(file.clone()));
-    // The pane can be gone when the turn is saved.
-    let project = core.look(|model| project_with(model, pane))?;
+    // The pane can be gone when the turn is saved, and its project too.
+    let project = core.look(|model| {
+        saver::see(&core, model);
+        project_with(model, pane)
+    })?;
     let look = tokio::task::spawn_blocking(move || is_one(&home, agent, &id, &path));
     let own = match timeout(LOOKS, look).await {
         Ok(Ok(Some(own))) => own,

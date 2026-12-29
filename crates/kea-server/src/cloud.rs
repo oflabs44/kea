@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::conversations::{self, Named};
+use crate::conversations::{self, Named, Whose};
 use crate::core::Core;
 use crate::far;
 use crate::file;
@@ -562,8 +562,10 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
             let mut all = model.projects.iter();
             let project = all.find(|project| project.place.id() == Some(&one.id))?;
             Some(Named {
-                names: vec![one.id.clone(), one.origin.clone()?],
-                is_guess: false,
+                whose: Whose::Account {
+                    id: one.id.clone(),
+                    made: one.origin.clone(),
+                },
                 ..Named::of(&model.projects, project, &core.machine)
             })
         };

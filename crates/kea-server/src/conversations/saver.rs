@@ -23,6 +23,7 @@ use tokio::runtime::Handle;
 use super::store::{Done, Named, Store, Trouble, Unread, Which};
 use super::{Terminals, files};
 use crate::core::Core;
+use crate::model::Model;
 use crate::resume::{KEEPS, Resumes};
 use crate::{notify, sys};
 
@@ -31,6 +32,9 @@ const AGAIN: Duration = Duration::from_secs(300);
 
 pub struct Saves {
     pub store: Store,
+    /// Each project as it was last, also one that is gone: a place for guests goes with its last pane, and what was said
+    /// there is saved only after that.
+    known: Mutex<BTreeMap<ProjectId, Named>>,
     wanted: Mutex<Vec<Wanted>>,
     came: Condvar,
 }
@@ -46,6 +50,7 @@ impl Saves {
     pub fn new(profile: &Path) -> Saves {
         Saves {
             store: Store::new(profile),
+            known: Mutex::default(),
             wanted: Mutex::default(),
             came: Condvar::new(),
         }
@@ -95,11 +100,29 @@ pub fn look(core: &Core) -> Look {
 }
 
 pub fn projects(core: &Core) -> Vec<Named> {
-    core.look(|model| {
-        let all = model.projects.iter();
-        all.map(|project| Named::of(&model.projects, project, &core.machine))
-            .collect()
-    })
+    core.look(|model| see(core, model))
+}
+
+/// All that are in Kea now. Whoever says that a conversation is to be saved sees them first, so that its project is known
+/// also when it is gone by then.
+pub fn see(core: &Core, model: &Model) -> Vec<Named> {
+    let all = model.projects.iter();
+    let all: Vec<_> = all
+        .map(|project| Named::of(&model.projects, project, &core.machine))
+        .collect();
+    let known = &core.saves.known;
+    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    known.extend(all.iter().map(|project| (project.id, project.clone())));
+    all
+}
+
+/// As it is now, or as it was last. `None`: it was gone before this server started.
+fn project_of(core: &Core, id: ProjectId) -> Option<Named> {
+    let here = projects(core).into_iter().map(|one| one.id).collect();
+    let known = &core.saves.known;
+    let known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    let project = known.get(&id)?.clone();
+    Some(Named { here, ..project })
 }
 
 pub fn of_panes(core: &Core) -> OfPanes {
@@ -261,8 +284,7 @@ fn save(core: &Core, one: &Wanted) -> Result<Done, String> {
     };
     // It is gone when the agent deleted it, or wrote nothing yet.
     let file = file.clone().filter(|file| file.is_file()).or_else(newest);
-    let mut projects = projects(core).into_iter();
-    let project = projects.find(|project| project.id == which.project);
+    let project = project_of(core, which.project);
     let store = &core.saves.store;
     let saved = store.save(which, project.as_ref(), &core.home, file.as_deref());
     saved.map_err(|why| why.to_string())

@@ -122,15 +122,20 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
             path.display()
         )));
     }
+    // A project that is new must not get the number of one whose conversations are still here.
+    let next_id = Store::new(folder).highest_project() + 1;
     match fs::read(&path) {
-        Ok(bytes) => parse(&bytes).map_err(|why| cannot_use(&path, &why)),
+        Ok(bytes) => {
+            let mut loaded = parse(&bytes).map_err(|why| cannot_use(&path, &why))?;
+            loaded.model.next_id = loaded.model.next_id.max(next_id);
+            Ok(loaded)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let new = Loaded {
                 revision: 0,
                 saved: 0,
                 model: Model {
-                    // A project that is new must not get the number of one whose conversations are still here.
-                    next_id: Store::new(folder).highest_project() + 1,
+                    next_id,
                     projects: Vec::new(),
                     order: Vec::new(),
                     workers: Vec::new(),

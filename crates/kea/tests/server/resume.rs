@@ -821,3 +821,58 @@ fn a_conversation_that_comes_back_soon_cannot_be_opened_twice() {
     sleep(Duration::from_secs(1));
     assert_eq!(again(), 1);
 }
+
+/// Somebody puts an older state back, and that one never heard of the project.
+#[test]
+fn a_new_project_never_gets_the_number_of_one_with_saved_conversations() {
+    let (home, server) = home(Way::Session);
+    home.run(&["project", "new", "--local", "first"]);
+    server.kill();
+    let older = fs::read(home.state_file()).unwrap();
+    let server = serve(&home);
+    home.run(&["project", "new", "--local", "secret"]);
+    let count = |project: &str| {
+        let list = home.run(&["conversation", "list", project]);
+        list["conversations"].as_array().unwrap().len()
+    };
+    writes(&home, "own", &said("p1", None, "Secret"));
+    let new = ["tab", "new", "secret", "--folder", "/usr"];
+    home.run(&[&new[..], &["--", "claude", "x", "own"]].concat());
+    eventually("it is saved", || count("secret") == 1);
+    kill_workers(&home, server);
+    fs::write(home.state_file(), older).unwrap();
+    let _server = serve(&home);
+    for name in ["one", "two", "three"] {
+        home.run(&["project", "new", "--local", name]);
+        assert_eq!(count(name), 0, "{name}");
+    }
+}
+
+/// The link of one agent has it already, and opens it at any moment.
+#[test]
+fn a_conversation_that_another_agent_just_opens_cannot_be_opened_too() {
+    let (home, _server) = home(Way::Session);
+    writes(&home, "own", &said("p1", None, "One"));
+    let pane = tab(&home, &["--folder", "/usr", "--", "claude", "x", "own"]);
+    is_saved(&home, "own");
+    home.run(&["pane", "end", &pane.to_string()]);
+
+    let page = crate::workers::tab(&home, crate::messages::DOES);
+    let asks = |name: &str, command: &str| crate::messages::asks(&home, page, name, command)();
+    asks("has", "message next --timeout 0 --conversation other");
+    let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+    let mut asker = (kea.args(["agent", "open", &page.to_string(), "own"]))
+        .spawn()
+        .unwrap();
+    let got = asks("got", "message next --timeout 20 --conversation other");
+    assert_eq!(got["open"], "own");
+    let is_refused = || {
+        let (_, _, why) = home.fails(&["conversation", "open", "own"]);
+        assert!(why.contains(&format!("pane {page}")), "{why}");
+    };
+    is_refused();
+    // It is open there now. The hooks of a real Claude say so only a moment later.
+    asks("opened", "agent opened own");
+    assert!(asker.wait().unwrap().success());
+    is_refused();
+}

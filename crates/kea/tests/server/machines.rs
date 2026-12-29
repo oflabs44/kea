@@ -1818,3 +1818,52 @@ fn a_pane_of_another_machine_that_has_no_part_in_a_task_does_not_unblock_it() {
     assert_eq!(shown["task"]["state"], "waits");
     assert_eq!(shown["thread"].as_array().unwrap().len(), 1, "{shown}");
 }
+
+/// The place for guests goes with its last pane, before the server saves what was said there. When it comes back, with
+/// another number, it has that too.
+#[test]
+fn what_a_guest_said_just_before_it_ended_belongs_to_its_project() {
+    let far = Home::new();
+    let _far_server = far.serve();
+    let back = Back::new(&far);
+    let shell = back.near.kea(&["--json", "tab", "new", "here", "--", "sh"]);
+    let shell: Value = serde_json::from_slice(&shell.stdout).unwrap();
+    let shell = shell["pane"].as_u64().unwrap();
+
+    let (bin, talks) = (far.path.join("bin"), far.path.join(".claude/projects/-usr"));
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&talks).unwrap();
+    let line =
+        json!({ "type": "user", "uuid": "p1", "cwd": "/usr", "message": { "content": "One" } });
+    fs::write(talks.join("own.jsonl"), format!("{line}\n")).unwrap();
+    let script = "#!/bin/bash\n[ \"$0\" = claude ] || exec -a claude /bin/bash -c \"$(tail -n +3 \"$0\")\" claude \"$@\"\n\
+                  \"$KEA_BIN\" agent turn done own \"$HOME/.claude/projects/-usr/own.jsonl\"\n\
+                  exec \"$KEA_BIN\" pane end \"$KEA_PANE\"\n";
+    let claude = bin.join("claude");
+    fs::write(&claude, script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&claude, mode).unwrap();
+
+    let guests = || {
+        let all = far.run(&["project", "list"])["projects"].take();
+        let all = all.as_array().unwrap().clone().into_iter();
+        let guests = all.filter(|project| !project["guest_of"].is_null());
+        guests.map(|project| project["id"].to_string()).next()
+    };
+    let starts = |name: &str, command: &str| {
+        let command = format!("tab new --on pc -- {command}");
+        let (code, _, errors) = near_asks(&back.near, shell, name, &command);
+        assert_eq!(code, 0, "{errors}");
+    };
+    starts("first", &claude.display().to_string());
+    eventually("its place is gone", || guests().is_none());
+    let saved = || {
+        let all = fs::read_dir(far.folder().join("conversations"));
+        let mut all = all.into_iter().flatten().flatten();
+        all.any(|one| one.path().join("claude-own/conversation.json").exists())
+    };
+    eventually("it is saved", saved);
+    starts("second", "sleep 100");
+    let list = far.run(&["conversation", "list", &guests().unwrap()]);
+    assert_eq!(list["conversations"].as_array().unwrap().len(), 1, "{list}");
+}

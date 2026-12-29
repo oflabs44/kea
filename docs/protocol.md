@@ -1325,14 +1325,14 @@ Claude Code deletes its files after 30 days. So the server saves each conversati
 
 ```text
 conversations/<number of the project>/
-├─ project.json             which project it is
+├─ project.json             whose they are
 └─ <agent>-<ID>/
    ├─ conversation.json     which parts make which file
    └─ parts/000001.gz …     each written once, and never changed
 ```
 
 ```json
-{"saved":1,"names":["c41f…","9d02…:7"],"name":"shop"}
+{"saved":1,"whose":{"account":{"id":"c41f…","made":"9d02…:7"}},"name":"shop"}
 ```
 
 ```json
@@ -1344,7 +1344,8 @@ conversations/<number of the project>/
  "form":{"end":"{\"is\":\"skipped\",\"kind\":\"attachment new\",\"count\":3}\n"}}
 ```
 
-- **`names`** are what no other project of the person has: its ID in the account, and where it was made, as `<machine>:<number>`. A local one has only the second. A folder belongs to a project with the same number, or with one of these names.
+- **`whose`** is one of three. `local`: of a project that is only on this computer, with its `machine` and its number (`project`). `account`: of one in the account, with its `id` there and where it was `made`, as `<machine>:<number>`. `guest`: of one on another computer that started something here, with `machine` and `project` there, and `account`, its ID there, unless it is local.
+- **A folder belongs to the project with its number,** also when that becomes local or goes to the account. When no project in Kea has this number, it belongs to the one that it was before: one of the account finds it by the ID or by where it was made, and a local one only by all that `local` or `guest` has. **What was said in a local project never shows in one of the account,** also not in a copy of it from before. A new project never gets the number of a folder that is there.
 - **A file is its parts one after the other,** unpacked with gzip: `gunzip -c parts/000001.gz parts/000005.gz`. A part has 16 MiB at most before it is packed. `until` is where it ends in the file. `size` and `sha256` are of the packed part, as `sha256sum` says it, so each can be checked alone. `file_sha256` is of the file from its beginning until there, so it also proves all before it. `lost`: the disk does not have this part any more.
 - **`agent/`** has the files of the agent as it wrote them, with their places below its folder (`~/.claude/projects`): the conversation (`file` says which one), its helpers, and its long outputs. Of a file with lines, only the whole lines count. **Not there:** `~/.claude/file-history`, with which Claude Code takes changes of files back.
 - **`form.jsonl`** is [the common form](#conversations), and `form.end` has its last lines, because they change with each turn. `form.missing`: why this Kea could not read the file of the agent. The file itself is saved all the same.

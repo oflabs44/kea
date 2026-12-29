@@ -1,7 +1,7 @@
 //! The saved conversations on this disk: `conversations/<project>/<agent>-<ID>/` in the folder of the profile. The
 //! protocol describes the files, because they stay for years and other computers get the same ones.
 //!
-//! - `project.json` beside them has the names of the project that stay, because its number does not.
+//! - `project.json` beside them says whose they are ([`Whose`]), because the number of a project does not stay.
 //! - `parts/000001.gz` and so on: each is written once, and never changed.
 //! - `conversation.json` says which parts make which file. It is swapped last, so a save counts as a whole or not at all.
 //!   A part that it does not name is of a save that did not finish, or of an older form: nobody reads it.
@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use super::claude::{self, Index, MOST_OUTPUT, Unreadable};
 use crate::file;
+use crate::model::HIGHEST;
 use crate::resume::{KEEPS, Keeps};
 
 /// In the folder of the profile.
@@ -61,41 +62,93 @@ pub struct Which {
     pub id: String,
 }
 
-/// A project, and how its conversations are found when it left this computer and came back with another number.
+/// Whose the conversations in a folder are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whose {
+    /// Of a project that is only on this computer.
+    Local {
+        machine: MachineId,
+        project: ProjectId,
+    },
+    /// Of one in the account of the person.
+    Account {
+        /// Another one when it left the account and came back.
+        id: String,
+        /// Where it was made, as [`ProjectKey::local`] has it. That stays. `None`: the account did not say it yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made: Option<String>,
+    },
+    /// Of one on another computer, which started something here.
+    Guest {
+        machine: MachineId,
+        project: ProjectId,
+        /// Its ID there. `None`: it is local on that computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+}
+
+impl Whose {
+    /// Of a project in the account: its ID there, and where it was made.
+    fn in_account(&self) -> Option<(&str, Option<String>)> {
+        match self {
+            Whose::Local { .. } | Whose::Guest { account: None, .. } => None,
+            Whose::Account { id, made } => Some((id, made.clone())),
+            Whose::Guest {
+                machine,
+                project,
+                account: Some(id),
+            } => Some((id, Some(ProjectKey::local(machine, *project).into()))),
+        }
+    }
+
+    /// Whether both are the same project. What was said in a local one is never of one in the account, also not when that
+    /// is a copy of it from before.
+    fn is(&self, other: &Whose) -> bool {
+        match (self.in_account(), other.in_account()) {
+            (Some((id, made)), Some((other, same))) => {
+                id == other || made.is_some() && made == same
+            }
+            (None, None) => self == other,
+            _ => false,
+        }
+    }
+}
+
+/// A project, and whose its conversations are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub id: ProjectId,
     pub name: String,
-    /// No other project of the person has one of these: its ID in the account, and where it was made.
-    pub names: Vec<String>,
-    /// Only the account knows where one in it was made. Until it says so, this is a guess.
-    pub is_guess: bool,
-    /// The others that are in Kea now. Their folders are theirs, whatever names those have: a project that left the account
-    /// can stay here while the same one comes again.
-    pub others: Vec<ProjectId>,
+    pub whose: Whose,
+    /// All that are in Kea now. The folder of each is only its own: a project that left the account can stay here while the
+    /// same one comes again.
+    pub here: Vec<ProjectId>,
 }
 
 impl Named {
     pub fn of(all: &[Arc<Project>], project: &Project, machine: &MachineId) -> Named {
-        let key = String::from(project.key(machine));
-        let names = match (&project.owner, &project.place) {
-            (Owner::Guest { guest_of }, _) => {
-                (guest_of.project.cloud.clone().into_iter().chain([key])).collect()
-            }
-            (Owner::Here {}, Place::Cloud { .. }) => {
-                vec![key, ProjectKey::local(machine, project.id).into()]
-            }
-            // Only this one: what is said in a local project must not come to one in the account.
-            (Owner::Here {}, Place::Local) => vec![key],
+        let whose = match (&project.owner, &project.place) {
+            (Owner::Guest { guest_of }, _) => Whose::Guest {
+                machine: guest_of.machine.clone(),
+                project: guest_of.project.id,
+                account: guest_of.project.cloud.clone(),
+            },
+            (Owner::Here {}, Place::Cloud { id }) => Whose::Account {
+                id: id.clone(),
+                made: None,
+            },
+            (Owner::Here {}, Place::Local) => Whose::Local {
+                machine: machine.clone(),
+                project: project.id,
+            },
         };
         Named {
             id: project.id,
             name: project.name.clone(),
-            names,
-            is_guess: !project.place.is_local(),
-            others: (all.iter().map(|one| one.id))
-                .filter(|id| *id != project.id)
-                .collect(),
+            whose,
+            here: all.iter().map(|one| one.id).collect(),
         }
     }
 }
@@ -105,7 +158,7 @@ impl Named {
 struct OfProject {
     /// The version.
     saved: u32,
-    names: Vec<String>,
+    whose: Whose,
     /// At the last save, for a person who finds these files.
     name: String,
 }
@@ -340,7 +393,7 @@ pub struct Mark {
 #[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
-    /// Two at the same time could write one file: the names of a project, or what comes back to an agent.
+    /// Two at the same time could write one file: whose a folder is, or what comes back to an agent.
     alone: Arc<Mutex<()>>,
 }
 
@@ -353,11 +406,14 @@ impl Store {
         }
     }
 
-    /// The highest number of a project that has something here. When the state is lost, a new project must not get the
-    /// conversations of an old one.
+    /// The highest number of a project that has something here. A new project must not get the conversations of an old one,
+    /// also when the state is lost, or somebody put an older one back.
     pub fn highest_project(&self) -> u64 {
         let folders = self.projects().into_iter();
-        folders.filter_map(|one| number_of(&one)).max().unwrap_or(0)
+        let numbers = folders.filter_map(|one| number_of(&one));
+        // No server made a folder with a higher one.
+        let numbers = numbers.filter(|number| *number < HIGHEST);
+        numbers.max().unwrap_or(0)
     }
 
     /// The folder of each project.
@@ -371,44 +427,46 @@ impl Store {
         self.folder.join(project.0.to_string())
     }
 
-    /// The names of a project now. Those that the account said before are better than a guess.
-    fn names_of(&self, project: &Named) -> Vec<String> {
-        let known = names_in(&self.own(project.id));
-        let is_known = project.is_guess && known.contains(&project.names[0]);
-        match is_known {
-            true => known,
-            false => project.names.clone(),
+    /// Of this project now. Where it was made, the account said before, and only the folder knows it.
+    fn whose(&self, project: &Named) -> Whose {
+        match (&project.whose, whose_is(&self.own(project.id))) {
+            (Whose::Account { id, made: None }, Some(Whose::Account { id: same, made }))
+                if *id == same =>
+            {
+                Whose::Account { id: same, made }
+            }
+            (whose, _) => whose.clone(),
         }
     }
 
     /// Its folder, and those that it had with another number.
     fn folders_of(&self, project: &Named) -> Vec<PathBuf> {
-        let (own, names) = (self.own(project.id), self.names_of(project));
-        let others = (self.left(project)).filter(|one| share(&names_in(one), &names));
-        let others: Vec<_> = others.collect();
-        [vec![own], others].concat()
+        let others = self.left(project, &self.whose(project));
+        [vec![self.own(project.id)], others].concat()
     }
 
-    /// The folders of no project that is in Kea now.
-    fn left(&self, project: &Named) -> impl Iterator<Item = PathBuf> {
-        let here = [&project.others[..], &[project.id]].concat();
-        let is_left = move |one: &PathBuf| {
-            number_of(one).is_some_and(|number| !here.contains(&ProjectId(number)))
+    /// The other folders of the same project, and of none that is in Kea now.
+    fn left(&self, project: &Named, whose: &Whose) -> Vec<PathBuf> {
+        let is_left = |one: &PathBuf| {
+            let number = number_of(one).map(ProjectId);
+            number.is_some_and(|number| number != project.id && !project.here.contains(&number))
         };
-        self.projects().into_iter().filter(is_left)
+        let is_it = |one: &PathBuf| whose_is(one).is_some_and(|other| other.is(whose));
+        let all = self.projects().into_iter();
+        all.filter(is_left).filter(is_it).collect()
     }
 
     pub fn has_folder(&self, project: ProjectId) -> bool {
         self.own(project).is_dir()
     }
 
-    /// Writes down which project it is, before something of it is saved, and when that changes.
+    /// Writes down whose its folder is, before something of it is saved, and when that changes.
     pub fn name(&self, project: &Named) -> Result<(), Trouble> {
         let _alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
         let own = self.own(project.id);
         let now = OfProject {
             saved: VERSION,
-            names: self.names_of(project),
+            whose: self.whose(project),
             name: project.name.clone(),
         };
         let old = match json::<OfProject>(&own.join(PROJECT)) {
@@ -421,10 +479,9 @@ impl Store {
         }
         make(&own)?;
         // Those that it had with another number go with it. Its own is last: until then, the next time does it again.
-        let old = old.map_or_else(Vec::new, |old| old.names);
-        let others = (self.left(project)).filter(|one| share(&names_in(one), &old));
+        let others = old.map_or_else(Vec::new, |old| self.left(project, &old.whose));
         let bytes = serde_json::to_vec(&now).expect("it has only string keys");
-        for folder in others.chain([own.clone()]) {
+        for folder in others.into_iter().chain([own.clone()]) {
             file::swap(&folder, PROJECT, &bytes)?;
             wrote();
         }
@@ -499,8 +556,8 @@ impl Store {
             .unwrap_or(own)
     }
 
-    /// Saves what is new since the last time, and looks if all from before is still there. `project`: `None` when it is
-    /// not in Kea any more. `file`: the one of the agent, in the folder where it keeps them. `None`: it has none.
+    /// Saves what is new since the last time, and looks if all from before is still there. `project`: `None` when this
+    /// server never had it, and only its folder is here. `file`: the one of the agent, in the folder where it keeps them. `None`: it has none.
     pub fn save(
         &self,
         which: &Which,
@@ -523,7 +580,7 @@ impl Store {
         let own = own.ok_or_else(|| io::Error::other("the file is in no folder of the agent"))?;
         // Before anything is written: without it, there is nothing to save.
         let main = claude::open(file, 0)?;
-        // Before it looks for the folder: with other names, the older ones of the project would not be found.
+        // Before it looks for the folder: when it is another one's now, the older ones of it would not be found.
         if let Some(project) = project {
             self.name(project)?;
         }
@@ -663,14 +720,10 @@ impl Store {
 
 const LOST: Trouble = Trouble::Damaged("the disk lost a part of it");
 
-fn share(some: &[String], others: &[String]) -> bool {
-    some.iter().any(|name| others.contains(name))
-}
-
-/// The names of the project with this folder.
-fn names_in(folder: &Path) -> Vec<String> {
+/// `None`: nobody knows it, so no project finds this folder, but the one with its number.
+fn whose_is(folder: &Path) -> Option<Whose> {
     let known = json::<OfProject>(&folder.join(PROJECT)).ok().flatten();
-    known.map_or_else(Vec::new, |known| known.names)
+    known.map(|known| known.whose)
 }
 
 /// Marks what is lost, and writes the list when it is another one.
@@ -1326,13 +1379,56 @@ mod tests {
     }
 
     fn shop() -> Named {
+        named(7, local(7), &[7])
+    }
+
+    /// `here`: those that are in Kea now.
+    fn named(id: u64, whose: Whose, here: &[u64]) -> Named {
         Named {
-            id: ProjectId(7),
+            id: ProjectId(id),
             name: "shop".to_owned(),
-            names: vec!["here:7".to_owned()],
-            is_guess: false,
-            others: Vec::new(),
+            whose,
+            here: here.iter().copied().map(ProjectId).collect(),
         }
+    }
+
+    /// The computer with these tests, and another one.
+    const HERE: &str = "11111111111111111111111111111111";
+    const THERE: &str = "22222222222222222222222222222222";
+
+    fn machine(id: &str) -> MachineId {
+        MachineId::try_from(id.to_owned()).unwrap()
+    }
+
+    /// Where a project was made, as the account says it.
+    fn made(id: &str, project: u64) -> Option<String> {
+        Some(ProjectKey::local(&machine(id), ProjectId(project)).into())
+    }
+
+    fn local(project: u64) -> Whose {
+        Whose::Local {
+            machine: machine(HERE),
+            project: ProjectId(project),
+        }
+    }
+
+    fn account(id: &str, made: Option<String>) -> Whose {
+        Whose::Account {
+            id: id.to_owned(),
+            made,
+        }
+    }
+
+    fn guest(project: u64, account: Option<&str>) -> Whose {
+        Whose::Guest {
+            machine: machine(THERE),
+            project: ProjectId(project),
+            account: account.map(str::to_owned),
+        }
+    }
+
+    fn finds(store: &Store, project: &Named) -> bool {
+        store.find(Some(project), "own").unwrap().is_some()
     }
 
     /// Where it is saved.
@@ -1578,26 +1674,52 @@ mod tests {
         assert!(!saved.files.keys().any(|name| name.ends_with("other.txt")));
     }
 
+    /// All have the same number of the same computer, and that says nothing.
+    #[test]
+    fn what_was_said_in_a_local_project_is_never_of_one_in_the_account() {
+        let made = || made(THERE, 3);
+        let own = Whose::Local {
+            machine: machine(THERE),
+            project: ProjectId(3),
+        };
+        let of_local = [own, guest(3, None)];
+        let of_account = [
+            account("first", made()),
+            account("second", made()),
+            guest(3, Some("first")),
+            guest(3, Some("third")),
+        ];
+        for one in &of_local {
+            assert!(
+                of_account
+                    .iter()
+                    .all(|other| !one.is(other) && !other.is(one))
+            );
+        }
+        assert!(!of_local[0].is(&of_local[1]) && !of_local[1].is(&of_local[0]));
+        for one in &of_account {
+            assert!(of_account.iter().all(|other| one.is(other)));
+        }
+        assert!(!account("first", None).is(&account("second", None)));
+    }
+
     /// It gets another number and another ID in the account, and only where it was made stays the same.
     #[test]
-    fn a_project_is_found_by_its_names_and_a_local_one_only_by_its_own() {
-        let place = Place::new("names");
+    fn a_project_that_comes_back_finds_its_own_and_a_local_one_keeps_it() {
+        let place = Place::new("whose");
         place.write(&said("p1", "", "One"));
         place.save();
         let store = place.store();
-        let named = |id, names: &[&str], is_guess| Named {
-            id: ProjectId(id),
-            name: "shop".to_owned(),
-            names: names.iter().map(|name| (*name).to_owned()).collect(),
-            is_guess,
-            others: Vec::new(),
-        };
-        store.name(&named(7, &["first", "there:3"], false)).unwrap();
-        // What the account said counts more than a guess.
-        store.name(&named(7, &["first", "here:7"], true)).unwrap();
-        let back = named(9, &["second", "there:3"], false);
-        let finds = |project: &Named| store.find(Some(project), "own").unwrap().is_some();
-        assert!(finds(&back) && !finds(&named(9, &["second", "here:7"], false)));
+        let made = || made(THERE, 3);
+        store
+            .name(&named(7, account("first", made()), &[7]))
+            .unwrap();
+        // The account did not say it again yet.
+        store.name(&named(7, account("first", None), &[7])).unwrap();
+        let back = named(9, account("second", made()), &[9]);
+        assert!(finds(&store, &back));
+        let other = named(9, account("second", self::made(HERE, 7)), &[9]);
+        assert!(!finds(&store, &other));
         assert_eq!(
             store.project_with(&has(&store), std::slice::from_ref(&back)),
             Some(ProjectId(9))
@@ -1616,10 +1738,11 @@ mod tests {
         assert!(saved_file(&store).contains("Two"));
         // Somebody here kept it for themselves, so what it had goes with it, and no other one finds it.
         store.name(&back).unwrap();
-        let own = named(9, &["here:9"], false);
+        let own = named(9, local(9), &[9]);
         (store.save(&which, Some(&own), &home, Some(&place.file()))).unwrap();
         assert_eq!(store.all(None).len(), 1);
-        assert!(finds(&own) && !finds(&named(11, &["third", "there:3"], false)));
+        assert!(finds(&store, &own));
+        assert!(!finds(&store, &named(11, account("third", made()), &[11])));
     }
 
     /// One update of the account says both: a project that stays here is not in it any more, and it is there again.
@@ -1629,26 +1752,32 @@ mod tests {
         place.write(&said("p1", "", "One"));
         place.save();
         let store = place.store();
-        let named = |id, names: &[&str]| Named {
-            id: ProjectId(id),
-            name: "shop".to_owned(),
-            names: names.iter().map(|name| (*name).to_owned()).collect(),
-            is_guess: false,
-            others: [7, 9]
-                .map(ProjectId)
-                .into_iter()
-                .filter(|other| other.0 != id)
-                .collect(),
-        };
-        store.name(&named(7, &["first", "there:3"])).unwrap();
-        let back = named(9, &["second", "there:3"]);
+        let named = |id, whose| named(id, whose, &[7, 9]);
+        let made = || made(THERE, 3);
+        store.name(&named(7, account("first", made()))).unwrap();
+        let back = named(9, account("second", made()));
         store.name(&back).unwrap();
-        let finds = |project: &Named| store.find(Some(project), "own").unwrap().is_some();
-        assert!(!finds(&back), "it is of the one that stayed");
-        let stays = named(7, &["here:7"]);
+        assert!(!finds(&store, &back), "it is of the one that stayed");
+        let stays = named(7, local(7));
         store.name(&stays).unwrap();
-        assert!(finds(&stays) && !finds(&back));
-        assert_eq!(names_in(&store.own(ProjectId(9))), back.names);
+        assert!(finds(&store, &stays) && !finds(&store, &back));
+        assert_eq!(whose_is(&store.own(ProjectId(9))), Some(back.whose));
+    }
+
+    /// It became local, somebody said something, and it was gone before the save.
+    #[test]
+    fn what_is_saved_after_its_project_is_gone_is_of_what_that_was_last() {
+        let place = Place::new("gone");
+        place.write(&said("p1", "", "One"));
+        let store = place.store();
+        let made = || made(HERE, 7);
+        store
+            .name(&named(7, account("first", made()), &[7]))
+            .unwrap();
+        let (home, gone) = (place.root.join("home"), named(7, local(7), &[]));
+        (store.save(&which(), Some(&gone), &home, Some(&place.file()))).unwrap();
+        assert_eq!(whose_is(&store.own(ProjectId(7))), Some(local(7)));
+        assert!(!finds(&store, &named(9, account("second", made()), &[9])));
     }
 
     #[test]

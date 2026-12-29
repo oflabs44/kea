@@ -3249,7 +3249,7 @@ pub async fn tab_with(
     project: ProjectId,
     folder: Option<Text>,
     again: Again,
-    check: impl FnOnce(&conversations::Terminals) -> Result<(), Refusal>,
+    check: impl FnOnce(&Model) -> Result<(), Refusal>,
 ) -> Result<Answer<(TabId, PaneId)>, Refusal> {
     let opening = Opening {
         app: None,
@@ -3263,7 +3263,7 @@ pub async fn tab_with(
     };
     let project = ProjectRef::Id(project);
     open(core, opening, Model::remove, |draft, runs| {
-        check(&draft.model.all_terminals())?;
+        check(&draft.model)?;
         let own = draft.model.project(&project)?.folders.first().cloned();
         let folder = folder.or(own).unwrap_or_else(|| draft.home.clone());
         let (tab, pane) = (draft.model).new_tab(&project, None, folder, runs)?;
