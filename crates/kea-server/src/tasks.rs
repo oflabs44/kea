@@ -855,13 +855,15 @@ pub fn add(all: &mut Registry) {
     );
     all.add_work(
         "task.claim",
-        "Do a task in your pane from now on: one that nobody does, one whose agent has ended, or your own that waits",
+        "Do a task in your pane from now on: one that nobody does, one whose agent has ended, or your own that waits. While \
+         you work, write short notes in its thread: 'kea task reply'",
         take,
     );
     all.add_work(
         "task.reply",
-        "Write in the thread of a task, in Markdown. With the number of the task: a note, such as a step that is done, \
-         which wakes nobody. With the number of a question: its answer, which wakes all who follow the task",
+        "Write in the thread of a task, in Markdown. With the number of the task: a note, which wakes nobody. Who does the \
+         task writes a short one at the start (the plan), after each real step or finding, and when the plan changes: the \
+         news first, no log of commands, none for a tiny task. With the number of a question: its answer, which wakes all who follow the task",
         reply,
     );
     all.add_work(
