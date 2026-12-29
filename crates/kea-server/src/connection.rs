@@ -1050,6 +1050,7 @@ impl Connection {
                 let connections = crate::far::connections(&core, reached.as_deref());
                 self.done(id, Ok(connections))
             }
+            Ask::Peek { name } => self.done(id, Ok(crate::far::peek(&core, &name))),
             Ask::Connect { name } => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;

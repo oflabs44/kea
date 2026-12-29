@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Connections, Event, FromServer, MachineLink, RequestId, Role,
-    Tell, same_host,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Connections, Event, FromServer, MachineLink,
+    QUIET_AFTER_REFUSAL, RequestId, Role, Tell, same_host,
 };
 use kea_protocol::frame::TooLong;
 use kea_protocol::hello::{Hello, MachineId};
@@ -20,7 +20,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 use crate::ssh::{Failed, Ssh, login};
 use crate::task::Carrier;
@@ -39,6 +39,9 @@ const HEARS: Duration = Duration::from_millis(500);
 
 /// The longest pause between two tries.
 const LONGEST_PAUSE: Duration = Duration::from_secs(10);
+
+/// So often a pause after a refused sign-in looks whether the server here got through.
+const LOOKS: Duration = Duration::from_secs(5);
 
 /// A connection that has lived for this long is a good one: when it is lost, the pauses begin anew. As long as
 /// the longest pause, so a far side that is sick is never asked more often than one that is dead.
@@ -179,6 +182,9 @@ impl Machine {
     }
 
     /// A person does not want to wait: a pause ends at once. During a try, the pause after it.
+    ///
+    /// After a refused sign-in, only this ends the pause before [`QUIET_AFTER_REFUSAL`] is over, and a connection
+    /// that the server here gets.
     pub fn hurry(&self) {
         self.hurry.notify_one();
     }
@@ -332,18 +338,36 @@ impl Machine {
                         // Also a refused key: after a sleep, a program that keeps keys can be locked.
                         Err(why) => Status::Waiting {
                             tried,
-                            pause: pause(tried),
+                            pause: match why {
+                                // The next try can ask the person for their key again.
+                                Error::SignInRefused(_) => QUIET_AFTER_REFUSAL,
+                                _ => pause(tried),
+                            },
                             why,
                         },
                     }
                 }
-                Status::Waiting { tried, pause, .. } => {
-                    let _ = timeout(pause, self.hurry.notified()).await;
+                Status::Waiting { tried, pause, why } => {
+                    self.rest(pause, &why).await;
                     Status::Trying(tried.saturating_add(1))
                 }
                 Status::Connected(link) => return Ok(*link),
                 Status::Over(why) => return Err(why),
             }
+        }
+    }
+
+    /// The pause before the next try.
+    async fn rest(&self, pause: Duration, why: &Error) {
+        let through = async {
+            match self.at_home() {
+                Some(home) if matches!(why, Error::SignInRefused(_)) => home.gets_through().await,
+                _ => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = timeout(pause, self.hurry.notified()) => {}
+            () = through => {}
         }
     }
 
@@ -608,6 +632,31 @@ pub(crate) struct AtHome {
 }
 
 impl AtHome {
+    /// Returns when the server gets a connection to the machine that it did not have. So the keys can be used now. One
+    /// that it had all along does not say that: it shares one sign-in.
+    async fn gets_through(&self) {
+        let mut was = None;
+        loop {
+            let is = self.is_connected().await;
+            if was == Some(false) && is == Some(true) {
+                return;
+            }
+            was = is.or(was);
+            sleep(LOOKS).await;
+        }
+    }
+
+    /// `None`: nobody can say, such as without a server.
+    async fn is_connected(&self) -> Option<bool> {
+        let server = Connection::open(&self.server, Role::CommandLine)
+            .await
+            .ok()?;
+        let name = self.name.clone();
+        let found: Connections = server.ask(Ask::Peek { name }).await.ok()?;
+        let link = &found.to.first()?.link;
+        Some(matches!(link, MachineLink::Connected { .. }))
+    }
+
     /// Tells it that it can reach the machine now. It can have given up for a while, such as when the program that
     /// keeps the keys was locked. No server here is fine too.
     pub async fn got_through(&self) {

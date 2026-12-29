@@ -63,6 +63,7 @@ impl Hears {
             | Ask::ListCommands {}
             | Ask::DescribeCommand { .. }
             | Ask::Connections { .. }
+            | Ask::Peek { .. }
             | Ask::Connect { .. }
             | Ask::Lend(_)
             | Ask::Join { .. }

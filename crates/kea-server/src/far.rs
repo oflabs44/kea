@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Connections, Event, FromClient, FromMachine, MachineLink, Tell,
-    ToMachine, Tried, same_host,
+    ALIVE_EVERY, ALIVE_MISSED, Connections, Event, FromClient, FromMachine, MachineLink,
+    QUIET_AFTER_REFUSAL, Tell, ToMachine, Tried, same_host,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::MachineId;
@@ -48,9 +48,6 @@ const SPARES: usize = 2;
 /// More than the spares are lent only up to so many in all, so that they fit in one login: `sshd` takes 10 there as it
 /// comes, and one that has just ended can still count.
 const ONE_LOGIN: usize = 8;
-/// The pause after a try that can have asked the person, or that cannot help. A connection of
-/// somebody else that got through ends it, and whoever looks at the list.
-const QUIET: Duration = Duration::from_secs(60 * 60);
 /// A machine that lent nothing for so long is forgotten.
 const FORGET: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long somebody waits for a try: longer than one that hangs, and the one after it.
@@ -403,7 +400,8 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
             NoLend::TooOld => MachineLink::TooOld,
         };
         core.far.says(&name, link, None);
-        let _ = timeout(QUIET, woken.as_mut()).await;
+        // A connection of somebody else that got through ends it, and whoever looks at the list.
+        let _ = timeout(QUIET_AFTER_REFUSAL, woken.as_mut()).await;
     }
 }
 
@@ -689,6 +687,20 @@ pub async fn join(
                 }
             }
         }
+    }
+}
+
+/// Only the machine with this name. Unlike [`connections`], it makes no try.
+pub fn peek(core: &Core, name: &str) -> Connections {
+    let inner = core.far.lock();
+    let one = inner.out.get(name).map(|out| ToMachine {
+        name: name.to_owned(),
+        machine: out.machine.clone(),
+        link: out.link.clone(),
+    });
+    Connections {
+        to: one.into_iter().collect(),
+        from: Vec::new(),
     }
 }
 
