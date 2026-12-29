@@ -1303,7 +1303,7 @@ impl Row<'_> {
         let under = self.under.as_ref()?;
         let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
         let name = named(&under.name, theme.font, theme.quiet);
-        let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
+        let at = row().h(SECOND).shrink().min_w(0.0).items_center().gap(GAP);
         let at = under.pressed(at.label(under.said()).child(sign).child(name));
         let line = row().absolute(left, TWO - SECOND - 6.0);
         Some(
