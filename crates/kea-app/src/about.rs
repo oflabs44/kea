@@ -6,7 +6,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use kea_client::{Content, Owner, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text};
+use kea_client::{
+    Content, Life, Owner, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text,
+};
 use rune::{El, Icon, Tx, col, el, icon, row, text};
 
 use crate::agent::{self, Sign, word};
@@ -14,7 +16,7 @@ use crate::draw::{floating, rgb};
 use crate::footer;
 use crate::layout;
 use crate::machine::{HERE, Machine, On};
-use crate::sidebar::{self, Block, Is, Row, Waiting, blocks};
+use crate::sidebar::{self, Block, Is, Owned, Row, Waiting, blocks};
 use crate::team::Teams;
 use crate::theme::{Theme, sized};
 use crate::window::Window;
@@ -242,6 +244,24 @@ fn project(machines: &[Machine], id: On<ProjectId>) -> Option<&Project> {
     work.projects.iter().find(|project| project.id == id.id)
 }
 
+/// Whether a terminal or an editor of it has its program, in a tab or hidden. An agent is in a terminal.
+fn has_programs(project: &Project) -> bool {
+    project.panes().any(|pane| {
+        let state = match &pane.content {
+            Content::Terminal(terminal) => terminal.state,
+            Content::Editor(editor) => editor.state,
+            Content::Empty | Content::View(_) | Content::Unknown(_) => return false,
+        };
+        match state {
+            Life::Starting
+            | Life::Running { .. }
+            | Life::Restarting { .. }
+            | Life::StartingAgain => true,
+            Life::Ended(_) | Life::Ending | Life::Lost => false,
+        }
+    })
+}
+
 /// The pane that the row is about, and its machine.
 fn main_pane<'a>(
     teams: &Teams<'a>,
@@ -392,10 +412,16 @@ impl Card<'_> {
         let (mut working, mut needs) = (0, 0);
         let mut computers = Vec::new();
         let mut folders = Vec::new();
-        for &(at, _, project) in &block.members {
-            if !computers.iter().any(|&one: &crate::machine::At| {
+        let kept = sidebar::Kept::of(&block.members[0].2.place);
+        // A local project is on its own computer, also when nothing runs there.
+        let is_home = |nth: usize| {
+            nth == 0 && kept == sidebar::Kept::Local && matches!(block.owner, Owned::Here)
+        };
+        for (nth, &(at, _, project)) in block.members.iter().enumerate() {
+            let is_named = computers.iter().any(|&one: &crate::machine::At| {
                 self.machines[one.0].name == self.machines[at.0].name
-            }) {
+            });
+            if !is_named && (is_home(nth) || has_programs(project)) {
                 computers.push(at);
             }
             let home = home(at);
@@ -432,7 +458,6 @@ impl Card<'_> {
             lines.push(line(sidebar::sign_of_machine(at), name, theme));
         }
         // That it is only on a computer, the line of that computer says already.
-        let kept = sidebar::Kept::of(&block.members[0].2.place);
         if kept == sidebar::Kept::Account {
             lines.push(line(&sidebar::CLOUD, kept.word(), theme));
         }
@@ -546,6 +571,7 @@ mod tests {
     use crate::machine::At;
     use crate::sidebar::tests::{status, task, works};
     use crate::window::tests::{machine, project, tab};
+    use kea_client::Layout;
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -617,6 +643,54 @@ mod tests {
         assert_eq!(says.subtitle.as_deref(), Some("Show prices with tax"));
         let lines: Vec<_> = says.lines.iter().map(|line| &line.says[..]).collect();
         assert_eq!(lines, ["Working, 14 min", "pc", "/", "main"]);
+    }
+
+    #[test]
+    fn the_card_of_a_project_names_the_computers_where_something_of_it_runs() {
+        let named = |here: &Project, there: &Project| {
+            let work = |project: &Project| Work {
+                projects: vec![project.clone()],
+                ..Work::default()
+            };
+            let machines = [machine("pc", work(here)), machine("mac", work(there))];
+            let folded = sidebar::Folded::default();
+            let listed = sidebar::listed(&machines, None, &folded, &HashSet::new(), true, 0);
+            let card = Card {
+                machines: &machines,
+                rows: &listed.rows,
+                time: 0,
+                width: 1000.0,
+            };
+            let row = &listed.rows[0];
+            let about = About::of(row.is).unwrap();
+            let says = card.says(about, row, None, |_| None, &Theme::default());
+            let lines = says.unwrap().lines.into_iter().map(|line| line.says);
+            lines.collect::<Vec<_>>()
+        };
+        let of_account = |tabs| {
+            let mut shop = project(1, "shop", tabs);
+            shop.place = kea_client::Place::Cloud { id: "a".into() };
+            shop
+        };
+        let empty = of_account(Vec::new());
+        let runs = of_account(vec![tab(1, &[1])]);
+        let mut hides = of_account(Vec::new());
+        hides.hidden = crate::window::tests::hidden(&[2]);
+        let mut ended = runs.clone();
+        let Layout::Pane(pane) = &mut ended.tabs[0].layout else {
+            unreachable!()
+        };
+        let Content::Terminal(terminal) = &mut pane.content else {
+            unreachable!()
+        };
+        terminal.state = Life::Ended(kea_client::Exit::Code(0));
+        let account = "in your account";
+        assert_eq!(named(&empty, &runs), ["mac", account]);
+        assert_eq!(named(&runs, &hides), ["pc", "mac", account]);
+        assert_eq!(named(&empty, &ended), [account]);
+        // A local one says its computer, also with nothing that runs.
+        let local = project(1, "shop", Vec::new());
+        assert_eq!(named(&local, &empty)[0], "pc");
     }
 
     #[test]
