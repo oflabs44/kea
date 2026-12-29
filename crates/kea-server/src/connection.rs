@@ -1020,10 +1020,11 @@ impl Connection {
 
     /// Runs a command for this client.
     fn calls<F: Future>(&self, called: F) -> impl Future<Output = F::Output> + use<F> {
-        HEARS.scope(
-            self.hears.clone(),
-            CALLER.scope(self.caller.clone(), called),
-        )
+        let hears = match &self.caller {
+            Caller::Machine(there, Level::Message) => Hears::Account(Some(there.machine.clone())),
+            _ => self.hears.clone(),
+        };
+        HEARS.scope(hears, CALLER.scope(self.caller.clone(), called))
     }
 
     async fn answer(&mut self, id: RequestId, ask: Ask) -> io::Result<()> {

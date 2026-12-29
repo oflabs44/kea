@@ -6,7 +6,7 @@ use kea_protocol::client::{Ask, Level};
 /// Of a command. What this does not name needs everything, so a new command and each one of a plugin do.
 pub fn of_command(name: &str) -> Level {
     match name {
-        // Names, status, and messages. `message.list` gives such a caller only its own messages.
+        // Names, status, and messages. Of a local project here not even the name: see `hears.rs`. `message.list` gives such a caller only its own messages.
         "agent.list" | "project.list" | "project.show" | "plugin.list" | "message.send"
         | "message.list" => Level::Message,
         // What is on the screen of a pane.
