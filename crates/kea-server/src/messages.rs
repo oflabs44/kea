@@ -212,25 +212,25 @@ impl Hold {
 
 /// An agent that fetches its messages. It is saved, because it needs some seconds to find a new server.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Link {
-    pane: PaneId,
+pub struct Link {
+    pub pane: PaneId,
     process: u32,
     started: u64,
     /// The one that the agent has now. `None`: the link does not say it, and cannot open another one.
     #[serde(default)]
-    conversation: Option<String>,
+    pub conversation: Option<String>,
     /// The person ended a turn with Esc, and nobody wrote to the agent since. Until then it takes no message.
     #[serde(default)]
     is_stopped: bool,
 }
 
 impl Link {
-    fn is_same_agent(&self, other: &Link) -> bool {
+    pub fn is_same_agent(&self, other: &Link) -> bool {
         let who = |link: &Link| (link.pane, link.process, link.started);
         who(self) == who(other)
     }
 
-    fn lives(&self) -> bool {
+    pub fn lives(&self) -> bool {
         sys::process(self.process).is_some_and(|found| found.started == self.started)
     }
 }
@@ -1149,6 +1149,7 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
     let pane = link.pane;
     let saved = core.look(|model| core.messages.read(model));
     if !saved.links.contains(&link) {
+        let link = link.clone();
         change(&core, move |saved, _| {
             saved
                 .links
@@ -1171,12 +1172,14 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
     if most.is_zero() {
         return Ok(nothing.into());
     }
+    // It does one after the other, so it is done with the last one, also when its answer was lost.
+    conversation::settle(&core, &link, "it did not say why");
     // The link asks again then, and gets what waited.
     let hold = saved.holds.iter().find(|hold| hold.pane == pane);
     let hold = hold.and_then(|hold| hold.left(tasks::now()));
     let most = hold.map_or(most, |left| most.min(Duration::from_secs(left)));
     let came = until(&core, |saved| {
-        if let Some(conversation) = conversation::take(&core, pane) {
+        if let Some(conversation) = conversation::take(&core, &link) {
             return Some(Next {
                 message: None,
                 text: None,
@@ -1199,7 +1202,7 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
 pub async fn change_link(
     core: &Arc<Core>,
     change_it: impl FnOnce(&mut Option<String>, &mut bool) + Send + 'static,
-) -> Result<PaneId, Refusal> {
+) -> Result<Link, Refusal> {
     let link = agent(core)?;
     change(core, move |saved, _| {
         let known = saved.links.iter_mut().find(|old| old.is_same_agent(&link));
@@ -1207,7 +1210,7 @@ pub async fn change_link(
             return refuse(Reason::NoLink, OTHERS);
         };
         change_it(&mut known.conversation, &mut known.is_stopped);
-        Ok(link.pane)
+        Ok(known.clone())
     })
     .await
 }

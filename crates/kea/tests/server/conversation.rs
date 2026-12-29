@@ -95,6 +95,51 @@ fn held_messages_wait_over_a_new_server_and_who_sends_one_hears_why() {
     }
 }
 
+/// The command that asks ends, and the link has it already. So the conversation can open there at any moment.
+#[test]
+fn a_conversation_that_a_link_just_opens_goes_to_no_other_pane() {
+    let (home, _server) = home();
+    let ((page, to), (api, other)) = (agent(&home), agent(&home));
+    for (pane, id) in [(page, "one"), (api, "two")] {
+        let command = format!("message next --timeout 0 --conversation {id}");
+        asks(&home, pane, "has", &command)();
+    }
+    let fetched_and_left = |id: &str, has: &str| {
+        let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+        let mut asker = kea.args(["agent", "open", &to, id]).spawn().unwrap();
+        let command = format!("message next --timeout 20 --conversation {has}");
+        assert_eq!(asks(&home, page, "got", &command)()["open"], id);
+        asker.kill().unwrap();
+        asker.wait().unwrap();
+        // The server sees that a moment later.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(home.fails(&["agent", "open", &other, id]).1, "in_use");
+    };
+    // It opened: the link says so, or its answer was lost and it only asks for the next message.
+    fetched_and_left("three", "one");
+    asks(&home, page, "opened", "agent opened three")();
+    let (_, reason, why) = home.fails(&["agent", "open", &other, "three"]);
+    assert_eq!(reason, "in_use");
+    assert!(why.contains(&format!("pane {page}")), "{why}");
+    fetched_and_left("four", "three");
+    asks(
+        &home,
+        page,
+        "next",
+        "message next --timeout 0.1 --conversation four",
+    )();
+    let why = home.fails(&["agent", "open", &other, "four"]).2;
+    assert!(why.contains(&format!("pane {page}")), "{why}");
+
+    // It did not open, or the agent ended: then it is free. The link of the other pane does not fetch it here.
+    fetched_and_left("five", "four");
+    asks(&home, page, "no", "agent opened five --why 'a turn runs'")();
+    assert_eq!(home.fails(&["agent", "open", &other, "five"]).1, "running");
+    fetched_and_left("six", "four");
+    home.run(&["pane", "end", &to]);
+    assert_eq!(home.fails(&["agent", "open", &other, "six"]).1, "running");
+}
+
 fn all(home: &Home) -> String {
     home.run(&["message", "list"]).to_string().replace('\\', "")
 }

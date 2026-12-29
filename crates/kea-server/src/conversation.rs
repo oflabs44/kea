@@ -11,7 +11,7 @@ use kea_protocol::state::{PaneId, Status};
 use tokio::time::timeout;
 
 use crate::core::{Core, Phase};
-use crate::messages::{NO_AGENT, change_link};
+use crate::messages::{Link, NO_AGENT, change_link};
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, fields};
@@ -22,7 +22,8 @@ const FETCHES: Duration = Duration::from_secs(5);
 /// Claude Code needs some 100 ms, and more for a long conversation.
 const OPENS: Duration = Duration::from_secs(30);
 
-/// Only in memory, and gone with the command that asked: nothing opens when nobody waits for it any more.
+/// Only in memory. What the link did not fetch is gone with the command that asked: nothing opens when nobody waits for
+/// it any more.
 pub struct Opening {
     pane: PaneId,
     conversation: String,
@@ -32,11 +33,15 @@ pub struct Opening {
 /// ```text
 /// Asked -> Given, when the link fetches it
 /// Given -> Over, when the link says how it went
+/// Given -> Left, when the command that asked ends before that
 /// ```
+///
+/// One that is left goes when the link says how it went, or ends. Until then nobody else gets this conversation.
 #[derive(Clone, PartialEq)]
 enum State {
     Asked,
-    Given,
+    Given(Link),
+    Left(Link),
     /// With why it did not open.
     Over(Result<(), String>),
 }
@@ -80,7 +85,13 @@ impl Drop for Asks<'_> {
     fn drop(&mut self) {
         let all = &self.core.messages.openings;
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|one| one.pane != self.pane);
+        let Some(at) = all.iter().position(|one| one.pane == self.pane) else {
+            return;
+        };
+        match &all[at].state {
+            State::Given(link) => all[at].state = State::Left(link.clone()),
+            State::Asked | State::Left(_) | State::Over(_) => drop(all.remove(at)),
+        }
     }
 }
 
@@ -92,13 +103,34 @@ fn change(core: &Core, pane: PaneId, change: impl FnOnce(&mut State)) {
     }
 }
 
-/// For the link in this pane: what it opens now. It gets it once.
-pub fn take(core: &Core, pane: PaneId) -> Option<String> {
+/// For this link: what it opens now. It gets it once.
+pub fn take(core: &Core, link: &Link) -> Option<String> {
     let all = &core.messages.openings;
     let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
-    let one = (all.iter_mut()).find(|one| one.pane == pane && one.state == State::Asked)?;
-    one.state = State::Given;
+    let one = (all.iter_mut()).find(|one| one.pane == link.pane && one.state == State::Asked)?;
+    one.state = State::Given(link.clone());
     Some(one.conversation.clone())
+}
+
+/// This link is done with what it got: it has that conversation now, or not, and then this is `why`.
+pub fn settle(core: &Core, link: &Link, why: &str) {
+    let all = &core.messages.openings;
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    let has_it = |one: &Opening| match &one.state {
+        State::Given(by) | State::Left(by) => by.is_same_agent(link),
+        State::Asked | State::Over(_) => false,
+    };
+    let Some(at) = all.iter().position(has_it) else {
+        return;
+    };
+    if matches!(all[at].state, State::Left(_)) {
+        all.remove(at);
+        return;
+    }
+    let is_open = link.conversation.as_ref() == Some(&all[at].conversation);
+    all[at].state = State::Over(is_open.then_some(()).ok_or_else(|| why.to_owned()));
+    drop(all);
+    core.messages.wake();
 }
 
 pub fn add(all: &mut Registry) {
@@ -205,6 +237,7 @@ async fn open(core: Arc<Core>, args: Opens) -> Result<Answer<Before>, Refusal> {
     let asks = {
         let all = &core.messages.openings;
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| !matches!(&one.state, State::Left(link) if !link.lives()));
         if all
             .iter()
             .any(|one| one.pane == pane || one.conversation == conversation)
@@ -230,7 +263,7 @@ async fn open(core: Arc<Core>, args: Opens) -> Result<Answer<Before>, Refusal> {
         let mut is_given = false;
         change(&core, pane, |state| match state {
             State::Asked => *state = State::Over(Err(String::new())),
-            State::Given | State::Over(_) => is_given = true,
+            State::Given(_) | State::Left(_) | State::Over(_) => is_given = true,
         });
         if !is_given {
             return Went::NotFetched;
@@ -272,28 +305,16 @@ async fn opened(core: Arc<Core>, args: Done) -> Result<Answer<Nothing>, Refusal>
         return refuse(Reason::InvalidParams, "this is no ID of a conversation");
     }
     let is_open = why.is_none();
-    let has = conversation.clone();
-    let pane = change_link(&core, move |now, _| {
+    let link = change_link(&core, move |now, _| {
         if is_open {
-            *now = Some(has);
+            *now = Some(conversation);
         }
     })
     .await?;
-    let how = match why {
-        None => Ok(()),
-        Some(why) => Err(harmless(&why).chars().take(300).collect()),
-    };
-    let all = &core.messages.openings;
-    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
-    let is_it = |one: &&mut Opening| (one.pane, &one.conversation) == (pane, &conversation);
-    if let Some(one) = all
-        .iter_mut()
-        .find(is_it)
-        .filter(|one| one.state == State::Given)
-    {
-        one.state = State::Over(how);
-    }
-    drop(all);
-    core.messages.wake();
+    let why: String = harmless(&why.unwrap_or_default())
+        .chars()
+        .take(300)
+        .collect();
+    settle(&core, &link, &why);
     Ok(Nothing {}.into())
 }
