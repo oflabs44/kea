@@ -1722,6 +1722,43 @@ fn such_a_window_that_makes_a_project_local_hears_yes_and_gets_no_more_of_its_ro
     assert_eq!(got_rows, Err(Reason::NoSuchPane));
 }
 
+#[test]
+fn such_a_window_asks_of_a_folder_that_a_local_project_has_around_it() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    let code = home.path.join("code");
+    let shop = code.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    let file = shop.join("prices");
+    fs::write(&file, "tax").unwrap();
+    home.call(&["project", "new", "secret", "--local"]);
+    for (project, folder) in [("secret", &code), ("shop", &shop)] {
+        home.call(&["folder", "add", project, folder.to_str().unwrap()]);
+    }
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    window.changed();
+    for (command, args) in [
+        ("pick.preview", json!({ "file": file })),
+        ("project.open", json!({ "folder": shop })),
+    ] {
+        let id = RequestId::Number(1);
+        let ask = Ask::CallCommand {
+            command: command.to_owned(),
+            args: args.as_object().unwrap().clone(),
+        };
+        window.send(&ask.encode(&id).unwrap());
+        loop {
+            match window.next().unwrap() {
+                FromServer::Answer { .. } => break,
+                FromServer::Refused(refused) => panic!("{command}: {}", refused.why),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// A third computer gave it, and says there from which project.
 #[test]
 fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {

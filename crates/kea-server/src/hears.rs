@@ -325,7 +325,7 @@ impl Hears {
         let is_hidden = core.look(|model| {
             let (own, hidden): (Vec<_>, Vec<_>) =
                 model.projects.iter().partition(|project| self.of(project));
-            let all = model.projects.iter().filter(|project| is_in(project));
+            let all = own.iter().filter(|project| is_in(project));
             named.extend(all.map(|project| project.id));
             hidden.iter().any(|project| is_in(project)) && !own.iter().any(|project| is_in(project))
         });
