@@ -205,12 +205,12 @@ impl Landing {
     }
 }
 
-pub static CLOUD: Icon = Icon::svg(
+static CLOUD: Icon = Icon::svg(
     "cloud",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 12.75a3 3 0 0 1-.4-5.97 4 4 0 0 1 7.8-.03 3 3 0 0 1-.4 6z"/></svg>"#,
 );
 
-/// Where a project is kept. Its row has a sign for it, and the card says it in words.
+/// Where a project is kept. Its row has a sign for it. The card does not say it again.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Kept {
     Local,

@@ -457,10 +457,6 @@ impl Card<'_> {
             let name = &self.machines[at.0].name[..];
             lines.push(line(sidebar::sign_of_machine(at), name, theme));
         }
-        // That it is only on a computer, the line of that computer says already.
-        if kept == sidebar::Kept::Account {
-            lines.push(line(&sidebar::CLOUD, kept.word(), theme));
-        }
         lines.append(&mut folders);
         Some(Says {
             title: name_of(block.members[0].2).to_owned(),
@@ -684,10 +680,9 @@ mod tests {
             unreachable!()
         };
         terminal.state = Life::Ended(kea_client::Exit::Code(0));
-        let account = "in your account";
-        assert_eq!(named(&empty, &runs), ["mac", account]);
-        assert_eq!(named(&runs, &hides), ["pc", "mac", account]);
-        assert_eq!(named(&empty, &ended), [account]);
+        assert_eq!(named(&empty, &runs), ["mac"]);
+        assert_eq!(named(&runs, &hides), ["pc", "mac"]);
+        assert!(named(&empty, &ended).is_empty());
         // A local one says its computer, also with nothing that runs.
         let local = project(1, "shop", Vec::new());
         assert_eq!(named(&local, &empty)[0], "pc");
