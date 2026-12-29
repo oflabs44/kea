@@ -429,10 +429,12 @@ mod args_tests {
             .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(10);
         let mut args = args_of(sleeps.id());
-        while args.is_empty() && std::time::Instant::now() < until {
+        let mut one = variable_of(sleeps.id(), "KEA_TEST_SLEEPS");
+        // A process that just began can have its words before its variables.
+        while (args.is_empty() || one.is_none()) && std::time::Instant::now() < until {
             args = args_of(sleeps.id());
+            one = variable_of(sleeps.id(), "KEA_TEST_SLEEPS");
         }
-        let one = variable_of(sleeps.id(), "KEA_TEST_SLEEPS");
         sleeps.kill().unwrap();
         sleeps.wait().unwrap();
         let program = program.to_string_lossy();
