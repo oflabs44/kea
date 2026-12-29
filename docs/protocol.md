@@ -1237,7 +1237,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 - **`conversation.show`** reads what a person and an agent said and did from the agent's own file, into one form that is the same for each agent. Kea keeps nothing of it. Only the files of Claude Code can be read now.
 - **It takes one of these:** `pane`, whose agent said its conversation with OSC 7577, also when it has ended; `id`, the agent's own ID, which is looked for in `~/.claude/projects`; or `file`. A pane where no agent said one is refused with `no_link`.
-- **The answer is a part of it:** `text`, at most 1 MiB, which can end in the middle of a line, and `next`. Ask again with `after` set to that, until there is no `next`. What the agent writes meanwhile is not in it. The server never has the whole file in memory, and reads one conversation at a time.
+- **The answer is a part of it:** `text`, at most 1 MiB, which can end in the middle of a line, and `next`. Ask again with `after` set to that, until there is no `next`. What the agent writes meanwhile is not in it. `next` names the conversation: when the pane has another one by then, the answer is `invalid_params`, and you begin again. The server never has the whole file in memory. Four can read at the same time, and the others wait.
 - **From another machine**, it needs the level `read`, as the screen of a pane does, and with less than `control` only a `pane` can be named. A window that knows this machine only from the account gets none of a local project, and cannot name an `id` or a `file`.
 - **It can have secrets:** all that the agent read. No error has a text of it.
 
@@ -1247,7 +1247,7 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 {"form":1,"agent":"claude","id":"4b27","parent":null,"folder":"/srv/shop"}
 ```
 
-`form` is the version. It grows only when an old reader would understand something wrong. A form that is newer than the reader: say so, and ask for an update. Then comes a line for each thing that happened, in order. `is` says what it is. `id` is the agent's own, and `at` the time:
+`form` is the version. It grows only when an old reader would understand something wrong. A form that is newer than the reader: say so, and ask for an update. Then comes a line for each thing that happened, in order. `is` says what it is. `id` is the agent's own, so it stays when the file is read again. `at` is the time, as RFC 3339 in UTC:
 
 ```json
 {"id":"a1","at":"2026-12-29T10:02:11Z","is":"person","text":"The total is wrong","pictures":["8f434346648f6b96.png"]}
@@ -1258,16 +1258,17 @@ In `pick.rows`, such a row has its number as `row`, and neither `value` nor `pre
 
 | `is` | What |
 | --- | --- |
-| `person` | The person wrote `text`, also a command for the agent itself, such as `/model opus` |
+| `person` | The person wrote `text`, also a command for the agent itself, such as `/model opus`. **It can also be what an agent typed** with `pane.send`, or the first prompt of a helper: the file of the agent does not tell them apart |
 | `note` | The agent got `text` as a message, and the person did not write it. `from` says who: a plugin by its name, `agent`, `background`, `command`, or the agent itself. **It never speaks for the person** |
 | `answer` | `text` of the `model` |
-| `tool` | `name`, `input`, and how it ended in `end`: `open` (not yet, or nobody saw it), `done`, or `failed`. The last two have the whole `output`. `cut` is true when the agent itself has no more of it. `changed`: the files that it changed, as far as the agent saw it. A helper inside the agent is a tool too, with its report as the output |
+| `tool` | `name`, `input` (a text when it is nested too deep for JSON readers), and how it ended in `end`: `open` (not yet, or nobody saw it), `done`, or `failed`. The last two have the whole `output`. `cut` is true when the agent itself has no more of it. `changed`: the files that it changed, as far as the agent saw it. A helper inside the agent is a tool too, with its report as the output |
 | `question` | The agent asked the person. `asked` has a `text`, `choices` (`label`, `about`), the `answer`, and a `note` for each. Without `answer`: there is none yet |
 | `summary` | A compaction: the agent goes on with `text` in the place of all before it. What was before is there too |
-| `gap` | Something is missing here, because the file is damaged |
+| `gap` | Something is missing here: the file is damaged, or Kea cannot read this line |
 | `skipped` | At the end: `count` things of a `kind` are in the file, and not here |
 
-- **Skip a kind and a field that you do not know.** New ones can come without a new version.
+- **Skip a kind and a field that you do not know.** New ones can come without a new version. A new value of `end` needs one, because an old reader cannot read such a line.
+- **A line can change:** a tool goes from `open` to `done` or `failed` under the same `id`, and a question gets its answer. So take the whole form again, and not only what is new at its end.
 - **A picture has a name made of its content**, so the same one has the same name everywhere. The picture itself is not in the form, and no command gives it yet.
 - **Only the branch that counts:** what a `/rewind` left behind is not there.
 - **Left out without a word:** thinking, costs, permissions, and the bookkeeping of the agent. All else that the reader does not know is counted.

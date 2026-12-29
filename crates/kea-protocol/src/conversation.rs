@@ -42,7 +42,7 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum What {
-    /// The person wrote it.
+    /// The person wrote it, or an agent typed it for them: the file of the agent does not tell them apart.
     Person {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -75,7 +75,7 @@ pub enum What {
     Question { asked: Vec<Asked> },
     /// What the agent goes on with in the place of all that is before it.
     Summary { text: String },
-    /// Something is missing here: the file of the agent is damaged.
+    /// Something is missing here: the file of the agent is damaged, or Kea cannot read this line.
     Gap,
     /// At the end: what the file has and this form does not, because Kea does not know it or has no place for it.
     Skipped { kind: String, count: u64 },

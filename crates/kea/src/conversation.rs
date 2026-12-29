@@ -121,6 +121,9 @@ fn entry_for_a_person(entry: Entry) -> String {
                 End::Failed(output) => ("failed", output),
             };
             let mut text = format!("tool {}, {word}{at}\n", clean(&name));
+            if let Value::String(input) = &input {
+                text += &indented(input);
+            }
             for (name, value) in input.as_object().into_iter().flatten() {
                 let value = match value {
                     Value::String(value) => value.clone(),

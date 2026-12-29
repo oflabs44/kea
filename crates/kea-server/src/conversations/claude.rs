@@ -17,8 +17,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -52,11 +52,24 @@ impl From<io::Error> for Unreadable {
     }
 }
 
+/// Why a line that the first pass took is not in the form as it is.
+enum Fault {
+    /// It has something that this does not know. A gap takes its place, and the rest goes on.
+    Odd,
+    Stop(Unreadable),
+}
+
+impl From<Unreadable> for Fault {
+    fn from(why: Unreadable) -> Fault {
+        Fault::Stop(why)
+    }
+}
+
 /// Where the lines are that count.
 pub struct Index {
     path: PathBuf,
     file: File,
-    /// Of the file, when it was read. What comes later is not in it.
+    /// Of the file, when somebody began to read it. What comes later is not in it.
     len: u64,
     head: Head,
     lines: Vec<Line>,
@@ -174,6 +187,25 @@ struct Piece<'a> {
     kind: Cow<'a, str>,
     tool_use_id: Option<Box<str>>,
     source: Option<Kind>,
+    #[serde(borrow)]
+    content: Option<&'a RawValue>,
+}
+
+impl Piece<'_> {
+    /// `None`: it has a place in the form.
+    fn strange(&self) -> Option<String> {
+        let source = self.source.as_ref().map(|source| &source.kind[..]);
+        match (&*self.kind, source) {
+            (
+                "text" | "tool_use" | "tool_result" | "tool_reference" | "thinking"
+                | "redacted_thinking",
+                _,
+            )
+            | ("image", Some("base64")) => None,
+            ("image", Some(source)) => Some(format!("block image from {source}")),
+            (kind, _) => Some(format!("block {kind}")),
+        }
+    }
 }
 
 /// A part of a message.
@@ -184,7 +216,8 @@ struct Block<'a> {
     text: Option<String>,
     id: Option<String>,
     name: Option<String>,
-    input: Option<Value>,
+    #[serde(borrow)]
+    input: Option<&'a RawValue>,
     tool_use_id: Option<String>,
     #[serde(default)]
     is_error: Option<bool>,
@@ -323,6 +356,44 @@ fn open(path: &Path, more: i32) -> io::Result<File> {
     }
 }
 
+/// JavaScript can cut a text in the middle of an emoji, and writes the half as `\ud83d`. That is no text for anybody else.
+/// The sign for what cannot be read takes its place, and is as long, so each line stays where it is.
+fn mend(line: &mut [u8]) {
+    let half = |line: &[u8], at: usize| {
+        let unit = line.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok()
+    };
+    let mut at = 0;
+    while let Some(next) = (line.get(at..)).and_then(|rest| rest.iter().position(|c| *c == b'\\')) {
+        at += next;
+        at += match half(line, at) {
+            Some(0xd800..=0xdbff) if matches!(half(line, at + 6), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                line[at + 2..at + 6].copy_from_slice(b"fffd");
+                6
+            }
+            _ => 2,
+        };
+    }
+}
+
+/// What the second pass reads of a line. The first one took it, so when it is no JSON now, it is another line.
+fn parse<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, Fault> {
+    serde_json::from_slice(line).map_err(|why| match why.classify() {
+        Category::Data => Fault::Odd,
+        _ => Fault::Stop(Unreadable::Changed),
+    })
+}
+
+/// What a tool got. A reader of JSON goes only so deep, and in the form it is one deeper. What nobody could read there is
+/// a text, as it was written.
+fn input_of(input: &RawValue) -> Value {
+    match serde_json::from_str::<[Value; 1]>(&format!("[{input}]")) {
+        Ok([input]) => input,
+        Err(_) => Value::String(input.get().to_owned()),
+    }
+}
+
 /// The parts of a message, which can also be one text.
 fn blocks(content: &RawValue) -> Option<Vec<Block<'_>>> {
     if !content.get().starts_with('"') {
@@ -444,14 +515,21 @@ impl Pass {
                     false => serde_json::from_str(content).ok()?,
                 };
                 for piece in pieces {
-                    let source = piece.source.map(|source| source.kind);
-                    match (&*piece.kind, source.as_deref()) {
-                        ("text" | "tool_use" | "thinking" | "redacted_thinking", _)
-                        | ("image", Some("base64")) => {}
-                        ("tool_result", _) => {
-                            self.results.insert(piece.tool_use_id?, own);
-                        }
-                        (kind, _) => strange.push(format!("block {kind}")),
+                    strange.extend(piece.strange());
+                    if piece.kind != "tool_result" {
+                        continue;
+                    }
+                    self.results.insert(piece.tool_use_id?, own);
+                    let inner = piece.content.map(|content| content.get());
+                    let inner = inner.and_then(|inner| serde_json::from_str(inner).ok());
+                    let inner: Vec<Piece> = inner.unwrap_or_default();
+                    // The way back can miss this line, and never the tool that it hangs on.
+                    let tool = match before {
+                        Before::Line(tool) => tool,
+                        Before::Nothing | Before::Lost(_) => own,
+                    };
+                    for kind in inner.iter().filter_map(Piece::strange) {
+                        self.strange.entry(tool).or_default().push(kind);
                     }
                 }
                 match sketch.is_meta {
@@ -479,7 +557,7 @@ impl Pass {
             }
         }
         if !strange.is_empty() {
-            self.strange.insert(own, strange);
+            self.strange.entry(own).or_default().extend(strange);
         }
         Some(())
     }
@@ -538,6 +616,7 @@ impl Index {
             }
             let start = at;
             at += read;
+            mend(&mut bytes);
             let sketch = match serde_json::from_slice::<Sketch>(&bytes) {
                 Ok(sketch) => sketch,
                 // What hangs on it finds nothing, and the form says so there.
@@ -556,7 +635,7 @@ impl Index {
             let why = "it has no conversation of Claude Code";
             return Err(Unreadable::NotKnown(why.to_owned()));
         }
-        Ok(Index::from(path, file, at, pass))
+        Ok(Index::from(path, file, most, pass))
     }
 
     fn from(path: &Path, file: File, len: u64, mut pass: Pass) -> Index {
@@ -635,7 +714,11 @@ impl Index {
                 kind: kind.clone(),
                 count: *count,
             })],
-            Step::Line(line) => self.entries(*line)?,
+            Step::Line(line) => match self.entries(*line) {
+                Ok(entries) => entries,
+                Err(Fault::Odd) => vec![says(What::Gap)],
+                Err(Fault::Stop(why)) => return Err(why),
+            },
         };
         Ok(Some(entries.iter().map(line_of).collect()))
     }
@@ -643,26 +726,24 @@ impl Index {
     fn read(&self, line: u32) -> Result<Vec<u8>, Unreadable> {
         let Line { at, len, .. } = self.lines[line as usize];
         let mut bytes = vec![0; len as usize];
-        let mut file = &self.file;
-        file.seek(SeekFrom::Start(at))?;
-        file.read_exact(&mut bytes)
-            .map_err(|why| match why.kind() {
-                io::ErrorKind::UnexpectedEof => Unreadable::Changed,
-                _ => Unreadable::System(why),
-            })?;
+        (self.file.read_exact_at(&mut bytes, at)).map_err(|why| match why.kind() {
+            io::ErrorKind::UnexpectedEof => Unreadable::Changed,
+            _ => Unreadable::System(why),
+        })?;
+        mend(&mut bytes);
         Ok(bytes)
     }
 
-    fn entries(&self, line: u32) -> Result<Vec<Entry>, Unreadable> {
+    fn entries(&self, line: u32) -> Result<Vec<Entry>, Fault> {
         let bytes = self.read(line)?;
-        let whole: Whole = serde_json::from_slice(&bytes).map_err(|_| Unreadable::Changed)?;
+        let whole: Whole = parse(&bytes)?;
         let mut all = Vec::new();
         match &*whole.kind {
             "assistant" => {
-                let message = whole.message.as_ref().ok_or(Unreadable::Changed)?;
+                let message = whole.message.as_ref().ok_or(Fault::Odd)?;
                 let model = (message.model.clone()).filter(|model| model != "<synthetic>");
                 let is_own = whole.is_api_error_message || model.is_none();
-                for block in blocks(message.content).ok_or(Unreadable::Changed)? {
+                for block in blocks(message.content).ok_or(Fault::Odd)? {
                     match &*block.kind {
                         "text" => {
                             let text = block.text.unwrap_or_default();
@@ -694,7 +775,7 @@ impl Index {
                     (None, Some(queued)) => (queued.prompt, &queued.origin),
                     (None, None) => (None, &None),
                 };
-                let content = content.and_then(blocks).ok_or(Unreadable::Changed)?;
+                let content = content.and_then(blocks).ok_or(Fault::Odd)?;
                 // It is with its tool.
                 if content.iter().all(|block| block.kind == "tool_result") {
                     return Ok(Vec::new());
@@ -730,25 +811,24 @@ impl Index {
         Ok(all.into_iter().enumerate().map(entry).collect())
     }
 
-    fn tool(&self, block: Block) -> Result<What, Unreadable> {
+    fn tool(&self, block: Block) -> Result<What, Fault> {
         let name = block.name.unwrap_or_default();
-        let input = block.input.unwrap_or_default();
+        let input = block.input.map(input_of).unwrap_or_default();
         let result = (block.id.as_deref()).and_then(|id| self.results.get(id));
         let mut noted = Noted::default();
         let end = match result {
             None => End::Open,
             Some(line) => {
                 let bytes = self.read(*line)?;
-                let whole: Whole =
-                    serde_json::from_slice(&bytes).map_err(|_| Unreadable::Changed)?;
+                let whole: Whole = parse(&bytes)?;
                 // It has any form, one for each tool.
                 noted = (whole.tool_use_result)
                     .and_then(|noted| serde_json::from_str(noted.get()).ok())
                     .unwrap_or_default();
                 let content = whole.message.as_ref().map(|message| message.content);
-                let blocks = content.and_then(blocks).ok_or(Unreadable::Changed)?;
+                let blocks = content.and_then(blocks).ok_or(Fault::Odd)?;
                 let is_it = |found: &Block| found.tool_use_id == block.id;
-                let found = blocks.into_iter().find(is_it).ok_or(Unreadable::Changed)?;
+                let found = blocks.into_iter().find(is_it).ok_or(Fault::Odd)?;
                 let output = self.output(found.content, &noted);
                 match found.is_error {
                     Some(true) => End::Failed(output),
@@ -775,7 +855,12 @@ impl Index {
     }
 
     fn output(&self, content: Option<&RawValue>, noted: &Noted) -> Output {
-        let (text, pictures) = text_of(content.and_then(blocks).unwrap_or_default());
+        let (text, pictures) = match content.map(|content| (content, blocks(content))) {
+            Some((_, Some(blocks))) => text_of(blocks),
+            // Of a form that this does not know. As it was written is better than an empty one.
+            Some((content, None)) => (content.get().to_owned(), Vec::new()),
+            None => Default::default(),
+        };
         let whole = noted.persisted_output_path.as_deref();
         let whole = whole.and_then(|path| self.kept(path, noted.persisted_output_size));
         match whole {
@@ -842,7 +927,8 @@ fn text_of(blocks: Vec<Block>) -> (String, Vec<String>) {
 }
 
 fn name_of(picture: &Picture) -> Option<String> {
-    let bytes = STANDARD.decode(picture.data.as_deref()?).ok()?;
+    let data = picture.data.as_deref()?;
+    let bytes = STANDARD.decode(data).unwrap_or_else(|_| data.into());
     let hash: String = (Sha256::digest(&bytes).iter().take(8))
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -1158,6 +1244,70 @@ mod tests {
             "text": "Which?", "choices": [{ "label": "A", "about": "The first" }], "answer": "A", "note": "but small"
         }]);
         assert_eq!(lines[4]["asked"], asked);
+    }
+
+    /// JavaScript writes half an emoji when it cuts a text, and a tool can get JSON that is deeper than its readers go.
+    #[test]
+    fn what_other_readers_refuse_is_never_empty() {
+        let deep = |levels: usize| format!("{}7{}", "[".repeat(levels), "]".repeat(levels));
+        let mut talk = Invented::new();
+        talk.person("p1", "Cut HALF, whole PAIR, no \\ud83d")
+            .answer("a1", "m", uses("t1", "Bash", json!({ "command": "HALF" })))
+            .result("r1", ("a1", "t1"), "out HALF")
+            .answer("a2", "n", uses("t2", "Deep", json!("DEEP")))
+            .result("r2", ("a2", "t2"), "ODD")
+            .answer("a3", "o", uses("t3", "Deep", json!("LESS")))
+            .answer("a4", "q", json!({ "type": "text", "text": "ODD" }))
+            .person("p2", "Last");
+        let text = (talk.text())
+            .replace("HALF", r"\ud83d")
+            .replace("PAIR", r"\ud83d\ude00")
+            .replace("\"DEEP\"", &deep(140))
+            .replace("\"LESS\"", &deep(126))
+            .replace("\"ODD\"", "{\"a\":1}");
+        let lines = read("refused", &text).unwrap();
+        assert_eq!(
+            lines[1]["text"],
+            "Cut \u{fffd}, whole \u{1f600}, no \\ud83d"
+        );
+        assert_eq!(lines[2]["input"]["command"], "\u{fffd}");
+        assert_eq!(lines[2]["output"], "out \u{fffd}");
+        assert_eq!(lines[3]["input"], *deep(140));
+        assert_eq!(lines[3]["output"], "{\"a\":1}");
+        assert!(lines[4]["input"].is_array());
+        assert_eq!(lines[5]["is"], "gap");
+        assert_eq!(lines[6]["text"], "Last");
+    }
+
+    /// Also in a result that the way back from the end does not meet.
+    #[test]
+    fn what_an_output_has_beside_text_is_counted() {
+        let mut talk = Invented::new();
+        let results = |tool: &str, inner: Value| {
+            let block = json!({ "type": "tool_result", "tool_use_id": tool, "content": [inner] });
+            json!({ "message": { "content": [block] } })
+        };
+        let by_address = json!({ "type": "image", "source": { "type": "url", "url": "https://shop.example/a.png" } });
+        let pdf = json!({ "type": "document", "source": { "type": "base64", "data": "aGk=" } });
+        talk.person("p1", "Look")
+            .answer("a1", "m", uses("t1", "Read", json!({})))
+            .answer("a2", "m", uses("t2", "Read", json!({})))
+            .answer("a3", "m", uses("t3", "Read", json!({})))
+            .result("r1", ("a1", "t1"), "")
+            .with(results("t1", pdf))
+            .result("r2", ("a2", "t2"), "")
+            .with(results("t2", by_address))
+            .result("r3", ("a3", "t3"), "")
+            .with(results("t3", json!({ "type": "hologram" })));
+        let lines = talk.read("inner");
+        let kinds: Vec<_> = lines
+            .iter()
+            .filter_map(|line| line["kind"].as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["block document", "block hologram", "block image from url"]
+        );
     }
 
     #[test]

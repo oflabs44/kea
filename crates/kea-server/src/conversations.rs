@@ -13,6 +13,7 @@ use std::time::Duration;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::Content;
 use kea_protocol::text::Text;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::core::Core;
@@ -27,10 +28,44 @@ const MOST_TEXT: usize = 1 << 20;
 /// A file of 300 MB takes a second or two. A disk that does not answer takes for ever.
 const READS: Duration = Duration::from_secs(60);
 
-/// The place of whoever reads a conversation now. One at a time, so that many large ones do not take all disks and
-/// processors. It has where the lines of the last one are, until all of it is read.
-#[derive(Clone, Default)]
-pub struct Reads(Arc<Mutex<Option<Index>>>);
+/// So many read at the same time, so that many large ones do not take all disks and processors. A disk that does not
+/// answer holds one place.
+const MOST_READERS: usize = 4;
+/// Of so many conversations the server knows where the lines are, while somebody reads them part by part.
+const MOST_KEPT: usize = 8;
+
+/// Who reads a conversation now, and where the lines are of those that nobody has read to the end yet. The one that was
+/// asked for last is at the end.
+#[derive(Clone)]
+pub struct Reads {
+    places: Arc<Semaphore>,
+    kept: Arc<Mutex<Vec<Index>>>,
+}
+
+impl Default for Reads {
+    fn default() -> Reads {
+        Reads {
+            places: Arc::new(Semaphore::new(MOST_READERS)),
+            kept: Arc::default(),
+        }
+    }
+}
+
+impl Reads {
+    fn take(&self, is_it: impl Fn(&Index) -> bool) -> Option<Index> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = kept.iter().position(is_it)?;
+        Some(kept.remove(at))
+    }
+
+    fn keep(&self, index: Index) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() == MOST_KEPT {
+            kept.remove(0);
+        }
+        kept.push(index);
+    }
+}
 
 pub fn add(all: &mut Registry) {
     all.add_wait(
@@ -62,26 +97,28 @@ fields! {
 }
 
 /// Where a part begins: so much of the file counts, and so many steps and bytes of the next one were given.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Place {
     len: u64,
     step: usize,
     byte: usize,
+    /// Of the conversation. A pane can have another one by now.
+    id: String,
 }
 
 impl Place {
     fn read(text: &str) -> Option<Place> {
-        let mut parts = text.split('.');
-        let place = Place {
+        let mut parts = text.splitn(4, '.');
+        Some(Place {
             len: parts.next()?.parse().ok()?,
             step: parts.next()?.parse().ok()?,
             byte: parts.next()?.parse().ok()?,
-        };
-        parts.next().is_none().then_some(place)
+            id: parts.next()?.to_owned(),
+        })
     }
 
     fn write(self) -> String {
-        format!("{}.{}.{}", self.len, self.step, self.byte)
+        format!("{}.{}.{}.{}", self.len, self.step, self.byte, self.id)
     }
 }
 
@@ -107,12 +144,18 @@ async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
         }
     };
     let (home, reads) = (core.home.clone(), core.conversations.clone());
-    let work = tokio::task::spawn_blocking(move || {
+    let places = reads.places.clone();
+    let work = move || {
         let (file, notices) = match (id, file) {
             (Some(id), _) => find(&home, &id)?,
             (None, file) => (file.unwrap_or_default(), Vec::new()),
         };
-        let result = part(&reads, &file, place).or_else(|why| match why {
+        let id = file.file_stem().unwrap_or_default().to_string_lossy();
+        if place.as_ref().is_some_and(|place| place.id != id) {
+            let why = "this is another conversation than the one that `after` is from. Begin again without `after`";
+            return refuse(Reason::InvalidParams, why);
+        }
+        let result = part(&reads, &file, &id, place).or_else(|why| match why {
             Unreadable::System(why) => {
                 refuse(Reason::System, format!("cannot read the file: {why}"))
             }
@@ -126,7 +169,15 @@ async fn show(core: Arc<Core>, args: Wanted) -> Result<Answer<Shown>, Refusal> {
             ),
         })?;
         Ok(Answer { result, notices })
-    });
+    };
+    let work = async {
+        let place = places.acquire_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _until_the_end = place;
+            work()
+        })
+        .await
+    };
     match timeout(READS, work).await {
         Ok(done) => done.unwrap_or_else(|_| refuse(Reason::System, "the reader failed")),
         Err(_) => refuse(Reason::NoAnswer, "the disk does not answer"),
@@ -187,21 +238,18 @@ fn find(home: &Path, id: &str) -> Result<(PathBuf, Vec<String>), Refusal> {
     Ok((file, notices))
 }
 
-fn part(reads: &Reads, file: &Path, from: Option<Place>) -> Result<Shown, Unreadable> {
-    let mut kept = reads.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let index = kept.take().filter(|index| match from {
-        Some(from) => index.is_of(file, from.len),
-        None => false,
-    });
-    let index = match index {
+fn part(reads: &Reads, file: &Path, id: &str, from: Option<Place>) -> Result<Shown, Unreadable> {
+    let len = from.as_ref().map(|from| from.len);
+    let index = match len.and_then(|len| reads.take(|index| index.is_of(file, len))) {
         Some(index) => index,
-        None => Index::of(file, from.map(|from| from.len))?,
+        None => Index::of(file, len)?,
     };
     let len = index.len();
     let mut place = from.unwrap_or(Place {
         len,
         step: 0,
         byte: 0,
+        id: id.to_owned(),
     });
     let mut text = String::new();
     let next = loop {
@@ -225,7 +273,7 @@ fn part(reads: &Reads, file: &Path, from: Option<Place>) -> Result<Shown, Unread
         break Some(place.write());
     };
     if next.is_some() {
-        *kept = Some(index);
+        reads.keep(index);
     }
     Ok(Shown {
         text: Lines(text),
@@ -245,22 +293,24 @@ mod tests {
                 "{{\"type\":\"user\",\"uuid\":\"{id}\",\"message\":{{\"content\":\"{text}\"}}}}\n"
             )
         };
+        let later = said("p2", "Later");
+        let (begun, rest) = later.split_at(20);
         let long = "aé漢".repeat(MOST_TEXT / 2);
         let folder = std::env::temp_dir();
         let file = folder.join(format!("kea-talk-{}-parts.jsonl", std::process::id()));
-        fs::write(&file, said("p1", &long)).unwrap();
+        fs::write(&file, said("p1", &long) + begun).unwrap();
         let reads = Reads::default();
         let (mut text, mut place, mut parts) = (String::new(), None, 0);
         loop {
             let Shown {
                 text: Lines(more),
                 next,
-            } = part(&reads, &file, place).unwrap();
+            } = part(&reads, &file, "own.1", place).unwrap();
             assert!(more.len() <= MOST_TEXT);
             (text, parts) = (text + &more, parts + 1);
-            fs::write(&file, said("p1", &long) + &said("p2", "Later")).unwrap();
-            // As when another one read something else meanwhile.
-            *reads.0.lock().unwrap() = None;
+            fs::write(&file, said("p1", &long) + begun + rest).unwrap();
+            // As when many others read something else meanwhile.
+            reads.take(|_| true);
             match next {
                 Some(next) => place = Some(Place::read(&next).unwrap()),
                 None => break,
@@ -271,7 +321,29 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 3);
         assert!(lines[1]["text"] == *long);
+        assert_eq!(lines[2]["kind"], "line that is not whole");
+    }
+
+    /// Finding the lines of a large one takes a second. With one place for all, two readers did it again for each part.
+    #[test]
+    fn readers_do_not_push_each_other_out() {
+        let long = "a".repeat(MOST_TEXT);
+        let line = format!(r#"{{"type":"user","uuid":"p1","message":{{"content":"{long}"}}}}"#);
+        let folder = std::env::temp_dir();
+        let files = ["one", "two"]
+            .map(|name| folder.join(format!("kea-talk-{}-{name}.jsonl", std::process::id())));
+        let reads = Reads::default();
+        let begin = |file: &PathBuf| {
+            fs::write(file, format!("{line}\n")).unwrap();
+            part(&reads, file, "own", None).unwrap().next.unwrap()
+        };
+        let next = files.each_ref().map(begin);
+        for (file, next) in files.iter().zip(next) {
+            // Now nobody can find its lines again.
+            fs::remove_file(file).unwrap();
+            assert!(part(&reads, file, "own", Place::read(&next)).is_ok());
+        }
     }
 }

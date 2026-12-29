@@ -527,6 +527,9 @@ fn the_conversation_of_a_pane_can_be_read_while_its_agent_runs() {
         shown(&[&pane]),
         "conversation: talk of claude\n\nperson\n  Is it\\u{1b}[2J 3?\n\nanswer claude-opus-5-6\n  It is 4.\n"
     );
+    // The agent began another one between two parts. Two halves would look like one conversation.
+    let other = home.fails(&["conversation", "show", &pane, "--after", "9.1.0.older"]);
+    assert!(other.2.contains("another conversation"), "{other:?}");
     let lines = shown(&["--id", "talk", "--json"]);
     let lines: Vec<serde_json::Value> = (lines.lines())
         .map(|line| serde_json::from_str(line).unwrap())
