@@ -358,6 +358,7 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
                     comments: Vec::new(),
                     notes_folder: None,
                     orchestrator: None,
+                    remote_control: None,
                     worker: None,
                     ..new.clone()
                 };
@@ -442,6 +443,11 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
                 Content::Empty | Content::Unknown(_) => {}
             }
         }
+    }
+    if old.remote_control != new.remote_control
+        && let Some(to) = new.remote_control
+    {
+        found.push(format!("remote control is {}", to.word()));
     }
     if old.orchestrator != new.orchestrator {
         found.push(match new.orchestrator {

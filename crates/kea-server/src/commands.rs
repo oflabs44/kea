@@ -19,8 +19,8 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
-    Owner, Pane, PaneId, Place, Project, ProjectId, ScreenState, Selection, Status, TabId,
-    Terminal, Worker, WorkerId, WorkerState,
+    Owner, Pane, PaneId, Place, Project, ProjectId, RemoteControl, ScreenState, Selection, Status,
+    TabId, Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -60,7 +60,7 @@ use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     cloud, comments, conversations, dropped, editor, ending, engine, environment, file, messages,
-    notify, opening, orchestrator, plugin, questions, servers, setup, shell, tasks,
+    notify, opening, orchestrator, plugin, questions, remote_control, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -307,6 +307,7 @@ pub fn all() -> Registry {
     notify::add(&mut all);
     tasks::add(&mut all);
     orchestrator::add(&mut all);
+    remote_control::add(&mut all);
     plugin::add_to(&mut all);
     all.add_work(
         "editor.answer",
@@ -516,6 +517,8 @@ fields! {
         agent: Option<Harness>,
         /// The model of `agent`, as its own `--model` takes it: such as `opus` for Claude, or `provider/id` for Pi. Without it: its own default
         model: Option<String>,
+        /// The person can follow the orchestrator from their phone: its remote control is on from each start. Only Claude Code has it. 'project remote-control' changes it later
+        remote_control: Option<bool>,
     }
 
     struct NewProject {
@@ -2532,7 +2535,9 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         local,
         agent,
         model,
+        remote_control,
     } = args;
+    let remote_control = (remote_control == Some(true)).then_some(RemoteControl::On);
     let program = agent_program(agent, model)?;
     let (folders, goal) = (folder.0, goal.unwrap_or_default());
     if goal.len() > notes::LONGEST_GOAL {
@@ -2561,6 +2566,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         let project = draft.model.new_project(name, folders);
         let new = draft.model.project(&ProjectRef::Id(project))?;
         (new.notes_folder, new.place) = (Some(notes_folder.clone()), own);
+        new.remote_control = remote_control;
         Ok(project)
     });
     let project = project.inspect_err(|_| notes::unmake(&made))?;
@@ -2598,7 +2604,7 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
         Ok((pane, Nothing {}))
     })
     .await;
-    let notices = match started {
+    let mut notices = match started {
         Ok(answer) => answer.notices,
         Err(refusal) => {
             let (failed, why) = match refusal.cause {
@@ -2609,6 +2615,10 @@ async fn project_new(core: Arc<Core>, args: ProjectNew) -> Result<Answer<NewProj
             Vec::new()
         }
     };
+    if remote_control.is_some() && agent == Some(Harness::Pi) {
+        let why = format!("'{word}' has no remote control, and ignores it. Claude Code has it");
+        notices.push(why);
+    }
     Ok(Answer {
         result: new,
         notices,

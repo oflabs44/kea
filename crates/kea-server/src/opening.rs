@@ -12,13 +12,13 @@ use tokio::time::timeout;
 
 use crate::core::{Core, Phase};
 use crate::messages::{Link, NO_AGENT, change_link};
-use crate::model::{PaneRef, Refusal, refuse};
+use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, fields};
 use crate::resume::is_id;
 
 /// An agent that rests fetches it at once, or within a second when a turn just ended.
-const FETCHES: Duration = Duration::from_secs(5);
+pub const FETCHES: Duration = Duration::from_secs(5);
 /// Claude Code needs some 100 ms, and more for a long conversation.
 const OPENS: Duration = Duration::from_secs(30);
 
@@ -181,20 +181,25 @@ fn rests(core: &Core, pane: PaneId) -> Result<String, Refusal> {
             let why = "the link of this agent cannot open another conversation. Claude Code can, after 'kea guide claude' and a new start";
             return refuse(Reason::NoLink, why);
         };
-        let mut all = model.shown_statuses().into_iter();
-        let says = all.find(|says| says.pane == pane);
-        let busy = match says.map(|says| says.reported.status) {
-            Some(Status::Working) => "the agent works. Try again when it rests",
-            Some(Status::Blocked { .. }) => "the agent waits for an answer of the person",
-            _ if saved.is_stopped(pane) => {
-                "somebody stopped this agent with Esc, and can want to say something first. Try again after somebody typed to it"
-            }
-            Some(Status::Idle | Status::Done | Status::Error) | None => {
-                return Ok(now.to_owned());
-            }
-        };
-        refuse(Reason::Running, busy)
+        match busy(core, model, pane) {
+            Some(why) => refuse(Reason::Running, format!("{why}. Try again later")),
+            None => Ok(now.to_owned()),
+        }
     })
+}
+
+/// Why the link of an agent can change nothing there now.
+pub fn busy(core: &Core, model: &Model, pane: PaneId) -> Option<&'static str> {
+    let mut all = model.shown_statuses().into_iter();
+    let says = all.find(|says| says.pane == pane);
+    match says.map(|says| says.reported.status) {
+        Some(Status::Working) => Some("the agent works"),
+        Some(Status::Blocked { .. }) => Some("the agent waits for an answer of the person"),
+        _ if core.messages.read(model).is_stopped(pane) => Some(
+            "somebody stopped this agent with Esc, and can want to say something first, so it waits until somebody types to it",
+        ),
+        Some(Status::Idle | Status::Done | Status::Error) | None => None,
+    }
 }
 
 /// Two agents must not go on with the same conversation: none of them sees what the other one does.

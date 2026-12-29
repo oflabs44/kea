@@ -1904,6 +1904,9 @@ fn tree(project: Project) -> String {
     if let Some(PaneId(pane)) = project.orchestrator {
         text += &format!("  orchestrator: pane {pane}\n");
     }
+    if let Some(remote_control) = project.remote_control {
+        text += &format!("  remote control: {}\n", remote_control.word());
+    }
     for tab in project.tabs {
         text += &match tab.name {
             Some(name) => format!("  tab {}: {}\n", tab.id.0, clean(&name)),

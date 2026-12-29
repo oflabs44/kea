@@ -132,12 +132,59 @@ async function rest($: EngineInterface) {
   }
 }
 
+type Switch = 'on' | 'off'
+
+/** Whether the person can follow this conversation from another device now. */
+async function remote_control($: EngineInterface): Promise<Switch | undefined> {
+  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+  if (breakdown?.isPersistedOffBox === undefined) return undefined
+  return breakdown.isPersistedOffBox ? 'on' : 'off'
+}
+
+/** Which conversation is here, and whether its remote control is on. */
+async function has($: EngineInterface): Promise<string[]> {
+  const remote = await remote_control($).catch(() => undefined)
+  return [`--conversation=${await $.session.id()}`, ...(remote === undefined ? [] : [`--remote-control=${remote}`])]
+}
+
+const LONGEST_SWITCH = 15_000
+
+/** Kea wants it so for its project, named `name`. It types nothing, and what somebody has half typed stays. */
+async function switch_remote_control($: EngineInterface, to: Switch, name: string) {
+  let why: string | undefined
+  try {
+    // With one that is on, the command would open a dialog.
+    if ((await remote_control($)) === to) return say_conversation($)
+    if (to === 'on') {
+      // The first time ever, it opens a dialog, and does not end before somebody answered.
+      void $.command.run({ command: 'remote-control', args: name }).catch(no => (why = `${no}`))
+    } else {
+      // Claude Code has no other way for this conversation alone. A setting could end it too, but it is one for all
+      // conversations of the person.
+      why = 'only the person can end this connection'
+    }
+    for (let waited = 0; why === undefined && waited < LONGEST_SWITCH; waited += FIRST_WAIT) {
+      if ((await remote_control($)) === to) return say_conversation($)
+      await $.clock.sleep(FIRST_WAIT)
+    }
+  } catch (no) {
+    why = `${no}`
+  }
+  why ??= `Claude Code did not switch it ${to}. /remote-control there says more`
+  $.ui.log(
+    to === 'on'
+      ? `Kea could not switch remote control on here: ${why}`
+      : 'Remote control is off for this project, but this conversation is still connected. To end it: "Disconnect this session" in /remote-control, or archive the session on the phone',
+  )
+  return say_conversation($, why)
+}
+
 /** Says that the link is here, and with which conversation, so that Kea opens it nowhere else. Answers at once. */
-async function say_conversation($: EngineInterface) {
+async function say_conversation($: EngineInterface, why?: string) {
   const kea = await $.env.get('KEA_BIN')
   if (kea === undefined || !linked) return
-  const has = `--conversation=${await $.session.id()}`
-  return $.process.run([kea, 'message', 'next', '--timeout', '0', has], { timeoutMs: 10_000 })
+  const says = [...(await has($)), ...(why === undefined ? [] : [`--why=${why.slice(0, 300)}`])]
+  return $.process.run([kea, 'message', 'next', '--timeout', '0', ...says], { timeoutMs: 10_000 })
 }
 
 /** Kea names it when somebody runs `kea agent open`. */
@@ -188,13 +235,16 @@ async function messages($: EngineInterface) {
         void say_model($).catch(() => {})
         say_context($)
       }
-      const has = `--conversation=${await $.session.id()}`
-      const ran = await $.process.run([kea, 'message', 'next', has, '--json'], { timeoutMs: 90_000 })
+      const ran = await $.process.run([kea, 'message', 'next', ...(await has($)), '--json'], { timeoutMs: 90_000 })
       if (ran.exitCode !== 0) throw new Error(ran.stderr)
       wait = FIRST_WAIT
-      const { message, text, open } = JSON.parse(ran.stdout)
+      const { message, text, open, remote_control: to, name } = JSON.parse(ran.stdout)
       if (typeof open === 'string') {
         await open_conversation($, kea, open)
+        continue
+      }
+      if (to === 'on' || to === 'off') {
+        await switch_remote_control($, to, `${name ?? ''}`)
         continue
       }
       if (typeof message !== 'number') continue

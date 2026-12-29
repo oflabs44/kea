@@ -40,6 +40,8 @@ async fn set(core: Arc<Core>, args: Set) -> Result<Answer<Nothing>, Refusal> {
         let pane = draft.model.resolve(&args.pane)?;
         Ok((pane, draft.model.orchestrates(pane, is_on)?))
     })?;
+    // It can get the remote control of the project.
+    core.messages.wake();
     if is_on && before == Some(pane) {
         return Ok(Nothing {}.into());
     }

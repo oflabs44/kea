@@ -271,6 +271,7 @@ impl Model {
             worker: None,
             notes_folder: None,
             orchestrator: None,
+            remote_control: None,
             owner: Owner::Here {},
             place: Default::default(),
         }));
@@ -2842,6 +2843,7 @@ mod tests {
                 worker: None,
                 notes_folder: None,
                 orchestrator: None,
+                remote_control: None,
                 owner: Owner::Here {},
                 place: Default::default(),
             })],

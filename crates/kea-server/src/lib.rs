@@ -46,6 +46,7 @@ mod pick;
 mod plugin;
 mod questions;
 mod registry;
+mod remote_control;
 mod restart;
 mod resume;
 mod servers;

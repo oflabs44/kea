@@ -171,7 +171,12 @@ fn a_new_project_starts_its_agent_and_the_shell_goes_on_after_it() {
 
     // Without a folder of its own, it is in the small folder, and has no `--model`.
     fs::remove_file(&ran).unwrap();
-    let new = home.run(&["project", "new", "--local", "garden", "--agent", "claude"]);
+    let garden = ["project", "new", "--local", "garden", "--remote-control"];
+    let new = home.run(&[&garden[..], &["--agent", "claude"]].concat());
+    assert_eq!(
+        home.run(&["project", "show", "garden"])["project"]["remote_control"],
+        "on"
+    );
     crate::client::eventually("the agent runs", || ran.exists());
     let notes = new["notes_folder"].as_str().unwrap();
     assert_eq!(fs::read_to_string(&ran).unwrap(), format!("{notes}\n"));

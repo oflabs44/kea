@@ -406,7 +406,7 @@ const EXAMPLES: [Example; 18] = [
         "pane start 7 -- npm test",
     ),
     plain(
-        "Type a line into a pane, with Enter",
+        "Type a line into a pane",
         "pane send 7 'echo hello' --enter",
     ),
     plain("Press keys in it", "pane press 7 ctrl+c"),
