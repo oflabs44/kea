@@ -18,7 +18,6 @@ use crate::layout::{self, EDGE, INNER, LINE, OVER, Rect, STEP, TITLE, round};
 use crate::link::{Answer, Ended, clean};
 use crate::machine::{At, HERE, Machine, On};
 use crate::order::Did;
-use crate::page;
 use crate::panel::{Choice, Lists, step};
 use crate::shortcuts::InList;
 use crate::sidebar::{self, APART, BETWEEN, SIDE, Waiting, named, resting};
@@ -149,10 +148,9 @@ enum Texts {
 
 /// Whose tasks have a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Of {
+pub enum Of {
     All,
-    /// The project of the tab from before the page.
-    Project,
+    Project(On<ProjectId>),
 }
 
 pub struct Tasks {
@@ -252,10 +250,11 @@ impl Window {
     /// It opens with the project that one comes from.
     pub fn open_tasks(&mut self, tx: &mut Tx) {
         let is_shown = self.shown_page() == Some(Which::Tasks);
+        let of = self.here().map_or(Of::All, Of::Project);
         match &mut self.tasks {
             None => {
                 self.tasks = Some(Tasks {
-                    of: Of::Project,
+                    of,
                     at: None,
                     nth: 0,
                     does: Does::Chooses,
@@ -263,7 +262,7 @@ impl Window {
                     texts: Texts::Nothing,
                 });
             }
-            Some(page) if !is_shown => page.of = Of::Project,
+            Some(page) if !is_shown => page.of = of,
             Some(_) => {}
         }
         self.show_page(Which::Tasks, tx.clock());
@@ -298,20 +297,36 @@ impl Window {
         self.find(Lists::Tasks(only));
     }
 
-    /// The project that the page has alone.
-    fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
-        let (project, _) = self.project().filter(|_| page.of == Of::Project)?;
+    /// The project of the tab from before the page.
+    fn here(&self) -> Option<On<ProjectId>> {
+        let (project, _) = self.project()?;
         Some(project.machine.on(project.id.id))
     }
 
-    /// All tasks, or only those of this project.
+    /// The project that the page has alone.
+    fn only(&self, page: &Tasks) -> Option<On<ProjectId>> {
+        match page.of {
+            Of::All => None,
+            Of::Project(project) => Some(project),
+        }
+    }
+
+    /// All tasks, or only those of the project from before the page.
     pub fn turn_tasks(&mut self) {
-        let has_project = self.project().is_some();
+        let here = self.here();
         if let Some(page) = &mut self.tasks {
-            page.of = match page.of {
-                Of::All if has_project => Of::Project,
-                Of::All | Of::Project => Of::All,
+            page.of = match (page.of, here) {
+                (Of::All, Some(here)) => Of::Project(here),
+                (Of::All | Of::Project(_), _) => Of::All,
             };
+        }
+        self.show_tasks_of(None);
+    }
+
+    /// The tasks of this project, or of all. `None`: those that the page has.
+    pub fn show_tasks_of(&mut self, of: Option<Of>) {
+        if let Some(page) = &mut self.tasks {
+            page.of = of.unwrap_or(page.of);
             page.does = Does::Chooses;
         }
         self.take_tasks();
@@ -549,69 +564,90 @@ impl Window {
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
         let is_narrow = at.w < WIDE;
         let reads = is_narrow && page.does != Does::Chooses;
-        let bar = bar(buttons).window_drag();
-        let bar = if reads {
-            bar.child(back(theme)).child(spacer())
+        let room = at.h - TITLE;
+        let groups = groups(&self.machines, self.only(page));
+        // The list and its head on the left, and the chosen task on the right, with a line from the top to the bottom.
+        let left = match is_narrow {
+            true => buttons,
+            false => (buttons.0, 0.0),
+        };
+        let head = bar(left).window_drag();
+        let head = if reads {
+            head.child(back(theme)).child(spacer())
         } else {
             let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
-            let find = tools::lens("Find a task", theme).mr(STEP);
-            bar.child(sidebar::sign_of_page(Which::Tasks, theme.ink))
+            let find = tools::lens("Find a task", theme);
+            head.child(sidebar::sign_of_page(Which::Tasks, theme.ink))
                 .child(title.ml(STEP - OVER))
+                .child(self.whose(page).ml(STEP))
                 .children(self.wrong(at.w / 2.0))
                 .child(spacer())
                 .child(find.on_press(|s: &mut Window, tx: &mut Tx| s.find_task(tx)))
-                .children(self.whose(page))
         };
-        let groups = groups(&self.machines, self.only(page));
-        let room = at.h - TITLE;
-        let body = row().w_full().h(room);
         let body = if groups.is_empty() {
             let says = match page.of {
                 Of::All => "No tasks yet.",
-                Of::Project => "No tasks in this project.",
+                Of::Project(_) => "No tasks in this project.",
             };
             let says = text(says).font(theme.font).color(rgb(theme.quiet));
-            body.center().px(EDGE).child(says)
+            row().w_full().h(room).center().px(EDGE).child(says)
         } else if reads {
-            body.children(self.chosen_view(page, at.w, is_narrow))
+            row()
+                .w_full()
+                .h(room)
+                .children(self.chosen_view(page, at.w, is_narrow))
         } else if is_narrow {
-            body.child(self.list(page, &groups, at.w))
+            row().w_full().h(room).child(self.list(page, &groups, at.w))
         } else {
-            // On the same ground, with a line between them.
             let width = at.w - LIST - LINE;
+            let list = col().w(LIST).h_full().child(head);
+            let list = list.child(el().h(room).child(self.list(page, &groups, LIST)));
             let between = el().w(LINE).h_full().fill(rgb(theme.line));
-            let chosen = col().w(width).h_full();
-            let chosen = chosen.children(self.chosen_view(page, width, is_narrow));
-            body.child(self.list(page, &groups, LIST))
-                .child(between)
-                .child(chosen)
+            let right = bar((0.0, buttons.1))
+                .window_drag()
+                .child(spacer())
+                .child(close);
+            let chosen = col().w(width).h_full().child(right);
+            let chosen = chosen.child(
+                col()
+                    .w_full()
+                    .h(room)
+                    .children(self.chosen_view(page, width, is_narrow)),
+            );
+            let all = row().w_full().h_full().label(NAME);
+            return all.child(list).child(between).child(chosen);
         };
         let all = col().w_full().h_full().label(NAME);
-        all.child(bar.child(close)).child(body)
+        all.child(head.child(close.ml(STEP))).child(body)
     }
 
-    /// The switch between all tasks and those of this project. The one that counts has the ground of a chosen row.
-    fn whose(&self, page: &Tasks) -> Option<El> {
+    /// Whose tasks the page has: a quiet name behind its title, and a click opens the list of all projects.
+    fn whose(&self, page: &Tasks) -> El {
         let theme = &self.theme.on(&self.theme.grounds.page);
-        let (project, _) = self.project()?;
-        // One chooses it as a value in the settings, and a long name gives way.
-        let name: String = match project.id.name.chars().count() > MOST_NAME {
-            true => project
-                .id
-                .name
-                .chars()
-                .take(MOST_NAME)
-                .chain(['…'])
-                .collect(),
-            false => project.id.name.clone(),
+        let name = match page.of {
+            Of::All => None,
+            Of::Project(project) => project_name(&self.machines, project),
         };
-        let values = [(Of::All, "All projects".to_owned()), (Of::Project, name)];
-        let both = page::one_of(values, page.of, theme.line, theme, |s, of, _| {
-            if s.tasks.as_ref().is_some_and(|page| page.of != of) {
-                s.turn_tasks();
-            }
-        });
-        Some(both.role("group").label("Whose tasks").mr(STEP))
+        let name = name.unwrap_or_else(|| "All projects".to_owned());
+        let says = text(name).font(theme.medium).color(rgb(theme.quiet));
+        let sign = rune::icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet));
+        row()
+            .key("tasks-whose")
+            .role("button")
+            .label("Whose tasks")
+            .h(layout::SMALL_BUTTON)
+            .px(6.0)
+            .gap(2.0)
+            .min_w(0.0)
+            .items_center()
+            .radius(round::PART)
+            .no_window_drag()
+            .cursor(rune::Cursor::Pointer)
+            .hover_group()
+            .hover_fill(ground::hover(theme))
+            .on_press(|s: &mut Window| s.find(Lists::Board(s.here())))
+            .child(says.min_w(0.0).truncate().group_color(rgb(theme.ink)))
+            .child(sign.group_color(rgb(theme.ink)))
     }
 
     fn list(&self, page: &Tasks, groups: &[(Group, Vec<Item>)], width: f32) -> El {
@@ -749,7 +785,7 @@ impl Window {
         let head = col()
             .w(room + 2.0 * side)
             .px(side)
-            .pt(if is_narrow { STEP } else { 20.0 })
+            .pt(if is_narrow { STEP } else { 4.0 })
             .pb(EDGE)
             .gap(EDGE)
             .child(row().w_full().gap(EDGE).child(words).children(beside))
@@ -942,7 +978,7 @@ impl Window {
         let until = task.done_when.as_deref().map(|until| {
             let name = text("Done when").font(theme.medium).color(rgb(theme.quiet));
             let says = written("task-done-when", until, width, theme);
-            col().w(width).pt(STEP).child(name).child(says)
+            col().w(width).pt(EDGE + 2.0).child(name).child(says)
         });
         col()
             .w(width)
@@ -1169,4 +1205,43 @@ fn back(theme: &Theme) -> El {
         })
         .child(sign.group_color(rgb(theme.ink)))
         .child(name.group_color(rgb(theme.ink)))
+}
+
+/// Of each project that has tasks here, once: the one that counts for it, and its name, with the machine when it is
+/// another one. The project from before the page comes first.
+pub fn projects(machines: &[Machine], here: Option<On<ProjectId>>) -> Vec<(On<ProjectId>, String)> {
+    let shared = shared(machines);
+    let counts = |project| shared.get(&project).copied().unwrap_or(project);
+    let mut all: Vec<On<ProjectId>> = here.map(counts).into_iter().collect();
+    for (_, own) in groups(machines, None) {
+        for (id, task) in own {
+            let project = id.machine.on(task.project);
+            if !all.contains(&project) {
+                all.push(project);
+            }
+        }
+    }
+    let named = all.into_iter().map(|project| {
+        let name = project_name(machines, project).unwrap_or_else(|| "A project".to_owned());
+        (project, name)
+    });
+    named.collect()
+}
+
+/// As the sidebar has it, with the machine when it is another one than this window's.
+fn project_name(machines: &[Machine], project: On<ProjectId>) -> Option<String> {
+    let work = machines[project.machine.0].server.last()?;
+    let found = work.projects.iter().find(|one| one.id == project.id)?;
+    let name = match &found.owner {
+        Owner::Guest { guest_of } => &guest_of.project.name,
+        Owner::Here {} => &found.name,
+    };
+    let name: String = match name.chars().count() > MOST_NAME {
+        true => name.chars().take(MOST_NAME).chain(['…']).collect(),
+        false => name.clone(),
+    };
+    Some(match project.machine {
+        machine if machine == HERE || !found.place.is_local() => name,
+        machine => format!("{name}, {}", machines[machine.0].name),
+    })
 }

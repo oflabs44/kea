@@ -92,6 +92,8 @@ pub enum Lists {
     Task {
         has_agent: bool,
     },
+    /// Whose tasks the Board has: those of all projects, or of one. The project of the tab before it comes first.
+    Board(Option<On<ProjectId>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +125,8 @@ pub enum Choice {
     Edit(Edit),
     /// Reads it on the Board, which shows.
     Task(On<u64>),
+    /// The Board has the tasks of all projects, or of this one.
+    Board(Option<On<ProjectId>>),
     /// To the program that asked.
     Answer(On<QuestionId>, Reply),
     /// Opens the panel with the folders of this machine.
@@ -247,6 +251,20 @@ fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
             }
         };
         return groups.flat_map(|(_, own)| own).map(line).collect();
+    }
+    if let Lists::Board(here) = *lists {
+        let all = std::iter::once((None, "All projects".to_owned()));
+        let projects = tasks::projects(machines, here).into_iter();
+        let all = all.chain(projects.map(|(project, name)| (Some(project), name)));
+        let line = |(project, name): (Option<On<ProjectId>>, String)| Line {
+            sign: None,
+            finds: name.clone(),
+            name,
+            status: None,
+            place: String::new(),
+            does: Choice::Board(project),
+        };
+        return all.map(line).collect();
     }
     if let Lists::Pane | Lists::Task { .. } = *lists {
         let own = COMMANDS.iter().filter(|command| match command.action {
@@ -457,7 +475,8 @@ impl Lines {
                 | Lists::Notices
                 | Lists::Pane
                 | Lists::Tasks(_)
-                | Lists::Task { .. } => "Nothing has this name.",
+                | Lists::Task { .. }
+                | Lists::Board(_) => "Nothing has this name.",
                 Lists::Themes => "No theme has this name.",
                 Lists::Fonts => "No font here has this name.",
             };
@@ -794,6 +813,7 @@ impl Panel {
                 Lists::Pane => "What to do with this pane".to_owned(),
                 Lists::Tasks(_) => "Find a task".to_owned(),
                 Lists::Task { .. } => "What to do with this task".to_owned(),
+                Lists::Board(_) => "Show the tasks of".to_owned(),
             },
         }
     }

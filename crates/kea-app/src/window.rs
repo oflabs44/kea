@@ -67,7 +67,7 @@ use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Folded, Landing, Shimmer, Sidebar, Waiting};
-use crate::tasks::Tasks;
+use crate::tasks::{Of, Tasks};
 use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
@@ -2666,6 +2666,10 @@ impl Window {
                 Choice::Open(pane, key) => self.open(pane, key, tx),
                 Choice::Edit(edit) => self.edit(edit, tx),
                 Choice::Task(id) => self.read_task(id, tx),
+                Choice::Board(project) => {
+                    let of = project.map_or(Of::All, Of::Project);
+                    self.show_tasks_of(Some(of));
+                }
                 Choice::Folders(machine) => self.open_folder(machine, tx),
                 Choice::NewProject(machine) => self.new_project(machine, tx),
                 Choice::NewTab(project) => self.new_tab(project, tx),
@@ -6182,7 +6186,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let begins = place("Now", SIDE).0;
         assert_eq!(begins, SIDE + layout::INNER);
         assert_eq!(place("t", SIDE).0, begins);
-        assert_eq!(place("nobody has it yet", SIDE).0, begins);
+        assert_eq!(place("Next", SIDE).0, begins);
     }
 
     /// Its top and its bottom.
@@ -6450,10 +6454,10 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn long_words_of_a_task_go_on_in_a_new_line_before_the_buttons() {
+    fn a_long_title_of_a_task_goes_on_in_a_new_line_before_the_buttons() {
         let mut fake = Fake::new(1, pane(1));
         let title = "a title of many words ".repeat(12);
-        let on = json!({ "for": "outside", "title": "an answer of many words ".repeat(12) });
+        let on = json!({ "for": "outside", "title": "an answer" });
         let waits = json!({ "state": "waits", "pane": 1, "on": on, "title": title.trim() });
         fake.has_tasks(&[(1, waits, 1)]);
         fake.window.update(|s, tx| s.open_tasks(tx));
@@ -6461,19 +6465,15 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let all = fake.window.elements();
         let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
         let more = more.unwrap().rect[0];
-        let [title, wanted] = ["a title of", "For “an answer"].map(|begins| {
-            // Right of the list.
-            let is_it = |one: &&rune::ElementInfo| {
-                let says = one.text.as_deref().unwrap_or_default();
-                says.starts_with(begins) && one.rect[0] > SIDE + 320.0
-            };
-            all.iter().find(is_it).unwrap().rect
-        });
+        // Right of the list.
+        let is_it = |one: &&rune::ElementInfo| {
+            let says = one.text.as_deref().unwrap_or_default();
+            says.starts_with("a title of") && one.rect[0] > SIDE + 320.0
+        };
+        let title = all.iter().find(is_it).unwrap().rect;
         // Words that stay in one line go on over the end of their place.
-        assert!(title[3] > 30.0 && wanted[3] > 30.0, "{title:?} {wanted:?}");
+        assert!(title[3] > 30.0, "{title:?}");
         assert!(title[0] + title[2] < more, "{title:?} of {more}");
-        // What it waits for has the whole width, below the buttons.
-        assert!(wanted[2] > title[2] && wanted[1] > title[1] + title[3]);
     }
 
     #[test]
@@ -6486,9 +6486,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.window.update(|s, tx| s.open_tasks(tx));
         fake.system_key(rune::Key::Down);
         let shows = |id| ("task.show", json!({ "task": id }));
-        let lists = ("task.list", json!({}));
-        assert_eq!(fake.called(), [shows(1), lists, shows(2)]);
-        fake.waits.remove(1);
+        assert_eq!(fake.called(), [shows(1), shows(2)]);
         let says = |fake: &mut Fake, nth: usize, id: u64, about: &str| {
             let task = json!({ "id": id, "project": 1000, "title": "t", "since": id, "state": "next", "about": about });
             let Value::Object(result) = json!({ "task": task }) else {
@@ -6504,47 +6502,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_row_says_the_last_line_of_its_task_and_asks_again_only_after_a_new_one() {
-        let works = |entries: u64| json!({ "state": "working", "pane": 1, "entries": entries });
-        let mut fake = Fake::new(1, pane(1));
-        fake.has_tasks(&[(1, works(1), 1)]);
-        fake.called();
-        fake.waits.clear();
-        fake.window.update(|s, tx| s.open_tasks(tx));
-        let lists = |fake: &mut Fake| {
-            let called = fake.called().into_iter();
-            called.filter(|(name, _)| *name == "task.list").count()
-        };
-        assert_eq!(lists(&mut fake), 1);
-        let shows = |fake: &Fake, says: &str| {
-            let all = fake.window.elements();
-            all.iter().any(|one| one.text.as_deref() == Some(says))
-        };
-        let says = |fake: &mut Fake, last: &str| {
-            let task = json!({ "id": 1, "project": 1000, "title": "t", "since": 1, "state": "next", "last": last });
-            let Value::Object(result) = json!({ "tasks": [task] }) else {
-                unreachable!()
-            };
-            // The newest question is that for the list.
-            let _ = fake.waits.pop().unwrap().send(Ok(result));
-            fake.frame();
-        };
-        says(&mut fake, "the first note");
-        assert!(shows(&fake, "the first note"));
-        fake.has_tasks(&[(1, works(1), 1)]);
-        fake.frame();
-        assert_eq!(lists(&mut fake), 0);
-        // Until the answer comes, the row keeps what it had.
-        fake.has_tasks(&[(1, works(2), 1)]);
-        fake.frame();
-        assert_eq!(lists(&mut fake), 1);
-        assert!(shows(&fake, "the first note"));
-        says(&mut fake, "the second note");
-        assert!(shows(&fake, "the second note"));
-    }
-
-    #[test]
-    fn an_answer_stands_below_its_question_and_a_long_brief_folds_above_the_thread() {
+    fn a_thread_goes_in_the_order_of_time_and_a_long_brief_folds_above_it() {
         let mut fake = Fake::new(1, pane(1));
         fake.has_tasks(&[(1, json!({ "state": "working", "pane": 1 }), 1)]);
         fake.called();
@@ -6555,7 +6513,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let mut answer = entry(4, "answer", "the answer");
         answer["to"] = json!(2);
         let Value::Object(result) = json!({
-            "task": { "id": 1, "project": 1000, "title": "t", "since": 1, "state": "working", "pane": 1, "about": "the start\n\nthe rest" },
+            "task": { "id": 1, "project": 1000, "title": "t", "since": 1, "state": "working", "pane": 1, "about": format!("the start\n\nthe rest{}", "\n\nmore".repeat(12)) },
             "thread": [entry(2, "question", "the question"), entry(3, "note", "the note"), answer],
         }) else {
             unreachable!()
@@ -6568,7 +6526,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let one = all.iter().find(|one| one.text.as_deref() == Some(says));
             one.map(|one| one.rect[1])
         };
-        let tops = ["the start", "the question", "the answer", "the note"];
+        let tops = ["the start", "the question", "the note", "the answer"];
         let tops = tops.map(|says| top(&fake, says).unwrap());
         assert!(tops.is_sorted(), "{tops:?}");
         assert_eq!(top(&fake, "the rest"), None);
