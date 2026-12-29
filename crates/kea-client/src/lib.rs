@@ -39,13 +39,14 @@ use kea_protocol::hello::{self, Agreement};
 use kea_protocol::rpc;
 pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
-    Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Content,
-    Diagnosis, Direction, Doubt, Editor, EditorView, Entry, EntryKind, FarProject, FooterWord,
-    Giver, Guest, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification,
-    NotificationState, Owner, Pane, PaneId, PaneStatus, Part, Place, Places, PluginView, Position,
-    Project, ProjectId, ProjectKey, Question, QuestionId, Reported, Ring, ScreenState, Seen,
-    Selected, Selection, Sender, Severity, Spot, Status as ProgramStatus, Tab, TabId, Task,
-    TaskState, Terminal, There, Truth, View, WaitsFor, Watch, Worker, WorkerState, with_worker,
+    Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Computer,
+    Content, Diagnosis, Direction, Doubt, Editor, EditorView, Entry, EntryKind, FarProject,
+    FooterWord, Giver, Guest, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need,
+    Notification, NotificationState, Owner, Pane, PaneId, PaneStatus, Part, Place, Places,
+    PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId, Reported, Ring,
+    ScreenState, Seen, Selected, Selection, Sender, Severity, Spot, Status as ProgramStatus, Tab,
+    TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor, Watch, Worker, WorkerState,
+    with_worker,
 };
 pub use kea_protocol::text::Text;
 use kea_protocol::worker::Done;
@@ -306,6 +307,12 @@ impl Connection {
     /// two would take the changes from each other.
     pub async fn subscribe(&self, after: Option<Position>) -> Result<Changes, Error> {
         let Done {} = self.ask(Ask::Subscribe { after }).await?;
+        Ok(Changes(self.clone()))
+    }
+
+    /// The same with only the projects of the account.
+    pub async fn subscribe_account(&self, after: Option<Position>) -> Result<Changes, Error> {
+        let Done {} = self.ask(Ask::SubscribeAccount { after }).await?;
         Ok(Changes(self.clone()))
     }
 

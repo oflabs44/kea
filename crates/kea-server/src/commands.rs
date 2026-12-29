@@ -36,6 +36,7 @@ use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::engine::Begins;
+use crate::far;
 use crate::launch::{self, Lingering, Way};
 use crate::link::{Link, Trouble};
 use crate::login::State;
@@ -4525,6 +4526,7 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
 }
 
 async fn server_stop(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    far::leaves(&core);
     // A disk that stands still must not keep the server for ever.
     let _ = timeout(SAVE, core.settled()).await;
     core.enter(Phase::Stopping);

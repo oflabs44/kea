@@ -172,7 +172,7 @@ impl Near<'_> {
     }
 
     /// This address leads to another Kea, which has this home.
-    fn leads_to(&self, address: &str, other: &Home) {
+    pub fn leads_to(&self, address: &str, other: &Home) {
         let places = other.path.join(".local/bin");
         fs::create_dir_all(&places).unwrap();
         symlink(env!("CARGO_BIN_EXE_kea"), places.join("kea")).unwrap();

@@ -1,7 +1,7 @@
 //! The state, and the one way to change it.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
@@ -417,9 +417,11 @@ impl Core {
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
         let same_order = model.order == current.model.order;
+        let same_computers = model.computers == current.model.computers;
         // A number is used only once, also after a new start.
         let is_saved = same_projects
             && same_order
+            && same_computers
             && model.next_id == current.model.next_id
             && model.person.is_saved_as(&current.model.person);
         if !same_projects {
@@ -434,6 +436,7 @@ impl Core {
         if same_projects
             && same_notifications
             && same_order
+            && same_computers
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
             && model.models == current.model.models
@@ -702,6 +705,7 @@ impl Core {
             tasks: current.model.shown_tasks(),
             footer: current.model.footer.clone(),
             views: current.model.views.clone(),
+            computers: current.model.computers.clone(),
         }
     }
 
@@ -710,9 +714,49 @@ impl Core {
         self.revision.subscribe()
     }
 
+    /// The same as [`Core::since`], with only what [`Project::is_shown_to`] this other computer.
+    pub fn since_for_account(&self, after: Option<&Position>, to: Option<&MachineId>) -> Changed {
+        let current = self.current();
+        let mut changed = self.changed(&current, after);
+        let model = &current.model;
+        let own = || model.projects.iter().filter(|one| one.is_shown_to(to));
+        let ids: HashSet<_> = own().map(|project| project.id).collect();
+        let has = |project: Option<ProjectId>| project.is_some_and(|id| ids.contains(&id));
+        let has_pane = |pane: PaneId| {
+            let project = model.project_with(pane).ok();
+            has(project.map(|at| model.projects[at].id))
+        };
+        // One that is local from now on takes its tasks along, and one that is not any more brings them.
+        if !changed.changed.is_empty() {
+            changed.tasks = Some(model.shown_tasks());
+            changed.notifications = Some(model.notifications.list.clone());
+        }
+        changed.projects.retain(|id| ids.contains(id));
+        changed.changed.retain(|project| project.is_shown_to(to));
+        let keys: HashSet<_> = own().map(|project| project.key(&self.machine)).collect();
+        changed.order.retain(|key| keys.contains(key));
+        changed.workers.retain(|worker| has(worker.project));
+        changed.statuses.retain(|status| has_pane(status.pane));
+        changed.seen = changed.seen.filter(|seen| has_pane(seen.pane));
+        changed.questions.retain(|question| has_pane(question.pane));
+        if let Some(notifications) = &mut changed.notifications {
+            notifications.retain(|one| has(one.project));
+        }
+        if let Some(tasks) = &mut changed.tasks {
+            tasks.retain(|task| has(Some(task.project)));
+        }
+        changed.footer.retain(|word| has(word.project));
+        // A window of another machine can show none.
+        changed.views.clear();
+        changed
+    }
+
     /// What a client needs that saw `after` last. Everything, when it saw nothing of this run.
     pub fn since(&self, after: Option<&Position>) -> Changed {
-        let current = self.current();
+        self.changed(&self.current(), after)
+    }
+
+    fn changed(&self, current: &Current, after: Option<&Position>) -> Changed {
         let after = after.filter(|p| p.run == self.run && p.revision <= current.revision);
         let is_new = |project: &&Arc<Project>| match after {
             None => true,
@@ -735,6 +779,7 @@ impl Core {
                 .then(|| current.model.shown_tasks()),
             footer: current.model.footer.clone(),
             views: current.model.views.clone(),
+            computers: current.model.computers.clone(),
         }
     }
 }

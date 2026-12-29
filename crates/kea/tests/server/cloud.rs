@@ -12,11 +12,15 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kea_protocol::client::{
+    Ask, Changed, Commands, FromServer, Kind, PaneName, PickSource, RequestId, StreamId,
+};
+
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
-use crate::client::{Home, Server, eventually};
+use crate::client::{Client, Home, Server, eventually};
 use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
 use crate::screens;
@@ -1170,6 +1174,83 @@ fn an_old_worker_and_an_old_kea_lose_nothing_of_a_task() {
     });
 }
 
+/// Such as after an update here, while the other one sleeps.
+#[test]
+fn a_computer_that_is_away_is_still_known_after_a_restart() {
+    let (here, server) = screens::home();
+    let mut back = Back::new(&here);
+    let pane = back.near_pane().to_string();
+    let cloud = Cloud::start(&here);
+    let joined = back.near.kea(&["cloud", "join", &cloud.code()]);
+    assert!(joined.status.success(), "{joined:?}");
+    let invited = back.near.kea(&["--json", "cloud", "invite"]);
+    let command: Value = serde_json::from_slice(&invited.stdout).unwrap();
+    let words: Vec<_> = command["command"].as_str().unwrap().split(' ').collect();
+    here.call(&words[1..]);
+
+    let computers = |server: &Server| server.client().state().computers;
+    let list = || {
+        let all = here.run(&["machine", "list"])["machines"].take();
+        let all: Vec<Value> = serde_json::from_value(all).unwrap();
+        let text = |one: &Value, name: &str| one[name].as_str().unwrap().to_owned();
+        let all = all
+            .iter()
+            .map(|one| (text(one, "identity"), text(one, "connection")));
+        all.collect::<Vec<_>>()
+    };
+    let is_away = || matches!(&list()[..], [(_, says)] if says.starts_with("away, last seen "));
+    // It was there before this one joined the account.
+    eventually(
+        "the account says it",
+        || matches!(&computers(&server)[..], [one] if one.seen.is_some()),
+    );
+    let id = list()[0].0.clone();
+    back.server.take().unwrap().kill();
+    eventually("it is away", is_away);
+    let before = computers(&server);
+
+    server.kill();
+    let server = here.serve();
+    assert_eq!(computers(&server), before);
+    assert!(is_away() && list()[0].0 == id, "{:?}", list());
+    eventually("this one is connected to the account", || {
+        here.call(&["cloud", "show"])["connection"] == "connected"
+    });
+    let sent = back.there(&["send", &pane, "Is the price list there?"]);
+    assert!(sent.status.success(), "{sent:?}");
+    eventually("the account keeps the message", || {
+        cloud.account.lock().unwrap().mail.len() == 1
+    });
+
+    back.server = Some(back.near.serve_again());
+    eventually("it is back, once", || {
+        list() == [(id.clone(), "connected from there".to_owned())]
+    });
+    eventually("it has the message", || {
+        cloud.account.lock().unwrap().mail.is_empty()
+    });
+
+    // One that stops in peace writes down that the other one was there until now.
+    let first = computers(&server)[0].seen;
+    thread::sleep(Duration::from_millis(1100));
+    here.run(&["server", "stop"]);
+    drop(server);
+    back.server.take().unwrap().kill();
+    let server = here.serve();
+    assert!(computers(&server)[0].seen > first);
+
+    // One that left the account goes for good.
+    {
+        let mut account = cloud.account.lock().unwrap();
+        account.machines.retain(|(machine, _)| *machine != id);
+        let list = account.list();
+        account.sockets.retain(|to| to.send(list.clone()).is_ok());
+    }
+    eventually("nobody knows it", || {
+        computers(&server).is_empty() && list().is_empty()
+    });
+}
+
 /// Two computers, a giver on the first one, and an agent on the second one that does its task.
 fn giver_and_doer(is_old: bool) -> ([Home; 2], [Server; 2], Cloud, u64, u64, u64) {
     let (one, two) = (Home::new(), Home::new());
@@ -1219,6 +1300,233 @@ fn a_giver_that_was_away_hears_a_question_that_blocks_its_task_once() {
     assert_eq!(hears(&one, lead, "May I deploy?"), 1);
     assert_eq!(hears(&one, lead, "is blocked"), 0);
     assert_eq!(hears(&two, worker, "goes on"), 0);
+}
+
+/// There can be work on it that has no place on the other computers.
+#[test]
+fn a_window_that_knows_a_computer_only_from_the_account_hears_nothing_of_a_local_project() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = Cloud::start(&home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    let mut heard = vec![window.changed()];
+
+    home.call(&["project", "new", "shop"]);
+    home.call(&["project", "new", "secret", "--local"]);
+    for (project, name) in [("shop", "prices"), ("secret", "secret-tab")] {
+        let says = format!(
+            r"printf '\033]7501;state=blocked:app={name}\033\\'; {} notify send {name}; exec sleep 1000",
+            env!("CARGO_BIN_EXE_kea")
+        );
+        home.call(&[
+            "tab", "new", project, "--name", name, "--", "sh", "-c", &says,
+        ]);
+        home.call(&["task", "create", name, "--project", project]);
+    }
+    let state = || server.client().state();
+    eventually("both tabs say all", || {
+        let state = state();
+        state.notifications.len() == 2
+            && (state.statuses.iter())
+                .filter(|one| one.reported.app.is_some())
+                .count()
+                == 2
+    });
+    let id = |name: &str| {
+        let projects = state().projects;
+        projects.iter().find(|one| one.name == name).unwrap().id
+    };
+    let (shop, secret) = (id("shop"), id("secret"));
+    // Until it has all that there is.
+    let until_now = |window: &mut Client, heard: &mut Vec<Changed>| {
+        let now = state().position.revision;
+        while heard.last().unwrap().position.revision < now {
+            heard.push(window.changed());
+        }
+    };
+    until_now(&mut window, &mut heard);
+    let all = serde_json::to_string(&heard).unwrap();
+    assert!(!all.contains("secret"), "{all}");
+    let last = heard.last().unwrap();
+    assert_eq!(last.projects, [shop]);
+    assert_eq!((last.statuses.len(), last.workers.len()), (1, 1));
+    for own in ["prices", "blocked"] {
+        assert!(all.contains(own), "{own}: {all}");
+    }
+
+    // In the account, it is there with all that it has, and local again, all of it goes.
+    home.call(&["project", "local", "secret", "--off"]);
+    until_now(&mut window, &mut heard);
+    let with = |heard: &[Changed]| {
+        let tasks = heard
+            .iter()
+            .rev()
+            .find_map(|one| one.tasks.clone())
+            .unwrap();
+        let notifications = heard.iter().rev().find_map(|one| one.notifications.clone());
+        let last = heard.last().unwrap();
+        (
+            last.projects.contains(&secret),
+            tasks.iter().any(|task| task.project == secret),
+            notifications
+                .unwrap()
+                .iter()
+                .any(|one| one.project == Some(secret)),
+        )
+    };
+    assert_eq!(with(&heard), (true, true, true));
+    home.call(&["project", "local", "secret"]);
+    until_now(&mut window, &mut heard);
+    assert_eq!(with(&heard), (false, false, false));
+}
+
+/// Each command that there is, also a new one, so that none is forgotten.
+#[test]
+fn such_a_window_gets_nothing_of_a_local_project_from_any_command() {
+    let home = Home::new();
+    let server = home.serve();
+    let cloud = Cloud::start(&home);
+    home.call(&["cloud", "join", &cloud.code()]);
+    home.call(&["project", "new", "secret", "--local"]);
+    // Only with a window does anything ask.
+    let _open = server.client();
+    let says = format!(
+        "{} notify send secret --details secret; exec {} pick show --title secret --rows secret",
+        env!("CARGO_BIN_EXE_kea"),
+        env!("CARGO_BIN_EXE_kea")
+    );
+    let tab = home.call(&[
+        "tab", "new", "secret", "--name", "secret", "--", "sh", "-c", &says,
+    ]);
+    let task = home.call(&["task", "create", "secret", "--project", "secret"]);
+    let mut state = server.client().state();
+    eventually("it asks and notifies", || {
+        state = server.client().state();
+        !state.questions.is_empty() && !state.notifications.is_empty()
+    });
+    let project = &state.projects[0];
+    let file = home.path.join("secret/file");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "secret").unwrap();
+    home.call(&[
+        "folder",
+        "add",
+        "secret",
+        file.parent().unwrap().to_str().unwrap(),
+    ]);
+
+    let window = || {
+        let mut window = server.client();
+        window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+        window.changed();
+        window
+    };
+    let ask = |ask: Ask| {
+        let (mut window, id) = (window(), RequestId::Number(1000));
+        window.send(&ask.encode(&id).unwrap());
+        loop {
+            match window.next() {
+                Some(FromServer::Event(_)) => {}
+                Some(FromServer::Answer { result, .. }) => return Ok(result),
+                Some(FromServer::Refused(refused)) => return Err(refused.why),
+                other => panic!("{ask:?}: {other:?}"),
+            }
+        }
+    };
+    let value = |command: &str, field: &str, kind: &Kind| match (kind, field) {
+        (Kind::Project, _) => json!(project.id),
+        (Kind::Tab, _) => tab["tab"].clone(),
+        (Kind::Pane, _) => tab["pane"].clone(),
+        (Kind::Path, _) => json!(file),
+        (Kind::Number, "task" | "other" | "number") => task["task"].clone(),
+        (Kind::Number, "question") => json!(state.questions[0].id),
+        (Kind::Number, "notification" | "notifications") => json!(state.notifications[0].id),
+        (Kind::Choice(all), _) => json!(all[0]),
+        (Kind::Text, "timeout") => json!("1s"),
+        (Kind::Text, _) => json!(command),
+        _ => json!(1),
+    };
+    let commands = server.client().ask(&Ask::ListCommands {}).unwrap();
+    let commands: Commands = serde_json::from_value(commands).unwrap();
+    assert!(commands.commands.len() > 90);
+    for described in commands.commands {
+        let command = &described.name;
+        let fields = |all: bool| {
+            let fields = described
+                .args
+                .iter()
+                .filter(move |field| all || !field.optional);
+            let fields = fields.map(|field| {
+                let value = match &field.kind {
+                    Kind::List(kind) => json!([value(command, &field.name, kind)]),
+                    kind => value(command, &field.name, kind),
+                };
+                (field.name.clone(), value)
+            });
+            fields.collect::<serde_json::Map<_, _>>()
+        };
+        for args in [fields(true), fields(false)] {
+            let command = command.clone();
+            let said = ask(Ask::CallCommand {
+                command,
+                args: args.clone(),
+            });
+            // The folders on the disk have their names, and a project can be made.
+            let is_open = matches!(&*described.name, "pick.folders" | "project.new");
+            match said {
+                Ok(said) if !is_open => assert!(
+                    described.name == "task.list" && !said.to_string().contains("secret"),
+                    "{} {args:?}: {said}",
+                    described.name
+                ),
+                Err(why) => assert!(!why.contains("secret"), "{}: {why}", described.name),
+                Ok(_) => {}
+            }
+        }
+    }
+    // The refusal of a name that two panes have says where they are.
+    home.call(&["project", "new", "secret-too", "--local"]);
+    for project in ["secret", "secret-too"] {
+        home.call(&["tab", "new", project, "--pane-name", "twin"]);
+    }
+    let args = json!({ "pane": "twin" }).as_object().unwrap().clone();
+    let command = "pane.capture".to_owned();
+    let why = ask(Ask::CallCommand { command, args }).unwrap_err();
+    assert!(why.contains("twin") && !why.contains("secret"), "{why}");
+
+    let pane = PaneName::Id(state.questions[0].pane);
+    for no in [
+        Ask::GetState {},
+        Ask::Subscribe { after: None },
+        Ask::Attach {
+            stream: StreamId(1),
+            pane,
+            size: None,
+            from: None,
+        },
+        Ask::OpenPick {
+            source: PickSource::Files,
+            project: Some(project.id),
+            all: true,
+        },
+        Ask::OpenPick {
+            source: PickSource::Question(state.questions[0].id),
+            project: None,
+            all: true,
+        },
+    ] {
+        ask(no.clone()).expect_err(&format!("{no:?}"));
+    }
+
+    // And all of it once the project is in the account.
+    home.call(&["project", "local", "secret", "--off"]);
+    let args = json!({ "task": task["task"] });
+    let args = args.as_object().unwrap().clone();
+    let command = "task.show".to_owned();
+    let shown = ask(Ask::CallCommand { command, args }).unwrap();
+    assert!(shown.to_string().contains("secret"), "{shown}");
 }
 
 #[test]
