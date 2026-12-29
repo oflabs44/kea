@@ -56,8 +56,39 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Account {
     address: String,
     secret: String,
-    /// The name of each project, by its ID there, as both sides had it last.
-    known: BTreeMap<String, String>,
+    /// Each project that is there or can be, by its ID. `None`: this computer did not see the list of the account yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    known: Option<BTreeMap<String, Known>>,
+}
+
+/// What this computer knows of a project in the account, with its name there. It is forgotten only when the account
+/// says that it is gone.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Known {
+    /// The account had it, under this name.
+    Agreed(String),
+    /// The account was told of it, and did not say yet that it has it.
+    Told { told: String },
+}
+
+impl Known {
+    fn name(&self) -> &str {
+        match self {
+            Known::Agreed(name) | Known::Told { told: name } => name,
+        }
+    }
+}
+
+/// Why the projects here and the list of the account are compared.
+#[derive(Clone, Copy, PartialEq)]
+enum News {
+    /// Something changed here.
+    Here,
+    /// The first list of a connection: what the account was told over the one before is in it.
+    First,
+    /// A later one. What the account was told just now can be missing.
+    Later,
 }
 
 /// How this computer is connected to the account.
@@ -78,6 +109,8 @@ pub struct Cloud {
     inner: Mutex<Inner>,
     /// The way to the account is new.
     joined: Notify,
+    /// Whoever changes the account in `cloud.json`, or makes a project local, has it meanwhile.
+    agrees: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -254,7 +287,7 @@ impl Cloud {
     }
 }
 
-/// Writes it down first, so that a crash cannot forget what was agreed on.
+/// Writes it down first, so that a crash cannot forget what was agreed on. Only for who has `agrees`.
 async fn save(core: &Core, account: Account) -> Result<(), String> {
     let bytes = serde_json::to_vec(&account).map_err(|e| e.to_string())?;
     let folder = core.starter.folder.clone();
@@ -287,7 +320,7 @@ pub async fn run(core: Arc<Core>) {
         match timeout(PATIENCE, connect(&account)).await {
             Ok(Ok(socket)) => {
                 let since = Instant::now();
-                let why = talk(&core, socket).await;
+                let why = talk(&core, socket, &account.secret).await;
                 // One that ends at once each time must not come back at once each time.
                 if since.elapsed() > AGAIN.1 {
                     pause = AGAIN.0;
@@ -329,7 +362,7 @@ async fn connect(account: &Account) -> Result<Socket, Link> {
 }
 
 /// Gives why it ended.
-async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
+async fn talk(core: &Arc<Core>, mut socket: Socket, secret: &str) -> String {
     let (to, mut out) = mpsc::unbounded_channel();
     core.cloud.says(Link::Connected(to));
     core.cloud.lock().mailed.clear();
@@ -344,7 +377,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut heard = Instant::now();
     loop {
-        let (mut is_news, mut has_work, mut again) = (false, false, false);
+        let (mut news, mut has_work, mut again) = (News::Here, false, false);
         tokio::select! {
             message = socket.next() => {
                 heard = Instant::now();
@@ -371,8 +404,10 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                         }
                         core.cloud.lock().worker = Some(version);
                         learn_heads(&core.cloud, &all);
-                        list = Some(all);
-                        is_news = true;
+                        news = match list.replace(all) {
+                            None => News::First,
+                            Some(_) => News::Later,
+                        };
                     }
                     FromAccount::Task(row) => {
                         if let Err(why) = work::take(core, row).await {
@@ -438,7 +473,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
             }
         }
         if let Some(list) = &mut list
-            && let Err(why) = agree(core, list, is_news).await
+            && let Err(why) = agree(core, secret, list, news).await
         {
             return why;
         }
@@ -494,13 +529,22 @@ fn learn_heads(cloud: &Cloud, all: &[Listed]) {
     }
 }
 
-/// Makes the projects here and the list there the same. `is_news`: the list just came from the account. Else it has
-/// what was told to the account too, and only what the account says counts as agreed on.
-async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Result<(), String> {
-    let Some(mut account) = core.cloud.lock().account.clone() else {
+/// Makes the projects here and the list there the same. Without news, the list has what was told to the account too,
+/// and only what the account says counts as agreed on. `secret`: of the account that the list is from.
+async fn agree(
+    core: &Arc<Core>,
+    secret: &str,
+    list: &mut Vec<Listed>,
+    news: News,
+) -> Result<(), String> {
+    let _agrees = core.cloud.agrees.lock().await;
+    let account = core.cloud.lock().account.clone();
+    // Somebody can have joined another account meanwhile.
+    let Some(mut account) = account.filter(|account| account.secret == secret) else {
         return Ok(());
     };
-    let before = account.known.clone();
+    let is_member = account.known.is_some();
+    let mut known = account.known.clone().unwrap_or_default();
     let mine: BTreeMap<String, (ProjectId, String)> = core.look(|model| {
         let mine = model.projects.iter().filter_map(|project| {
             let id = project.place.id()?.to_owned();
@@ -508,18 +552,28 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
         });
         mine.collect()
     });
+    if news != News::Here {
+        let is_there = |id: &String| list.iter().any(|one| one.id == *id);
+        known.retain(|id, one| match one {
+            // One that is here too left the account: see below.
+            Known::Agreed(_) => is_there(id) || mine.contains_key(id),
+            Known::Told { .. } => is_there(id) || news == News::Later,
+        });
+    }
     let mut kept = Vec::new();
     for mut one in list.drain(..) {
-        let last = account.known.get(&one.id);
-        let said = one.name.clone();
+        let last = known.get(&one.id).cloned();
+        if news != News::Here {
+            known.insert(one.id.clone(), Known::Agreed(one.name.clone()));
+        }
         match mine.get(&one.id) {
             None if last.is_some() => {
                 core.cloud.tell(&json!({ "t": "take", "id": one.id }));
                 continue;
             }
-            None => arrive(core, &one).await?,
+            None => arrive(core, &one, is_member).await?,
             Some((_, name)) if *name == one.name => {}
-            Some((_, name)) if last.is_some_and(|last| last != name) => {
+            Some((_, name)) if last.is_some_and(|last| last.name() != name) => {
                 core.cloud
                     .tell(&json!({ "t": "rename", "id": one.id, "name": name }));
                 one.name = name.clone();
@@ -533,23 +587,23 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
                 done.map_err(|refusal| refusal.why)?;
             }
         }
-        if is_news {
-            account.known.insert(one.id.clone(), said);
-        }
         kept.push(one);
     }
     *list = kept;
+    let mut new = Vec::new();
     for (id, (project, name)) in mine {
         if list.iter().any(|one| one.id == id) {
             continue;
         }
-        if account.known.contains_key(&id) {
+        if let Some(Known::Agreed(_)) = known.get(&id) {
             leave(core, project)?;
+            known.remove(&id);
             continue;
         }
         let origin = origin(&core.machine, project);
-        core.cloud
-            .tell(&json!({ "t": "add", "id": id, "name": name, "origin": origin }));
+        new.push(json!({ "t": "add", "id": id, "name": name, "origin": origin }));
+        let told = name.clone();
+        known.insert(id.clone(), Known::Told { told });
         list.push(Listed {
             id,
             name,
@@ -573,21 +627,33 @@ async fn agree(core: &Arc<Core>, list: &mut Vec<Listed>, is_news: bool) -> Resul
     });
     // Only the account knows where a project was made.
     conversations::name(core, made, true).await;
-    if is_news {
-        let is_there = |id: &String| list.iter().any(|one| one.id == *id);
-        account.known.retain(|id, _| is_there(id));
-    }
-    if account.known != before {
-        // A project that is agreed on and not here counts as removed here. So it must be on the disk first.
+    let known = Some(known);
+    if account.known != known {
+        // A project that is known and not here counts as removed here. So it must be on the disk first.
         if !core.settled().await {
             return Err("the state cannot be written to the disk".to_owned());
         }
-        // Somebody can have joined another account meanwhile.
-        if core.cloud.lock().account.as_ref().map(|a| &a.secret) == Some(&account.secret) {
-            save(core, account).await?;
-        }
+        account.known = known;
+        save(core, account).await?;
+    }
+    for one in new {
+        core.cloud.tell(&one);
     }
     Ok(())
+}
+
+/// The projects that are not in the account any more by the word of this computer, and the account did not say yet that
+/// they are gone: their names there, by their ID.
+fn leaving(core: &Core) -> BTreeMap<String, String> {
+    let account = core.cloud.lock().account.clone();
+    let mut known = account.and_then(|one| one.known).unwrap_or_default();
+    core.look(|model| {
+        for id in model.projects.iter().filter_map(|p| p.place.id()) {
+            known.remove(id);
+        }
+    });
+    let names = known.into_iter();
+    names.map(|(id, one)| (id, one.name().to_owned())).collect()
 }
 
 fn origin(machine: &MachineId, project: ProjectId) -> String {
@@ -595,8 +661,9 @@ fn origin(machine: &MachineId, project: ProjectId) -> String {
 }
 
 /// A project that another computer made. What it started here before is in a place for guests. That place becomes the
-/// project, so its panes, programs, and tasks go on as they are.
-async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
+/// project, so its panes, programs, and tasks go on as they are. `is_new`: it came into the account while this computer
+/// was in it. Else it can be an old copy of a project that is local now, and where it came from proves nothing.
+async fn arrive(core: &Arc<Core>, one: &Listed, is_new: bool) -> Result<(), String> {
     let place = (core.others.place)()?;
     let name = one.name.clone();
     let made = spawn_blocking(move || notes::folder(&place, &name)).await;
@@ -610,12 +677,16 @@ async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
             };
             let of = &guest_of.project;
             of.cloud.as_ref() == Some(&one.id)
-                || one.origin == Some(origin(&guest_of.machine, of.id))
+                || is_new && one.origin == Some(origin(&guest_of.machine, of.id))
         });
         let guests = guests.map(|project| (project.id, project.name == one.name));
         let name = match guests {
             Some((_, true)) => one.name.clone(),
-            _ => draft.model.free_name(&one.name),
+            Some((_, false)) => draft.model.free_name(&one.name),
+            None => {
+                draft.model.free(&one.name);
+                draft.model.free_name(&one.name)
+            }
         };
         let id = match guests {
             Some((id, _)) => id,
@@ -694,7 +765,7 @@ fields! {
         why: Option<String>,
         /// The Worker in your account is older than this Kea, and what to do about it
         update: Option<String>,
-        /// Each project whose files here are not yet the same as in the account, with the reason
+        /// Each project that is not yet the same in the account, or still has to leave it, with the reason
         waits: Vec<String>,
     }
 }
@@ -742,10 +813,29 @@ async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Not
         }
         Some(false) | None => Place::Local,
     };
-    core.act(|draft| {
-        draft.model.project(&args.project)?.place = place;
-        Ok(())
+    let goes = place.is_local();
+    let agrees = core.cloud.agrees.lock().await;
+    let (id, name) = core.act(|draft| {
+        let project = draft.model.project(&args.project)?;
+        let before = std::mem::replace(&mut project.place, place);
+        Ok((before.id().map(str::to_owned), project.name.clone()))
     })?;
+    drop(agrees);
+    // It can also be local already, and still be leaving.
+    let is_it = |(one, own): (&String, &String)| Some(one) == id.as_ref() || *own == name;
+    let begin = Instant::now();
+    while goes && leaving(&core).iter().any(is_it) {
+        let is_connected = matches!(core.cloud.lock().link, Link::Connected(_));
+        if !is_connected || begin.elapsed() >= PATIENCE {
+            let why = "it is local here now, but still in your Cloudflare account, which does not answer. Kea takes it \
+                       out as soon as it is connected: see 'kea cloud show'";
+            return Ok(Answer {
+                result: Nothing {},
+                notices: vec![why.to_owned()],
+            });
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
     Ok(Nothing {}.into())
 }
 
@@ -757,18 +847,20 @@ async fn join(core: Arc<Core>, args: Join) -> Result<Answer<Shown>, Refusal> {
         let why = "this is no code of 'kea cloud invite'";
         return refuse(Reason::InvalidParams, why);
     };
+    let agrees = core.cloud.agrees.lock().await;
     let before = core.cloud.lock().account.clone();
     // The same account again, such as after a second login, still knows what was agreed on.
     let same = before.filter(|before| before.address == address);
     let account = Account {
         address: address.to_owned(),
         secret: secret.to_owned(),
-        known: same.map(|before| before.known).unwrap_or_default(),
+        known: same.and_then(|before| before.known),
     };
     let saved = save(&core, account).await;
     saved.or_else(|why| refuse(Reason::System, why))?;
     core.cloud.says(Link::Connecting);
     core.cloud.joined.notify_one();
+    drop(agrees);
     let begin = Instant::now();
     loop {
         let longest = match core.cloud.lock().link {
@@ -813,6 +905,8 @@ fn shown(core: &Core) -> Shown {
         all.filter_map(|p| Some((p.place.id()?.to_owned(), p.name.clone())))
             .collect()
     });
+    let leaving = leaving(core).into_values();
+    let leaving = leaving.map(|name| format!("{name}: it is still in your Cloudflare account"));
     let inner = core.cloud.lock();
     let (connection, why) = match &inner.link {
         Link::None => (Connection::None, None),
@@ -832,7 +926,7 @@ fn shown(core: &Core) -> Shown {
         connection,
         why,
         update: is_old.then(|| update.to_owned()),
-        waits: waits.collect(),
+        waits: waits.chain(leaving).collect(),
     }
 }
 
