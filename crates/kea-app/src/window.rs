@@ -6525,12 +6525,15 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         let has_menu = |fake: &Fake| {
             let all = fake.window.elements();
-            all.iter().any(|one| one.key.as_deref() == Some("tasks-whose-menu"))
+            all.iter()
+                .any(|one| one.key.as_deref() == Some("tasks-whose-menu"))
         };
         let opens = |fake: &mut Fake| {
             let (top, end) = ends(&fake.window.elements(), "tasks-whose");
             let all = fake.window.elements();
-            let name = all.iter().find(|one| one.key.as_deref() == Some("tasks-whose"));
+            let name = all
+                .iter()
+                .find(|one| one.key.as_deref() == Some("tasks-whose"));
             let x = name.unwrap().rect[0] + 8.0;
             fake.window.pointer_down(x, (top + end) / 2.0);
             fake.window.pointer_up(x, (top + end) / 2.0);
