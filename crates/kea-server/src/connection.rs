@@ -1053,8 +1053,21 @@ impl Connection {
         Ok(Done {})
     }
 
-    /// Runs a command for this client.
-    fn calls<F: Future>(&self, called: F) -> impl Future<Output = F::Output> + use<F> {
+    /// Runs a command for this client. It can wait long, so what it named is looked at again before the answer.
+    fn calls<R, F>(
+        &self,
+        named: Vec<ProjectId>,
+        called: F,
+    ) -> impl Future<Output = Result<R, Refusal>> + use<R, F>
+    where
+        F: Future<Output = Result<R, Refusal>>,
+    {
+        let (core, asked) = (self.core.clone(), self.hears.clone());
+        let called = async move {
+            let called = called.await;
+            asked.still(&core, &named)?;
+            called
+        };
         let hears = match &self.caller {
             Caller::Machine(there, Level::Message) => Hears::Account(Some(there.machine.clone())),
             _ => self.hears.clone(),
@@ -1075,9 +1088,10 @@ impl Connection {
         if let Err(refusal) = self.allowed(levels::of_ask(&ask)) {
             return self.done(id, Err::<Done, _>(refusal));
         }
-        if let Err(refusal) = self.hears.allow(&core, &ask) {
-            return self.done(id, Err::<Done, _>(refusal));
-        }
+        let named = match self.hears.allow(&core, &ask) {
+            Ok(named) => named,
+            Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
+        };
         match ask {
             // They do not get here: see `hands_over`.
             Ask::Lend(_) | Ask::Join { .. } => Ok(()),
@@ -1127,23 +1141,25 @@ impl Connection {
                     let why = "one client can wait at most 256 times at once";
                     return self.refuse(Some(id), Reason::NoRoom, why);
                 }
-                let called = async move { (id, core.call(&command, args).await) };
-                self.waits.spawn(self.calls(called));
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, called);
+                self.waits.spawn(async move { (id, called.await) });
                 Ok(())
             }
             Ask::CallCommand { command, args } if core.takes(&command) == Takes::Long => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
-                tokio::spawn(self.calls(async move {
-                    let called = core.call(&command, args).await;
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, called);
+                tokio::spawn(async move {
                     // The client can be gone.
-                    let _ = tell.send(Finished::Command(id, called)).await;
-                }));
+                    let _ = tell.send(Finished::Command(id, called.await)).await;
+                });
                 Ok(())
             }
             Ask::CallCommand { command, args } => {
-                let called = core.call(&command, args);
-                let called = self.calls(called).await;
+                let called = async move { core.call(&command, args).await };
+                let called = self.calls(named, called).await;
                 self.done(id, called)
             }
             Ask::GetState {} => {

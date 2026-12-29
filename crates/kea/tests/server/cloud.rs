@@ -1571,6 +1571,18 @@ fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
             _ => None,
         })
     };
+    let call = |command: &str, args: Value| Ask::CallCommand {
+        command: command.to_owned(),
+        args: args.as_object().unwrap().clone(),
+    };
+    // The name that it asked with is gone then, and that is no reason to keep the answer.
+    home.call(&["project", "new", "old"]);
+    let args = json!({ "project": "old", "name": "new" });
+    ask(&mut window, call("project.rename", args)).unwrap();
+    // It waits for the end of the program.
+    let waits = RequestId::Number(1);
+    let wait = call("pane.wait", json!({ "pane": pane }));
+    window.send(&wait.encode(&waits).unwrap());
     let stream = StreamId(1);
     let name = PaneName::Id(serde_json::from_value(pane.clone()).unwrap());
     let attach = Ask::Attach {
@@ -1632,6 +1644,13 @@ fn what_such_a_window_has_open_ends_when_the_project_becomes_local() {
     home.call(&["pane", "send", &pane.to_string(), "here", "--enter"]);
     eventually("it takes what is typed here", || screen().contains("here"));
     assert!(!screen().contains("after") && !screen().contains("dropped"));
+    home.call(&["pane", "end", &pane.to_string()]);
+    let reason = until(&mut window, |one| match one {
+        FromServer::Refused(refused) if refused.id == Some(waits.clone()) => Some(refused.reason),
+        FromServer::Answer { id, result } if id == waits => panic!("it got {result}"),
+        _ => None,
+    });
+    assert_eq!(reason, Reason::NoSuchProject);
 }
 
 /// A third computer gave it, and says there from which project.
