@@ -22,6 +22,9 @@ use serde_json::{Map, Value};
 use crate::guard::Guard;
 use crate::room::{self, Room};
 
+/// As the server knows it.
+pub const NO_AGENT: &str = ".kea-test-no-agent";
+
 /// Far more than anything here takes. A test that needs it has failed.
 pub const LIMIT: Duration = Duration::from_secs(60);
 
@@ -145,6 +148,9 @@ impl Home {
                     let jobs = path.join(state).join(format!("kea-{profile}/jobs"));
                     // The user can have a server of the profile `dev`.
                     let own = Some(&*profile).filter(|profile| *profile != "dev");
+                    // No test starts a real agent by making a project. Those of that have a fake one, and take this
+                    // away.
+                    fs::write(path.join(NO_AGENT), "").unwrap();
                     let mark = format!("{}/", path.display());
                     let guard = Guard::new(&mark, own, &units, &jobs);
                     if cfg!(target_os = "macos") && way == Way::Session {

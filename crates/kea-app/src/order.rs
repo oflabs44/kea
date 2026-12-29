@@ -142,12 +142,17 @@ impl Order {
     }
 
     /// Ends the waiting when it is over. Gives what was kept, which the caller does now, in this order.
-    pub fn settle(&mut self, now: f64) -> Option<(End, Vec<Did>)> {
+    pub fn settle(&mut self, now: f64) -> Option<(End, Vec<Did>, Map<String, Value>)> {
         let Order::Waits(wait) = self else {
             return None;
         };
+        let mut did = Map::new();
         let end = match wait.answer.take() {
-            Some(Ended::Did(result)) => wait.to.goes(wait.machine, &result),
+            Some(Ended::Did(result)) => {
+                let end = wait.to.goes(wait.machine, &result);
+                did = result;
+                end
+            }
             Some(Ended::Refused(why)) => End::Refused(why),
             Some(Ended::Lost) => End::Lost,
             None if now >= wait.since + LONGEST => End::Late,
@@ -155,7 +160,7 @@ impl Order {
         };
         let kept = std::mem::take(&mut wait.kept);
         *self = Order::Direct;
-        Some((end, kept))
+        Some((end, kept, did))
     }
 
     /// Whether what [`Order::says`] gives has changed, and when to look again.
