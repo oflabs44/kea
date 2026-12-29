@@ -744,6 +744,7 @@ impl Core {
         }
         if let Some(tasks) = &mut changed.tasks {
             tasks.retain(|task| has(Some(task.project)));
+            tasks.iter_mut().for_each(|task| task.hide_local(to));
         }
         changed.footer.retain(|word| has(word.project));
         // A window of another machine can show none.
