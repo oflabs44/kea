@@ -40,7 +40,8 @@ of the machines counts at the next 'kea machine list', or a restart of the serve
 
 A program in a pane may do on the other machine what it does here. You limit a
 machine in the settings of the one that it calls, by the ID of its Kea:
-'message' is names, status, and messages, 'read' also the screens of panes.
+'message' is messages, and the names and status of projects that are not local.
+'read' is also those of the local ones, and the screens of panes.
 
   [allow]
   \"0123456789abcdef0123456789abcdef\" = \"read\"

@@ -97,8 +97,10 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     allow(&far, &id_of(&near), "message");
     let takes = asks(&far, agent, "takes", "message next");
     is_linked(&far, agent);
-    let send = format!("send --on pc {agent} 'which port?'");
-    let (code, sent, errors) = near_asks(&near, pane, "sent", &send);
+    // No list names the agent, but whoever knows its name still sends to it.
+    far.run(&["pane", "rename", &agent.to_string(), "Till"]);
+    let send = "send --on pc till 'which port?'";
+    let (code, sent, errors) = near_asks(&near, pane, "sent", send);
     assert_eq!((code, &sent["message"]), (0, &json!(1)), "{errors}");
     // The far one has nothing that leads back, and says so at once.
     assert!(errors.contains("there is no way back"), "{errors}");
@@ -145,7 +147,7 @@ fn an_agent_asks_one_on_another_machine_and_gets_the_answer() {
     assert!(text.contains(&said) && text.ends_with("\n> 8080"), "{text}");
 
     // The same again, as after a connection that was lost, is the same message.
-    let (code, again, errors) = near_asks(&near, pane, "again", &send);
+    let (code, again, errors) = near_asks(&near, pane, "again", send);
     assert_eq!((code, &again["message"]), (0, &json!(1)), "{errors}");
     assert_eq!(again["state"], "already_sent", "{errors}");
     assert!(errors.contains("was not sent again"), "{errors}");
@@ -176,6 +178,9 @@ fn a_machine_that_the_person_limited_does_only_that() {
     assert_eq!((code, &*reason), (1, "not_allowed"), "{why}");
     let line = why.split("under [allow]: ").nth(1).unwrap();
     assert_eq!(line, format!("\"{id}\" = \"message\""), "{why}");
+    // Nor does it hear of an agent of a local project.
+    let (_, agents, errors) = near_asks(&near, pane, "agents", "agents --on pc");
+    assert_eq!(agents["agents"], json!([]), "{errors}");
 
     allow(&far, &id, "read");
     let (code, _, errors) = near_asks(&near, pane, "two", &capture);
@@ -358,7 +363,13 @@ fn a_far_caller_gets_no_paths_and_no_comments_and_not_what_an_agent_asks() {
     let shown = client.call("project.list", json!({})).unwrap().result;
     let shown = json!(shown).to_string();
     let folder = far.path.to_str().unwrap();
-    assert!(shown.contains("api") && !shown.contains(folder), "{shown}");
+    // The project is local, so not even its name is there, nor that of its agent.
+    assert!(!shown.contains("api") && !shown.contains(folder), "{shown}");
+    let agents = client.call("agent.list", json!({})).unwrap().result;
+    assert_eq!(json!(agents), json!({ "agents": [] }));
+    let one = json!({ "project": "api" });
+    let no = client.call("project.show", one).unwrap_err();
+    assert_eq!(no, Reason::NoSuchProject);
     allow(&far, id, "read");
     let shown = json!(client.call("project.list", json!({})).unwrap().result).to_string();
     assert!(

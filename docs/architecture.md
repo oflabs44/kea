@@ -438,7 +438,7 @@ So one machine can copy files, screen content, and clipboard from the other, als
 
 | Level | Allows |
 | --- | --- |
-| `message` | Names, status, messages |
+| `message` | Messages, and the names and status of the projects that are not local |
 | `read` | Also the screens of panes, and the files that editors have open |
 | `control` (default) | Everything: typing, starting, and ending |
 

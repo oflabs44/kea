@@ -35,6 +35,7 @@ use self::node::Pin;
 use self::process::{IS_OLD, Process};
 use crate::core::Core;
 use crate::file;
+use crate::hears::Hears;
 use crate::messages::Caller;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -431,7 +432,8 @@ fn shortened(name: &str, mut may: Vec<String>) -> Vec<String> {
 fn names(core: &Core, projects: &[ProjectId]) -> Vec<String> {
     core.look(|model| {
         let all = model.projects.iter();
-        let these = all.filter(|project| projects.contains(&project.id));
+        let these =
+            all.filter(|project| projects.contains(&project.id) && Hears::caller_of(project));
         these.map(|project| project.name.clone()).collect()
     })
 }

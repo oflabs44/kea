@@ -1,6 +1,7 @@
 //! What a connection hears of. A window that knows this computer only from the account of the person hears nothing of
 //! the local projects here: neither in what it is told, nor in what it asks for. One rule says it for all requests, and
-//! refuses what it does not know, so a new command tells nothing by mistake. Like the levels, a guard against mistakes,
+//! refuses what it does not know, so a new command tells nothing by mistake. A caller with the level `message` gets no
+//! such project in a list either, but it can still send to a pane that it knows. Like the levels, a guard against mistakes,
 //! and no wall: see "It is no lock" in the protocol.
 
 use std::ffi::OsString;
