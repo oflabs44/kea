@@ -262,6 +262,8 @@ impl Home {
             .arg0(self.path.join(name))
             .env("HOME", &self.path)
             .env("XDG_STATE_HOME", self.path.join(self.state))
+            // Not the shell of the person who runs the tests: zsh on macOS does not read `.profile`.
+            .env("SHELL", "/bin/bash")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("KEA_PROFILE")
             .env_remove("KEA_PANE")
