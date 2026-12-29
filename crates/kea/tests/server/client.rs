@@ -213,6 +213,21 @@ impl Home {
         kea.to_str().unwrap().to_owned()
     }
 
+    /// A shell that Kea takes for Claude Code, by the name of its process. A link would not do: macOS
+    /// names a process after the file that the link leads to.
+    pub fn shell_named_claude(&self) -> PathBuf {
+        let claude = self.path.join("claude");
+        fs::copy("/bin/bash", &claude).unwrap();
+        // macOS ends a copy of a system program, unless it is signed again.
+        if cfg!(target_os = "macos") {
+            let signed = (Command::new("codesign").args(["-s", "-", "-f"]))
+                .arg(&claude)
+                .status();
+            assert!(signed.unwrap().success());
+        }
+        claude
+    }
+
     /// Lets the disk stand still for the server, until the path is removed and this is dropped. The
     /// server writes its state here first, and this pipe is full. An empty one that nobody reads
     /// would do too, but then the server goes on when any program opens it, such as a scanner.

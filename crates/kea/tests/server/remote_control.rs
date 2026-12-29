@@ -221,8 +221,7 @@ fn off_is_not_sure_beside_a_claude_without_a_link() {
     home.run(&["pane", "orchestrator", &pane.to_string(), "--off"]);
     let off = ["project", "remote-control", "shop", "off"];
     home.run(&off);
-    let claude = home.path.join("claude");
-    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    let claude = home.shell_named_claude();
     let other = tab(
         &home,
         &format!("'{}' -c 'sleep 1000; :'; :", claude.display()),
@@ -251,8 +250,7 @@ fn an_orchestrator_pane_without_a_claude_is_off() {
     asks(&home, pane, "pi", "message next --timeout 0")();
     assert_eq!(is_off(), clear, "another agent");
 
-    let claude = home.path.join("claude");
-    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    let claude = home.shell_named_claude();
     let line = format!("'{}' -c 'sleep 1000; :'; :", claude.display());
     home.run(&["pane", "send", &pane.to_string(), &line, "--enter"]);
     crate::client::eventually("Kea sees it", || !home.kea(&off).status.success());
