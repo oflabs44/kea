@@ -1063,7 +1063,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             Some(s.page_view(page, area, taken(&area), &shows))
         }
         (Shown::Page(Which::Tasks, _), _, Some(page)) => {
-            Some(s.tasks_view(page, area, taken(&area)))
+            let is_24 = cx.uses_24_hour_time();
+            Some(s.tasks_view(page, area, taken(&area), is_24))
         }
         _ => None,
     };

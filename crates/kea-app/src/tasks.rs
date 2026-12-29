@@ -8,8 +8,9 @@ use kea_client::{Entry, EntryKind, Giver, Owner, ProjectId, Task, TaskState, Wai
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
 
-use crate::agent::{self, Sign};
+use crate::agent::{self, PICTURE, Sign};
 use crate::button::{self, Is, Rank};
+use crate::clock;
 use crate::draw::{floating, rgb};
 use crate::editor::page::part;
 use crate::footer::ago;
@@ -55,15 +56,14 @@ const WIDE: f32 = 760.0;
 const LIST: f32 = 320.0;
 /// Of a thread: longer lines are hard to read.
 const LONGEST: f32 = 680.0;
-/// The place of the sign of who wrote, and what is between it and the words.
-const BY: f32 = 24.0;
+/// Between the sign of who wrote and the words.
 const GAP: f32 = 12.0;
 /// Of the name of who wrote.
 const HEAD: f32 = 22.0;
 /// Of an entry, to the lines around it. The rows of a text have more room below their letters than the name has above
 /// its own, so both look the same.
-const ABOVE: f32 = 16.0;
-const BELOW: f32 = 14.0;
+const ABOVE: f32 = 20.0;
+const BELOW: f32 = 18.0;
 /// Between the task and its thread.
 const BETWEEN_PARTS: f32 = 24.0;
 /// A brief with more lines or bytes shows its beginning first.
@@ -606,8 +606,8 @@ impl Window {
         }
     }
 
-    /// `at`: its place. `buttons`: as for [`bar`].
-    pub fn tasks_view(&self, page: &Tasks, at: Rect, buttons: (f32, f32)) -> El {
+    /// `at`: its place. `buttons`: as for [`bar`]. `is_24`: the clock of the system has 24 hours.
+    pub fn tasks_view(&self, page: &Tasks, at: Rect, buttons: (f32, f32), is_24: bool) -> El {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let close = cross(format!("Close {NAME}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
@@ -644,7 +644,7 @@ impl Window {
             row()
                 .w_full()
                 .h(room)
-                .children(self.chosen_view(page, at.w, is_narrow))
+                .children(self.chosen_view(page, at.w, is_narrow, is_24))
         } else if is_narrow {
             row().w_full().h(room).child(self.list(page, &groups, at.w))
         } else {
@@ -661,7 +661,7 @@ impl Window {
                 col()
                     .w_full()
                     .h(room)
-                    .children(self.chosen_view(page, width, is_narrow)),
+                    .children(self.chosen_view(page, width, is_narrow, is_24)),
             );
             let all = row().w_full().h_full().label(NAME);
             let all = all.child(list).child(between).child(chosen);
@@ -862,7 +862,7 @@ impl Window {
 
     /// All of the chosen task: its title and state above, and its thread below. Only the long texts come later, below
     /// all else, so that nothing moves.
-    fn chosen_view(&self, page: &Tasks, width: f32, is_narrow: bool) -> Option<El> {
+    fn chosen_view(&self, page: &Tasks, width: f32, is_narrow: bool, is_24: bool) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
         let side = if is_narrow { INNER } else { 32.0 };
@@ -911,8 +911,8 @@ impl Window {
             .child(row().w_full().gap(EDGE).child(words).children(beside))
             .children(below);
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        let body = body.px(side).pt(STEP).pb(32.0);
-        let body = body.children(self.texts(page, id, room));
+        let body = body.pt(STEP).pb(32.0);
+        let body = body.children(self.texts(page, id, (room, side), is_24));
         let all = col().w(width).h_full().child(head);
         Some(all.child(body.scroll(ScrollSpec::default())))
     }
@@ -960,23 +960,34 @@ impl Window {
         (!all.is_empty()).then(|| line.children(all))
     }
 
-    /// The long texts: what the task is, on a ground of its own, and below it the thread.
-    fn texts(&self, page: &Tasks, id: On<u64>, width: f32) -> Option<El> {
+    /// The long texts: what the task is, on a ground of its own, and below it the thread. `room`: how wide they are, and
+    /// what is free beside them.
+    fn texts(&self, page: &Tasks, id: On<u64>, room: (f32, f32), is_24: bool) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
+        let (width, side) = room;
         let whole = match page.whole()? {
             Ok(whole) if page.is_of(id, &whole.task) => whole,
             Ok(_) => return None,
-            Err(why) => return Some(quiet(why, theme).wrap().w(width)),
+            Err(why) => return Some(quiet(why, theme).wrap().w(width).ml(side)),
         };
         let brief = brief(page, &whole.task, width, theme);
         let above = if brief.is_some() { BETWEEN_PARTS } else { 0.0 };
-        let thread = self.thread(id, whole, width, theme);
-        let all = col().key("task-thread").w(width).children(brief);
+        let brief = brief.map(|brief| brief.ml(side));
+        let thread = self.thread(id, whole, room, is_24, theme);
+        let all = col().key("task-thread").w_full().children(brief);
         Some(all.children(thread.map(|thread| thread.pt(above))))
     }
 
     /// The oldest first, with a line between two entries: what each one wrote, what the task waits for, and its result.
-    fn thread(&self, id: On<u64>, whole: &Whole, width: f32, theme: &Theme) -> Option<El> {
+    /// Each day begins with its name.
+    fn thread(
+        &self,
+        id: On<u64>,
+        whole: &Whole,
+        (width, side): (f32, f32),
+        is_24: bool,
+        theme: &Theme,
+    ) -> Option<El> {
         let task = &whole.task;
         let teams = Teams::new(&self.machines);
         // Where the task is now comes after all that was written until then. In the same second, an agent that takes a
@@ -998,20 +1009,15 @@ impl Window {
         if let Some(state) = state {
             said.insert(now, state);
         }
-        if said.is_empty() {
-            return None;
-        }
         let count = match said.len() {
+            0 => return None,
             1 => "1 entry".to_owned(),
             count => format!("{count} entries"),
         };
-        let count = match whole.gone {
-            0 => count,
-            gone => format!("{count}, {gone} older ones are gone"),
-        };
-        let line = between(theme).grow(1.0);
-        let head = row().w_full().gap(GAP).items_center();
-        let head = head.child(quiet(&count, theme).nowrap()).child(line);
+        let gone = (whole.gone > 0).then(|| {
+            let gone = format!("{} older entries are gone", whole.gone);
+            quiet(&gone, theme).ml(side).mt(STEP)
+        });
 
         let doer = match (task.by(), &task.does_there) {
             (_, Some(there)) => Giver::There {
@@ -1020,12 +1026,17 @@ impl Window {
             (Some(pane), None) => Giver::Pane { from: pane },
             (None, None) => Giver::Nobody {},
         };
-        let room = width - BY - GAP;
-        let parts = said.iter().enumerate().map(|(nth, said)| {
+        let room = width - PICTURE - GAP;
+        // Quieter than the name above it.
+        let mut words = theme.clone();
+        words.colours.ink = resting(theme);
+        let today = clock::here(self.time);
+        let mut day = None;
+        let parts = said.iter().map(|said| {
             let (by, since, word, says) = match said {
                 Said::Entry(entry) => {
                     let key = format!("task-entry-{}", entry.number);
-                    let says = written(&key, &entry.text, room, theme);
+                    let says = written(&key, &entry.text, room, &words);
                     let is_open = entry.kind == EntryKind::Question && !whole.has_answer(entry);
                     let open = is_open.then(|| quiet("No answer yet", theme).mt(4.0));
                     let word = match entry.kind {
@@ -1037,11 +1048,11 @@ impl Window {
                     (&entry.by, entry.since, word, says)
                 }
                 Said::Result(report) => {
-                    let says = written("task-result", report, room, theme);
+                    let says = written("task-result", report, room, &words);
                     (&doer, task.since, Some("Result"), says)
                 }
                 Said::Awaited { what, why } => {
-                    let why = why.map(|why| written("task-why", why, room, theme));
+                    let why = why.map(|why| written("task-why", why, room, &words));
                     let what = quiet(what, theme).wrap().w_full();
                     (
                         &doer,
@@ -1051,23 +1062,31 @@ impl Window {
                     )
                 }
             };
+            let at = clock::here(since);
             let name = wrote(&teams, &self.machines, id.machine, by);
             let name = text(name).font(theme.title).color(rgb(theme.ink));
             let head = row().w_full().h(HEAD).gap(STEP).items_center();
             let head = head
                 .child(name.min_w(0.0).truncate())
                 .children(word.map(|word| kind(word, theme)))
-                .child(quiet(&ago(since, self.time), theme).nowrap());
-            let sign = el().w(BY).h(HEAD);
-            let sign = sign.child(self.sign_of(&teams, id.machine, by));
+                .child(quiet(&at.time(is_24), theme).nowrap());
+            let sign = self.sign_of(&teams, id.machine, by, theme);
             let message = col().w(room).gap(2.0).child(head).child(says);
-            let entry = row().w_full().pt(ABOVE).pb(BELOW).gap(GAP);
-            let line = (nth > 0).then(|| between(theme).w_full());
-            let entry = entry.child(sign).child(message);
-            col().w_full().children(line).child(entry)
+            let entry = row().w_full().px(side).pt(ABOVE).pb(BELOW).gap(GAP);
+            let entry = entry.hover_fill(ground::hover(theme));
+            let line = match day.replace(at.day) {
+                Some(before) if before == at.day => between(1.0, theme).w(width),
+                None => day_line(&at.date(&today), Some(&count), theme).w(width),
+                Some(_) => day_line(&at.date(&today), None, theme).w(width),
+            };
+            let part = col().w_full().child(line.ml(side));
+            part.child(entry.child(sign).child(message))
         });
-        let parts: Vec<_> = parts.collect();
-        Some(col().w_full().child(head).children(parts))
+        let mut parts: Vec<_> = parts.collect();
+        if let Some(gone) = gone {
+            parts.insert(0, gone);
+        }
+        Some(col().w_full().children(parts))
     }
 
     /// What a task waits for. A question in its thread says it there.
@@ -1087,18 +1106,17 @@ impl Window {
     }
 
     /// The sign of who wrote something: of the agent in that pane, or of the person.
-    fn sign_of(&self, teams: &Teams, at: At, by: &Giver) -> El {
-        let theme = &self.theme.on(&self.theme.grounds.page);
+    fn sign_of(&self, teams: &Teams, at: At, by: &Giver, theme: &Theme) -> El {
         let sign = match by {
             Giver::Nobody {} => {
-                let you = rune::icon(&YOU, layout::icon::FULL).color(rgb(theme.ink));
-                return el().size(20.0, 20.0).center().child(you);
+                let you = rune::icon(&YOU, 22.0).color(rgb(theme.ink));
+                return agent::pictured(you, theme);
             }
             Giver::Pane { .. } | Giver::There { .. } => team::giver(&self.machines, at, by)
                 .and_then(|pane| teams.sign(pane))
                 .filter(|sign| sign.is_agent()),
         };
-        sign.unwrap_or(Sign::Agent).view(None, true, theme)
+        sign.unwrap_or(Sign::Agent).picture(theme)
     }
 }
 
@@ -1114,9 +1132,34 @@ fn quiet(says: &str, theme: &Theme) -> El {
     says.color(rgb(theme.quiet))
 }
 
-/// The line between two entries: as thick as those of a table in one, so that it is no weaker.
-fn between(theme: &Theme) -> El {
-    el().h(LINE).fill(ground::hair(theme))
+/// The line between two entries: as thick as those of a table in one, so that it is no weaker. `times`: how much of the
+/// colour of a thin line it has.
+fn between(times: f32, theme: &Theme) -> El {
+    let line = theme.ground.line;
+    let share = (line.share * times).min(1.0);
+    el().h(LINE).fill(rgb(line.color).alpha(share))
+}
+
+/// Where a day begins: its name, in the middle of a line that is stronger than the one between two entries. `count`:
+/// what stands at its left.
+fn day_line(day: &str, count: Option<&str>, theme: &Theme) -> El {
+    let half = || row().w(0.0).grow(1.0).items_center();
+    let line = || between(2.0, theme).grow(1.0);
+    let count = count.map(|count| quiet(count, theme).nowrap().mr(GAP));
+    let name = text(day.to_owned()).font(theme.strong);
+    let name = row()
+        .h(layout::BUTTON)
+        .px(EDGE)
+        .items_center()
+        .radius(layout::BUTTON / 2.0)
+        .child(name.color(rgb(theme.ink)).nowrap());
+    row()
+        .items_center()
+        // The ground under the mouse does not touch the name.
+        .py(STEP)
+        .child(half().children(count).child(line()))
+        .child(ground::outlined(name, theme))
+        .child(half().child(line()))
 }
 
 /// Which kind of entry it is, when it is more than a note.
