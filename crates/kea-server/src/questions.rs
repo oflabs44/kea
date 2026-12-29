@@ -101,6 +101,7 @@ impl Model {
                     Is::Answered(_) => None,
                 },
                 model: None,
+                context: None,
                 since: Some(asked.since),
             };
             match at {
@@ -109,7 +110,9 @@ impl Model {
             }
         }
         for status in &mut statuses {
-            status.reported.model = self.models.get(&status.pane).cloned();
+            let linked = self.linked.get(&status.pane).cloned().unwrap_or_default();
+            status.reported.model = linked.model;
+            status.reported.context = linked.context;
         }
         statuses
     }

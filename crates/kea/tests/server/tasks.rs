@@ -1060,3 +1060,37 @@ server.sendall(open(name + ".ask", "rb").read())
         assert_eq!(tasks.as_array().unwrap().len(), 1, "{what}");
     }
 }
+
+#[test]
+fn what_is_for_a_giver_that_is_gone_goes_to_the_orchestrator_and_else_to_the_person_in_one_line() {
+    let (home, _server) = home();
+    let (giver, worker, lead) = (agent(&home), agent(&home), agent(&home));
+    let task = between(&home, giver, worker, "Prices");
+    home.run(&["pane", "orchestrator", &lead.to_string()]);
+    reads(&home, lead);
+    home.run(&["pane", "end", &giver.to_string()]);
+    eventually("the orchestrator has it", || {
+        state(&home, task)["from"] == lead
+    });
+
+    let asked = does(&home, worker, &format!("task ask {task} 'Per line?'"))["entry"].clone();
+    let text = reads(&home, lead);
+    let question = format!("question {asked} to you in task {task}");
+    assert!(text.contains(&question), "{text}");
+    assert_eq!(list(&home), Vec::<Value>::new());
+
+    home.run(&["pane", "end", &lead.to_string()]);
+    let text = home.path.join("question");
+    fs::write(
+        &text,
+        "## Round **per** `line`?\n\n- [the rule](https://x.test/a) says so\n",
+    )
+    .unwrap();
+    does(
+        &home,
+        worker,
+        &format!("task ask {task} - <'{}'", text.display()),
+    );
+    eventually("the person hears it", || !list(&home).is_empty());
+    assert_eq!(list(&home)[0]["text"], "A question: Round per line?");
+}

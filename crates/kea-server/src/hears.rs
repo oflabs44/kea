@@ -44,6 +44,31 @@ impl Hears {
         HEARS.try_with(|hears| hears.of(project)).unwrap_or(true)
     }
 
+    /// Lets `hide` take out what the caller of this command does not hear of. It gets the computer of the caller.
+    pub fn caller_hides(hide: impl FnOnce(Option<&MachineId>)) {
+        let _ = HEARS.try_with(|hears| match hears {
+            Hears::All => {}
+            Hears::Account(to) => hide(to.as_ref()),
+        });
+    }
+
+    /// Whether what is open must end, because its pane is now in a project that is hidden.
+    pub fn hides_pane(&self, core: &Core, pane: &PaneName) -> bool {
+        *self != Hears::All && self.pane(core, pane.clone()).is_err()
+    }
+
+    /// The same for a picker. One whose question is gone goes on until the client closes it.
+    pub fn hides_pick(&self, core: &Core, of: &(PickSource, Option<ProjectId>)) -> bool {
+        let (source, project) = of;
+        let pane = match source {
+            PickSource::Question(id) => core.look(|model| model.pane_that_asks(*id)).ok(),
+            PickSource::List(pane) => Some(*pane),
+            _ => None,
+        };
+        pane.is_some_and(|pane| self.hides_pane(core, &PaneName::Id(pane)))
+            || *self != Hears::All && project.is_some_and(|project| !self.has(core, project))
+    }
+
     /// Whether the connection may ask this. What is hidden is refused as what is not there.
     pub fn allow(&self, core: &Core, ask: &Ask) -> Result<(), Refusal> {
         match self {
@@ -62,15 +87,14 @@ impl Hears {
             | Ask::Caller(_)
             | Ask::ListCommands {}
             | Ask::DescribeCommand { .. }
-            | Ask::Connections { .. }
-            | Ask::Peek { .. }
-            | Ask::Connect { .. }
             | Ask::Lend(_)
             | Ask::Join { .. }
             | Ask::Earlier { .. }
             | Ask::SendDrop { .. }
             | Ask::Unknown => Ok(()),
             Ask::GetState {} | Ask::Subscribe { .. } => not_here(),
+            // The machines of the settings here, and each question tries to reach them.
+            Ask::Connections { .. } | Ask::Peek { .. } | Ask::Connect { .. } => not_here(),
             Ask::Attach { pane, .. }
             | Ask::AttachEditor { pane, .. }
             | Ask::BeginDrop { pane, .. } => self.pane(core, pane.clone()),
