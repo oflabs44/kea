@@ -1081,7 +1081,7 @@ impl Window {
             let line = match is_new_day {
                 true => {
                     let own = times[nth..].iter().take_while(|one| one.day == at.day);
-                    day_line(&at.date(&today), own.count(), side, theme)
+                    day_line(&at.date(&today), own.count(), theme)
                 }
                 false => between(1.0, theme).w_full(),
             };
@@ -1132,10 +1132,11 @@ fn between(times: f32, theme: &Theme) -> El {
     el().h(LINE).fill(rgb(line.color).alpha(share))
 }
 
-/// Where a day begins: its name at the edge of the entries, in a line that is stronger than the one between two of them.
-/// `count`: how many entries it has. `side`: how far the entries are from the edge of the page.
-fn day_line(day: &str, count: usize, side: f32, theme: &Theme) -> El {
-    let line = || between(2.0, theme);
+/// Where a day begins: its name and how many entries it has, in the middle of a line that is stronger than the one
+/// between two of them.
+fn day_line(day: &str, count: usize, theme: &Theme) -> El {
+    let half = || row().w(0.0).grow(1.0).items_center();
+    let line = || between(2.0, theme).grow(1.0);
     let count = match count {
         1 => "1 entry".to_owned(),
         count => format!("{count} entries"),
@@ -1152,10 +1153,10 @@ fn day_line(day: &str, count: usize, side: f32, theme: &Theme) -> El {
         .items_center()
         // The ground under the mouse does not touch the name.
         .py(STEP)
-        .child(line().w(side))
+        .child(half().child(line()))
         .child(ground::outlined(name, theme))
-        .child(quiet(&count, theme).nowrap().mx(GAP))
-        .child(line().grow(1.0))
+        .child(quiet(&count, theme).nowrap().ml(GAP))
+        .child(half().child(line().ml(GAP)))
 }
 
 /// Which kind of entry it is, when it is more than a note.
