@@ -90,3 +90,15 @@ export const fresh = async (_: unknown, kea: Kea) => void (await page.fresh(kea)
 export const newest = async (_: unknown, kea: Kea) => void (await page.newest(kea));
 export const older = async ({ not = false }: { not?: boolean }, kea: Kea) => void (await page.older(kea, not));
 export const read_log = async ({ check }: { check: string }, kea: Kea) => void (await page.readLog(kea, check));
+
+/** Only while a pane shows the page. */
+export function start(kea: Kea) {
+	let isBusy = false;
+	setInterval(async () => {
+		if (isBusy) return;
+		isBusy = true;
+		// What fails at GitHub stands on the page. Kea itself can be away for a moment while it starts.
+		await page.look(kea).catch(() => {});
+		isBusy = false;
+	}, 10_000);
+}

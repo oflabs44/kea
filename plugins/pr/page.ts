@@ -1,6 +1,6 @@
 // What the page shows. The state has only that: the list, one pull request, and the drafts.
 
-import { type Agent, agents, follow, type Kept, nameOf } from "./act.ts";
+import { type Agent, agents, ask, follow, type Kept, nameOf, panes } from "./act.ts";
 import type { Kea } from "./github.ts";
 import * as read from "./read.ts";
 
@@ -228,3 +228,26 @@ export async function readLog(kea: Kea, check: string) {
 		await mine({ is: "failed", why: whyOf(error), at: now() }, "");
 	}
 }
+
+// ---- By itself ----
+
+/** In seconds. GitHub allows 5,000 points in an hour, and one look takes fewer than ten. */
+const EVERY = { calm: 60, running: 30 };
+
+/** Somebody can see it: a pane has the view. */
+async function isOpen(kea: Kea) {
+	const { projects } = await ask(kea, "kea project list --json");
+	return panes(projects).some(({ content }) => content.view?.plugin === "pr");
+}
+
+/** Reads again what shows, while it is open. After a failure it tries again as calmly. */
+export async function look(kea: Kea) {
+	const { page, list, open } = whole(await kea.state.get());
+	const load = page === "pull" && open ? open.load : list.load;
+	const isRunning = page === "pull" && open?.checks.some(({ state }) => state === "running");
+	const every = isRunning ? EVERY.running : EVERY.calm;
+	// `loading` can be from before a new start of Kea, so it does not count when nothing came of it.
+	const isDue = load.is === "loading" ? now() - began > every : now() - load.at >= every;
+	if (isDue && (await isOpen(kea))) await fresh(kea);
+}
+const began = now();

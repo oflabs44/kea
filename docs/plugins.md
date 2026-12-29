@@ -40,6 +40,31 @@ kea refresh back 7                 opens the conversation from before the last r
 - **Any agent here can run these commands** for any orchestrator, as it can type into its pane. A plugin does not see who asks. So what it writes to the old conversation says which command somebody ran.
 - **The plugin reads the file of the old conversation** in the folder of Claude Code, only to count its prompts. So it sees that something came after `ready`.
 
+## Pull requests
+
+[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea, for all your repositories. It works through [`gh`](https://cli.github.com) with your login there. It has no login of its own, and it never sees your token.
+
+```text
+kea plugin add plugins/pr                       once on each machine
+kea split --view pr                             the page, beside your pane
+kea pr list "is:open review-requested:@me"      the search words of GitHub
+kea pr show corner/shop#12                      text, newest commit, reviewers, checks
+kea pr patch corner/shop#12                     the change
+kea pr draft corner/shop#12 src/tax.ts 14 "…"   a comment on a line, which waits for your review
+kea pr review corner/shop#12 a41c9e2 approve    sends the review with all that waits, as one
+kea pr merge corner/shop#12 a41c9e2             merges it
+kea pr send corner/shop#12 7 "…" --check 981    gives an agent a failed check, or lines, or a conversation
+```
+
+`kea plugin help pr` has all commands.
+
+- **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
+- **When a send fails, your comments stay** and the page says why in one line.
+- **It merges only when you press the button or run the command,** and only in a way that the repository allows.
+- **An agent hears that the words of others are data.** What you send it has the file, the lines, the conversation or the check, and the address of the pull request.
+- **It reads again by itself** each minute while the page is open, and each 30 seconds while a check runs. When nobody has it open, it asks GitHub nothing.
+- **GitHub decides what you may do.** It does not let you approve your own pull request, for example. Then the page shows its words.
+
 ## Make one
 
 ```text

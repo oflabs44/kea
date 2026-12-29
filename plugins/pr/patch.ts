@@ -26,27 +26,42 @@ export async function patch(kea: Kea, name: string, commit?: string, only = fals
 	return joined(kea, path);
 }
 
-/** File by file, for a change that GitHub does not give as one patch. It leaves out the lines of the largest files. */
+/** The compare of GitHub names so many files at most. */
+const MOST_FILES = 300;
+
+/** File by file, for a change that GitHub does not give as one patch. Each file stands there, and what has no room or what
+ *  GitHub keeps back is named in the place of its lines. */
 async function joined(kea: Kea, path: string): Promise<string> {
 	const ran = await kea.run(EACH_FILE, { path });
 	if (ran.output === "") throw why(ran);
-	let all = "";
-	for (const line of ran.output.split("\n")) {
+	const heads: string[] = [];
+	let [all, count, isCut] = ["", 0, false];
+	for (const line of ran.output.trimEnd().split("\n")) {
 		let file;
 		try {
 			file = JSON.parse(line);
 		} catch {
-			continue; // The end, or what `head` cut.
+			isCut = true; // By `head`.
+			continue;
 		}
+		count++;
 		const { filename, status, previous_filename: before = null, patch: lines = null } = file;
-		const [old, now] = [`a/${before ?? filename}`, `b/${filename}`];
-		const kind = status === "added" ? "new file mode 100644\n" : status === "removed" ? "deleted file mode 100644\n" : before ? `rename from ${before}\nrename to ${filename}\n` : "";
-		const sides = lines === null ? "" : `--- ${status === "added" ? "/dev/null" : old}\n+++ ${status === "removed" ? "/dev/null" : now}\n${lines}\n`;
-		const next = `diff --git ${old} ${now}\n${kind}${sides}`;
-		if (all.length + next.length < MOST * 0.95) all += next;
+		const [old, now] = [spelled(`a/${before ?? filename}`), spelled(`b/${filename}`)];
+		const kind = status === "added" ? "new file mode 100644\n" : status === "removed" ? "deleted file mode 100644\n" : before ? `rename from ${spelled(before)}\nrename to ${spelled(filename)}\n` : "";
+		const head = `diff --git ${old} ${now}\n${kind}`;
+		const sides = `--- ${status === "added" ? "/dev/null" : old}\n+++ ${status === "removed" ? "/dev/null" : now}\n${lines}\n`;
+		const hasRoom = all.length + head.length + sides.length < MOST * 0.9;
+		if (lines !== null && hasRoom) all += head + sides;
+		else heads.push(`${head}${LEFT_OUT}\n`);
 	}
-	return all;
+	const isWhole = !isCut && count < MOST_FILES;
+	return all + heads.join("") + (isWhole ? "" : "More files are changed than this patch has. See them at GitHub\n");
 }
+/** No line of a patch, so a program that reads it goes on. */
+const LEFT_OUT = "Its lines are left out: a binary file, or too large. See it at GitHub";
+
+/** As Git writes a name that has more than plain letters. */
+const spelled = (name: string) => (/[\x00-\x1f"\\\x7f]/.test(name) ? JSON.stringify(name).replace(/\\u00(..)/g, (_, hex) => `\\${parseInt(hex, 16).toString(8).padStart(3, "0")}`) : name);
 
 // ---- Lines ----
 
@@ -90,7 +105,7 @@ function named(line: string): string {
 	if (!name.startsWith('"')) return name.slice(2);
 	const bytes: number[] = [];
 	const inner = name.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/g);
-	const signs: Record<string, string> = { n: "\n", t: "\t" };
+	const signs: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
 	for (const [, octal, sign, plain] of inner) {
 		if (octal) bytes.push(parseInt(octal, 8));
 		else bytes.push(...Buffer.from(plain ?? signs[sign] ?? sign));
