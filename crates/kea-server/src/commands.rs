@@ -78,7 +78,7 @@ pub fn all() -> Registry {
     all.add_work(
         "project.open",
         "Go to the project that has a folder, or make one with the name of the folder. It has a tab then: \
-         a new one has an empty pane",
+         a new one starts its orchestrator there, `claude`",
         project_open,
     );
     all.add("project.list", "Show every project", project_list);
