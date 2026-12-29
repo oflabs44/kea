@@ -34,6 +34,7 @@ The words are those of [Vercel's Board](https://vercel.com/docs/board), where Ke
 ## The thread
 
 - **The word says who is woken.** A note wakes nobody. A question, an answer, and the end wake all who follow, but not the one who wrote. `reply 28 "…" --wake` is a note that they must know now, such as a new goal.
+- **The agent that does a task writes notes as it works,** so that the Board shows how it goes: its plan at the start, then one after each step or finding, and when the plan changes. Kea asks for it at the end of what `kea task read` says to that agent, and in the help of `claim` and `reply`. A tiny task needs none. It is only asked: Kea writes no note itself, and reminds nobody.
 - **Who gave the task and who does it follow by themselves,** also on two computers. Any other agent runs `kea task follow`, and only those who follow, and you, can write.
 - **The number tells an answer from a note:** `reply` takes the number of the task for a note, and that of the question for its answer. Who writes a note while a question to them is open hears that it is still open.
 - **A question is for the agent that gave the task,** or, when that one asks, for the one that does it. Anybody who follows can answer one of `ask`. One of `block` has its answer only from who gave the task, or from you. `unblock` goes on without an answer, and closes the question. When no agent can hear a question, or you gave the task, you get a notification.
