@@ -1,12 +1,54 @@
 //! `kea conversation show`: the parts of a conversation one after the other, so that a large one is never in memory.
+//! And the list of what Kea saved.
 
 use std::io::{self, ErrorKind, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use kea_client::conversation::{Asked, End, Entry, FORM, Head, Output, What};
+use kea_client::conversation::{Asked, End, Entry, FORM, Head, Output, Saved, What};
 use kea_client::{Connection, Error};
 use serde_json::{Map, Value};
 
-use crate::cli::{clean, folder};
+use crate::cli::{Side, ago, clean, columns, folder};
+
+const TITLE: usize = 60;
+
+pub fn list(all: Vec<Saved>) -> String {
+    if all.is_empty() {
+        return "No saved conversations.\n".to_owned();
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_secs());
+    let head = ["ID", "AGENT", "PANE", "SAVED", "SIZE", "TITLE"];
+    let mut rows = vec![head.map(str::to_owned)];
+    let mut lacks = String::new();
+    for saved in all {
+        let title = saved.title.map_or("-".to_owned(), |title| clean(&title));
+        rows.push([
+            clean(&saved.id),
+            clean(&saved.agent),
+            (saved.pane).map_or("-".to_owned(), |pane| pane.0.to_string()),
+            ago(now.saturating_sub(saved.at)),
+            size(saved.bytes),
+            match title.char_indices().nth(TITLE) {
+                Some((end, _)) => format!("{}…", &title[..end]),
+                None => title,
+            },
+        ]);
+        if let Some(why) = saved.lacks {
+            let id = clean(&saved.id);
+            lacks += &format!("{id}: {}\n", clean(&why));
+        }
+    }
+    use Side::{Left, Right};
+    columns(&rows, [Left, Left, Right, Left, Right, Left]) + &lacks
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
+        _ => format!("{} MB", bytes / 1_000_000),
+    }
+}
 
 /// Prints it as it comes. `json`: the lines of the form, as they are. The inner error is of the output.
 pub async fn show(

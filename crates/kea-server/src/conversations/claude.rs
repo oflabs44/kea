@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 /// The longest line that is read. The longest one seen had 3 MB, with a picture.
 const MOST_LINE: u64 = 64 << 20;
 /// The most of an output that has a file of its own. The longest one seen had 7 MB.
-const MOST_OUTPUT: u64 = 32 << 20;
+pub const MOST_OUTPUT: u64 = 32 << 20;
 
 /// Why there is no conversation. No text of the file is in it: that can be a secret.
 #[derive(Debug)]
@@ -65,13 +65,19 @@ impl From<Unreadable> for Fault {
     }
 }
 
+/// A long output that was saved, by the name of its file.
+pub type SavedOutput = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
+
 /// Where the lines are that count.
 pub struct Index {
+    /// For one that the agent deleted.
+    outputs: Option<SavedOutput>,
     path: PathBuf,
     file: File,
     /// Of the file, when somebody began to read it. What comes later is not in it.
     len: u64,
     head: Head,
+    title: Option<String>,
     lines: Vec<Line>,
     steps: Vec<Step>,
     /// The line with the result of each tool.
@@ -126,6 +132,10 @@ struct Sketch<'a> {
     attachment: Option<&'a RawValue>,
     #[serde(borrow)]
     sessions: Option<&'a RawValue>,
+    #[serde(borrow)]
+    ai_title: Option<&'a RawValue>,
+    #[serde(borrow)]
+    custom_title: Option<&'a RawValue>,
 }
 
 /// What the second pass reads of a line that counts.
@@ -346,7 +356,7 @@ fn is_bookkeeping(kind: &str, more: Option<&str>) -> bool {
 }
 
 /// Only a file. It can be a pipe, and nobody writes to it.
-fn open(path: &Path, more: i32) -> io::Result<File> {
+pub fn open(path: &Path, more: i32) -> io::Result<File> {
     let file = (OpenOptions::new().read(true))
         .custom_flags(libc::O_NONBLOCK | more)
         .open(path)?;
@@ -436,6 +446,8 @@ struct Pass {
     folders: BTreeMap<u32, String>,
     folder: Option<String>,
     from: Vec<(String, String)>,
+    /// The one that the person gave, and the one that Claude Code made.
+    titles: [Option<String>; 2],
 }
 
 impl Pass {
@@ -460,6 +472,10 @@ impl Pass {
             let all: Vec<From> = serde_json::from_str(sessions.get()).unwrap_or_default();
             self.from
                 .extend(all.into_iter().map(|from| (from.id, from.via)));
+        }
+        for (own, title) in (self.titles.iter_mut()).zip([sketch.custom_title, sketch.ai_title]) {
+            let title = title.and_then(|title| serde_json::from_str(title.get()).ok());
+            *own = title.or(own.take());
         }
         let is_said = matches!(&*sketch.kind, "user" | "assistant");
         let Some(uuid) = sketch.uuid else {
@@ -638,6 +654,13 @@ impl Index {
         Ok(Index::from(path, file, most, pass))
     }
 
+    pub fn or_saved(self, outputs: SavedOutput) -> Index {
+        Index {
+            outputs: Some(outputs),
+            ..self
+        }
+    }
+
     fn from(path: &Path, file: File, len: u64, mut pass: Pass) -> Index {
         let mut steps = vec![Step::Head];
         let mut folder = None;
@@ -673,6 +696,7 @@ impl Index {
         let mut from = pass.from.into_iter();
         let parent = from.find(|(from, via)| via == "resume" && *from != id);
         Index {
+            outputs: None,
             path: path.to_owned(),
             file,
             len,
@@ -683,6 +707,7 @@ impl Index {
                 parent: parent.map(|(from, _)| from),
                 folder: folder.map(Text::Utf8),
             },
+            title: pass.titles.into_iter().flatten().next(),
             lines: pass.lines,
             steps,
             results: pass.results,
@@ -691,6 +716,58 @@ impl Index {
 
     pub fn len(&self) -> u64 {
         self.len
+    }
+
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// How many steps come before the words about what is left out. Those change with each new line, and what is before
+    /// them mostly stays.
+    pub fn body(&self) -> usize {
+        let is_end = |step: &Step| matches!(step, Step::Skipped(..));
+        self.steps
+            .iter()
+            .position(is_end)
+            .unwrap_or(self.steps.len())
+    }
+
+    /// The pictures of a step, by the names that the form has for them.
+    pub fn pictures(&self, step: usize) -> Result<Vec<(String, Vec<u8>)>, Unreadable> {
+        let Some(Step::Line(line)) = self.steps.get(step) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        let mut lines = vec![*line];
+        while let Some(line) = lines.pop() {
+            let bytes = self.read(line)?;
+            let whole: Whole = match parse(&bytes) {
+                Ok(whole) => whole,
+                Err(Fault::Odd) => continue,
+                Err(Fault::Stop(why)) => return Err(why),
+            };
+            let queued = whole.attachment.and_then(|queued| queued.prompt);
+            let content = whole.message.map(|message| message.content).or(queued);
+            let mut inner: Vec<_> = content.and_then(blocks).unwrap_or_default();
+            while let Some(block) = inner.pop() {
+                match (&*block.kind, &block.source) {
+                    ("image", Some(picture)) => found.extend(picture.read()),
+                    ("tool_result", _) => {
+                        inner.extend(block.content.and_then(blocks).unwrap_or_default());
+                    }
+                    ("tool_use", _) => {
+                        let id = block.id.as_deref();
+                        lines.extend(id.and_then(|id| self.results.get(id)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn is_of(&self, path: &Path, len: u64) -> bool {
@@ -883,9 +960,14 @@ impl Index {
     fn kept(&self, path: &str, size: Option<u64>) -> Option<(String, bool)> {
         let name = Path::new(path).file_name()?;
         let folder = self.path.with_extension("").join("tool-results");
-        let file = open(&folder.join(name), libc::O_NOFOLLOW).ok()?;
-        let mut bytes = Vec::new();
-        file.take(MOST_OUTPUT).read_to_end(&mut bytes).ok()?;
+        let bytes = match open(&folder.join(name), libc::O_NOFOLLOW) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(MOST_OUTPUT).read_to_end(&mut bytes).ok()?;
+                bytes
+            }
+            Err(_) => self.outputs.as_ref()?(name.to_str()?)?,
+        };
         let cut = size.is_some_and(|size| (bytes.len() as u64) < size)
             || bytes.len() as u64 == MOST_OUTPUT;
         Some((String::from_utf8_lossy(&bytes).into_owned(), cut))
@@ -916,7 +998,7 @@ fn text_of(blocks: Vec<Block>) -> (String, Vec<String>) {
     let (mut texts, mut pictures) = (Vec::new(), Vec::new());
     for block in blocks {
         match (&*block.kind, block.source) {
-            ("image", Some(picture)) => pictures.extend(name_of(&picture)),
+            ("image", Some(picture)) => pictures.extend(picture.read().map(|(name, _)| name)),
             ("tool_result", _) => {}
             // A tool that the agent found with its search for tools.
             ("tool_reference", _) => texts.extend(block.tool_name),
@@ -926,21 +1008,24 @@ fn text_of(blocks: Vec<Block>) -> (String, Vec<String>) {
     (texts.join("\n"), pictures)
 }
 
-fn name_of(picture: &Picture) -> Option<String> {
-    let data = picture.data.as_deref()?;
-    let bytes = STANDARD.decode(data).unwrap_or_else(|_| data.into());
-    let hash: String = (Sha256::digest(&bytes).iter().take(8))
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let kind = picture.media_type.as_deref().unwrap_or_default();
-    let ending = match kind {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        _ => "bin",
-    };
-    Some(format!("{hash}.{ending}"))
+impl Picture<'_> {
+    /// With its name.
+    fn read(&self) -> Option<(String, Vec<u8>)> {
+        let data = self.data.as_deref()?;
+        let bytes = STANDARD.decode(data).unwrap_or_else(|_| data.into());
+        let hash: String = (Sha256::digest(&bytes).iter().take(8))
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let kind = self.media_type.as_deref().unwrap_or_default();
+        let ending = match kind {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "bin",
+        };
+        Some((format!("{hash}.{ending}"), bytes))
+    }
 }
 
 /// A command that the person typed for Claude Code itself or for a shell, or what it printed.

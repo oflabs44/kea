@@ -24,7 +24,7 @@ use crate::Others;
 use crate::claude::Claude;
 use crate::cloud::Cloud;
 use crate::commands;
-use crate::conversations::Reads;
+use crate::conversations::{Reads, Saves};
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
@@ -69,6 +69,7 @@ pub struct Core {
     pub watches: Watches,
     pub resumes: Resumes,
     pub conversations: Reads,
+    pub saves: Saves,
     /// The screens of all terminals.
     pub engine: Engine,
     /// What the clients get of them.
@@ -199,6 +200,7 @@ impl Core {
             messages,
             watches: Watches::default(),
             conversations: Reads::default(),
+            saves: Saves::new(&starter.folder),
             resumes: Resumes::load(&starter.folder)?,
             login: Arc::new(login),
             engine: Engine::start(mark::open(&starter.folder)?)?,

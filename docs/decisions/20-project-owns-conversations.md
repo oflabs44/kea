@@ -47,7 +47,7 @@ Two smaller points can still change: saving begins on the day it is built, and K
 | README, notes, tasks, and threads of a remote project are in the account | Built |
 | Servers talk to each other directly | Built |
 | The common form, read from the file of Claude Code | Built: `kea conversation show` |
-| Saving conversations, in both forms | **Not built.** Kea only knows the command with which an agent goes on, such as `claude --resume …`, and that finds the file only on the computer where the agent ran |
+| Saving conversations, in both forms | Built for Claude Code, on the computer where it ran: `kea conversation list` and `open`. **Not built:** sending them to the account, Codex, and Pi |
 | The list of what is active where, and the lock | **Not built** |
 | Saving code that is not pushed | **Not built** |
 | Transfer | **Not built** |

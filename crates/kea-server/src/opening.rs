@@ -103,6 +103,20 @@ fn change(core: &Core, pane: PaneId, change: impl FnOnce(&mut State)) {
     }
 }
 
+/// Whether it can still open there: the agent did not end meanwhile.
+fn is_on(one: &Opening) -> bool {
+    !matches!(&one.state, State::Left(link) if !link.lives())
+}
+
+/// The pane where this conversation opens just now.
+pub fn pane_for(core: &Core, conversation: &str) -> Option<PaneId> {
+    let all = &core.messages.openings;
+    let all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = all.iter().filter(|one| is_on(one));
+    all.find(|one| one.conversation == conversation)
+        .map(|one| one.pane)
+}
+
 /// For this link: what it opens now. It gets it once.
 pub fn take(core: &Core, link: &Link) -> Option<String> {
     let all = &core.messages.openings;
@@ -241,7 +255,7 @@ async fn open(core: Arc<Core>, args: Opens) -> Result<Answer<Before>, Refusal> {
     let asks = {
         let all = &core.messages.openings;
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|one| !matches!(&one.state, State::Left(link) if !link.lives()));
+        all.retain(is_on);
         if all
             .iter()
             .any(|one| one.pane == pane || one.conversation == conversation)

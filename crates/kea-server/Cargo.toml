@@ -13,6 +13,7 @@ kea-claude.workspace = true
 kea-protocol.workspace = true
 kea-nvim.workspace = true
 kea-term.workspace = true
+flate2.workspace = true
 frizbee.workspace = true
 grep-matcher.workspace = true
 grep-regex.workspace = true

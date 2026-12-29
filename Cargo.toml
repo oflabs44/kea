@@ -62,6 +62,9 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 notify = "9.0.1"
 # The checksum of the Node for plugins. The build of libghostty-vt has the same version.
 sha2 = "0.10.9"
+# Packs the saved conversations. gzip, so that any other program can read them too. In Rust, as the build of
+# libghostty-vt has it.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # Names of panes: `é` is one character or two, and nobody sees which.
 unicode-normalization = "0.1.26"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

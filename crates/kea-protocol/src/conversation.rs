@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::state::PaneId;
 use crate::text::Text;
 
 /// The version of this form. It grows when an old reader would understand something wrong. A new kind of entry, or a new
@@ -123,6 +124,33 @@ pub struct Choice {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+}
+
+/// A conversation that Kea saved, as a list has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    /// The agent's own ID of it.
+    pub id: String,
+    /// Such as `claude`.
+    pub agent: String,
+    /// What the person or the agent called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Where it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Text>,
+    /// When something new was saved last, in seconds since 1970.
+    pub at: u64,
+    /// The bytes that the agent wrote.
+    pub bytes: u64,
+    /// The bytes that it takes on the disk of Kea, packed.
+    pub packed: u64,
+    /// The pane whose agent has it now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// What of it is not here, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks: Option<String>,
 }
 
 #[cfg(test)]
