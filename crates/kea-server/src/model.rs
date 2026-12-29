@@ -1806,6 +1806,16 @@ impl Model {
         }
     }
 
+    /// The same for a task of this project, which can go to other computers.
+    pub fn who_for(&self, pane: PaneId, of: ProjectId) -> Option<Who> {
+        let who = self.who_in(pane)?;
+        let project = &self.projects[self.find(pane).ok()?.0.project()];
+        Some(Who {
+            is_private: project.id != of && project.place.is_local(),
+            ..who
+        })
+    }
+
     /// As the sidebar shows it. `None`: the pane is gone.
     pub fn who_in(&self, pane: PaneId) -> Option<Who> {
         let (place, found) = self.find(pane).ok()?;
@@ -1825,6 +1835,7 @@ impl Model {
             name: (found.name.clone())
                 .or_else(|| names.find_map(|name| name.trim().to_owned().try_into().ok())),
             app: says.and_then(|says| Some(messages::short_app(says.reported.app.as_deref()?))),
+            is_private: false,
         })
     }
 

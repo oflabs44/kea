@@ -94,9 +94,16 @@ pub fn remember(tasks: &mut Arc<Vec<Task>>, model: &Model) {
         if is_done(task) && !known.is_unknown() {
             return known.clone();
         }
-        // Its agent can have ended, or did not say yet what it is.
-        let seen = pane.and_then(|pane| model.who_in(pane));
-        seen.unwrap_or_default().or(known)
+        let seen = pane.and_then(|pane| model.who_for(pane, task.project));
+        seen.map_or_else(
+            || known.clone(),
+            |seen| Who {
+                // Its project can go to the account, or become local.
+                is_private: seen.is_private,
+                // Its agent can have ended, or did not say yet what it is.
+                ..seen.or(known)
+            },
+        )
     };
     for at in 0..tasks.len() {
         let task = &tasks[at];
@@ -1607,7 +1614,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     })?;
     Hears::caller_hides(|to| {
         task.hide_local(to);
-        thread.iter_mut().for_each(|entry| entry.by.hide_local(to));
+        thread.iter_mut().for_each(|entry| entry.hide_local(to));
     });
     let after = args.after;
     let shown = Shown {

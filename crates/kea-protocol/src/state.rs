@@ -94,18 +94,23 @@ impl There {
         Who {
             name: self.name.clone(),
             app: self.app.clone(),
+            is_private: false,
         }
     }
 
-    /// Takes the name of a local project out, for each computer but its own. `None`: for all.
+    /// Takes the name of a local project out, for each computer but its own, and who was in its pane. `None`: for all.
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
         let is_shown = |machine: &MachineId, project: &FarProject| {
             project.cloud.is_some() || to == Some(machine)
         };
         let machine = &self.machine;
-        self.project.take_if(|project| !is_shown(machine, project));
-        self.guest_of
+        let project = self.project.take_if(|project| !is_shown(machine, project));
+        let guest_of = self
+            .guest_of
             .take_if(|guest| !is_shown(&guest.machine, &guest.project));
+        if project.is_some() || guest_of.is_some() {
+            (self.name, self.app) = (None, None);
+        }
     }
 }
 
@@ -118,12 +123,23 @@ pub struct Who {
     /// The agent in it, as [`Reported::app`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// The pane is of another project than the task, and that one is local: no other computer hears of its panes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_private: bool,
 }
 
 impl Who {
     /// Such as in what an older Kea wrote.
     pub fn is_unknown(&self) -> bool {
-        *self == Who::default()
+        self.name.is_none() && self.app.is_none()
+    }
+
+    /// What another computer may hear.
+    pub fn public(&self) -> Who {
+        match self.is_private {
+            true => Who::default(),
+            false => self.clone(),
+        }
     }
 
     /// With what only `other` knows.
@@ -131,6 +147,7 @@ impl Who {
         Who {
             name: self.name.or_else(|| other.name.clone()),
             app: self.app.or_else(|| other.app.clone()),
+            is_private: self.is_private || other.is_private,
         }
     }
 }
@@ -308,6 +325,14 @@ pub struct Entry {
     #[serde(flatten)]
     pub kind: EntryKind,
     pub text: String,
+}
+
+impl Entry {
+    /// See [`There::hide_local`].
+    pub fn hide_local(&mut self, to: Option<&MachineId>) {
+        self.by.hide_local(to);
+        self.who = self.who.public();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,6 +661,7 @@ impl Task {
     /// See [`There::hide_local`].
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
         self.giver.hide_local(to);
+        (self.gave, self.does) = (self.gave.public(), self.does.public());
         if let Some(there) = &mut self.does_there {
             there.hide_local(to);
         }

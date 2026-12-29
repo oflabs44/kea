@@ -252,7 +252,7 @@ pub fn write(
     wakes: bool,
 ) -> Result<(u64, Option<Unheard>), Refusal> {
     let number = saved.number();
-    let who = by.pane().and_then(|pane| model.who_in(pane));
+    let who = by.pane().and_then(|pane| model.who_for(pane, task.project));
     let entry = Entry {
         number,
         by,

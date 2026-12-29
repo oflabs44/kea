@@ -188,7 +188,8 @@ enum What {
     Silent { task: String, silence: Silence },
 }
 
-fn there(core_machine: &MachineId, pane: Option<PaneId>, who: Who) -> There {
+fn there(core_machine: &MachineId, pane: Option<PaneId>, who: &Who) -> There {
+    let who = who.public();
     There {
         machine: core_machine.clone(),
         host: sys::host_name(),
@@ -289,7 +290,7 @@ impl Shared {
         };
         let on = |pane: Option<PaneId>, who: &Who| {
             let pane = pane?;
-            Some(there(own, Some(pane), who.clone()))
+            Some(there(own, Some(pane), who))
         };
         // Each computer of the account gets it.
         let without_local = |mut there: There| {
@@ -699,7 +700,7 @@ fn unsent_entries(
                 number: entry.number,
                 from: match by {
                     Giver::There { from_there } => Some(from_there),
-                    Giver::Pane { from } => Some(there(own, Some(from), entry.who.clone())),
+                    Giver::Pane { from } => Some(there(own, Some(from), &entry.who)),
                     Giver::Nobody {} => None,
                 },
                 since: entry.since,
@@ -964,7 +965,7 @@ fn save_result(
         && let Some(pane) = to.pane
         && saved.cloud.is_heard_by(task.id, to)
     {
-        let from = there(own, from, task.does.clone());
+        let from = there(own, from, &task.does);
         post_text(saved, from, (to.machine.clone(), pane), text, None)?;
         return Ok(None);
     }
@@ -1053,7 +1054,10 @@ pub fn post_text(
     text: String,
     answers: Option<u64>,
 ) -> Result<(), Refusal> {
+    // An agent that writes to another one says who it is, also from a local project.
+    let name = from.name.clone();
     from.hide_local(Some(&to));
+    from.name = name;
     let what = What::Text {
         from: from.into(),
         pane,

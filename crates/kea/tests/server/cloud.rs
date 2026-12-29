@@ -2156,7 +2156,7 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     let project = giver.state().projects[0].id;
     let there = json!({
         "machine": "0123456789abcdef0123456789abcdef", "host": "studio", "pane": 3,
-        "project": { "id": 7, "name": "secret" },
+        "name": "secret-lead", "app": "secret-app", "project": { "id": 7, "name": "secret" },
     });
     let there = serde_json::from_value(there).unwrap();
     giver.ask(&Ask::Caller(there)).unwrap();
@@ -2166,7 +2166,34 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     giver.call("task.reply", args).unwrap();
     // The person here can see it.
     let here = home.call(&["task", "read", &id.to_string()]).to_string();
-    assert!(here.contains("secret"), "{here}");
+    assert!(here.contains("secret-lead"), "{here}");
+
+    // The same of an agent of this computer in a local project.
+    home.run(&["project", "new", "--local", "garden"]);
+    let tab = home.run(&[
+        "tab",
+        "new",
+        "--project",
+        "garden",
+        "--",
+        "sh",
+        "-c",
+        crate::messages::DOES,
+    ]);
+    let own = tab["pane"].as_u64().unwrap();
+    called(&home, own, "secret-own", "secret-app");
+    let new = does(&home, own, "task create Socks --project shop");
+    let socks = new["task"].as_u64().unwrap();
+    does(&home, own, &format!("task claim {socks}"));
+    does(&home, own, &format!("task reply {socks} 'Two pairs'"));
+    let here = home.call(&["task", "read", &socks.to_string()]);
+    for who in [
+        &here["task"]["gave"],
+        &here["task"]["does"],
+        &here["thread"][0]["who"],
+    ] {
+        assert_eq!(who["name"], "secret-own", "{here}");
+    }
 
     let mut window = server.client();
     window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
@@ -2175,6 +2202,7 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     for (command, args) in [
         ("task.list", json!({})),
         ("task.read", json!({ "task": id })),
+        ("task.read", json!({ "task": socks })),
     ] {
         let mut window = server.client();
         window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
@@ -2183,12 +2211,12 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
         told.push(json!(result).to_string());
     }
     eventually("the account has the task and its thread", || {
-        !cloud.account.lock().unwrap().entries.is_empty()
+        cloud.account.lock().unwrap().entries.len() == 2
     });
     let account = cloud.account.lock().unwrap();
     told.push(json!([account.tasks, account.entries]).to_string());
     for one in told {
-        assert!(one.contains("studio") && !one.contains("secret"), "{one}");
+        assert!(!one.contains("secret"), "{one}");
     }
 }
 
