@@ -131,6 +131,26 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - It needs `kea guide claude` again after this update, and a new start of the agent. Pi and Codex cannot do it yet.
 - **When the conversation of an orchestrator gets full,** the plugin [`refresh`](plugins.md#a-fresh-conversation-for-the-orchestrator) does all of this: `kea refresh now 7`.
 
+## Follow the orchestrator from your phone
+
+Claude Code has [Remote Control](https://code.claude.com/docs/en/remote-control): you go on with a conversation in the Claude app or a browser. A project can want it for its orchestrator, and for no helper.
+
+```sh
+kea project new shop --remote-control                    # on from each start
+kea project remote-control shop on                       # now, and at each later start
+kea project remote-control shop off
+kea project remote-control shop                          # what the project wants, and how it is
+```
+
+- **The project keeps it,** so each start of the orchestrator has it, and each other conversation in its pane, such as after a refresh. On your phone it has the name of the project. When the link cannot switch it, it says so in the pane.
+- **Kea types nothing.** The link switches it when the agent rests, and what you have half typed stays. While the agent works, the command fails and says so, and it happens later.
+- **`on` succeeds only when the agent said that it is so.** `off` succeeds only when each Claude in the panes of the project said that nobody is connected, and that nothing there can still connect. So an `off` without an error is off. Else it names the panes, also one that was the orchestrator before, and a Claude without the link.
+- **`off` does not end a connection that is open:** Claude Code lets no program do that for one conversation. From then on Kea switches it on no more, and the command fails until you end it: run `/remote-control` there and choose "Disconnect this session". `kea project remote-control shop` then says `now: off`. Archiving the session on the phone ends it too, but there Kea says `unknown`.
+- **`unknown`** is a conversation that is not connected now, but Claude Code can connect again by itself: in the first minute after its start, and after a connection that ended in another way than "Disconnect this session", such as with the network. After a new start of that Claude, Kea knows it again.
+- **When you end it in Claude Code yourself,** Kea leaves it so until the next conversation, or the next start of the agent or of Kea. Kea switches it on once more only when Claude Code ended it, in the first 90 seconds after Kea saw it on in a conversation. When another pane becomes the orchestrator, it stays on in the old one.
+- **An agent may switch it only when you asked for that.**
+- **Only Claude Code has it,** with the link: run `kea guide claude` again after this update, and start the agent again. Pi ignores it.
+
 ## Agents on two machines
 
 `"$KEA_BIN" send --on pc 7 "Which port does the API use?"` reaches the agent in pane 7 of the other machine. It reads who wrote it, the pane and the machine, and the command that answers, such as `"$KEA_BIN" send --on mac 3 --answer 14 -`. That `mac` is the name of a machine in its settings that it met as yours, or else your host name, which `ssh` must know there. Both machines need this version of Kea.

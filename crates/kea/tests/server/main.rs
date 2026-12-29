@@ -38,6 +38,7 @@ mod plugin;
 mod projects;
 mod questions;
 mod remote;
+mod remote_control;
 mod restart;
 mod resume;
 #[path = "../common/room.rs"]

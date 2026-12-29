@@ -5146,6 +5146,7 @@ pub mod tests {
             comments: Vec::new(),
             notes_folder: None,
             orchestrator: None,
+            remote_control: None,
             worker: None,
             place: Default::default(),
         }
