@@ -56,6 +56,8 @@ const TRIED: Duration = Duration::from_secs(30);
 const COMES_BACK: Duration = Duration::from_secs(15);
 /// How long the other server has to say that it begins.
 const BEGINS: Duration = Duration::from_secs(5);
+/// Why a machine is away that was connected.
+const LOST: &str = "the connection was lost";
 
 #[derive(Default)]
 pub struct Far {
@@ -237,6 +239,16 @@ impl Far {
             out.tries.send_modify(|tries| tries.ended = tries.begun);
         }
     }
+
+    /// The last connection from before the try that runs now is gone. What becomes of that try is still open.
+    fn lost_last(&self, name: &str) {
+        if let Some(out) = self.lock().out.get_mut(name)
+            && matches!(out.link, MachineLink::Connected { .. })
+        {
+            let (since, why) = (now(), Some(LOST.to_owned()));
+            out.link = MachineLink::Away { since, why };
+        }
+    }
 }
 
 /// A computer of the account is there now, or was until now.
@@ -307,12 +319,14 @@ pub fn agent(core: &Core) -> Option<OsString> {
 async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
     let places = Arc::new(Semaphore::new(MOST_USED));
     let mut opens = JoinSet::new();
-    // Each one ends when it is used or lost.
+    // Each one ends when it is used or lost, and says of which round it is.
     let mut spares = JoinSet::new();
     // So many wait there for one.
     let mut waits = 0;
     // When it was reached, and over which address, until something fails.
     let mut reached: Option<(Instant, Option<String>)> = None;
+    // Each failure begins a new one.
+    let mut round: u64 = 0;
     let mut tried: u32 = 0;
     let woken = wake.notified();
     tokio::pin!(woken);
@@ -348,7 +362,7 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                 Ok(Ok(Reached::Other(over, spare))) => {
                     let since = reached.map_or_else(Instant::now, |(since, _)| since);
                     reached = Some((since, over));
-                    spares.spawn(spare);
+                    spares.spawn(async move { (round, spare.await) });
                     continue;
                 }
                 Ok(Ok(Reached::Itself)) => return core.far.says(&name, MachineLink::Itself, None),
@@ -356,22 +370,30 @@ async fn stay(core: Arc<Core>, name: String, wake: Arc<Notify>) {
                 Err(e) => NoLend::Away(e.to_string()),
             },
             Some(ended) = spares.join_next() => match ended {
-                Ok(Ended::Used { more }) => {
+                Ok((_, Ended::Used { more })) => {
                     waits = more;
                     tried = 0;
                     continue;
                 }
-                Ok(Ended::Unneeded) => {
+                Ok((_, Ended::Unneeded)) => {
                     waits = 0;
                     continue;
                 }
-                Ok(Ended::Lost) | Err(_) => NoLend::Away("the connection was lost".to_owned()),
+                // Its round has failed already, so it says nothing of the try that runs now, or of what that reached.
+                Ok((of, Ended::Lost)) if of != round => {
+                    if spares.is_empty() && reached.is_none() {
+                        core.far.lost_last(&name);
+                    }
+                    continue;
+                }
+                Ok((_, Ended::Lost)) | Err(_) => NoLend::Away(LOST.to_owned()),
             },
             // Until a use ends. Only then: else a place is free at once, and this would never rest.
             _ = places.acquire(), if is_full => continue,
         };
         // They go the same way, and the next try is alone again.
         opens = JoinSet::new();
+        round += 1;
         waits = 0;
         // Not the time of the try: one that hangs is no good connection.
         if let Some((at, _)) = reached.take() {
@@ -871,5 +893,86 @@ pub fn connections(core: &Arc<Core>, reached: Option<&str>) -> Connections {
     Connections {
         to: to.collect(),
         from,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::login::Login;
+    use crate::start::Starter;
+    use crate::{Begun, Others, file, messages::Messages};
+
+    type Answer = oneshot::Sender<Result<Lent, NoLend>>;
+
+    /// A server with the machine `pc` in its settings. Each try to reach it waits for the answer of the test.
+    fn server(folder: &std::path::Path) -> (Arc<Core>, mpsc::UnboundedReceiver<Answer>) {
+        let (asks, tries) = mpsc::unbounded_channel();
+        let others = Others {
+            allows: Box::new(|_| Err(String::new())),
+            place: Box::new(|| Err(String::new())),
+            name: Box::new(|_| None),
+            machines: Box::new(|| Some(vec!["pc".to_owned()])),
+            lends: Box::new(move |_, _, _, _| {
+                let (answer, answered) = oneshot::channel();
+                let _ = asks.send(answer);
+                Box::pin(async { answered.await.unwrap() })
+            }),
+            tells: Box::new(|_, _| Box::pin(async { Ok(()) })),
+        };
+        let starter = Starter {
+            folder: folder.to_owned(),
+            profile: "test".to_owned(),
+            binary: folder.join("kea"),
+            machine: file::machine(folder).unwrap(),
+        };
+        let more = Box::new(|login: &kea_protocol::text::Environment| (login.clone(), None));
+        let login = Login::new(folder.to_owned(), Begun::ByHand, more);
+        let settings = (folder.join("settings.toml"), others);
+        let (state, messages) = (file::load(folder).unwrap(), Messages::load(folder));
+        let core = Core::new(state, starter, login, settings, messages).unwrap();
+        (Arc::new(core), tries)
+    }
+
+    /// It is lost when the second value is dropped.
+    fn lent() -> (Lent, oneshot::Sender<()>) {
+        let (stays, lost) = oneshot::channel::<()>();
+        let begun = async {
+            let _ = lost.await;
+            Err(NoLend::Away("lost".to_owned()))
+        };
+        let lent = Lent {
+            machine: "f".repeat(32).try_into().unwrap(),
+            over: None,
+            begun: Box::pin(begun),
+        };
+        (lent, stays)
+    }
+
+    #[tokio::test]
+    async fn a_spare_that_is_lost_late_does_not_end_the_next_try() {
+        let folder = std::env::temp_dir().join(format!("kea-far-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (core, mut tries) = server(&folder);
+        connect(&core);
+        let mut spares = Vec::new();
+        for _ in 0..SPARES {
+            let (lent, stays) = lent();
+            assert!(tries.recv().await.unwrap().send(Ok(lent)).is_ok());
+            spares.push(stays);
+        }
+        drop(spares.pop());
+        let next = tries.recv().await.unwrap();
+        drop(spares.pop());
+        while !matches!(core.far.link_to("pc"), Some(MachineLink::Away { .. })) {
+            tokio::task::yield_now().await;
+        }
+        assert!(!next.is_closed(), "the late loss ended the next try");
+        let (lent, _stays) = lent();
+        let (link, _) = tokio::join!(from_here(&core, "pc"), async { next.send(Ok(lent)) });
+        assert_eq!(link, Some(MachineLink::Connected { over: None }));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

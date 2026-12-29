@@ -87,9 +87,10 @@ function panes(within: any): { id: number; name?: string; folder: string; conten
 
 /** The conversation of the Claude Code in a pane, and the line that starts one with the same options. */
 async function known(kea: Kea, pane: number) {
-	const { command = "" } = await ask(kea, "kea pane again {pane} --json", { pane });
+	const { command = "", unknown } = await ask(kea, "kea pane again {pane} --json", { pane });
 	const [, start, id, end] = /^(claude(?: .*)?) --resume ([\w-]+)( .*)?$/.exec(command) ?? [];
-	if (id === undefined) throw new Error(`Kea does not know the conversation of pane ${pane}, or it is no Claude Code`);
+	const why = unknown ? `because of the option ${unknown}` : "or it is no Claude Code";
+	if (id === undefined) throw new Error(`Kea does not know the conversation of pane ${pane}, ${why}`);
 	return { id, start: start + (end ?? "") };
 }
 

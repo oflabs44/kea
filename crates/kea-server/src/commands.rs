@@ -774,6 +774,8 @@ fields! {
     struct WhatAgain {
         /// The command, as one would type it in a shell. Without it: nobody knows, and the shell of the user starts
         command: Option<String>,
+        /// An option of the agent that Kea does not know. With it, `command` does not name its conversation
+        unknown: Option<String>,
     }
 
     struct PaneEdit {
@@ -3503,7 +3505,9 @@ async fn pane_again(core: Arc<Core>, args: PaneAgain) -> Result<Answer<WhatAgain
     {
         return refuse(Reason::NoRoom, "the command is too long to show");
     }
-    Ok(WhatAgain { command }.into())
+    let unknown = core.resumes.unknown(&terminal);
+    let unknown = unknown.map(|option| crate::pick::harmless(&option));
+    Ok(WhatAgain { command, unknown }.into())
 }
 
 /// Starts what ran in this pane, after it was lost.
