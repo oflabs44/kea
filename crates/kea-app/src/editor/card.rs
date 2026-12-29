@@ -784,6 +784,8 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
             Mark::Slanted => span.italic(),
             Mark::Struck => span.color(rgb(theme.quiet)),
             Mark::Code => span.mono().size(theme.font.size * CODE),
+            // Only a message has it.
+            Mark::Ground => span,
         }
     });
     let link: Color = rgb(theme.active);
