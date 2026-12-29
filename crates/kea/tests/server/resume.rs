@@ -50,6 +50,8 @@ while read -r line; do
     "$KEA_BIN" agent turn stopped "$2" "$file" && { sleep 0.1; echo answer >>"$file"; }
     # Neither a tool speaks for it, nor is each file a conversation, nor each file that of this ID.
     /bin/bash -c '"$KEA_BIN" agent turn done "$0" "$1"; echo "tool $?"' "$2" "$file"
+    # Nor one whose parent is gone.
+    /bin/bash -c '(sleep 0.3; exec "$KEA_BIN" agent turn done "$0" "$1" 2>"$HOME/orphan-$0") &' "$2" "$file"
     "$KEA_BIN" agent turn done "$2" "$HOME/started"; echo "file $?"
     "$KEA_BIN" agent turn done other "$file"; echo "id $?"
   fi
@@ -583,6 +585,10 @@ fn only_the_agent_says_the_end_of_its_turn_and_the_file_has_it_then() {
         for refused in ["tool 1", "file 1", "id 1"] {
             shows(&home, pane, refused);
         }
+        eventually("the orphan is refused", || {
+            let said = fs::read_to_string(home.path.join(format!("orphan-{id}")));
+            said.is_ok_and(|said| said.contains("only an agent in a pane"))
+        });
         events.kill().unwrap();
         events.wait().unwrap();
     }

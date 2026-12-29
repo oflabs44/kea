@@ -272,7 +272,8 @@ enum Ended {
     Left,
 }
 
-/// Only an agent itself says it, and only of its own pane: so no pane is named, and nothing that it runs speaks for it.
+/// Only an agent itself says it, and only of its own pane: so no pane is named. It is no proof:
+/// see [`resume::agent_that_calls`].
 async fn turn(core: Arc<Core>, args: Says) -> Result<Answer<Nothing>, Refusal> {
     let Some((pane, agent)) = resume::agent_that_calls(&core) else {
         let why = "only an agent in a pane of Kea can say this, of itself";

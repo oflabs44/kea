@@ -428,10 +428,12 @@ fn in_front(process: u32, (leader, is_shell): (u32, bool)) -> Option<sys::Proces
         .filter(|found| is_here && (process == leader || is_shell && found.parent == leader))
 }
 
-/// The pane and the name of the agent that started the program which runs this command.
+/// The pane and the name of the agent that started the program which runs this command. A guard against mistakes: a tool
+/// that becomes this program with `exec` looks the same as the link.
 pub fn agent_that_calls(core: &Core) -> Option<(PaneId, &'static str)> {
     let chain = Caller::chain();
-    let process = *chain.get(1)?;
+    // Not the second of the chain: when the parent is gone, that can be the leader of the session, so the agent.
+    let process = sys::process(*chain.first()?)?.parent;
     let (pane, leader) = core.look(|model| {
         let of = |id: &u32| Some((model.pane_of_process(*id)?, *id));
         let (pane, leader) = chain.iter().find_map(of)?;
