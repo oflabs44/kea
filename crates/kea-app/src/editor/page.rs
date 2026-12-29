@@ -19,6 +19,7 @@ use rune::{
 };
 
 use super::card::{item, letters, painted};
+use super::code;
 use super::look::Look;
 use super::markdown::{Block, From, Mark, Sign, Text, read, read_message};
 use crate::comment;
@@ -93,6 +94,7 @@ pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     fonts.heads = [head, title, title, title];
     fonts.table = fonts.text;
     let mut blocks = read_message(source);
+    let looks = code::colour(&mut blocks, theme);
     for block in &mut blocks {
         match block {
             Block::Text(says) => says.files.clear(),
@@ -106,7 +108,7 @@ pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     let laid = blocks.iter().enumerate().map(|(nth, block)| {
         let before = nth.checked_sub(1).map(|before| &blocks[before]);
         let above = before.map_or(0.0, |before| gap(Some(before), block) * 0.7);
-        Laid::new(block, above.round(), (width, width), &[], &fonts).view(&[], None, theme)
+        Laid::new(block, above.round(), (width, width), &looks, &fonts).view(&[], None, theme)
     });
     rune::col().w(width).children(laid)
 }
@@ -281,6 +283,7 @@ fn spans(says: &Text, font: TextStyle, theme: &Theme) -> Vec<Span> {
             Mark::Strong => Some(span.bold()),
             Mark::Slanted => Some(span.italic()),
             Mark::Code => Some(span.mono().size(font.size * CODE)),
+            Mark::Ground => Some(code::ground(at, theme)),
             Mark::Struck => None,
         }
     });
@@ -410,6 +413,7 @@ impl Laid {
                 marks,
                 depth,
                 from,
+                ..
             } => {
                 let left = (*depth as f32 * INDENT).min(width / 2.0);
                 let says = Text {

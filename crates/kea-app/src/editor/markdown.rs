@@ -3,16 +3,19 @@
 
 use std::ops::Range;
 
-use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
+use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// Deeper lists are text.
 const DEPTH: usize = 12;
+/// A narrow space at which no line breaks.
+const ROOM: char = '\u{202f}';
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Text(Text),
-    /// `marks`: the bytes that have a highlight, by its number.
+    /// `marks`: the bytes that have a highlight, by its number. `language`: as it was written, and often nothing.
     Code {
+        language: String,
         text: String,
         marks: Vec<(Range<usize>, usize)>,
         depth: usize,
@@ -61,6 +64,8 @@ pub enum Mark {
     Strong,
     Slanted,
     Code,
+    /// The ground behind code, in a message: the code with a little room at both ends.
+    Ground,
     Struck,
 }
 
@@ -186,12 +191,20 @@ fn read_with(source: &str, marks: &[(Range<usize>, usize)], breaks: Breaks) -> V
         Parser::new_ext_with_max_block_depth(source, options, DEPTH).into_offset_iter()
     {
         match event {
-            Event::Start(Tag::CodeBlock(_)) => {
+            Event::Start(Tag::CodeBlock(kind)) => {
                 reader.end();
+                let language = match kind {
+                    CodeBlockKind::Fenced(says) => {
+                        let mut words = says.split([' ', ',', '{']);
+                        words.next().unwrap_or_default().to_owned()
+                    }
+                    CodeBlockKind::Indented => String::new(),
+                };
                 is_code = true;
                 let depth = reader.depth();
                 let (text, marks, from) = Default::default();
                 (reader.blocks).push(Block::Code {
+                    language,
                     text,
                     marks,
                     depth,
@@ -386,8 +399,17 @@ impl Reader {
             Event::Code(code) => {
                 // Its marks and the spaces at its ends do not show.
                 let hidden = (from.len() - code.len().min(from.len())) / 2;
+                let has_ground = self.breaks == Breaks::Kept;
+                if has_ground {
+                    self.text.text.push(ROOM);
+                }
+                let begin = self.text.text.len();
                 self.push(&code, from.start + hidden..from.end - hidden);
-                self.mark(at, Mark::Code);
+                self.mark(begin, Mark::Code);
+                if has_ground {
+                    self.text.text.push(ROOM);
+                    self.mark(at, Mark::Ground);
+                }
             }
             Event::InlineHtml(tag) if tag.starts_with("<br") => self.text.text.push('\n'),
             // It can also be a type, such as `Vec<T>` without its marks.

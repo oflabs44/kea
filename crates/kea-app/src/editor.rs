@@ -4,6 +4,7 @@
 //! The grids, floats, and the mouse are adapted from Kea v1 (`src/cells.rs`, see `NOTICE.md`).
 
 pub mod card;
+mod code;
 pub mod command;
 pub mod gutter;
 pub mod look;
