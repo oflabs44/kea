@@ -14,6 +14,7 @@ mod cloud;
 mod colours;
 mod command;
 mod comments;
+mod conversation;
 mod crashes;
 mod editor;
 mod events;

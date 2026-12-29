@@ -751,7 +751,7 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees", "message.next", "message.taken"].contains(&&*command.name)
+            if ["server.show", "server.stop", "claude.sees", "message.next", "message.taken", "message.stopped", "agent.opened"].contains(&&*command.name)
                 // A server that starts now has no window and no question.
                 || gives_answer(command) =>
         {

@@ -47,12 +47,17 @@ plugin and the extension run it, so they are always those of the Kea that is ins
 ";
 
 /// How the window shows the view of a plugin, what the person sets up once, and what only the link of an agent says.
-const NOT_FOR_AGENTS: [&str; 9] = [
+const NOT_FOR_AGENTS: [&str; 14] = [
     "agent.context",
     "agent.model",
+    "agent.opened",
+    "claude.sees",
     "cloud.invite",
     "cloud.join",
     "cloud.show",
+    "message.next",
+    "message.stopped",
+    "message.taken",
     "plugin.picture",
     "plugin.press",
     "plugin.shows",

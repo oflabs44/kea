@@ -218,6 +218,9 @@ pub struct Message {
     pub since: u64,
     #[serde(flatten)]
     pub state: MessageState,
+    /// Why one that waits does not arrive when the agent rests. Only `message.list` says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<String>,
     pub text: String,
 }
 

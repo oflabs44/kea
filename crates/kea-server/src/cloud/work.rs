@@ -954,6 +954,7 @@ fn save_result(
         there: None,
         since: tasks::now(),
         state: MessageState::Waiting,
+        delay: None,
         text: text.clone(),
     });
     Ok(posted.is_err().then_some((title, text)))
@@ -1096,6 +1097,7 @@ pub async fn receive(core: &Arc<Core>, seq: u64, mail: Value) -> Result<(), Stri
                 there: Some(from),
                 since,
                 state: MessageState::Waiting,
+                delay: None,
                 text: text.clone(),
             })
         });

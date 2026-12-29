@@ -1,7 +1,7 @@
 // Written by `kea guide claude`. It shows the file that the person looks at in Kea above the input of
 // Claude Code, tells the model of it with each prompt, and puts the messages of other agents in.
 // Adapted from Kea v1 (`claude-plugin/hooks/register.tsx`).
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, PromptOrigin, Register } from 'claude-code'
 
 /** What `kea claude sees` says. */
 type Sees = { label: string; file?: string; line?: number }
@@ -91,48 +91,113 @@ async function follow($: EngineInterface) {
   }
 }
 
+/** This Claude Code fetches messages: it is interactive, and `claude.link` allows it. */
+let linked = false
+
+/** The person ended a turn with Esc, and sent nothing since. They can want to say something first. So Claude Code takes
+ *  no prompt of a plugin until then, and Kea opens no other conversation. */
+let stopped = false
+
+/** What they sent before the Esc, and what comes by itself, such as the end of a background task, does not count. */
+async function hear($: EngineInterface, from: PromptOrigin) {
+  if (!stopped || (from.kind !== 'composer' && from.kind !== 'bridge')) return
+  stopped = false
+  await say_conversation($)
+}
+
+/** So that who writes to this agent hears it. */
+async function say_stopped($: EngineInterface) {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined || !linked) return
+  await $.process.run([kea, 'message', 'stopped'], { timeoutMs: 10_000 })
+}
+
+/** After a refusal: until the next prompt, or for a while. */
+async function rest($: EngineInterface) {
+  const { promptId } = await $.session.info()
+  for (let waited = 0; waited < LONGEST_WAIT; waited += FIRST_WAIT) {
+    await $.clock.sleep(FIRST_WAIT)
+    if ((await $.session.info()).promptId !== promptId) return
+  }
+}
+
+/** Says that the link is here, and with which conversation, so that Kea opens it nowhere else. Answers at once. */
+async function say_conversation($: EngineInterface) {
+  const kea = await $.env.get('KEA_BIN')
+  if (kea === undefined || !linked) return
+  const has = `--conversation=${await $.session.id()}`
+  return $.process.run([kea, 'message', 'next', '--timeout', '0', has], { timeoutMs: 10_000 })
+}
+
+/** Kea names it when somebody runs `kea agent open`. */
+async function open_conversation($: EngineInterface, kea: string, id: string) {
+  let why: string | undefined
+  try {
+    // While a turn runs or a dialog is open, this throws and changes nothing. After an Esc it would not.
+    if (stopped) why = 'somebody stopped it with Esc'
+    else why = (await $.session.load({ id })).skip
+  } catch (no) {
+    why = `${no}`.replace(/^.*\$\.session\.load: /, '')
+  }
+  const says = why === undefined ? [] : [`--why=${why.slice(0, 300)}`]
+  const told = await $.process.run([kea, 'agent', 'opened', id, ...says], { timeoutMs: 10_000 })
+  if (told.exitCode !== 0) throw new Error(told.stderr)
+}
+
 /** Asks Kea for the next message when Claude Code rests, puts it in, and says so: for as long as this module lives. */
 async function messages($: EngineInterface) {
   const kea = await $.env.get('KEA_BIN')
   if (kea === undefined) return
   const wanted = await $.process.run([kea, 'settings', 'get', 'claude.link'], { timeoutMs: 2_000 })
   if (wanted.stdout.trim() !== 'true') return
+  linked = true
   // Now, because it can begin with a long turn, and until then nobody could write to it.
-  await $.process.run([kea, 'message', 'next', '--timeout', '0'], { timeoutMs: 10_000 })
-  /** It is in the conversation, and Kea can have missed that. */
-  let last: string | undefined
+  await say_conversation($)
+  /** It is in the conversation, and Kea does not know that yet. */
+  let untold: number | undefined
   let wait = FIRST_WAIT
   for (;;) {
     try {
+      // Before all else, so that it never comes a second time, also not in another conversation.
+      if (untold !== undefined) {
+        const took = await $.process.run([kea, 'message', 'taken', `${untold}`], { timeoutMs: 10_000 })
+        if (took.exitCode !== 0) throw new Error(took.stderr)
+        untold = undefined
+      }
       // Also not while it asks the person something: a turn would take some of these questions away.
-      if ((await $.session.info()).state?.status !== 'idle') {
+      if (stopped || (await $.session.info()).state?.status !== 'idle') {
         await $.clock.sleep(FIRST_WAIT)
         continue
       }
       if (wait > FIRST_WAIT) {
         // This answers at once and starts no server. Then Kea is back, and a new server knows neither of the two.
-        const back = await $.process.run([kea, 'message', 'next', '--timeout', '0'], { timeoutMs: 10_000 })
-        if (back.exitCode !== 0) throw new Error(back.stderr)
+        const back = await say_conversation($)
+        if (back?.exitCode !== 0) throw new Error(back?.stderr)
         wait = FIRST_WAIT
         void say_model($).catch(() => {})
         say_context($)
       }
-      const ran = await $.process.run([kea, 'message', 'next', '--json'], { timeoutMs: 90_000 })
+      const has = `--conversation=${await $.session.id()}`
+      const ran = await $.process.run([kea, 'message', 'next', has, '--json'], { timeoutMs: 90_000 })
       if (ran.exitCode !== 0) throw new Error(ran.stderr)
       wait = FIRST_WAIT
-      const { message, text } = JSON.parse(ran.stdout)
+      const { message, text, open } = JSON.parse(ran.stdout)
+      if (typeof open === 'string') {
+        await open_conversation($, kea, open)
+        continue
+      }
       if (typeof message !== 'number') continue
       // It waited up to a minute, and the person can have opened a dialog.
-      if ((await $.session.info()).state?.status !== 'idle') continue
-      if (text !== last) {
-        // It has a turn of its own, and leaves what is typed alone.
-        const entered = await $.prompt.submit({ text })
-        // The person stopped it before it was in. Kea still has it.
-        if (entered.drop !== undefined) throw new Error(entered.drop)
-        last = text
+      if (stopped || (await $.session.info()).state?.status !== 'idle') continue
+      // It has a turn of its own, and leaves what is typed alone.
+      const entered = await $.prompt.submit({ text })
+      if (entered.drop === undefined) {
+        untold = message
+        continue
       }
-      const took = await $.process.run([kea, 'message', 'taken', `${message}`], { timeoutMs: 10_000 })
-      if (took.exitCode !== 0) throw new Error(took.stderr)
+      // Kea still has it. Such as an Esc that came before this module was loaded, or a hook that does not want it.
+      $.ui.log(`kea: ${entered.drop}`, { to: 'debug' })
+      await rest($)
     } catch (why) {
       $.ui.log(`kea: ${why}`, { to: 'debug' })
       await $.clock.sleep(wait)
@@ -173,12 +238,21 @@ export const register: Register = on => {
     const done = await next(e)
     void say_model($).catch(() => {})
     say_context($)
+    if (e.source !== 'startup') void say_conversation($).catch(() => {})
     return done
   }).catch(($, e, next) => next(e))
 
   // After each turn, and Kea can have forgotten it with the status.
   on('session.measure', ($, e, next) => {
     say_context($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('session.stop', ($, e, next) => {
+    if (e.isTurnRunning) {
+      stopped = true
+      void say_stopped($).catch(() => {})
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -222,7 +296,13 @@ export const register: Register = on => {
     )
   })
 
+  on('command.run', ($, e, next) => {
+    void hear($, e.origin).catch(() => {})
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('prompt.submit', async ($, e, next) => {
+    void hear($, e.origin).catch(() => {})
     if (label.kind !== 'plugin' || e.command !== undefined || e.isMeta) return next(e)
     const { label: shown, file, line } = await sees($)
     if (file === undefined) return next(e)

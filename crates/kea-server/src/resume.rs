@@ -278,6 +278,23 @@ impl Resumes {
         (!kept.command.is_empty()).then(|| kept.comes(terminal.interactive).0)
     }
 
+    /// The conversation of the agent in this terminal, as it said itself or was started.
+    pub fn conversation(&self, terminal: &Terminal) -> Option<String> {
+        let words = self.of(terminal)?.command;
+        let mut words = words.iter().map(|word| match word {
+            Text::Utf8(word) => &**word,
+            _ => "",
+        });
+        let goes_on = match words.next()? {
+            "claude" => "--resume",
+            "codex" => "resume",
+            "pi" => "--session",
+            _ => return None,
+        };
+        words.find(|word| *word == goes_on)?;
+        words.next().map(str::to_owned)
+    }
+
     /// A program wrote this report, which came at that time, in seconds since 1970. `leader`: the process of the pane.
     /// `is_shell`: a person types into it.
     fn hear(&self, program: ProgramId, (leader, is_shell): (u32, bool), body: &[u8], came: u64) {
@@ -385,15 +402,17 @@ fn is_of(command: &[String], args: &[String]) -> bool {
     trusted(command) == trusted(args)
 }
 
+/// Of a conversation, as the agents that are known here make one.
+pub fn is_id(id: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !id.starts_with('-') && (1..=100).contains(&id.len()) && id.chars().all(is_plain)
+}
+
 /// Whatever runs in a terminal can report. So of one that comes back by itself, a report only says with which conversation
 /// it goes on. Its options are those among the `args` of the process, and one that is not known here can forbid
 /// something, so with it nothing comes back. `None`: it does not come back so.
 fn agreed(command: Vec<String>, args: &[String]) -> Option<Vec<String>> {
     let command = by_name(command);
-    let is_id = |id: &str| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        !id.starts_with('-') && !id.is_empty() && id.chars().all(is_plain)
-    };
     let words: Vec<_> = command.iter().map(String::as_str).collect();
     let options = match words[..] {
         ["claude"] => CLAUDE,

@@ -372,6 +372,7 @@ pub fn wake(
             there: there.clone(),
             since: now(),
             state: MessageState::Waiting,
+            delay: None,
             text: entry.text.clone(),
         });
         is_heard |= for_you && posted.is_ok();
