@@ -14,7 +14,7 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, copy_program, eventually};
-use crate::messages::{DOES, asks};
+use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::with_project;
 use crate::workers::tab;
@@ -842,6 +842,86 @@ fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
     let told = home.call(&["notify", "list"])["notifications"][0]["title"].clone();
     // It is a shell, so nothing there goes on.
     assert_eq!(told, format!("No agent runs in pane {pane} any more"));
+}
+
+/// The old conversation does not know what the other one did, so it must hear that before anybody asks it something.
+#[test]
+fn after_the_way_back_the_old_conversation_first_hears_that_another_one_worked() {
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let pane = tab(&home, DOES);
+    let to = pane.to_string();
+    let types = |line: &str| home.run(&["pane", "send", &to, line, "--enter"]);
+    // The system shows it as `claude`.
+    types(&format!(
+        "exec /bin/bash -c 'exec -a claude /bin/bash -c \"$0\" claude' '{DOES}'"
+    ));
+    types(r"printf '\033]7501;state=idle:app=claude\033\\'");
+    let has = |id: &str| {
+        let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": id});
+        types(&format!(
+            r#"printf %s '{event}' | "$KEA_BIN" guide resumes"#
+        ));
+        eventually("Kea knows the conversation", || {
+            let again = home.run(&["pane", "again", &to])["command"].to_string();
+            again.contains(&format!("--resume {id}"))
+        });
+    };
+    has("new");
+    asks(
+        &home,
+        pane,
+        "linked",
+        "message next --timeout 0 --conversation new",
+    )();
+    is_linked(&home, pane);
+    let gets = |id: &str| {
+        let next = format!("message next --timeout 20 --conversation {id}");
+        let got = asks(&home, pane, "got", &next)();
+        if let Some(message) = got["message"].as_u64() {
+            asks(&home, pane, "taken", &format!("message taken {message}"))();
+        }
+        got
+    };
+    let kept = home.folder().join("plugin-state");
+    fs::create_dir_all(&kept).unwrap();
+    let seats = json!({&to: {"refresh": {"is": "off"}, "before": "old"}});
+    fs::write(kept.join("refresh.json"), seats.to_string()).unwrap();
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+
+    home.run(&["send", &to, "older"]);
+    home.call(&["refresh", "back", &to]);
+    // It would come first there too, so the one that is there now still gets it.
+    let older = gets("new")["text"].to_string();
+    assert!(older.contains("> older"), "{older}");
+    let is_told = |times: usize| {
+        eventually("the plugin sent it", || {
+            let all = home.run(&["messages"]).to_string();
+            all.matches("Refresh: you are back").count() == times
+        });
+    };
+    is_told(1);
+    // Kea says that this one is held.
+    assert!(home.kea(&["send", &to, "newer"]).status.success());
+    assert_eq!(gets("new")["open"], "old");
+    has("old");
+    asks(&home, pane, "opened", "agent opened old")();
+    let first = gets("old")["text"].to_string();
+    assert!(first.contains("Refresh: you are back"), "{first}");
+    let second = gets("old")["text"].to_string();
+    assert!(second.contains("> newer"), "{second}");
+
+    // Somebody stops the next one after that word, which the one that stays reads now.
+    eventually("it went back", || {
+        let says = home.call(&["refresh", "show"])["text"].to_string();
+        says.contains("went back")
+    });
+    home.call(&["refresh", "back", &to]);
+    is_told(2);
+    home.call(&["refresh", "stop", &to]);
+    gets("old");
+    let after = gets("old")["text"].to_string();
+    assert!(after.contains("the way back did not happen"), "{after}");
 }
 
 fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
