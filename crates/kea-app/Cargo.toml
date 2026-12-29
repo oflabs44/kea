@@ -28,6 +28,7 @@ libc.workspace = true
 base64.workspace = true
 # `tooling`: without it, a release build cannot make the picture of a view.
 rune = { workspace = true, features = ["tooling"] }
+rune-highlights.workspace = true
 rune-markdown.workspace = true
 rune-psychoscript = { workspace = true, features = ["serde"] }
 serde.workspace = true
