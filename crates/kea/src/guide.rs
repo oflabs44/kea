@@ -236,7 +236,7 @@ pub fn topic(word: &str) -> Option<String> {
 
 /// The plugin for Claude Code. Its hook runs `kea guide hello` at each start, also after a compaction. A command and
 /// not the text: the plugin stays when Kea changes.
-const PLUGIN: [(&str, &str); 4] = [
+const PLUGIN: [(&str, &str); 5] = [
     (
         ".claude-plugin/plugin.json",
         include_str!("../claude-plugin/.claude-plugin/plugin.json"),
@@ -248,6 +248,10 @@ const PLUGIN: [(&str, &str); 4] = [
     (
         "hooks/hooks.json",
         include_str!("../claude-plugin/hooks/hooks.json"),
+    ),
+    (
+        "types/index.d.ts",
+        include_str!("../claude-plugin/types/index.d.ts"),
     ),
     (SKILL_FILE, SKILL),
 ];
@@ -389,10 +393,7 @@ const fn plain(about: &'static str, words: &'static str) -> Example {
 
 const EXAMPLES: [Example; 18] = [
     plain("See the projects", "project list"),
-    plain(
-        "See the tabs and panes of one, by its name",
-        "project show shop",
-    ),
+    plain("See the tabs and panes of one", "project show shop"),
     plain(
         "Open a pane beside yours, named by its use. It prints 'pane: 7'",
         "split --name tests -- npm test",
@@ -406,7 +407,7 @@ const EXAMPLES: [Example; 18] = [
         "pane start 7 -- npm test",
     ),
     plain(
-        "Type a line into a pane, with Enter",
+        "Type a line into a pane",
         "pane send 7 'echo hello' --enter",
     ),
     plain("Press keys in it", "pane press 7 ctrl+c"),
@@ -424,7 +425,7 @@ const EXAMPLES: [Example; 18] = [
         words: "capture 7",
     },
     plain(
-        "Open a file at a line, in an editor beside you",
+        "Open a file at a line, beside you",
         "edit src/main.rs --line 20",
     ),
     plain("Hide a pane. What runs in it goes on", "pane hide 7"),

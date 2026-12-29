@@ -14,7 +14,7 @@ use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     EntryKind, FarProject, Giver, Guest, Label, Message, MessageState, Owner, PaneId, ProjectId,
-    Task, There,
+    RemoteControl, Task, There,
 };
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
@@ -28,9 +28,10 @@ use crate::model::{Model, PaneRef, Refusal, refuse};
 use crate::opening::Opening;
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
+use crate::remote_control::{Connection, Linked};
 use crate::resume::is_id;
 use crate::threads::Threads;
-use crate::{file, opening, sys, tasks, threads};
+use crate::{file, opening, remote_control, sys, tasks, threads};
 
 /// Beside `state.json`, and written in the same way.
 const NAME: &str = "work.json";
@@ -558,6 +559,8 @@ pub struct Messages {
     changes: watch::Sender<()>,
     /// See `agent.open`.
     pub openings: Mutex<Vec<Opening>>,
+    /// See `project.remote-control`.
+    pub linked: Mutex<Vec<Linked>>,
 }
 
 impl Messages {
@@ -586,6 +589,7 @@ impl Messages {
             writes: Mutex::new(()),
             changes: watch::Sender::new(()),
             openings: Mutex::default(),
+            linked: Mutex::default(),
         }
     }
 
@@ -594,7 +598,7 @@ impl Messages {
         self.changes.subscribe()
     }
 
-    /// For a change of `openings`.
+    /// For a change of `openings` or `linked`.
     pub fn wake(&self) {
         self.changes.send_replace(());
     }
@@ -810,6 +814,10 @@ fields! {
         timeout: Option<Time>,
         /// The ID of the conversation that the agent has. With it, the link says that it can open another one
         conversation: Option<String>,
+        /// How remote control is in the agent now. With it, the link says that it can switch it
+        remote_control: Option<Connection>,
+        /// Why the link could not switch it
+        why: Option<String>,
     }
 
     struct Next {
@@ -819,6 +827,10 @@ fields! {
         text: Option<String>,
         /// In the place of a message: the ID of a conversation that the link opens now. Then it says 'agent opened'
         open: Option<String>,
+        /// In the place of a message: the link switches remote control to this now. Then it says how it is
+        remote_control: Option<RemoteControl>,
+        /// With `remote_control`: the name of the project, for the other device
+        name: Option<String>,
     }
 
     struct Took {
@@ -1176,6 +1188,8 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
     let Wait {
         timeout: most,
         conversation,
+        remote_control,
+        why,
     } = args;
     if conversation.as_ref().is_some_and(|id| !is_id(id)) {
         return refuse(Reason::InvalidParams, "`conversation` is no ID of one");
@@ -1202,14 +1216,19 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
         })
         .await?;
     }
-    let nothing = Next {
+    let nothing = || Next {
         message: None,
         text: None,
         open: None,
+        remote_control: None,
+        name: None,
     };
     let most = most.map_or(ASKS_AGAIN, |Time(time)| time).min(ASKS_AGAIN);
+    if let Some(says) = remote_control {
+        remote_control::hear(&core, &link, says, why.as_deref(), !most.is_zero());
+    }
     if most.is_zero() {
-        return Ok(nothing.into());
+        return Ok(nothing().into());
     }
     // It does one after the other, so it is done with the last one, also when its answer was lost.
     opening::settle(&core, &link, "it did not say why");
@@ -1220,9 +1239,15 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
     let came = until(&core, |saved| {
         if let Some(conversation) = opening::take(&core, &link) {
             return Some(Next {
-                message: None,
-                text: None,
                 open: Some(conversation),
+                ..nothing()
+            });
+        }
+        if let Some((to, name)) = remote_control::take(&core, &link) {
+            return Some(Next {
+                remote_control: Some(to),
+                name: Some(name),
+                ..nothing()
             });
         }
         let (message, text) = saved.next_for(pane, |there| {
@@ -1231,10 +1256,13 @@ async fn next(core: Arc<Core>, args: Wait) -> Result<Answer<Next>, Refusal> {
         Some(Next {
             message: Some(message),
             text: Some(text),
-            open: None,
+            ..nothing()
         })
     });
-    Ok(timeout(most, came).await.unwrap_or(nothing).into())
+    Ok(timeout(most, came)
+        .await
+        .unwrap_or_else(|_| nothing())
+        .into())
 }
 
 /// The link of the agent that runs this command, to change what it says of itself.

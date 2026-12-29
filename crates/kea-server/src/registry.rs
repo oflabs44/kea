@@ -15,7 +15,8 @@ use kea_protocol::conversation::Saved;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Action, Agent, Asked, Comment, Diagnosis, EditorView, Entry, Label, Message, Notified, PaneId,
-    Places, Project, ProjectId, ProjectKey, TabId, Task, Worker, WorkerId, with_worker,
+    Places, Project, ProjectId, ProjectKey, RemoteControl, TabId, Task, Worker, WorkerId,
+    with_worker,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Exit, Process};
@@ -372,6 +373,20 @@ impl Argument for Harness {
 
 /// A name, or an empty text to take it away.
 pub struct NewLabel(pub Option<Label>);
+
+impl Argument for RemoteControl {
+    fn kind() -> Kind {
+        Kind::Choice(RemoteControl::ALL.map(|to| to.word().to_owned()).into())
+    }
+
+    fn read(value: Value) -> Option<RemoteControl> {
+        from_json(value)
+    }
+
+    fn write(self) -> Value {
+        json(self)
+    }
+}
 
 impl Argument for NewLabel {
     const WRONG: &str = Label::RULE;

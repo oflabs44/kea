@@ -895,10 +895,32 @@ pub struct Project {
     /// The pane whose agent leads the work here. It goes with the pane, and not with the program in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator: Option<PaneId>,
+    /// Whether the person follows the orchestrator from another device. `None`: nobody said it, so Kea leaves it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<RemoteControl>,
     #[serde(flatten)]
     pub owner: Owner,
     #[serde(flatten)]
     pub place: Place,
+}
+
+/// What the agents that have it call so: the person goes on with a conversation from their phone or a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteControl {
+    On,
+    Off,
+}
+
+impl RemoteControl {
+    pub const ALL: [RemoteControl; 2] = [RemoteControl::On, RemoteControl::Off];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            RemoteControl::On => "on",
+            RemoteControl::Off => "off",
+        }
+    }
 }
 
 impl Project {
