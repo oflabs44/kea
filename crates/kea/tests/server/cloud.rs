@@ -22,10 +22,12 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::{Error, Message, accept_hdr};
 
 use crate::client::{Client, Home, Server, eventually};
+use crate::knows::editors;
 use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
 use crate::screens;
 use crate::tasks::{agent, does, lines, serve_faster};
+use crate::turns::on_each;
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -1846,6 +1848,119 @@ fn such_a_window_asks_of_a_folder_that_a_local_project_has_around_it() {
             }
         }
     }
+}
+
+/// Such as the code of a customer in the folder of all code. It tries every way before it fails, and names the open ones.
+#[test]
+fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a_remote_project() {
+    on_each(|neovim| {
+        let editors = editors(neovim);
+        let home = &editors.home;
+        let cloud = Cloud::start(home);
+        cloud.first_joins(home);
+        home.call(&["project", "local", "shop", "--off"]);
+        let shop = home.path.join("shop");
+        let secret = shop.join("secret");
+        fs::create_dir(&secret).unwrap();
+        let file = secret.join("file.pull");
+        fs::write(secret.join("gone.pull"), "").unwrap();
+        git(&shop, &["init", "-q"]);
+        git(&shop, &["add", "secret/gone.pull"]);
+        git(&shop, &["commit", "-q", "-m", "All"]);
+        fs::remove_file(secret.join("gone.pull")).unwrap();
+        for file in [&shop.join("prices.pull"), &file] {
+            fs::write(file, "bad tax\n").unwrap();
+            editors.edit(file.to_str().unwrap(), &[]);
+        }
+        let folder = secret.to_str().unwrap();
+        home.call(&["project", "new", "secret", "--local", "--folder", folder]);
+
+        let server = editors.server.as_ref().unwrap();
+        let window = || {
+            let mut window = server.client();
+            window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+            window.changed();
+            window
+        };
+        let ask = |command: &str, args: &Value| {
+            let (mut window, id) = (window(), RequestId::Number(1000));
+            let ask = Ask::CallCommand {
+                command: command.to_owned(),
+                args: args.as_object().unwrap().clone(),
+            };
+            window.send(&ask.encode(&id).unwrap());
+            loop {
+                match window.next().unwrap() {
+                    FromServer::Answer { result, .. } => return Ok(result.to_string()),
+                    FromServer::Refused(refused) => return Err(refused.why),
+                    _ => {}
+                }
+            }
+        };
+        let picks = |source| {
+            let mut window = window();
+            crate::pick::open(&mut window, source).unwrap();
+            crate::pick::query(&mut window, 1, "", 0, 50);
+            loop {
+                if let FromServer::Event(Event::Picked(picked)) = window.next().unwrap()
+                    && picked.state != PickState::Runs
+                {
+                    return serde_json::to_string(&picked.rows).unwrap();
+                }
+            }
+        };
+        let mut open = Vec::new();
+        let pane: u64 = editors.first.parse().unwrap();
+        let of_file = |file: &Path| {
+            [
+                ("pick.preview", json!({ "file": file })),
+                ("pick.colours", json!({ "file": file })),
+                ("pane.edit", json!({ "pane": pane, "file": file })),
+                ("editor.diagnostics", json!({ "pane": pane, "file": file })),
+            ]
+        };
+        for (command, args) in of_file(&shop.join("prices.pull")) {
+            ask(command, &args).unwrap();
+        }
+        let folders = [&secret, &secret.join("below")];
+        let folders = folders.map(|folder| ("project.open", json!({ "folder": folder })));
+        for (command, args) in of_file(&file).into_iter().chain(folders) {
+            if let Ok(said) = ask(command, &args) {
+                open.push(format!("{command}: {said}"));
+            }
+        }
+        let listed = [
+            ("pick.files", "", "prices.pull"),
+            ("pick.text", "tax", "prices.pull"),
+            ("pick.changed", "", "prices.pull"),
+            ("pick.diagnostics", "", "prices.pull"),
+            ("pick.symbols", "shop", "lib1.pull"),
+            ("pick.symbols", "secret", ""),
+        ];
+        let listed = listed.map(|(command, query, has)| {
+            let said = ask(command, &json!({ "project": "shop", "query": query }));
+            (command.to_owned(), said.unwrap(), has)
+        });
+        let sources = [PickSource::Files, PickSource::Changed];
+        let shown = sources.map(|from| (format!("{from:?}"), picks(from), "prices.pull"));
+        let all = ask("editor.diagnostics", &json!({ "pane": pane })).unwrap();
+        let all = ("all of editor.diagnostics".to_owned(), all, "prices.pull");
+        for (way, said, has) in listed.into_iter().chain(shown).chain([all]) {
+            assert!(said.contains(has), "{way}: {said}");
+            if said.contains("secret/") {
+                open.push(format!("{way}: {said}"));
+            }
+        }
+        assert!(open.is_empty(), "{}", open.join("\n"));
+
+        // With the same folder in both, it answers.
+        home.call(&["folder", "add", "shop", folder]);
+        ask("pick.preview", &json!({ "file": file })).unwrap();
+        for command in ["pick.files", "pick.changed"] {
+            let said = ask(command, &json!({ "project": "shop", "query": "" })).unwrap();
+            assert!(said.contains("secret/file.pull"), "{command}: {said}");
+        }
+    });
 }
 
 /// A third computer gave it, and says there from which project.

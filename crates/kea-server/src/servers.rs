@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep};
 use crate::commands::{names_of, not_open};
 use crate::core::Core;
 use crate::editor::{self, Editor, file, makes_no_sense, spot, text};
+use crate::hears::HeardFolders;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Registry, Time, fields};
@@ -325,8 +326,11 @@ async fn diagnose(
             .then_with(by_file)
             .then_with(|| place(a).cmp(&place(b)))
     });
-    // Two Neovims can have the same file, and so can two servers.
+    let folders = core.look(HeardFolders::for_caller);
+    files.retain(|file| !folders.hide(&path_of(&file.file)));
     let before = list.len();
+    list.retain(|one| !folders.hide(&path_of(&one.file)));
+    // Two Neovims can have the same file, and so can two servers.
     list.dedup();
     total -= (before - list.len()) as u64;
     list.truncate(question.rows as usize);

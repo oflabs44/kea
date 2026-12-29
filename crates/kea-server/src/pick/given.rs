@@ -16,6 +16,7 @@ use super::{Listing, changed, harmless};
 use crate::commands;
 use crate::core::Core;
 use crate::editor::{file, makes_no_sense, on_path, text};
+use crate::hears::{HeardFolders, Hears};
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::servers::{self, Of};
 
@@ -32,6 +33,8 @@ pub struct Given {
     /// Of the project: its editors are asked.
     worker: Option<WorkerId>,
     what: What,
+    /// Of the client that gets the rows.
+    pub hears: Hears,
 }
 
 pub enum What {
@@ -73,6 +76,7 @@ impl Given {
             folders,
             worker,
             what,
+            hears: Hears::caller(),
         })
     }
 
@@ -93,6 +97,12 @@ impl Given {
 
     /// Asks for the rows, and gives them once or more. The last ones are not [`Listing::Runs`].
     pub async fn rows(self: Arc<Self>, text: String, gives: impl Fn(Loaded, Listing) + Send) {
+        let folders = self.core.look(HeardFolders::for_caller);
+        let gives = |mut loaded: Loaded, listing| {
+            let is_hidden = |file: &Text| folders.hide(&super::path(file));
+            (loaded.rows).retain(|row| !row.file.as_ref().is_some_and(is_hidden));
+            gives(loaded, listing);
+        };
         let rows = match &self.what {
             What::Diagnostics => match self.diagnostics(true).await {
                 // The servers can still say more.
@@ -195,7 +205,10 @@ impl Given {
         let found = self.core.login.find("git", look).await;
         let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
         let folders: Vec<_> = self.folders.iter().map(super::path).collect();
-        let found = changed::of(&git, &env, &folders).await?;
+        let mut found = changed::of(&git, &env, &folders).await?;
+        // Here, because the row of a deleted one has no file.
+        let heard_of = self.core.look(HeardFolders::for_caller);
+        found.retain(|file, _| !heard_of.hide(file));
         let row = |(file, kind): (PathBuf, &'static str)| {
             let file = Text::from(file.into_os_string());
             PickRow {

@@ -35,7 +35,7 @@ use crate::core::{Core, Phase, Takes};
 use crate::dropped::{self, Copying};
 use crate::editor::Editor;
 use crate::engine::Terminal;
-use crate::hears::{HEARS, Hears};
+use crate::hears::{HEARS, HeardFolders, Hears};
 use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
@@ -906,7 +906,7 @@ impl Connection {
                 return Err(Refusal::new(Reason::InvalidParams, why));
             }
         };
-        let (folders, open_files) = self.core.look(|model| {
+        let (folders, open_files, heard_of) = self.core.look(|model| {
             let folders = match (&source, project) {
                 (pick::Source::Question(_) | pick::Source::Given(_), _) => Vec::new(),
                 (_, Some(project)) => model.folders(&ProjectRef::Id(project))?,
@@ -915,11 +915,12 @@ impl Connection {
                     return Err(Refusal::new(Reason::InvalidParams, why));
                 }
             };
-            Ok::<_, Refusal>((folders, model.open_files()))
+            Ok::<_, Refusal>((folders, model.open_files(), HeardFolders::for_caller(model)))
         })?;
         let wanted = pick::Wanted {
             source,
             folders,
+            hidden: heard_of.hidden(),
             open_files,
             all,
             rows: PICK_ROWS,
@@ -1310,7 +1311,8 @@ impl Connection {
                 project,
                 all,
             } => {
-                let opened = self.open_pick(source, project, all);
+                let hears = self.hears.clone();
+                let opened = HEARS.sync_scope(hears, || self.open_pick(source, project, all));
                 self.done(id, opened)
             }
             Ask::Unknown => {

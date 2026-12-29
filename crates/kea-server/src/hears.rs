@@ -5,7 +5,7 @@
 //! and no wall: see "It is no lock" in the protocol.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kea_protocol::client::{Ask, Kind, PaneName, PickSource};
 
@@ -31,7 +31,64 @@ pub enum Hears {
     Account(Option<MachineId>),
 }
 
+/// The folders of all projects, for paths that somebody asks for or gets in a list. None for who hears of all.
+#[derive(Default)]
+pub struct HeardFolders(Vec<Folder>);
+
+struct Folder {
+    path: PathBuf,
+    project: ProjectId,
+    is_heard_of: bool,
+}
+
+impl HeardFolders {
+    /// For the caller of the command that runs now.
+    pub fn for_caller(model: &Model) -> HeardFolders {
+        Hears::caller().folders(model)
+    }
+
+    /// The project with the nearest folder above a path decides. Two can have the same one.
+    fn nearest(&self, path: &Path) -> impl Iterator<Item = &Folder> {
+        let depth = |folder: &Folder| folder.path.components().count();
+        let above = move |folder: &&Folder| path.starts_with(&folder.path);
+        let nearest = self.0.iter().filter(above).map(depth).max();
+        let all = self.0.iter().filter(above);
+        all.filter(move |folder| Some(depth(folder)) == nearest)
+    }
+
+    /// Whether this path is only of projects that the caller does not hear of.
+    pub fn hide(&self, path: &Path) -> bool {
+        let mut nearest = self.nearest(path).peekable();
+        nearest.peek().is_some() && nearest.all(|folder| !folder.is_heard_of)
+    }
+
+    /// Those that a list leaves out.
+    pub fn hidden(&self) -> Vec<PathBuf> {
+        let hidden = self.0.iter().filter(|folder| self.hide(&folder.path));
+        hidden.map(|folder| folder.path.clone()).collect()
+    }
+}
+
 impl Hears {
+    pub fn caller() -> Hears {
+        HEARS.try_with(Hears::clone).unwrap_or(Hears::All)
+    }
+
+    fn folders(&self, model: &Model) -> HeardFolders {
+        if *self == Hears::All {
+            return HeardFolders::default();
+        }
+        let all = model.projects.iter().flat_map(|project| {
+            let folders = project.folders.iter().chain(&project.notes_folder);
+            folders.map(|folder| Folder {
+                path: PathBuf::from(OsString::from(folder.clone())),
+                project: project.id,
+                is_heard_of: self.of(project),
+            })
+        });
+        HeardFolders(all.collect())
+    }
+
     pub fn of(&self, project: &Project) -> bool {
         match self {
             Hears::All => true,
@@ -249,7 +306,7 @@ impl Hears {
                     return refuse(Reason::InvalidParams, why);
                 }
             }
-            (Kind::Path, "pick", _) | (Kind::Path, "project", _)
+            (Kind::Path, "pick" | "project" | "editor", _) | (Kind::Path, "pane", "file")
                 if !matches!(command, "pick.folders" | "project.new") =>
             {
                 if let Some(path) = Text::read(value.clone()) {
@@ -315,21 +372,13 @@ impl Hears {
         self.pane(core, PaneName::Id(pane), named)
     }
 
-    /// A file in a folder of a hidden project, when no other project has that folder too.
+    /// A path that is only of hidden projects is refused.
     fn path(&self, core: &Core, path: Text, named: &mut Vec<ProjectId>) -> Result<(), Refusal> {
         let path = PathBuf::from(OsString::from(path));
-        let is_in = |project: &Project| {
-            let mut folders = project.folders.iter().chain(&project.notes_folder);
-            folders.any(|folder| path.starts_with(PathBuf::from(OsString::from(folder.clone()))))
-        };
-        let is_hidden = core.look(|model| {
-            let (own, hidden): (Vec<_>, Vec<_>) =
-                model.projects.iter().partition(|project| self.of(project));
-            let all = own.iter().filter(|project| is_in(project));
-            named.extend(all.map(|project| project.id));
-            hidden.iter().any(|project| is_in(project)) && !own.iter().any(|project| is_in(project))
-        });
-        match is_hidden {
+        let folders = core.look(|model| self.folders(model));
+        let heard_of = folders.nearest(&path).filter(|folder| folder.is_heard_of);
+        named.extend(heard_of.map(|folder| folder.project));
+        match folders.hide(&path) {
             true => not_here(),
             false => Ok(()),
         }
