@@ -111,7 +111,7 @@ impl<'a> Teams<'a> {
         let mut newest: HashMap<On<PaneId>, (On<PaneId>, &Task)> = HashMap::new();
         for (at, work) in last(machines) {
             for task in &work.tasks {
-                let (Some(from), Some(by)) = (giver(machines, at, task), task.by()) else {
+                let (Some(from), Some(by)) = (giver(machines, at, &task.giver), task.by()) else {
                     continue;
                 };
                 let by = at.on(by);
@@ -342,9 +342,9 @@ fn last(machines: &[Machine]) -> impl Iterator<Item = (At, &Work)> {
     machines.filter_map(|(at, machine)| Some((At(at), &**machine.server.last()?)))
 }
 
-/// The pane that gave a task of this machine.
-fn giver(machines: &[Machine], at: At, task: &Task) -> Option<On<PaneId>> {
-    match &task.giver {
+/// The pane that gave a task of this machine, or wrote in its thread. `None` also when the window does not have its machine.
+pub fn giver(machines: &[Machine], at: At, by: &Giver) -> Option<On<PaneId>> {
+    match by {
         Giver::Pane { from } => Some(at.on(*from)),
         Giver::There { from_there } => {
             let is_it = |work: &Work| work.machine.as_ref() == Some(&from_there.machine);

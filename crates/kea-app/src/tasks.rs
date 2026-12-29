@@ -1048,7 +1048,7 @@ impl Window {
                 Said::Result(_) => Some("Result"),
                 _ => None,
             };
-            let name = wrote(&teams, id.machine, by);
+            let name = wrote(&teams, &self.machines, id.machine, by);
             let name = text(name)
                 .font(sized(theme.strong, 1.0))
                 .color(rgb(theme.ink));
@@ -1139,8 +1139,9 @@ impl Window {
                 let you = rune::icon(&YOU, layout::icon::FULL).color(rgb(theme.ink));
                 return el().size(20.0, 20.0).center().child(you);
             }
-            Giver::Pane { from } => teams.sign(at.on(*from)).filter(|sign| sign.is_agent()),
-            Giver::There { .. } => None,
+            Giver::Pane { .. } | Giver::There { .. } => team::giver(&self.machines, at, by)
+                .and_then(|pane| teams.sign(pane))
+                .filter(|sign| sign.is_agent()),
         };
         sign.unwrap_or(Sign::Agent).view(None, true, theme)
     }
@@ -1227,12 +1228,12 @@ fn called(teams: &Teams, pane: On<kea_client::PaneId>) -> String {
     name.unwrap_or_else(|| "a closed pane".to_owned())
 }
 
-/// Who gave a task, or wrote in its thread.
-fn wrote(teams: &Teams, at: At, by: &Giver) -> String {
-    match by {
-        Giver::Nobody {} => "you".to_owned(),
-        Giver::Pane { from } => called(teams, at.on(*from)),
-        Giver::There { from_there } => format!("an agent on {}", from_there.host),
+/// Who gave a task, or wrote in its thread: as the sidebar calls it, also on another machine that the window has.
+fn wrote(teams: &Teams, machines: &[Machine], at: At, by: &Giver) -> String {
+    match (team::giver(machines, at, by), by) {
+        (Some(pane), _) => called(teams, pane),
+        (None, Giver::There { from_there }) => format!("an agent on {}", from_there.host),
+        (None, Giver::Pane { .. } | Giver::Nobody {}) => "you".to_owned(),
     }
 }
 
