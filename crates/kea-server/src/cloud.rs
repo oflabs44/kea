@@ -28,6 +28,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+use crate::conversations::{self, Named, Whose};
 use crate::core::Core;
 use crate::far;
 use crate::file;
@@ -610,6 +611,22 @@ async fn agree(
             origin: Some(origin),
         });
     }
+    let made = core.look(|model| {
+        let named = |one: &Listed| {
+            let mut all = model.projects.iter();
+            let project = all.find(|project| project.place.id() == Some(&one.id))?;
+            Some(Named {
+                whose: Whose::Account {
+                    id: one.id.clone(),
+                    made: one.origin.clone(),
+                },
+                ..Named::of(&model.projects, project, &core.machine)
+            })
+        };
+        list.iter().filter_map(named).collect()
+    });
+    // Only the account knows where a project was made.
+    conversations::name(core, made, true).await;
     let known = Some(known);
     if account.known != known {
         // A project that is known and not here counts as removed here. So it must be on the disk first.

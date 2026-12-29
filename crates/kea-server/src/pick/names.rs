@@ -70,10 +70,11 @@ pub struct Listed {
     exact: Option<OsString>,
 }
 
-/// Every file below the folders, in no order. A file that a link leads to is not one, so no circle
-/// holds this up.
+/// Every file below the folders, and not below the `hidden` ones, in no order. A file that a link leads to is not
+/// one, so no circle holds this up.
 pub fn list(
     folders: &[Folder],
+    hidden: &[PathBuf],
     all: bool,
     threads: usize,
     stops: impl Fn() -> bool + Sync,
@@ -84,7 +85,13 @@ pub fn list(
     for (at, folder) in folders.iter().enumerate() {
         let mut walk = WalkBuilder::new(&folder.real);
         // One folder can be in another. Then its files come from itself.
+        // A hidden one has the name that its project gave it, and nobody asks its disk for another one.
+        let hidden = hidden.iter().map(|other| {
+            let below = other.strip_prefix(&folder.given);
+            below.map_or_else(|_| other.clone(), |below| folder.real.join(below))
+        });
         let others: Vec<_> = (folders.iter().map(|other| other.real.clone()))
+            .chain(hidden)
             .filter(|other| *other != folder.real)
             .collect();
         walk.standard_filters(!all)

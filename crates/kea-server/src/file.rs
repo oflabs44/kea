@@ -18,6 +18,7 @@ use kea_protocol::state::{Computer, Project, ProjectKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::conversations::Store;
 use crate::model::{HIGHEST, Model};
 use crate::person::Person;
 
@@ -121,14 +122,20 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
             path.display()
         )));
     }
+    // A project that is new must not get the number of one whose conversations are still here.
+    let next_id = Store::new(folder).highest_project() + 1;
     match fs::read(&path) {
-        Ok(bytes) => parse(&bytes).map_err(|why| cannot_use(&path, &why)),
+        Ok(bytes) => {
+            let mut loaded = parse(&bytes).map_err(|why| cannot_use(&path, &why))?;
+            loaded.model.next_id = loaded.model.next_id.max(next_id);
+            Ok(loaded)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let new = Loaded {
                 revision: 0,
                 saved: 0,
                 model: Model {
-                    next_id: 1,
+                    next_id,
                     projects: Vec::new(),
                     order: Vec::new(),
                     workers: Vec::new(),
@@ -373,7 +380,7 @@ pub fn swap(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// or a crash of the system shows the difference, and no test has one. A release build does not know it.
 const NO_SYNC: &str = "KEA_TEST_NO_SYNC";
 
-fn sync(file: &File) -> io::Result<()> {
+pub fn sync(file: &File) -> io::Result<()> {
     match cfg!(debug_assertions) && std::env::var_os(NO_SYNC).is_some_and(|no| no == "1") {
         true => Ok(()),
         false => file.sync_all(),

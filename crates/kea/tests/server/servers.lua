@@ -149,12 +149,13 @@ local function start(kind)
         return { { name = 'Outer', kind = 5, range = range, selectionRange = range, children = { child } } }
       end,
     }
-    -- 6000 names of 20 files that nobody opened. Those of `slow` come late.
+    -- 6000 names of 20 files that nobody opened, for `secret` in that folder. Those of `slow` come late.
     answers['workspace/symbol'] = function(params)
       local all = {}
       for i = 1, params.query:find('many') and 6000 or 1 do
         local range = { start = { line = i, character = 2 }, ['end'] = { line = i, character = 4 } }
-        local uri = vim.uri_from_fname(vim.fn.getcwd() .. '/lib' .. i % 20 .. '.pull')
+        local folder = params.query == 'secret' and '/secret/lib' or '/lib'
+        local uri = vim.uri_from_fname(vim.fn.getcwd() .. folder .. i % 20 .. '.pull')
         table.insert(all, { name = params.query .. 'Name' .. i, kind = 12, location = { uri = uri, range = range } })
       end
       return all
