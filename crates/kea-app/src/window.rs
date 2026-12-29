@@ -6735,6 +6735,33 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn a_task_names_who_was_in_a_pane_that_is_gone() {
+        let mut fake = Fake::new(1, pane(1));
+        fake.has_tasks(&[(1, json!({ "state": "done", "pane": 8 }), 1)]);
+        fake.called();
+        fake.waits.clear();
+        fake.window.update(|s, tx| s.open_tasks(tx));
+        fake.called();
+        let entry = |number: u64, from: u64| json!({ "number": number, "since": 1, "kind": "note", "text": "a note", "from": from });
+        let mut taxes = entry(2, 7);
+        taxes["who"] = json!({ "name": "taxes", "app": "pi" });
+        // The next two are of an older Kea: the task knows the first one of them.
+        let Value::Object(result) = json!({
+            "task": { "id": 1, "project": 1000, "title": "t", "since": 1, "state": "done", "pane": 8, "from": 9, "gave": { "app": "claude-code" }, "does": { "name": "mail" } },
+            "thread": [taxes, entry(3, 9), entry(4, 6)],
+        }) else {
+            unreachable!()
+        };
+        let _ = fake.waits.remove(0).send(Ok(result));
+        fake.frame();
+        let all = fake.window.elements();
+        for name in ["taxes", "Claude", "an agent"] {
+            let shows = all.iter().any(|one| one.text.as_deref() == Some(name));
+            assert!(shows, "{name}");
+        }
+    }
+
+    #[test]
     fn a_task_is_cancelled_only_after_a_yes() {
         let mut fake = Fake::new(1, pane(1));
         fake.has_tasks(&[

@@ -45,8 +45,8 @@ use crate::link::{Link, Trouble};
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
-    Closed, GoesTo, Linked, Model, NewPlace, PaneRef, Percent, ProjectRef, Refusal, Runs, Side,
-    Sizing, Toward, refuse,
+    Closed, GoesTo, LEAD, Linked, Model, NewPlace, PaneRef, Percent, ProjectRef, Refusal, Runs,
+    Side, Sizing, Toward, refuse,
 };
 use crate::notes;
 use crate::nvim::Nvim;
@@ -2677,7 +2677,7 @@ fn orchestrator_tab(
     folder: Text,
 ) -> Result<(TabId, PaneId), Refusal> {
     let project = ProjectRef::Id(project);
-    let name = Some("Orchestrator".to_owned());
+    let name = Some(LEAD.to_owned());
     let (tab, pane) = model.new_tab(&project, name, folder, None)?;
     // Before the agent runs, so that it hears it at its start.
     model.orchestrates(pane, true)?;

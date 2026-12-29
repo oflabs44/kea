@@ -349,6 +349,7 @@ pub fn far_client(server: &Server) -> (Client, &'static str) {
         host: "mac".to_owned(),
         pane: None,
         name: None,
+        app: None,
         project: None,
         guest_of: None,
     };
@@ -1047,6 +1048,7 @@ fn a_caller_of_another_machine_lends_nothing() {
         host: "victim".to_owned(),
         pane: None,
         name: None,
+        app: None,
         project: None,
         guest_of: None,
     };

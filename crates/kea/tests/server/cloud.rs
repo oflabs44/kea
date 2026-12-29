@@ -26,7 +26,7 @@ use crate::knows::editors;
 use crate::machines::{Back, in_far_pane, near_asks};
 use crate::notify::list;
 use crate::screens;
-use crate::tasks::{agent, does, lines, serve_faster};
+use crate::tasks::{agent, called, does, lines, serve_faster};
 use crate::turns::on_each;
 
 const FIRST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -881,6 +881,8 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     folder(&two, "shop");
     let (lead, worker) = (agent(&one), agent(&two));
     assert_eq!(lead, worker, "another pane with the same number");
+    called(&one, lead, "checkout", "claude-code");
+    called(&two, worker, "taxes", "pi");
     let new = does(&one, lead, "task create 'Prices with tax'");
     let id = new["task"].as_u64().unwrap();
     eventually("the task is there", || task(&two, id)["state"] == "next");
@@ -888,6 +890,19 @@ fn a_task_is_the_same_on_each_computer_also_when_one_was_off() {
     eventually("the first one sees who does it", || {
         task(&one, id)["does_there"]["pane"] == worker
     });
+    // Each knows the other one by its name and its kind, and its own one still when the task came back.
+    let who = |of: &Value| (of["name"].clone(), of["app"].clone());
+    let (checkout, taxes) = (
+        (json!("checkout"), json!("claude-code")),
+        (json!("taxes"), json!("pi")),
+    );
+    assert_eq!(who(&task(&one, id)["does_there"]), taxes);
+    assert_eq!(who(&task(&two, id)["from_there"]), checkout);
+    assert_eq!(who(&task(&one, id)["gave"]), checkout);
+    does(&two, worker, &format!("task reply {id} 'My plan'"));
+    let wrote = |home: &Home| home.call(&["task", "read", &id.to_string()])["thread"][0].clone();
+    eventually("the note arrives", || !wrote(&one).is_null());
+    assert_eq!(who(&wrote(&one)["from_there"]), taxes);
     let takes = format!("task claim {id}");
     let other = agent(&one);
     let refused = does(&one, other, &takes).to_string();
@@ -2141,7 +2156,7 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     let project = giver.state().projects[0].id;
     let there = json!({
         "machine": "0123456789abcdef0123456789abcdef", "host": "studio", "pane": 3,
-        "project": { "id": 7, "name": "secret" },
+        "name": "secret-lead", "app": "secret-app", "project": { "id": 7, "name": "secret" },
     });
     let there = serde_json::from_value(there).unwrap();
     giver.ask(&Ask::Caller(there)).unwrap();
@@ -2151,7 +2166,34 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     giver.call("task.reply", args).unwrap();
     // The person here can see it.
     let here = home.call(&["task", "read", &id.to_string()]).to_string();
-    assert!(here.contains("secret"), "{here}");
+    assert!(here.contains("secret-lead"), "{here}");
+
+    // The same of an agent of this computer in a local project.
+    home.run(&["project", "new", "--local", "garden"]);
+    let tab = home.run(&[
+        "tab",
+        "new",
+        "--project",
+        "garden",
+        "--",
+        "sh",
+        "-c",
+        crate::messages::DOES,
+    ]);
+    let own = tab["pane"].as_u64().unwrap();
+    called(&home, own, "secret-own", "secret-app");
+    let new = does(&home, own, "task create Socks --project shop");
+    let socks = new["task"].as_u64().unwrap();
+    does(&home, own, &format!("task claim {socks}"));
+    does(&home, own, &format!("task reply {socks} 'Two pairs'"));
+    let here = home.call(&["task", "read", &socks.to_string()]);
+    for who in [
+        &here["task"]["gave"],
+        &here["task"]["does"],
+        &here["thread"][0]["who"],
+    ] {
+        assert_eq!(who["name"], "secret-own", "{here}");
+    }
 
     let mut window = server.client();
     window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
@@ -2160,6 +2202,7 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
     for (command, args) in [
         ("task.list", json!({})),
         ("task.read", json!({ "task": id })),
+        ("task.read", json!({ "task": socks })),
     ] {
         let mut window = server.client();
         window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
@@ -2168,12 +2211,12 @@ fn nobody_hears_the_name_of_a_local_project_of_the_one_that_gave_a_task() {
         told.push(json!(result).to_string());
     }
     eventually("the account has the task and its thread", || {
-        !cloud.account.lock().unwrap().entries.is_empty()
+        cloud.account.lock().unwrap().entries.len() == 2
     });
     let account = cloud.account.lock().unwrap();
     told.push(json!([account.tasks, account.entries]).to_string());
     for one in told {
-        assert!(one.contains("studio") && !one.contains("secret"), "{one}");
+        assert!(!one.contains("secret"), "{one}");
     }
 }
 

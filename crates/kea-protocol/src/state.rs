@@ -78,6 +78,9 @@ pub struct There {
     /// The name of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Label>,
+    /// The agent in it, as [`Reported::app`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// The project of that pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
@@ -87,15 +90,65 @@ pub struct There {
 }
 
 impl There {
-    /// Takes the name of a local project out, for each computer but its own. `None`: for all.
+    pub fn who(&self) -> Who {
+        Who {
+            name: self.name.clone(),
+            app: self.app.clone(),
+            is_private: false,
+        }
+    }
+
+    /// Takes the name of a local project out, for each computer but its own, and who was in its pane. `None`: for all.
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
         let is_shown = |machine: &MachineId, project: &FarProject| {
             project.cloud.is_some() || to == Some(machine)
         };
         let machine = &self.machine;
-        self.project.take_if(|project| !is_shown(machine, project));
-        self.guest_of
+        let project = self.project.take_if(|project| !is_shown(machine, project));
+        let guest_of = self
+            .guest_of
             .take_if(|guest| !is_shown(&guest.machine, &guest.project));
+        if project.is_some() || guest_of.is_some() {
+            (self.name, self.app) = (None, None);
+        }
+    }
+}
+
+/// Who was in a pane, so that everybody can still see it when the pane is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    /// The name of the pane, or of a tab that had only this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Label>,
+    /// The agent in it, as [`Reported::app`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// The pane is of another project than the task, and that one is local: no other computer hears of its panes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_private: bool,
+}
+
+impl Who {
+    /// Such as in what an older Kea wrote.
+    pub fn is_unknown(&self) -> bool {
+        self.name.is_none() && self.app.is_none()
+    }
+
+    /// What another computer may hear.
+    pub fn public(&self) -> Who {
+        match self.is_private {
+            true => Who::default(),
+            false => self.clone(),
+        }
+    }
+
+    /// With what only `other` knows.
+    pub fn or(self, other: &Who) -> Who {
+        Who {
+            name: self.name.or_else(|| other.name.clone()),
+            app: self.app.or_else(|| other.app.clone()),
+            is_private: self.is_private || other.is_private,
+        }
     }
 }
 
@@ -264,11 +317,22 @@ pub struct Entry {
     /// Who wrote it, in the form of who gave a task.
     #[serde(flatten)]
     pub by: Giver,
+    /// Who was in that pane of this machine then.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub who: Who,
     /// In seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
     pub kind: EntryKind,
     pub text: String,
+}
+
+impl Entry {
+    /// See [`There::hide_local`].
+    pub fn hide_local(&mut self, to: Option<&MachineId>) {
+        self.by.hide_local(to);
+        self.who = self.who.public();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +491,12 @@ pub struct Task {
     pub title: String,
     #[serde(flatten)]
     pub giver: Giver,
+    /// Who is in the pane of this machine that gave it. When the task is done, who was.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub gave: Who,
+    /// The same of the pane that does it.
+    #[serde(default, skip_serializing_if = "Who::is_unknown")]
+    pub does: Who,
     /// When its state began, in seconds since 1970.
     pub since: u64,
     #[serde(flatten)]
@@ -591,6 +661,7 @@ impl Task {
     /// See [`There::hide_local`].
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
         self.giver.hide_local(to);
+        (self.gave, self.does) = (self.gave.public(), self.does.public());
         if let Some(there) = &mut self.does_there {
             there.hide_local(to);
         }

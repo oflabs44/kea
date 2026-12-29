@@ -502,6 +502,7 @@ async fn own_pane(profile: &Profile) -> Result<Option<There>, Failure> {
         ("host", own.remove("host")),
         ("pane", pane),
         ("name", own.remove("name")),
+        ("app", own.remove("app")),
     ];
     let there = there
         .into_iter()

@@ -252,9 +252,11 @@ pub fn write(
     wakes: bool,
 ) -> Result<(u64, Option<Unheard>), Refusal> {
     let number = saved.number();
+    let who = by.pane().and_then(|pane| model.who_for(pane, task.project));
     let entry = Entry {
         number,
         by,
+        who: who.unwrap_or_default(),
         since: now(),
         kind,
         text,
@@ -300,10 +302,11 @@ pub fn close(saved: &mut Saved, task: u64, question: u64) {
     else {
         return;
     };
-    let by = asked.by.clone();
+    let (by, who) = (asked.by.clone(), asked.who.clone());
     let entry = Entry {
         number: saved.number(),
         by,
+        who,
         since: now(),
         kind: EntryKind::Answer { to: question },
         text: NO_ANSWER.to_owned(),
@@ -393,12 +396,15 @@ pub fn wake(
 
 #[cfg(test)]
 mod tests {
+    use kea_protocol::state::Who;
+
     use super::*;
 
     fn entry(number: u64, kind: EntryKind, len: usize) -> Kept {
         Kept::new(Entry {
             number,
             by: Giver::Nobody {},
+            who: Who::default(),
             since: 0,
             kind,
             text: "x".repeat(len),

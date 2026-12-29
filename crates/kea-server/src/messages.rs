@@ -639,7 +639,11 @@ pub async fn change<R: Send + 'static>(
         let _writes = all.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut saved, result) = core.look(|model| {
             let mut saved = all.read(model);
-            change(&mut saved, model).map(|result| (saved, result))
+            tasks::remember(&mut saved.tasks, model);
+            let result = change(&mut saved, model)?;
+            // Also of a task that began, or that another one took.
+            tasks::remember(&mut saved.tasks, model);
+            Ok::<_, Refusal>((saved, result))
         })?;
         saved.drop_threads();
         saved.version = VERSION;
@@ -775,8 +779,10 @@ fields! {
     struct Owned {
         /// The pane that this program runs in. None: it is in none
         pane: Option<PaneId>,
-        /// The name of that pane
+        /// The name of that pane, or of a tab that has only this one
         name: Option<Label>,
+        /// The agent in it, as it calls itself
+        app: Option<String>,
         /// Which Kea this is
         machine: String,
         /// The name of this machine
@@ -858,7 +864,7 @@ fields! {
 
 async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
     let chain = Caller::chain();
-    let (pane, name, asked, project) = core.look(|model| {
+    let (pane, who, asked, project) = core.look(|model| {
         let pane = chain.iter().find_map(|id| model.pane_of_process(*id));
         // In tmux in a pane, the system does not show the pane, and only the answer goes by what the program says.
         let said = args.own.as_ref().and_then(|own| model.resolve(own).ok());
@@ -895,7 +901,7 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         });
         (
             pane,
-            pane.and_then(|pane| model.name_of(pane)),
+            pane.and_then(|pane| model.who_in(pane)).unwrap_or_default(),
             asked,
             project,
         )
@@ -912,7 +918,8 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         project,
         project_name,
         pane,
-        name,
+        name: who.name,
+        app: who.app,
         machine: String::from(core.machine.clone()),
         host: sys::host_name(),
         asked_machine: machine.map(String::from),
@@ -1082,7 +1089,13 @@ pub fn checked(mut there: There) -> Result<There, Refusal> {
         // It has the name of a folder, so it can be any text.
         project.name = harmless(&project.name).chars().take(100).collect();
     }
+    there.app = there.app.as_deref().map(short_app);
     Ok(there)
+}
+
+/// A program chose it, so it can be any text.
+pub fn short_app(app: &str) -> String {
+    harmless(app).chars().take(100).collect()
 }
 
 /// For a computer that cannot be reached now.
@@ -1110,6 +1123,7 @@ async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
             host: sys::host_name(),
             pane: from,
             name: from.and_then(|from| model.name_of(from)),
+            app: None,
             project: None,
             guest_of: None,
         };

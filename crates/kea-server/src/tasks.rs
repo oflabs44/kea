@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
     Entry, EntryKind, Giver, Level, Message, MessageState, PaneId, Project, ProjectId, Status,
-    Task, TaskState, There, Told, WaitsFor, Wanted, Watch,
+    Task, TaskState, There, Told, WaitsFor, Wanted, Watch, Who,
 };
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,37 @@ pub fn hand_over_from_gone(tasks: &mut Arc<Vec<Task>>, projects: &[Arc<Project>]
     };
     for at in 0..tasks.len() {
         if let Some(from) = heir(&tasks[at]) {
-            Arc::make_mut(tasks)[at].giver = Giver::Pane { from };
+            let task = &mut Arc::make_mut(tasks)[at];
+            (task.giver, task.gave) = (Giver::Pane { from }, Who::default());
+        }
+    }
+}
+
+/// Keeps who is in the panes that gave the tasks and that do them, for when these are gone. Later, another agent can be
+/// in such a pane, so what is known of a task that is done stays.
+pub fn remember(tasks: &mut Arc<Vec<Task>>, model: &Model) {
+    let now = |task: &Task, pane: Option<PaneId>, known: &Who| {
+        if is_done(task) && !known.is_unknown() {
+            return known.clone();
+        }
+        let seen = pane.and_then(|pane| model.who_for(pane, task.project));
+        seen.map_or_else(
+            || known.clone(),
+            |seen| Who {
+                // Its project can go to the account, or become local.
+                is_private: seen.is_private,
+                // Its agent can have ended, or did not say yet what it is.
+                ..seen.or(known)
+            },
+        )
+    };
+    for at in 0..tasks.len() {
+        let task = &tasks[at];
+        let gave = now(task, task.giver.pane(), &task.gave);
+        let does = now(task, task.by(), &task.does);
+        if (&gave, &does) != (&task.gave, &task.does) {
+            let task = &mut Arc::make_mut(tasks)[at];
+            (task.gave, task.does) = (gave, does);
         }
     }
 }
@@ -470,6 +500,7 @@ async fn carry(core: Arc<Core>, owed: Owed) {
                 host: sys::host_name(),
                 pane: owed.by,
                 name: None,
+                app: None,
                 project: None,
                 guest_of: None,
             },
@@ -1334,6 +1365,7 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
     let id = task.id;
     // Each way but these two leaves the task where it is.
     let comes_here = matches!(way, Way::Take(_) | Way::Free) && task.does_there.is_some();
+    let by = task.by();
     let next = match (&task.state, way) {
         (TaskState::Done { .. }, _) => return is_over(id),
         (TaskState::Next, Way::Wait(_) | Way::GoOn | Way::Free | Way::End { .. }) => {
@@ -1376,6 +1408,9 @@ fn go(task: &mut Task, way: Way, caller: Option<PaneId>) -> Result<(), Refusal> 
             task.output = None;
         }
         (task.state, task.since, task.told) = (next, now(), Told::Nothing);
+        if task.by() != by {
+            task.does = Who::default();
+        }
     } else if task.told == Told::Ended {
         // Its agent is back, and takes it again in the same pane.
         task.told = Told::Nothing;
@@ -1474,6 +1509,8 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
             project: model.projects[project].id,
             title,
             giver,
+            gave: Who::default(),
+            does: Who::default(),
             since: now(),
             state: TaskState::Next,
             does_there: None,
@@ -1577,7 +1614,7 @@ async fn show(core: Arc<Core>, args: Show) -> Result<Answer<Shown>, Refusal> {
     })?;
     Hears::caller_hides(|to| {
         task.hide_local(to);
-        thread.iter_mut().for_each(|entry| entry.by.hide_local(to));
+        thread.iter_mut().for_each(|entry| entry.hide_local(to));
     });
     let after = args.after;
     let shown = Shown {
