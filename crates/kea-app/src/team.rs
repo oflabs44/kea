@@ -239,8 +239,14 @@ impl<'a> Teams<'a> {
         work.statuses.iter().find(|agent| agent.pane == pane.id)
     }
 
-    /// Of its agent. One whose task waits for the person needs them, also when it has ended its turn.
+    /// Of its agent. `None` also while its machine is away: nobody knows what it does now.
     pub fn status(&self, pane: On<PaneId>) -> Option<ProgramStatus> {
+        let is_there = self.machines[pane.machine.0].server.now().is_some();
+        self.last_status(pane).filter(|_| is_there)
+    }
+
+    /// The last one that is known. One whose task waits for the person needs them, also when it has ended its turn.
+    fn last_status(&self, pane: On<PaneId>) -> Option<ProgramStatus> {
         let status = self.reported(pane).map(|agent| agent.reported.status);
         match (status, self.wanted(pane)) {
             (Some(ProgramStatus::Blocked { .. }), _) | (_, None) => status,
@@ -261,9 +267,10 @@ impl<'a> Teams<'a> {
         }
     }
 
-    /// Of its task.
+    /// The title of its task. `None` also when it is not known: see [`crate::had`].
     pub fn task(&self, pane: On<PaneId>) -> Option<&'a str> {
-        Some(&self.agents.get(&pane)?.task.title)
+        let title = &self.agents.get(&pane)?.task.title[..];
+        Some(title).filter(|title| !title.is_empty())
     }
 
     /// What its task wants from the person.
@@ -279,8 +286,7 @@ impl<'a> Teams<'a> {
 
     /// Its task, or what that wants from the person.
     pub fn says(&self, pane: On<PaneId>) -> Option<&'a str> {
-        let title = &self.agents.get(&pane)?.task.title;
-        Some(self.wanted(pane).unwrap_or(title))
+        self.wanted(pane).or_else(|| self.task(pane))
     }
 
     /// The agents of a group whose work is done, and that do and want nothing now.
@@ -288,7 +294,7 @@ impl<'a> Teams<'a> {
         let is_done = |agent: &&Agent| {
             let task = self.agents.get(&agent.id()).map(|does| does.task);
             let rests = matches!(
-                self.status(agent.id()),
+                self.last_status(agent.id()),
                 None | Some(ProgramStatus::Done | ProgramStatus::Idle)
             );
             rests && task.is_some_and(Task::is_done)

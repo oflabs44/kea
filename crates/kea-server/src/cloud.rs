@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Owner, Place, ProjectId};
+use kea_protocol::state::{self, Owner, Place, ProjectId};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::core::Core;
+use crate::far;
 use crate::file;
 use crate::model::{ProjectRef, Refusal, refuse};
 use crate::notes;
@@ -88,7 +89,6 @@ struct Inner {
     heads: BTreeMap<String, Option<String>>,
     /// The keeper of the files of each project here.
     keepers: BTreeMap<String, Keeper>,
-    computers: Vec<Computer>,
     /// The messages and the entries of threads that went over this connection.
     mailed: BTreeSet<String>,
     /// A task that came over this connection made no sense.
@@ -234,10 +234,9 @@ impl Cloud {
 
     /// The computer with this name in the settings here, or else this host name.
     pub fn computer(&self, core: &Core, name: &str) -> Option<MachineId> {
-        let all = self.lock().computers.clone();
-        let others = all.into_iter().filter(|one| one.machine != core.machine);
-        let others: Vec<_> = others.collect();
-        let is_named = |one: &&Computer| (core.others.name)(&one.machine).as_deref() == Some(name);
+        let others = core.look(|model| model.computers.clone());
+        let is_named =
+            |one: &&state::Computer| (core.others.name)(&one.machine).as_deref() == Some(name);
         let named = others.iter().find(is_named);
         let found = named.or_else(|| others.iter().find(|one| one.host == name))?;
         Some(found.machine.clone())
@@ -366,7 +365,9 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
                         if let Err(why) = work::learn_computers(core, &computers).await {
                             return why;
                         }
-                        core.cloud.lock().computers = computers;
+                        if let Err(why) = learn_computers(core, computers) {
+                            return why;
+                        }
                         core.cloud.lock().worker = Some(version);
                         learn_heads(&core.cloud, &all);
                         list = Some(all);
@@ -454,6 +455,31 @@ async fn talk(core: &Arc<Core>, mut socket: Socket) -> String {
             }
         }
     }
+}
+
+/// The other computers of the account now. One that left it goes for good.
+fn learn_computers(core: &Arc<Core>, all: Vec<Computer>) -> Result<(), String> {
+    let others = all.into_iter().filter(|one| one.machine != core.machine);
+    let left = core.act(|draft| {
+        let old = std::mem::take(&mut draft.model.computers);
+        let before = |machine: &MachineId| old.iter().find(|one| one.machine == *machine)?.seen;
+        // It can have been there before one of the two joined.
+        let is_there = |machine: &MachineId| core.far.is_from(machine).then(far::now);
+        let new = others.map(|Computer { machine, host }| state::Computer {
+            seen: before(&machine).or_else(|| is_there(&machine)),
+            machine,
+            host,
+        });
+        let new: Vec<_> = new.collect();
+        let is_gone = |one: &state::Computer| new.iter().all(|new| new.machine != one.machine);
+        let gone = old.iter().filter(|one| is_gone(one));
+        let gone: Vec<_> = gone.map(|one| one.machine.clone()).collect();
+        draft.model.computers = new;
+        Ok(gone)
+    });
+    let left = left.map_err(|refusal| refusal.why)?;
+    core.far.forget(&left);
+    Ok(())
 }
 
 fn learn_heads(cloud: &Cloud, all: &[Listed]) {

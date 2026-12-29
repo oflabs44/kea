@@ -40,7 +40,8 @@ of the machines counts at the next 'kea machine list', or a restart of the serve
 
 A program in a pane may do on the other machine what it does here. You limit a
 machine in the settings of the one that it calls, by the ID of its Kea:
-'message' is names, status, and messages, 'read' also the screens of panes.
+'message' is messages, and the names and status of projects that are not local.
+'read' is also those of the local ones, and the screens of panes.
 
   [allow]
   \"0123456789abcdef0123456789abcdef\" = \"read\"
@@ -70,7 +71,8 @@ is refused at every address before it is asked anything. A command that needs a
 server can still start one there, when none ran.
 
   list        Shows the machines, their addresses, which Kea each one is, and
-              whether it is connected, and over which address
+              whether it is connected, and over which address. Also the computers
+              of your account that were ever connected with this one
   connect     Tries now to connect with this machine, or with all, and waits for the
               result: the address, or what each one said. When this computer does
               not reach it, a window of Kea there that is connected to here lets its
@@ -261,7 +263,7 @@ async fn connections(profile: &Profile) -> Connections {
     asked.await.unwrap_or_default()
 }
 
-/// Of one machine, from here and from there: `connected from here`, or `away 5 min`.
+/// Of one machine, from here and from there: `connected from here`, or `away, last seen 5 min ago`.
 fn connection(to: Option<&MachineLink>, from: Option<&MachineLink>) -> String {
     use MachineLink::{Away, Connected, Connecting, Itself, SignInRefused, TooOld};
     match (to, from) {
@@ -276,8 +278,9 @@ fn connection(to: Option<&MachineLink>, from: Option<&MachineLink>) -> String {
         (Some(TooOld), _) => "the Kea there is too old: update it".to_owned(),
         (Some(Itself), _) => "it is this Kea".to_owned(),
         (Some(Connecting), _) => "connecting".to_owned(),
-        (Some(Away { since, .. }), _) | (_, Some(Away { since, .. })) => {
-            format!("away {}", lasted(*since))
+        // What came from there is known longer: also from before the server here began.
+        (_, Some(Away { since, .. })) | (Some(Away { since, .. }), _) => {
+            format!("away, last seen {} ago", lasted(*since))
         }
         _ => "-".to_owned(),
     }

@@ -13,10 +13,10 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, AgentRole, Axis, Content, Direction, Editor, FooterWord, Guest, HiddenPane,
-    Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project, ProjectId,
-    ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task, Terminal, View, Was, Window,
-    Worker, WorkerId, WorkerState,
+    After, Agent, AgentRole, Axis, Computer, Content, Direction, Editor, FooterWord, Guest,
+    HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView, Project,
+    ProjectId, ProjectKey, Reported, ScreenState, Seen, Status, Tab, TabId, Task, Terminal, View,
+    Was, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -24,6 +24,7 @@ use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState}
 use crate::deaths::{self, Event, Takes};
 use crate::editor::At;
 use crate::file;
+use crate::hears::Hears;
 use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
@@ -215,9 +216,19 @@ pub struct Model {
     pub footer: Vec<FooterWord>,
     /// What plugins can show in a pane. It is never saved.
     pub views: Vec<PluginView>,
+    /// The other computers of the account, as it last said, also while it cannot be reached.
+    pub computers: Vec<Computer>,
 }
 
 impl Model {
+    /// This other computer of the account was there now.
+    pub fn saw(&mut self, machine: &MachineId, now: u64) {
+        let mut all = self.computers.iter_mut();
+        if let Some(one) = all.find(|one| one.machine == *machine) {
+            one.seen = Some(now);
+        }
+    }
+
     pub fn id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -574,6 +585,10 @@ impl Model {
             (Place::Tab(at, tab_at), pane) => Ok((at, tab_at, pane)),
             (Place::Hidden(..), _) => refuse(Reason::Hidden, format!("pane {} is hidden", id.0)),
         }
+    }
+
+    pub fn project_of_tab(&self, id: TabId) -> Option<usize> {
+        self.find_tab(id).ok().map(|(at, _)| at)
     }
 
     /// The places of the tab's project and of the tab.
@@ -1238,16 +1253,20 @@ impl Model {
                 if from.is_some() && project.worker.as_ref() == from {
                     return Ok(pane.id);
                 }
-                found.push((pane.id, &project.name));
+                found.push((pane.id, project));
             }
         }
         match found[..] {
             [] => refuse(Reason::NoSuchPane, format!("no pane has the name '{name}'")),
             [(only, _)] => Ok(only),
             _ => {
-                let all = found
-                    .iter()
-                    .map(|(PaneId(pane), project)| format!("pane {pane} of '{project}'"));
+                let all =
+                    found
+                        .iter()
+                        .map(|(PaneId(pane), project)| match Hears::caller_of(project) {
+                            true => format!("pane {pane} of '{}'", project.name),
+                            false => format!("pane {pane}"),
+                        });
                 let all = all.collect::<Vec<_>>().join(", ");
                 let why =
                     format!("more than one pane has the name '{name}': {all}. Say its number");
@@ -2818,6 +2837,7 @@ mod tests {
             tasks: Arc::default(),
             footer: Vec::new(),
             views: Vec::new(),
+            computers: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -2857,6 +2877,7 @@ mod tests {
                 tasks: Arc::default(),
                 footer: Vec::new(),
                 views: Vec::new(),
+                computers: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs::Program {
@@ -2892,6 +2913,7 @@ mod tests {
             tasks: Arc::default(),
             footer: Vec::new(),
             views: Vec::new(),
+            computers: Vec::new(),
         };
         let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
         let runs = Runs::Program {

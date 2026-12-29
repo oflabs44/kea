@@ -15,8 +15,8 @@ use crate::frame::{self, Frame, Malformed, TooLong};
 use crate::hello::{self, MachineId, Versions};
 use crate::rpc::{self, Message, Reason, Refused};
 use crate::state::{
-    FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId,
-    ProjectKey, Question, QuestionId, Seen, TabId, Task, There, Worker,
+    Computer, FooterWord, Notification, PaneId, PaneStatus, PluginView, Position, Project,
+    ProjectId, ProjectKey, Question, QuestionId, Seen, TabId, Task, There, Worker,
 };
 use crate::text::Text;
 use crate::worker::{Exit, ProgramId, Size};
@@ -362,6 +362,14 @@ pub enum Ask {
     #[serde(rename = "events.subscribe")]
     Subscribe {
         /// What the client saw last. Without it, it gets everything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Position>,
+    },
+    /// The same with only the projects of the account, the work here for projects of the computer that asks, and what
+    /// belongs to them. For a window that knows this machine only from the account: nothing says to it that there is
+    /// another local project. An older server refuses it.
+    #[serde(rename = "events.subscribe_account")]
+    SubscribeAccount {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Position>,
     },
@@ -857,6 +865,9 @@ pub struct Changed {
     /// The views of plugins, always all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<PluginView>,
+    /// The other computers of the account, always all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<Computer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

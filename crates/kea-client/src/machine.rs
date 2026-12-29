@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Event, FromServer, MachineLink, RequestId, Role, Tell,
-    same_host,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Connections, Event, FromServer, MachineLink, RequestId, Role,
+    Tell, same_host,
 };
 use kea_protocol::frame::TooLong;
 use kea_protocol::hello::{Hello, MachineId};
@@ -137,6 +137,15 @@ impl Machine {
             Some(machine) => Ok(Some(machine)),
             None => settings::by_ssh_name(profile, name),
         }
+    }
+
+    /// Another computer of the person's account, with the name that it says it has, which can be any text. It is
+    /// reached only over a connection that it made to the server here, so [`Machine::wait_for`] must say which Kea it
+    /// is.
+    pub fn of_account(profile: &Profile, host: &str, id: &MachineId) -> Result<Machine, String> {
+        let mut machine = settings::by_name(profile, host, &String::from(id.clone()))?;
+        machine.through(profile.socket()?);
+        Ok(machine)
     }
 
     /// The pane that this program says it runs in.
@@ -282,6 +291,16 @@ impl Machine {
         self.reach(&role, Status::Trying(1), None, &mut tell).await
     }
 
+    /// The same, but only this Kea is right, and nothing is remembered.
+    pub async fn wait_for(
+        &self,
+        only: &MachineId,
+        role: Role,
+        mut tell: impl FnMut(&Status),
+    ) -> Result<Link, Error> {
+        (self.reach(&role, Status::Trying(1), Some(only), &mut tell)).await
+    }
+
     /// The way to it, from this state to its end. `only`: the one Kea that is right, whatever is remembered.
     async fn reach(
         &self,
@@ -395,7 +414,10 @@ impl Machine {
             return None;
         };
         let server = Connection::open(socket, role).await.ok()?;
-        let from = server.connections().await.ok()?.from;
+        // Not of all: that would wake the tries to every other machine, each with its question of `ssh` for a key.
+        let reached = Some(self.name.clone());
+        let connections: Result<Connections, _> = server.ask(Ask::Connections { reached }).await;
+        let from = connections.ok()?.from;
         let it = from.iter().find(|one| same_host(&one.host, &self.name))?;
         match it.link {
             MachineLink::Away { since, .. } => Some(since),
@@ -536,7 +558,9 @@ impl Machine {
             return Error::NoServer;
         }
         let is_wrong = |(_, e): &(String, Error)| matches!(e, Error::WrongMachine(_));
-        let (all, any) = (failed.iter().all(is_wrong), failed.iter().any(is_wrong));
+        let any = failed.iter().any(is_wrong);
+        // One without an address can still make a connection to here.
+        let all = any && failed.iter().all(is_wrong);
         let refused = |(_, e): &(String, Error)| matches!(e, Error::SignInRefused(_));
         let refused = failed.iter().any(refused);
         let mut why: String = (failed.iter())
@@ -552,7 +576,7 @@ impl Machine {
         if let Some(no_back) = no_back {
             why += &format!("\n  a connection from there to here: {no_back}");
         }
-        if matches!(self.from, From::Name) {
+        if matches!(self.from, From::Name) && !self.addresses.is_empty() {
             why += &format!(
                 "\n'{}' is in no settings file, so ssh got it as it is. See 'kea machine --help'",
                 self.name

@@ -394,10 +394,19 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
     if check_address(name).is_err() || name.contains('/') || name.starts_with('.') {
         return Ok(None);
     }
+    let addresses = vec![name.to_owned()];
     Ok(Some(Machine {
-        known: profile.folder()?.join("machines").join(name),
+        addresses,
+        ..by_name(profile, name, name)?
+    }))
+}
+
+/// One without an address. `file`: of what is remembered of it.
+pub fn by_name(profile: &Profile, name: &str, file: &str) -> Result<Machine, String> {
+    Ok(Machine {
+        known: profile.folder()?.join("machines").join(file),
         name: name.to_owned(),
-        addresses: vec![name.to_owned()],
+        addresses: Vec::new(),
         kea: None,
         profile: profile.clone(),
         from: From::Name,
@@ -406,7 +415,7 @@ pub fn by_ssh_name(profile: &Profile, name: &str) -> Result<Option<Machine>, Str
         through: None,
         agent: None,
         hurry: Default::default(),
-    }))
+    })
 }
 
 fn read(text: &str, profile: &Profile, known: &Path) -> Result<Vec<Machine>, String> {

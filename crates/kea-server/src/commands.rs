@@ -36,6 +36,8 @@ use crate::deaths::Event;
 use crate::editor::{About, NotOpen, Passage, Unsaved, Which};
 use crate::ending::{Outcome, Wish};
 use crate::engine::Begins;
+use crate::far;
+use crate::hears::Hears;
 use crate::launch::{self, Lingering, Way};
 use crate::link::{Link, Trouble};
 use crate::login::State;
@@ -2759,7 +2761,8 @@ fn path_of(folder: &Text) -> PathBuf {
 }
 
 fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
-    let mut projects: Vec<_> = draft.model.projects.iter().collect();
+    let all = draft.model.projects.iter();
+    let mut projects: Vec<_> = all.filter(|project| Hears::caller_of(project)).collect();
     projects.sort_by_key(|project| project.key(&draft.machine).rank(&draft.model.order));
     let projects = projects.into_iter().map(|p| shown((**p).clone()));
     Ok(Projects {
@@ -2769,8 +2772,11 @@ fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
 
 async fn project_show(core: Arc<Core>, args: ProjectShow) -> Result<Answer<ShownProject>, Refusal> {
     let project = core.look(|model| {
-        let at = model.position(&args.project)?;
-        Ok::<_, Refusal>((*model.projects[at]).clone())
+        let project = &model.projects[model.position(&args.project)?];
+        match Hears::caller_of(project) {
+            true => Ok((**project).clone()),
+            false => refuse(Reason::NoSuchProject, "there is no such project"),
+        }
     })?;
     let project = shown(project);
     let goal = match project.notes_folder.as_ref().map(path_of) {
@@ -4397,7 +4403,13 @@ async fn agent_list(core: Arc<Core>, _: Nothing) -> Result<Answer<Agents>, Refus
                 .to_owned(),
         ],
     };
-    let mut agents = core.look(Model::agents);
+    let mut agents = core.look(|model| {
+        let hidden = model.projects.iter().filter(|one| !Hears::caller_of(one));
+        let hidden: Vec<_> = hidden.map(|project| project.id).collect();
+        let mut agents = model.agents();
+        agents.retain(|agent| !hidden.contains(&agent.project));
+        agents
+    });
     if Caller::is_limited() {
         agents
             .iter_mut()
@@ -4525,6 +4537,7 @@ async fn server_show(core: Arc<Core>, _: Nothing) -> Result<Answer<ShownServer>,
 }
 
 async fn server_stop(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    far::leaves(&core);
     // A disk that stands still must not keep the server for ever.
     let _ = timeout(SAVE, core.settled()).await;
     core.enter(Phase::Stopping);

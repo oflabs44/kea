@@ -25,6 +25,7 @@ mod engine;
 mod environment;
 mod far;
 mod file;
+mod hears;
 mod launch;
 mod launchd;
 mod layers;

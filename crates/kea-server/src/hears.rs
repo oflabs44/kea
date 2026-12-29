@@ -1,0 +1,275 @@
+//! What a connection hears of. A window that knows this computer only from the account of the person hears nothing of
+//! the local projects here: neither in what it is told, nor in what it asks for. One rule says it for all requests, and
+//! refuses what it does not know, so a new command tells nothing by mistake. A caller with the level `message` gets no
+//! such project in a list either, but it can still send to a pane that it knows. Like the levels, a guard against mistakes,
+//! and no wall: see "It is no lock" in the protocol.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use kea_protocol::client::{Ask, Kind, PaneName, PickSource};
+
+use kea_protocol::hello::MachineId;
+use kea_protocol::rpc::Reason;
+use kea_protocol::state::{PaneId, Project, ProjectId, QuestionId, TabId};
+use kea_protocol::text::Text;
+use serde_json::Value;
+
+use crate::core::Core;
+use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
+use crate::registry::{Argument, Object};
+
+tokio::task_local! {
+    /// Of the connection that called the command which runs now.
+    pub static HEARS: Hears;
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Hears {
+    All,
+    /// Only of what [`Project::is_shown_to`] this computer.
+    Account(Option<MachineId>),
+}
+
+impl Hears {
+    pub fn of(&self, project: &Project) -> bool {
+        match self {
+            Hears::All => true,
+            Hears::Account(to) => project.is_shown_to(to.as_ref()),
+        }
+    }
+
+    /// Whether the caller of this command does. What the server does by itself hears of all.
+    pub fn caller_of(project: &Project) -> bool {
+        HEARS.try_with(|hears| hears.of(project)).unwrap_or(true)
+    }
+
+    /// Whether the connection may ask this. What is hidden is refused as what is not there.
+    pub fn allow(&self, core: &Core, ask: &Ask) -> Result<(), Refusal> {
+        match self {
+            Hears::All => Ok(()),
+            // Also what says why it is refused.
+            Hears::Account(_) => {
+                HEARS.sync_scope(self.clone(), || self.allow_for_account(core, ask))
+            }
+        }
+    }
+
+    fn allow_for_account(&self, core: &Core, ask: &Ask) -> Result<(), Refusal> {
+        match ask {
+            // They say nothing of a project, or go on with what this connection opened.
+            Ask::SubscribeAccount { .. }
+            | Ask::Caller(_)
+            | Ask::ListCommands {}
+            | Ask::DescribeCommand { .. }
+            | Ask::Connections { .. }
+            | Ask::Connect { .. }
+            | Ask::Lend(_)
+            | Ask::Join { .. }
+            | Ask::Earlier { .. }
+            | Ask::SendDrop { .. }
+            | Ask::Unknown => Ok(()),
+            Ask::GetState {} | Ask::Subscribe { .. } => not_here(),
+            Ask::Attach { pane, .. }
+            | Ask::AttachEditor { pane, .. }
+            | Ask::BeginDrop { pane, .. } => self.pane(core, pane.clone()),
+            Ask::OpenPick {
+                source, project, ..
+            } => {
+                match source {
+                    PickSource::Question(id) => self.question(core, *id)?,
+                    PickSource::List(pane) => self.pane(core, PaneName::Id(*pane))?,
+                    _ => {}
+                }
+                match project {
+                    Some(project) => self.project(core, &ProjectRef::Id(*project)),
+                    None => Ok(()),
+                }
+            }
+            Ask::CallCommand { command, args } => self.command(core, command, args),
+        }
+    }
+
+    /// Each project, tab, pane, task, question, and notification that it names must be one to hear of, and a command
+    /// that names none is only one of these.
+    fn command(&self, core: &Core, command: &str, args: &Object) -> Result<(), Refusal> {
+        let mut names_one = false;
+        for field in core.describe(command)?.args {
+            let Some(value) = args.get(&field.name).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let kind = match field.kind {
+                Kind::List(kind) => *kind,
+                kind => kind,
+            };
+            let values = match value {
+                Value::Array(values) => &values[..],
+                one => std::slice::from_ref(one),
+            };
+            for value in values {
+                names_one |= self.names(core, command, &field.name, &kind, value)?;
+            }
+        }
+        let is_open = match command {
+            // It leaves out what this connection does not hear of.
+            "task.list" => true,
+            // The names of folders on the disk, which a new project needs.
+            "pick.folders" => true,
+            // Their files are looked at in `names`.
+            "pick.preview" | "pick.colours" | "project.open" => true,
+            // Else it makes one that this window never shows.
+            "project.new" => args.get("local") != Some(&Value::Bool(true)),
+            _ => false,
+        };
+        match names_one || is_open {
+            true => Ok(()),
+            false => not_here(),
+        }
+    }
+
+    /// Whether this value names something of a project.
+    fn names(
+        &self,
+        core: &Core,
+        command: &str,
+        field: &str,
+        kind: &Kind,
+        value: &Value,
+    ) -> Result<bool, Refusal> {
+        let group = command.split('.').next().unwrap_or_default();
+        match (kind, group, field) {
+            (Kind::Project, ..) => {
+                if let Some(project) = ProjectRef::read(value.clone()) {
+                    self.project(core, &project)?;
+                }
+            }
+            (Kind::Tab, ..) => {
+                if let Some(tab) = TabId::read(value.clone()) {
+                    let is_hidden = |model: &Model| {
+                        (model.project_of_tab(tab)).is_some_and(|at| !self.at(model, at))
+                    };
+                    if core.look(is_hidden) {
+                        return refuse(Reason::NoSuchTab, "there is no such tab");
+                    }
+                }
+            }
+            (Kind::Pane, ..) => match value.as_str() {
+                Some(name) => self.pane(core, PaneName::Text(name.to_owned()))?,
+                None => {
+                    if let Some(PaneRef::Id(id)) = PaneRef::read(value.clone()) {
+                        self.pane(core, PaneName::Id(id))?;
+                    }
+                }
+            },
+            (Kind::Number, _, "task") | (Kind::Number, "task", "other") => {
+                let project = core.look(|model| {
+                    let saved = core.messages.read(model);
+                    let task = saved
+                        .tasks
+                        .iter()
+                        .find(|task| Some(task.id) == value.as_u64());
+                    task.map(|task| task.project)
+                });
+                if project.is_some_and(|project| !self.has(core, project)) {
+                    let why = format!("there is no task {value}");
+                    return refuse(Reason::InvalidParams, why);
+                }
+            }
+            (Kind::Number, "pick", "question") => {
+                if let Some(id) = value.as_u64() {
+                    self.question(core, QuestionId(id))?;
+                }
+            }
+            (Kind::Number, "notify", "notification" | "notifications") => {
+                let is_hidden = |model: &Model| {
+                    let mut all = model.notifications.list.iter();
+                    let one = all.find(|one| Some(one.id) == value.as_u64());
+                    one.is_some_and(|one| {
+                        let project = one
+                            .project
+                            .and_then(|id| model.position(&ProjectRef::Id(id)).ok());
+                        !project.is_some_and(|at| self.at(model, at))
+                    })
+                };
+                if core.look(is_hidden) {
+                    let why = format!("there is no notification {value}");
+                    return refuse(Reason::InvalidParams, why);
+                }
+            }
+            (Kind::Path, "pick", _) | (Kind::Path, "project", _)
+                if !matches!(command, "pick.folders" | "project.new") =>
+            {
+                if let Some(path) = Text::read(value.clone()) {
+                    self.path(core, path)?;
+                }
+                return Ok(false);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn at(&self, model: &Model, at: usize) -> bool {
+        self.of(&model.projects[at])
+    }
+
+    fn has(&self, core: &Core, project: ProjectId) -> bool {
+        self.project(core, &ProjectRef::Id(project)).is_ok()
+    }
+
+    fn project(&self, core: &Core, project: &ProjectRef) -> Result<(), Refusal> {
+        core.look(|model| match self.at(model, model.position(project)?) {
+            true => Ok(()),
+            false => refuse(Reason::NoSuchProject, "there is no such project"),
+        })
+    }
+
+    /// One that is not there is for the command to refuse: it can be in a list of what was there.
+    fn pane(&self, core: &Core, pane: PaneName) -> Result<(), Refusal> {
+        let id = match core.numbered(pane)? {
+            PaneName::Id(id) => Some(id),
+            // `7`, or `7@` and the worker.
+            PaneName::Text(text) => {
+                let number = text.split('@').next().unwrap_or_default();
+                number.parse().ok().map(PaneId)
+            }
+        };
+        let is_hidden = |model: &Model| {
+            let project = id.and_then(|id| model.project_with(id).ok());
+            project.is_some_and(|at| !self.at(model, at))
+        };
+        match core.look(is_hidden) {
+            true => refuse(Reason::NoSuchPane, "there is no such pane"),
+            false => Ok(()),
+        }
+    }
+
+    fn question(&self, core: &Core, id: QuestionId) -> Result<(), Refusal> {
+        let pane = core.look(|model| model.pane_that_asks(id))?;
+        self.pane(core, PaneName::Id(pane))
+    }
+
+    /// A file in a folder of a hidden project, when no other project has that folder too.
+    fn path(&self, core: &Core, path: Text) -> Result<(), Refusal> {
+        let path = PathBuf::from(OsString::from(path));
+        let is_in = |project: &Project| {
+            let mut folders = project.folders.iter().chain(&project.notes_folder);
+            folders.any(|folder| path.starts_with(PathBuf::from(OsString::from(folder.clone()))))
+        };
+        let is_hidden = core.look(|model| {
+            let (own, hidden): (Vec<_>, Vec<_>) =
+                model.projects.iter().partition(|project| self.of(project));
+            hidden.iter().any(|project| is_in(project)) && !own.iter().any(|project| is_in(project))
+        });
+        match is_hidden {
+            true => not_here(),
+            false => Ok(()),
+        }
+    }
+}
+
+fn not_here<T>() -> Result<T, Refusal> {
+    let why = "a window that knows this computer only from the account hears nothing of its local projects, so it \
+               cannot ask this";
+    refuse(Reason::NotAllowed, why)
+}

@@ -200,7 +200,9 @@ pub fn groups(machines: &[Machine], only: Option<On<ProjectId>>) -> Vec<(Group, 
         work.flat_map(move |work| {
             let own = (work.tasks.iter()).filter(move |task| {
                 let project = At(at).on(task.project);
-                counts(project) == project && only.is_none_or(|only| only == project)
+                // One that is only there for the rows of the sidebar has no title: see `had`.
+                let is_whole = !task.title.is_empty();
+                is_whole && counts(project) == project && only.is_none_or(|only| only == project)
             });
             own.map(move |task| (At(at).on(task.id), task))
         })

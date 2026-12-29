@@ -15,6 +15,7 @@ use tokio::time::sleep;
 
 use crate::cloud::work;
 use crate::core::{Core, Phase};
+use crate::hears::Hears;
 use crate::messages::{self, Caller, LONGEST, Saved, change};
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -1477,6 +1478,9 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
     let chain = Caller::chain();
     let tasks = core.look(|model| {
         let mut tasks = without_long_texts(&core.messages.read(model));
+        let hidden = model.projects.iter().filter(|one| !Hears::caller_of(one));
+        let hidden: Vec<_> = hidden.map(|project| project.id).collect();
+        tasks.retain(|task| !hidden.contains(&task.project));
         settle(&mut tasks, model);
         tasks.iter_mut().for_each(|task| core.watches.add_to(task));
         // Of those that watch.
