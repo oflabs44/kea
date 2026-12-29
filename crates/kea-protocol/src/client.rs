@@ -280,6 +280,10 @@ pub struct Tried {
     pub asked: usize,
 }
 
+/// The pause after a try that can have asked the person for their key, or that cannot help. The server and the window
+/// both keep to it.
+pub const QUIET_AFTER_REFUSAL: Duration = Duration::from_secs(60 * 60);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MachineLink {
@@ -298,7 +302,7 @@ pub enum MachineLink {
         why: Option<String>,
     },
     /// `ssh` was not let in, and says why. Each try can ask the person for their key, so the next one is when
-    /// another connection got through, when the list is asked for, or an hour later.
+    /// another connection got through, when the list is asked for, or [`QUIET_AFTER_REFUSAL`] later.
     SignInRefused { why: String },
     /// The Kea there does not know this yet. Tried again as after a refused sign-in.
     TooOld,
@@ -335,6 +339,10 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reached: Option<String>,
     },
+    /// How the connection to the machine of the settings with this name is. Unlike [`Ask::Connections`], it makes no
+    /// try, so it can be asked again and again. Answer: [`Connections`], with this one in `to`, or nothing.
+    #[serde(rename = "connection.peek")]
+    Peek { name: String },
     /// Ends the pause before the next try to reach this machine, or all, and waits for what becomes of it. When it
     /// is not reached, the clients from other computers get [`Event::ConnectBack`]. Answer: [`Tries`].
     #[serde(rename = "connection.connect")]
@@ -657,6 +665,9 @@ pub enum Event {
     /// The window of this client goes to this tab. The state with the tab can come later.
     #[serde(rename = "window.shows")]
     Shows { tab: TabId },
+    /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
+    #[serde(rename = "agent.turn")]
+    Turn(Turn),
     /// The rows of a picker, in the place of those before. While a search runs, more can come.
     #[serde(rename = "pick.rows")]
     Picked(Picked),
@@ -674,6 +685,35 @@ pub enum Event {
         waits: usize,
     },
     /// From a newer server. Skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The agent in a pane ended a turn, or left its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub pane: PaneId,
+    /// Such as `claude`.
+    pub agent: String,
+    /// The agent's own ID of it.
+    pub conversation: String,
+    /// The agent's own file with it. It has the whole turn, but for an agent that writes later than 300 ms.
+    pub file: Text,
+    pub ended: TurnEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    /// The agent answered.
+    Done,
+    /// The person stopped it.
+    Stopped,
+    /// By an error, or the model refused.
+    Failed,
+    /// No turn: the agent left this conversation, for another one or because it ends.
+    Left,
+    /// From a newer server.
     #[serde(other)]
     Unknown,
 }

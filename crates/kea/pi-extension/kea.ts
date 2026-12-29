@@ -116,6 +116,7 @@ export default function (pi: ExtensionAPI) {
 			for await (const line of createInterface({ input: events.stdout })) {
 				wait = FIRST_WAIT;
 				const now = JSON.parse(line);
+				if (now.turn) continue;
 				// A new server knows neither.
 				if (now.run !== run && !signal.aborted) {
 					run = now.run;

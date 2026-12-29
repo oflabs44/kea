@@ -208,7 +208,11 @@ fn is_nowhere_else(core: &Core, pane: PaneId, conversation: &str) -> Result<(), 
             let is_it = |(other, terminal): &(PaneId, _)| {
                 *other != pane
                     && saved.conversation_in(*other).is_none()
-                    && core.resumes.conversation(terminal).as_deref() == Some(conversation)
+                    && core.resumes.of(terminal).is_some_and(|again| {
+                        again
+                            .goes_on_with()
+                            .is_some_and(|(_, id)| id == conversation)
+                    })
             };
             all.find(is_it).map(|(other, _)| other)
         })

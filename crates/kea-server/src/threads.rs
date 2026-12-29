@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::messages::{self, Saved};
 use crate::model::{Model, Refusal, refuse};
+use crate::notify;
 use crate::tasks::{self, Unheard, now};
 
 /// Of one task. After that, the oldest fall out.
@@ -386,7 +387,7 @@ pub fn wake(
         EntryKind::Answer { .. } => (Level::Info, "An answer"),
         EntryKind::Note => (Level::Info, "A note"),
     };
-    let text = format!("{what}: {}", entry.text);
+    let text = format!("{what}: {}", notify::gist(&entry.text));
     Ok(Some(Unheard::new(task, level, text)))
 }
 

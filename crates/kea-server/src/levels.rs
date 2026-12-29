@@ -9,9 +9,9 @@ pub fn of_command(name: &str) -> Level {
         // Names, status, and messages. Of a local project here not even the name: see `hears.rs`. `message.list` gives such a caller only its own messages.
         "agent.list" | "project.list" | "project.show" | "plugin.list" | "message.send"
         | "message.list" => Level::Message,
-        // What is on the screen of a pane.
-        "pane.capture" | "pane.wait" | "editor.show" | "editor.read" | "editor.diagnostics"
-        | "editor.messages" | "task.list" => Level::Read,
+        // What is on the screen of a pane, and what its agent said and did.
+        "pane.capture" | "conversation.show" | "pane.wait" | "editor.show" | "editor.read"
+        | "editor.diagnostics" | "editor.messages" | "task.list" => Level::Read,
         _ => Level::Control,
     }
 }
@@ -36,6 +36,7 @@ pub fn of_ask(ask: &Ask) -> Level {
         | Ask::Lend(_)
         | Ask::Join { .. }
         | Ask::Connections { .. }
+        | Ask::Peek { .. }
         | Ask::Connect { .. }
         | Ask::BeginDrop { .. }
         | Ask::SendDrop { .. } => Level::Control,

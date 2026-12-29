@@ -14,7 +14,7 @@ use base64::prelude::BASE64_STANDARD;
 use kea_protocol::client::{
     self, ALIVE_EVERY, ALIVE_MISSED, Ask, Called, Commands, DROP_PIECE, Draws, DropId, Earlier,
     EditorRoom, Event, FromClient, Level, Look, PICK_BYTES, PICK_ROWS, PaneName, PickSource,
-    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, encode_answer,
+    PickState, Picked, Piece, RequestId, StreamId, Tell, Tries, Turn, encode_answer,
 };
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
@@ -98,12 +98,15 @@ struct Connection {
     revisions: watch::Receiver<u64>,
     /// The tabs that windows go to, each with its client.
     tabs: broadcast::Receiver<(u64, TabId)>,
+    turns: broadcast::Receiver<Turn>,
     slow: Slow,
     /// The commands that only wait. They end with this.
     waits: JoinSet<(RequestId, Result<Called, Refusal>)>,
     streams: Shows,
     /// The picker that is open. Its rows wake the connection as a stream does.
     pick: Option<Pick>,
+    /// What the last picker shows.
+    pick_of: (PickSource, Option<ProjectId>),
     /// The files that the client copies here, by the number of the drop. One is not here while a piece of it is written.
     drops: HashMap<u64, Copying>,
     /// The highest number of a drop.
@@ -302,6 +305,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         waits: JoinSet::new(),
         revisions: core.revisions(),
         tabs: core.tabs_to_show(),
+        turns: core.turns(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
         caller,
         core,
@@ -314,6 +318,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         subscription: Subscription::None,
         streams: Shows::default(),
         pick: None,
+        pick_of: (PickSource::Unknown, None),
         drops: HashMap::new(),
         last_drop: 0,
         look: None,
@@ -400,7 +405,9 @@ impl Connection {
             if self.out.waits() == 0
                 && let Some(mut picked) = self.pick.as_ref().and_then(Pick::take)
             {
-                if self.allowed(Level::Control).is_err() {
+                if self.allowed(Level::Control).is_err()
+                    || self.hears.hides_pick(&self.core, &self.pick_of)
+                {
                     self.pick = None;
                     picked = Picked {
                         number: picked.number,
@@ -433,6 +440,7 @@ impl Connection {
                 core,
                 id: own,
                 tabs,
+                turns,
                 reader,
                 buffer,
                 writer,
@@ -474,6 +482,13 @@ impl Connection {
                 shown = tabs.recv() => {
                     if let Ok((client, tab)) = shown && client == *own {
                         self.write(Event::Shows { tab }.encode())?;
+                    }
+                    continue;
+                }
+                // A slow client misses the oldest of very many.
+                turn = turns.recv(), if waits == 0 => {
+                    if let Ok(turn) = turn && self.hears_turn(turn.pane) {
+                        self.write(Event::Turn(turn).encode())?;
                     }
                     continue;
                 }
@@ -541,22 +556,40 @@ impl Connection {
         }
     }
 
+    fn end(&mut self, stream: StreamId, reason: Reason, why: String) -> io::Result<()> {
+        self.detach(stream);
+        let over = Event::Over {
+            stream,
+            reason,
+            why,
+        };
+        self.write(over.encode())
+    }
+
+    /// Ends what is open of a pane that this connection hears no more of, such as when its project became local.
+    fn end_hidden(&mut self) -> io::Result<()> {
+        let (core, hears) = (&self.core, &self.hears);
+        let is_hidden = |stream: &Arc<Stream>| hears.hides_pane(core, &stream.pane);
+        self.drops
+            .retain(|_, copying| !hears.hides_pane(core, &PaneName::Id(copying.pane())));
+        self.streams.restarting.retain(|stream| !is_hidden(stream));
+        let hidden = self.streams.turns.iter().filter(|stream| is_hidden(stream));
+        let hidden: Vec<_> = hidden.map(|stream| stream.id).collect();
+        for stream in hidden {
+            let why = "there is no such pane".to_owned();
+            self.end(stream, Reason::NoSuchPane, why)?;
+        }
+        Ok(())
+    }
+
     /// Takes one frame from the streams. When none has one, this can give the moment to ask again.
     fn take_turns(&mut self) -> io::Result<Option<Instant>> {
+        self.end_hidden()?;
         if !self.streams.turns.is_empty()
             && let Err(Refusal { reason, why, .. }) = self.allowed(Level::Read)
         {
             while let Some(stream) = self.streams.turns.front().map(|stream| stream.id) {
-                self.detach(stream);
-                let why = why.clone();
-                self.write(
-                    Event::Over {
-                        stream,
-                        reason,
-                        why,
-                    }
-                    .encode(),
-                )?;
+                self.end(stream, reason, why.clone())?;
             }
             return Ok(None);
         }
@@ -603,6 +636,7 @@ impl Connection {
     }
 
     async fn hear(&mut self, message: Result<FromClient, Refused<RequestId>>) -> io::Result<()> {
+        self.end_hidden()?;
         match message {
             Err(refused) => self.write(refused.encode()),
             Ok(FromClient::Hello(_)) => Err(io::ErrorKind::InvalidData.into()),
@@ -800,7 +834,7 @@ impl Connection {
         let (terminal, ended) = commands::to_show(&self.core, &pane, from.as_deref())?;
         let wake = self.streams.wake.clone();
         let source = Source::Terminal(terminal.clone());
-        let stream = Arc::new(Stream::new(stream, source, size, wake));
+        let stream = Arc::new(Stream::new(stream, source, pane, size, wake));
         let wanted = self.core.streams.attach(&terminal, &stream, ended)?;
         self.resize(&terminal, wanted);
         self.streams.turns.push_back(stream);
@@ -821,7 +855,7 @@ impl Connection {
         let room = room.filter(|_| self.allowed(Level::Control).is_ok());
         let source = Source::Editor(editor.shows(&nvim, pane));
         let wake = self.streams.wake.clone();
-        let stream = Arc::new(Stream::new(stream, source, None, wake));
+        let stream = Arc::new(Stream::new(stream, source, PaneName::Id(pane), None, wake));
         nvim.show(stream.clone(), pane, room, draws);
         if let Source::Editor(shows) = &stream.source {
             shows.used(&stream, None);
@@ -852,6 +886,7 @@ impl Connection {
     ) -> Result<Done, Refusal> {
         // First, because it takes one of the places.
         self.pick = None;
+        self.pick_of = (source, project);
         let source = match source {
             PickSource::Files => pick::Source::Files,
             PickSource::Text => pick::Source::Text,
@@ -1050,6 +1085,7 @@ impl Connection {
                 let connections = crate::far::connections(&core, reached.as_deref());
                 self.done(id, Ok(connections))
             }
+            Ask::Peek { name } => self.done(id, Ok(crate::far::peek(&core, &name))),
             Ask::Connect { name } => {
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
@@ -1292,6 +1328,16 @@ impl Connection {
         self.hears != Hears::All
             && matches!(self.subscription, Subscription::From(..))
             && self.level() < Level::Read
+    }
+
+    fn hears_turn(&self, pane: PaneId) -> bool {
+        let is_shown = |model: &Model| {
+            let project = model.project_with(pane);
+            project.is_ok_and(|at| self.hears.of(&model.projects[at]))
+        };
+        matches!(self.subscription, Subscription::From(..))
+            && self.level() >= Level::Read
+            && self.core.look(is_shown)
     }
 
     fn tell_changes(&mut self) -> io::Result<()> {

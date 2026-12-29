@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kea_protocol::client::{Event, StreamId, TELL_AFTER, WINDOW, encode_output};
+use kea_protocol::client::{Event, PaneName, StreamId, TELL_AFTER, WINDOW, encode_output};
 use kea_protocol::frame::TooLong;
 use kea_protocol::rpc::Reason;
 use kea_protocol::worker::{Exit, Place, Size};
@@ -217,6 +217,8 @@ pub enum Source {
 pub struct Stream {
     pub id: StreamId,
     pub source: Source,
+    /// As the client asked for it.
+    pub pane: PaneName,
     inner: Mutex<Inner>,
     /// Wakes the connection of the client.
     wake: Arc<Notify>,
@@ -234,7 +236,13 @@ pub enum Next {
 }
 
 impl Stream {
-    pub fn new(id: StreamId, source: Source, size: Option<Size>, wake: Arc<Notify>) -> Stream {
+    pub fn new(
+        id: StreamId,
+        source: Source,
+        pane: PaneName,
+        size: Option<Size>,
+        wake: Arc<Notify>,
+    ) -> Stream {
         let inner = Inner {
             view: View::Over,
             size,
@@ -253,6 +261,7 @@ impl Stream {
         Stream {
             id,
             source,
+            pane,
             inner: Mutex::new(inner),
             wake,
         }
@@ -749,6 +758,8 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
+    use kea_protocol::state::PaneId;
+
     use super::*;
 
     /// The engine can have more output than there was when the picture was asked for. That is in the
@@ -758,7 +769,13 @@ mod tests {
         let worker = "00000001".to_owned().try_into().unwrap();
         let terminal = (worker, kea_protocol::worker::ProgramId(1));
         let source = Source::Terminal(terminal);
-        let stream = Stream::new(StreamId(1), source, None, Arc::default());
+        let stream = Stream::new(
+            StreamId(1),
+            source,
+            PaneName::Id(PaneId(1)),
+            None,
+            Arc::default(),
+        );
         let output = |at, bytes: &[u8]| Item::Output {
             at: Place(at),
             bytes: bytes.to_vec(),

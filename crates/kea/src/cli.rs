@@ -247,13 +247,25 @@ pub async fn again(link: Link, lost: Error) -> Result<Link, Error> {
     say(&format!("not connected to {name}: {lost}. Trying again"));
     let link = link.again(lost, |status| {
         // The next ones say the same most of the time.
-        if let Status::Waiting { tried: 1, why, .. } = status {
-            say(&format!("{why}\nTrying again until it works"));
+        match status {
+            Status::Waiting {
+                why: why @ Error::SignInRefused(_),
+                ..
+            } => say(&format!("{why}\n{}", by_hand(&name))),
+            Status::Waiting { tried: 1, why, .. } => {
+                say(&format!("{why}\nTrying again until it works"));
+            }
+            _ => {}
         }
     });
     let link = link.await?;
     say(&format!("connected to {name} again"));
     Ok(link)
+}
+
+/// What a person does after a refused sign-in, which Kea does not try again by itself for an hour.
+pub fn by_hand(name: &str) -> String {
+    format!("Unlock your keys, then run `kea machine connect {name}` to try again.")
 }
 
 /// Tells a person what becomes of the connection to another machine.
@@ -709,6 +721,20 @@ enum Alone {
     NeedsServer,
 }
 
+/// The link in an agent says or asks these again and again, which would undo each `server.stop`.
+const STARTS_NONE: [&str; 10] = [
+    "agent.context",
+    "agent.model",
+    "agent.opened",
+    "agent.turn",
+    "claude.sees",
+    "message.next",
+    "message.stopped",
+    "message.taken",
+    "server.show",
+    "server.stop",
+];
+
 /// `why`: that no server runs. Those that only look at the server or end it say that. And `events` and
 /// those of the links: what runs them again and again would undo each `server stop`.
 fn without_server(
@@ -751,7 +777,7 @@ fn without_server(
     match read(&kea_server::commands(), words, json, place.is_far())? {
         Asked::Help(text) => Ok(Alone::Says(text)),
         Asked::Call(command, _)
-            if ["server.show", "server.stop", "claude.sees", "message.next", "message.taken", "message.stopped", "agent.opened"].contains(&&*command.name)
+            if STARTS_NONE.contains(&&*command.name)
                 // A server that starts now has no window and no question.
                 || gives_answer(command) =>
         {
@@ -910,6 +936,12 @@ async fn once(
         let copied = dropped::copy(line.connection(), (pane, None), files, there, |_| ());
         copied.await.map_err(Failure::Other)?;
         return Ok(Done::said(if json { "{}\n" } else { "" }));
+    }
+    if command.name == "conversation.show" {
+        let shown = crate::conversation::show(line.connection(), args, json).await;
+        let written = shown.map_err(failure)?;
+        written.map_err(|e| Failure::Other(format!("cannot write the output: {e}")))?;
+        return Ok(Done::said(""));
     }
     let called = match tells_exit(command) {
         Some(_) => wait(line, until, command, args).await,
