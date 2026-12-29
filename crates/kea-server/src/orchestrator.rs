@@ -131,6 +131,7 @@ fn tell(saved: &mut Saved, model: &Model, to: PaneId, caller: Option<PaneId>, by
         there: None,
         since: now(),
         state: MessageState::Waiting,
+        delay: None,
         text,
     });
 }

@@ -264,6 +264,7 @@ fn line(
         about_role: false,
         since: now(),
         state: MessageState::Waiting,
+        delay: None,
         text: format!("{what}{more}"),
     })
 }
@@ -1852,7 +1853,16 @@ async fn end(
     })
     .await?;
     tell_person(&core, unheard).await;
-    Ok(Nothing {}.into())
+    Ok(Answer {
+        result: Nothing {},
+        notices: delays(&core, id),
+    })
+}
+
+/// Why what somebody just did with this task is not heard yet.
+fn delays(core: &Core, id: u64) -> Vec<String> {
+    let saved = core.look(|model| core.messages.read(model));
+    saved.delays(|message| message.task == Some(id))
 }
 
 /// The open tasks of a project, when all of them can be cancelled.
@@ -1988,6 +1998,7 @@ async fn wrote(core: &Arc<Core>, task: u64, wakes: bool, written: Written) -> An
                    Until then, to an agent there: kea send --on";
         notices.push(why.to_owned());
     }
+    notices.extend(delays(core, task));
     Answer {
         result: Wrote { entry: number },
         notices,

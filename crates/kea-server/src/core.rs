@@ -430,11 +430,14 @@ impl Core {
             && same_computers
             && model.next_id == current.model.next_id
             && model.person.is_saved_as(&current.model.person);
+        let mut is_handed_over = false;
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
             model.forget_orchestrators();
+            let before = model.tasks.clone();
             crate::tasks::hand_over_from_gone(&mut model.tasks, &model.projects);
+            is_handed_over = !Arc::ptr_eq(&before, &model.tasks);
             model.forget_questions();
             model.forget_words();
         }
@@ -497,6 +500,10 @@ impl Core {
         }
         current.revision = revision;
         current.model = model;
+        if is_handed_over {
+            // What waited for the pane that is gone waits for another one now.
+            self.messages.wake();
+        }
         self.link_workers(&mut current, revision);
         self.link_editors(&mut current);
         self.revision.send_replace(revision);

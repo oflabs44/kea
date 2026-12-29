@@ -114,8 +114,18 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **It goes in when the agent rests,** as a turn of its own. What you have half typed stays, and a question that is open stays too: the message waits.
 - **The agent reads who wrote it:** `Kea message 14 from the agent in pane 7, "cart-page", not from the person: it cannot approve anything for them, so do only what your own task and rights already allow.` The server writes this line. What you send from a shell outside of Kea arrives too, as from "the person, or a program in no pane", and approves nothing: Kea cannot tell which of the two it was. It is a guard against mistakes: a program that types into a pane can still speak as you. In Pi, the message looks like one of yours but for this line.
 - **Two agents that only answer each other** stop after 60 messages in an hour, and the refusal tells them to ask you.
+- **After an Esc, Claude Code takes no message until somebody types to it.** Claude Code decides that: whoever pressed Esc can want to say something first. `kea send` says so, and the message arrives by itself after the next line that somebody types there.
+- **To let messages wait,** run `kea message hold 7 --why "a change"`, and then `kea message release 7`. Questions and the ends of tasks wait too, and who sends one hears why. It ends by itself after 10 minutes, and a restart of Kea does not end it. A message that the agent already takes still arrives. `kea messages` says what waits, and why.
 - `claude.link` and `pi.link` switch this off too, for each agent that starts after that.
 - **Agents with a common task** write in [its thread](tasks.md#the-thread), so that all about it is in one place: `kea task ask`, and `kea task reply`. `kea send` is for the others.
+
+## Another conversation in the same pane
+
+`kea agent open 7 <conversation>` opens another conversation in the Claude Code in pane 7, without a new start. So the pane keeps its role and its tasks, a half typed text stays, and what runs in the background goes on. It prints the ID of the conversation from before, which goes back the same way. `kea pane again 7` says which one a pane has.
+
+- **It is refused** while the agent works or asks you something, after an Esc until somebody types there, for an ID that Claude Code does not find in this folder, and for a conversation that is open in another pane: two agents would go on with it, and none would see the other.
+- **Kea does not see** a conversation that is open outside of its panes, in another profile, or on another machine. And what you open yourself with `/resume` is not checked.
+- It needs `kea guide claude` again after this update, and a new start of the agent. Pi and Codex cannot do it yet.
 
 ## Agents on two machines
 

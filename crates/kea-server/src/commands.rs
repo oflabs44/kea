@@ -60,7 +60,7 @@ use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     cloud, comments, conversations, dropped, editor, ending, engine, environment, file, messages,
-    notify, orchestrator, plugin, questions, servers, setup, shell, tasks,
+    notify, opening, orchestrator, plugin, questions, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -302,6 +302,7 @@ pub fn all() -> Registry {
     questions::add(&mut all);
     comments::add(&mut all);
     messages::add(&mut all);
+    opening::add(&mut all);
     dropped::add(&mut all);
     notify::add(&mut all);
     tasks::add(&mut all);

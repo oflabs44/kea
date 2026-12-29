@@ -722,12 +722,14 @@ enum Alone {
 }
 
 /// The link in an agent says or asks these again and again, which would undo each `server.stop`.
-const STARTS_NONE: [&str; 8] = [
+const STARTS_NONE: [&str; 10] = [
     "agent.context",
     "agent.model",
+    "agent.opened",
     "agent.turn",
     "claude.sees",
     "message.next",
+    "message.stopped",
     "message.taken",
     "server.show",
     "server.stop",

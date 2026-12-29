@@ -39,6 +39,7 @@ mod model;
 mod notes;
 mod notify;
 mod nvim;
+mod opening;
 mod orchestrator;
 mod person;
 mod pick;
