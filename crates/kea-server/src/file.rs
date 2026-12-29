@@ -46,6 +46,8 @@ struct Saving<'a> {
     next_id: u64,
     projects: Vec<&'a Project>,
     order: &'a [ProjectKey],
+    bottom: &'a [ProjectKey],
+    folded: &'a [ProjectKey],
     person: &'a Person,
     computers: &'a [Computer],
 }
@@ -58,6 +60,12 @@ struct Loading {
     /// An older Kea did not save it.
     #[serde(default)]
     order: Vec<ProjectKey>,
+    /// An older Kea did not save it.
+    #[serde(default)]
+    bottom: Vec<ProjectKey>,
+    /// An older Kea did not save it.
+    #[serde(default)]
+    folded: Vec<ProjectKey>,
     /// An older Kea did not save it.
     #[serde(default)]
     person: Person,
@@ -138,6 +146,8 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     next_id,
                     projects: Vec::new(),
                     order: Vec::new(),
+                    bottom: Vec::new(),
+                    folded: Vec::new(),
                     workers: Vec::new(),
                     statuses: Vec::new(),
                     linked: Default::default(),
@@ -195,6 +205,8 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         next_id: file.next_id,
         projects: file.projects.into_iter().map(Arc::new).collect(),
         order: file.order,
+        bottom: file.bottom,
+        folded: file.folded,
         workers: Vec::new(),
         statuses: Vec::new(),
         linked: Default::default(),
@@ -235,6 +247,8 @@ pub fn encode(revision: u64, model: &Model) -> Vec<u8> {
         next_id: model.next_id,
         projects: model.projects.iter().map(|project| &**project).collect(),
         order: &model.order,
+        bottom: &model.bottom,
+        folded: &model.folded,
         person: &model.person,
         computers: &model.computers,
     };

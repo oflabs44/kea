@@ -424,11 +424,13 @@ impl Core {
         let result = change(&mut draft)?;
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
-        let same_order = model.order == current.model.order;
+        let same_sidebar = model.order == current.model.order
+            && model.bottom == current.model.bottom
+            && model.folded == current.model.folded;
         let same_computers = model.computers == current.model.computers;
         // A number is used only once, also after a new start.
         let is_saved = same_projects
-            && same_order
+            && same_sidebar
             && same_computers
             && model.next_id == current.model.next_id
             && model.person.is_saved_as(&current.model.person);
@@ -447,7 +449,7 @@ impl Core {
         let same_notifications = list.revision == current.model.notifications.revision;
         if same_projects
             && same_notifications
-            && same_order
+            && same_sidebar
             && same_computers
             && model.workers == current.model.workers
             && model.statuses == current.model.statuses
@@ -509,7 +511,7 @@ impl Core {
         self.link_workers(&mut current, revision);
         self.link_editors(&mut current);
         self.revision.send_replace(revision);
-        let effect = match same_projects && same_order {
+        let effect = match same_projects && same_sidebar {
             true => Effect::Nothing,
             false => Effect::Changed,
         };
@@ -723,6 +725,8 @@ impl Core {
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
             order: current.model.order.clone(),
+            bottom: current.model.bottom.clone(),
+            folded: current.model.folded.clone(),
             workers: current.model.workers.clone(),
             statuses: current.model.shown_statuses(),
             seen: current.model.seen(),
@@ -761,6 +765,8 @@ impl Core {
         changed.changed.retain(|project| project.is_shown_to(to));
         let keys: HashSet<_> = own().map(|project| project.key(&self.machine)).collect();
         changed.order.retain(|key| keys.contains(key));
+        changed.bottom.retain(|key| keys.contains(key));
+        changed.folded.retain(|key| keys.contains(key));
         changed.workers.retain(|worker| has(worker.project));
         changed.statuses.retain(|status| has_pane(status.pane));
         changed.seen = changed.seen.filter(|seen| has_pane(seen.pane));
@@ -794,6 +800,8 @@ impl Core {
             position: self.position(current.revision),
             projects: projects.iter().map(|project| project.id).collect(),
             order: current.model.order.clone(),
+            bottom: current.model.bottom.clone(),
+            folded: current.model.folded.clone(),
             changed: copy(projects.iter().filter(is_new)),
             workers: current.model.workers.clone(),
             statuses: current.model.shown_statuses(),

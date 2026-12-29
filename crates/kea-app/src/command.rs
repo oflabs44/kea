@@ -65,6 +65,8 @@ pub enum Action {
     Fold,
     /// Moves the project in the sidebar, above the one before it.
     ProjectUp,
+    /// To the bottom of the sidebar, or back to the top of the list.
+    ProjectBottom,
     /// The same, below the next one.
     ProjectDown,
     /// Makes the project local, or puts it into the Cloudflare account of the person.
@@ -252,6 +254,11 @@ pub const COMMANDS: &[Command] = &[
         "project.down",
         "Move this project down",
         Action::ProjectDown,
+    ),
+    command(
+        "project.bottom",
+        "Move this project to the bottom, or back up",
+        Action::ProjectBottom,
     ),
     command(
         "project.local",

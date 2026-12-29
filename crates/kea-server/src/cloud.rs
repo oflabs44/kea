@@ -707,8 +707,9 @@ async fn arrive(core: &Arc<Core>, one: &Listed, is_new: bool) -> Result<(), Stri
 /// Another computer took the project out. One that is in use here stays, only here.
 fn leave(core: &Arc<Core>, id: ProjectId) -> Result<(), String> {
     let left = core.act(|draft| {
-        let project = draft.model.project(&ProjectRef::Id(id))?;
-        project.place = Place::Local;
+        let it = ProjectRef::Id(id);
+        (draft.model).keep_in(&it, Place::Local, &draft.machine)?;
+        let project = draft.model.project(&it)?;
         let is_empty = project.tabs.is_empty() && project.hidden.is_empty();
         let model = &mut draft.model;
         let mut tasks = model.tasks.iter();
@@ -816,9 +817,9 @@ async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Not
     let goes = place.is_local();
     let agrees = core.cloud.agrees.lock().await;
     let (id, name) = core.act(|draft| {
+        let before = (draft.model).keep_in(&args.project, place, &draft.machine)?;
         let project = draft.model.project(&args.project)?;
-        let before = std::mem::replace(&mut project.place, place);
-        Ok((before.id().map(str::to_owned), project.name.clone()))
+        Ok((before, project.name.clone()))
     })?;
     drop(agrees);
     // It can also be local already, and still be leaving.
