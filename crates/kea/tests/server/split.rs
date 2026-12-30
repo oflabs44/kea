@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use kea_client::Look;
+use kea_client::{Goes, Look};
 use kea_protocol::state::{Axis, Content, Layout, Life, Pane, PaneId, Project, Tab};
 use serde_json::json;
 use tokio::time::timeout;
@@ -273,8 +273,9 @@ fn tabs_and_the_window_follow_what_a_person_types() {
                 if tab != at {
                     let shown = timeout(LIMIT, shows.changed()).await;
                     shown.expect(typed).unwrap();
-                    let shown = shows.borrow_and_update().unwrap();
-                    assert_eq!(shown, project(&editors).tabs[tab].id, "{typed}");
+                    let shown = shows.borrow_and_update().clone();
+                    let tab = Goes::Tab(project(&editors).tabs[tab].id);
+                    assert_eq!(shown, Some(tab), "{typed}");
                 }
                 at = tab;
             }
@@ -291,8 +292,8 @@ fn tabs_and_the_window_follow_what_a_person_types() {
             typing.press(&["g", "t"]).await;
             let shown = timeout(LIMIT, other_shows.changed()).await;
             shown.expect("the other window goes").unwrap();
-            let shown = other_shows.borrow_and_update().unwrap();
-            assert_eq!(shown, project(&editors).tabs[1].id);
+            let shown = other_shows.borrow_and_update().clone();
+            assert_eq!(shown, Some(Goes::Tab(project(&editors).tabs[1].id)));
             window.commands().await.unwrap();
             assert!(!shows.has_changed().unwrap(), "the first one stays");
         });
