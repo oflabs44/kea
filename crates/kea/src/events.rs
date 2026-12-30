@@ -7,8 +7,8 @@ use std::os::fd::AsFd;
 
 use kea_client::{
     Changed, Connection, Content, Error, Layout, Notification, NotificationState, Pane, PaneId,
-    PaneStatus, Position, Project, Seen, Stage, StateCopy, TabId, Task, Text, Turn, TurnEnd, Worker,
-    WorkerState,
+    PaneStatus, Position, Project, Seen, Stage, StateCopy, TabId, Task, Text, Turn, TurnEnd,
+    Worker, WorkerState,
 };
 use serde_json::json;
 use tokio::io::Interest;
