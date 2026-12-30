@@ -346,6 +346,8 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
             Some(old) => {
                 let what = differences(old, new);
                 match what.is_empty() {
+                    // Its parts go one by one.
+                    true if new.stage.goes() => line(new, stage(new.stage)),
                     true => line(new, "layout changed"),
                     false => line(new, &what.join(", ")),
                 }
@@ -384,12 +386,8 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
             false => "not local any more".to_owned(),
         });
     }
-    if old.stage != new.stage {
-        found.push(match new.stage {
-            Stage::Active => "not archived any more".to_owned(),
-            Stage::Archiving => "its panes end, to archive it".to_owned(),
-            Stage::Archived => "archived".to_owned(),
-        });
+    if stage(old.stage) != stage(new.stage) {
+        found.push(stage(new.stage).to_owned());
     }
     let missing = |from: &[Text], other: &[Text]| -> Vec<String> {
         let missing = from.iter().filter(|path| !other.contains(path));
@@ -469,6 +467,15 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
         found.push(format!("tab {} closed", id.0));
     }
     found
+}
+
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Active => "not archived any more",
+        Stage::Archiving => "its panes end, to archive it",
+        Stage::Archived => "archived",
+        Stage::Removing | Stage::Removed => "is being removed",
+    }
 }
 
 /// Each pane, and its tab. `None`: it is hidden.

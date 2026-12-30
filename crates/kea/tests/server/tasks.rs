@@ -208,12 +208,16 @@ fn a_task_outlives_its_pane_and_goes_with_its_project() {
     home.run(&["pane", "end", &next.to_string()]);
     let mut why = String::new();
     eventually("only the task keeps the project", || {
-        why = home.fails(&["project", "remove", "shop"]).2;
+        why = home
+            .fails(&["project", "remove", "shop", "--delete-all-data"])
+            .2;
         why.contains("tasks that are not done")
     });
     home.run(&["task", "complete", &task.to_string()]);
     eventually("the project goes", || {
-        home.kea(&["project", "remove", "shop"]).status.success()
+        home.kea(&["project", "remove", "shop", "--delete-all-data"])
+            .status
+            .success()
     });
     assert_eq!(home.run(&["task", "list"]), json!({"tasks": []}));
 }

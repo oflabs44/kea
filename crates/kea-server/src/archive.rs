@@ -11,7 +11,7 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Content, Owner, PaneId, Project, ProjectId, Stage, TabId};
 use tokio::time::{MissedTickBehavior, interval};
 
-use crate::commands::{self, Busy, StillOpen, close, in_the_way};
+use crate::commands::{self, Busy, InTheWay, StillOpen, close, in_the_way};
 use crate::core::{Core, Phase};
 use crate::editor::{About, Unsaved};
 use crate::model::{Closed, Model, ProjectRef, Refusal, refuse};
@@ -23,7 +23,7 @@ const AGAIN: Duration = Duration::from_secs(30);
 
 /// Whoever ends the panes of a project has it, so that two never do it at the same time.
 #[derive(Default)]
-pub struct Archives(tokio::sync::Mutex<()>);
+pub struct Archives(pub tokio::sync::Mutex<()>);
 
 fields! {
     struct Archive {
@@ -82,7 +82,7 @@ pub fn add(all: &mut Registry) {
     );
 }
 
-fn panes_of(model: &Model, id: ProjectId) -> Result<Vec<PaneId>, Refusal> {
+pub fn panes_of(model: &Model, id: ProjectId) -> Result<Vec<PaneId>, Refusal> {
     let project = &model.projects[model.position(&ProjectRef::Id(id))?];
     Ok(project.panes().map(|pane| pane.id).collect())
 }
@@ -102,6 +102,9 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
     };
     let (id, panes, stage, is_in_use) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
+        if project.stage.goes() {
+            model.is_active(project.id)?;
+        }
         if project.owner != (Owner::Here {}) {
             let why = "this is a place for a project of another machine. Do it on that one";
             return refuse(Reason::InvalidParams, why);
@@ -119,14 +122,9 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
             "something is open in the project. To see what: --open ask. To end it: --open end";
         return refuse(Reason::NotEmpty, why);
     }
-    let way = in_the_way(&core, &panes).await?;
     let named = args.buffers.unwrap_or_default();
-    let has_new = |known: Option<Vec<PaneId>>, now: &[PaneId]| {
-        known.is_some_and(|known| now.iter().any(|pane| !known.contains(pane)))
-    };
-    let has_more =
-        way.has_more_than(&named) || has_new(args.panes, &panes) || has_new(args.seen, &way.busy);
-    if args.open == Some(StillOpen::Ask) || has_more {
+    let known = (&named[..], args.panes, args.seen);
+    if let Some(way) = stops(&core, &panes, args.open, known).await? {
         let (files, buffers) = way.texts();
         return Ok(Archived {
             panes: Some(panes),
@@ -139,13 +137,13 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
     }
     core.act(|draft| draft.model.put_away(&ProjectRef::Id(id)))?;
     if !core.settled().await {
-        back(&core, id);
+        back(&core, id, stage);
         return refuse(Reason::System, "the state cannot be written to the disk");
     }
     if let Err(stays) = end_all(&core, id, named).await {
         return match stays {
             Stays::All(refusal) => {
-                back(&core, id);
+                back(&core, id, stage);
                 Err(refusal)
             }
             Stays::Some(mut refusal) => {
@@ -162,23 +160,40 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
     })
 }
 
-/// It is not put away after all.
-fn back(core: &Arc<Core>, id: ProjectId) {
+/// What the person must hear before the panes of a project end. `None`: they know all of it, and want it. `named`: the
+/// buffers whose text may go. `known`: all panes that they know of, and those of them that are busy.
+pub async fn stops(
+    core: &Arc<Core>,
+    panes: &[PaneId],
+    open: Option<StillOpen>,
+    (named, known, seen): (&[u64], Option<Vec<PaneId>>, Option<Vec<PaneId>>),
+) -> Result<Option<InTheWay>, Refusal> {
+    let way = in_the_way(core, panes).await?;
+    let has_new = |known: Option<Vec<PaneId>>, now: &[PaneId]| {
+        known.is_some_and(|known| now.iter().any(|pane| !known.contains(pane)))
+    };
+    let has_more = way.has_more_than(named) || has_new(known, panes) || has_new(seen, &way.busy);
+    Ok((open == Some(StillOpen::Ask) || has_more).then_some(way))
+}
+
+/// It is not put away after all. `stage`: the one it had before.
+pub fn back(core: &Arc<Core>, id: ProjectId, stage: Stage) {
     core.learn(|model| {
         if let Ok(project) = model.project(&ProjectRef::Id(id)) {
-            project.stage = Stage::Active;
+            project.stage = stage;
         }
     });
 }
 
 /// Which panes of a project did not end.
-enum Stays {
+pub enum Stays {
     All(Refusal),
     Some(Refusal),
 }
 
-/// Ends all that is open in a project that is on its way, and then it is archived. `named`: the buffers whose text may go.
-async fn end_all(core: &Arc<Core>, id: ProjectId, named: Vec<u64>) -> Result<(), Stays> {
+/// Ends all that is open in a project that is on its way, and then nothing runs in it. `named`: the buffers whose text may
+/// go. Only for who has `core.archives`.
+pub async fn end_all(core: &Arc<Core>, id: ProjectId, named: Vec<u64>) -> Result<(), Stays> {
     let unsaved = Unsaved::Drop(About::Named(named));
     // Only an editor can refuse to end, so the others wait for them.
     let (editors, others) = core
@@ -199,7 +214,16 @@ async fn end_all(core: &Arc<Core>, id: ProjectId, named: Vec<u64>) -> Result<(),
         let why = format!("pane {} did not end, so the project is still there", pane.0);
         return Err(Stays::All(Refusal::new(Reason::NotEmpty, why)));
     }
-    (tasks::put_away(core, id).await).map_err(Stays::Some)?;
+    let goes = core.look(|model| {
+        let mut all = model.projects.iter();
+        all.any(|one| one.id == id && one.stage.goes())
+    });
+    // Before the agents end, so that nobody hears that the one of a task did.
+    match goes {
+        true => tasks::cancel_all(core, id).await,
+        false => tasks::put_away(core, id).await,
+    }
+    .map_err(Stays::Some)?;
     let there = core.look(|model| {
         let others = others.into_iter();
         others.filter(|pane| model.look(*pane).is_ok()).collect()
@@ -208,17 +232,17 @@ async fn end_all(core: &Arc<Core>, id: ProjectId, named: Vec<u64>) -> Result<(),
     let stage = core.act(|draft| {
         let project = draft.model.project(&ProjectRef::Id(id))?;
         match project.stage {
-            Stage::Archiving => draft.model.put_away(&ProjectRef::Id(id)),
+            Stage::Archiving | Stage::Removing => draft.model.put_away(&ProjectRef::Id(id)),
             // Somebody brought it back meanwhile.
             stage => Ok(stage),
         }
     });
     match stage.map_err(Stays::Some)? {
-        Stage::Archiving => {
+        Stage::Archiving | Stage::Removing => {
             let why = "something of the project still runs. To see it: kea worker list";
             Err(Stays::Some(Refusal::new(Reason::NotEmpty, why)))
         }
-        Stage::Active | Stage::Archived => Ok(()),
+        Stage::Active | Stage::Archived | Stage::Removed => Ok(()),
     }
 }
 
@@ -228,8 +252,12 @@ async fn unarchive(core: Arc<Core>, args: Unarchive) -> Result<Answer<Back>, Ref
         if project.stage.is_active() {
             return refuse(Reason::InvalidParams, "the project is not archived");
         }
+        let (id, goes) = (project.id, project.stage.goes());
+        if goes {
+            draft.model.is_active(id)?;
+        }
+        let project = draft.model.project(&args.project)?;
         project.stage = Stage::Active;
-        let id = project.id;
         if let Some(tab) = project.tabs.first() {
             let tab = tab.id;
             return Ok(Back {
@@ -268,7 +296,7 @@ pub async fn run(core: Arc<Core>) {
         let on_their_way = || {
             core.look(|model| {
                 let all = model.projects.iter();
-                let all = all.filter(|one| one.stage == Stage::Archiving);
+                let all = all.filter(|one| matches!(one.stage, Stage::Archiving | Stage::Removing));
                 all.map(|one| (one.id, one.clone())).collect::<Vec<_>>()
             })
         };
@@ -290,7 +318,7 @@ pub async fn run(core: Arc<Core>) {
             }
             if ended.is_err() && !told.contains(&id) {
                 told.push(id);
-                tell(&core, id, &project.name).await;
+                tell(&core, &project).await;
             }
         }
         tokio::select! {
@@ -303,8 +331,8 @@ pub async fn run(core: Arc<Core>) {
 }
 
 /// The person hears why a project that they put away on another computer is still here.
-async fn tell(core: &Arc<Core>, id: ProjectId, name: &str) {
-    let Ok(panes) = core.look(|model| panes_of(model, id)) else {
+async fn tell(core: &Arc<Core>, project: &Project) {
+    let Ok(panes) = core.look(|model| panes_of(model, project.id)) else {
         return;
     };
     let files = match in_the_way(core, &panes).await {
@@ -320,7 +348,11 @@ async fn tell(core: &Arc<Core>, id: ProjectId, name: &str) {
         _ => file,
     });
     let files: Vec<_> = files.collect();
-    let title = format!("{name} is archived, but not here yet");
+    let is = match project.stage.goes() {
+        true => "removed",
+        false => "archived",
+    };
+    let title = format!("{} is {is}, but not here yet", project.name);
     let text = format!(
         "Not saved on this computer: {}. Save or close it, and the project goes from the sidebar",
         files.join(", ")

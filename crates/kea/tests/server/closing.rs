@@ -113,7 +113,14 @@ fn text_that_is_not_saved_goes_only_when_it_was_named() {
         assert_eq!(kept["files"].as_array().unwrap().len(), 1);
         // Nobody named it.
         assert_eq!(close(&["end"])["closed"], "kept");
-        let project = ["project", "remove", "shop", "--open", "end"];
+        let project = [
+            "project",
+            "remove",
+            "shop",
+            "--delete-all-data",
+            "--open",
+            "end",
+        ];
         assert_eq!(editors.home.call(&project)["files"], kept["files"]);
         assert!(is_there(&editors.home, pane.parse().unwrap()));
 
@@ -126,8 +133,10 @@ fn text_that_is_not_saved_goes_only_when_it_was_named() {
 }
 
 #[test]
-fn a_project_goes_with_its_panes_and_tasks_and_leaves_its_folders() {
+fn a_project_goes_with_its_panes_its_tasks_and_its_notes() {
     let (home, _server) = home();
+    // Else its notes are in a folder with code, and stay.
+    home.run(&["folder", "remove", "shop", &home.mark()]);
     let (lead, helper) = (agent(&home), agent(&home));
     is(&home, lead, "working");
     between(&home, lead, helper, "Prices");
@@ -158,12 +167,19 @@ fn a_project_goes_with_its_panes_and_tasks_and_leaves_its_folders() {
     );
     assert!(is_there(&home, lead) && is_there(&home, helper));
 
-    let gone = home.run(&["project", "remove", "shop", "--open", "end"]);
+    let gone = home.run(&[
+        "project",
+        "remove",
+        "shop",
+        "--delete-all-data",
+        "--open",
+        "end",
+    ]);
     assert_eq!(gone, json!({}));
     let state = home.client().state();
     assert_eq!(state.projects.len(), 1);
     assert_eq!(home.run(&["task", "list"]), json!({"tasks": []}));
-    assert!(std::path::Path::new(notes.as_str().unwrap()).exists());
+    assert!(!std::path::Path::new(notes.as_str().unwrap()).exists());
     let heard = lines(&home, far);
     assert!(
         heard.iter().any(|line| line.contains("is cancelled")),
@@ -186,7 +202,14 @@ fn a_project_whose_editor_does_not_end_keeps_its_tasks() {
         });
         let home = &editors.home;
         home.call(&["task", "new", "Tests", "--project", "shop"]);
-        home.fails(&["project", "remove", "shop", "--open", "end"]);
+        home.fails(&[
+            "project",
+            "remove",
+            "shop",
+            "--delete-all-data",
+            "--open",
+            "end",
+        ]);
         let tasks = home.call(&["task", "list"])["tasks"].take();
         assert_eq!(tasks.as_array().unwrap().len(), 1);
         assert_eq!(home.client().state().projects.len(), 1);
@@ -211,22 +234,21 @@ fn what_came_since_the_question_ends_only_after_a_new_one() {
 
     // It began to work.
     is(&home, first, "working");
-    let known = json!({"project": "shop", "open": "end", "panes": [first], "seen": []});
+    let known = json!({"project": "shop", "delete_all_data": true, "open": "end", "panes": [first], "seen": []});
     assert_eq!(end("project.remove", known)["why"], json!(["is working"]));
     let known = json!({"pane": first, "busy": "end", "seen": []});
     assert_eq!(end("pane.close", known)["closed"], "kept");
 
     // Another one opened.
     let second = tab(&home, DOES);
-    let known =
-        json!({"project": "shop", "open": "end", "panes": [first], "seen": [first, second]});
+    let known = json!({"project": "shop", "delete_all_data": true, "open": "end", "panes": [first], "seen": [first, second]});
     assert_eq!(
         end("project.remove", known)["panes"],
         json!([first, second])
     );
     assert!(is_there(&home, first) && is_there(&home, second));
     let known = json!({
-        "project": "shop", "open": "end", "panes": [first, second], "seen": [first, second],
+        "project": "shop", "delete_all_data": true, "open": "end", "panes": [first, second], "seen": [first, second],
     });
     assert_eq!(end("project.remove", known), json!({}));
 }

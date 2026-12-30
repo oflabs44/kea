@@ -100,9 +100,11 @@ pub enum End {
 }
 
 /// Without the places for guests that have no pane: they are there only for the reports of their tasks.
-/// Those that the person sees, and those that they put away.
+/// Those that the person sees, and those that they put away. One that they removed is in neither, also while a part of it
+/// is left.
 fn shown(projects: &[Project]) -> (Vec<Project>, Vec<Project>) {
-    let shown = projects.iter().filter(|one| !one.is_empty_guest_place());
+    let shown = projects.iter().filter(|one| one.stage != Stage::Removed);
+    let shown = shown.filter(|one| !one.is_empty_guest_place());
     shown.cloned().partition(|one| one.stage != Stage::Archived)
 }
 
@@ -673,7 +675,9 @@ impl Follower {
                     }
                     let (projects, archived) = shown(self.copy.projects());
                     let tasks = self.copy.tasks().iter();
-                    let is_seen = |task: &&Task| archived.iter().all(|one| one.id != task.project);
+                    let away = self.copy.projects().iter();
+                    let away: Vec<_> = away.filter(|one| one.stage.is_away()).collect();
+                    let is_seen = |task: &&Task| away.iter().all(|one| one.id != task.project);
                     let tasks = tasks.filter(is_seen).cloned().collect();
                     let work = Arc::new(Work {
                         machine: Some(connection.identity().clone()),

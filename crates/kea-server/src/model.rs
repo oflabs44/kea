@@ -309,9 +309,10 @@ impl Model {
         }
     }
 
-    pub fn is_archived(&self, project: ProjectId) -> bool {
+    /// See [`Stage::is_away`].
+    pub fn is_away(&self, project: ProjectId) -> bool {
         let mut all = self.projects.iter();
-        all.any(|one| one.id == project && one.stage == Stage::Archived)
+        all.any(|one| one.id == project && one.stage.is_away())
     }
 
     /// Whether something of it is open or runs.
@@ -322,15 +323,28 @@ impl Model {
             || workers.any(|worker| worker.project == Some(project.id) && worker.has_others())
     }
 
-    /// Puts a project away. While something of it runs, it is only on its way: see `archive`.
+    /// Puts a project away, or goes on with one that somebody removes. While something of it runs, it is only on its way:
+    /// see `archive`.
     pub fn put_away(&mut self, project: &ProjectRef) -> Result<Stage, Refusal> {
         let at = self.position(project)?;
-        let stage = match self.is_in_use(&self.projects[at]) {
-            true => Stage::Archiving,
-            false => Stage::Archived,
+        let project = &self.projects[at];
+        let stage = match (project.stage.goes(), self.is_in_use(project)) {
+            (false, true) => Stage::Archiving,
+            (false, false) => Stage::Archived,
+            (true, true) => Stage::Removing,
+            (true, false) => Stage::Removed,
         };
         Arc::make_mut(&mut self.projects[at]).stage = stage;
         Ok(stage)
+    }
+
+    /// From now on, all of this project goes for good. `archive` ends what runs in it, and `removal` does the rest.
+    pub fn removes(&mut self, project: &ProjectRef) -> Result<(), Refusal> {
+        let project = self.project(project)?;
+        if !project.stage.goes() {
+            project.stage = Stage::Removing;
+        }
+        Ok(())
     }
 
     /// The key of one here, or a key as it is. Only the order knows whether there is such a project.
@@ -513,7 +527,9 @@ impl Model {
                 // They would go with it, and somebody still waits for them, or did not read the report yet.
                 || (self.tasks.iter()).any(|task| task.project == id && tasks::is_wanted(task))
         };
-        let is_left = |project: &Arc<Project>| project.id == id && !is_used(project);
+        // One that goes for good has more to delete: see `removal`.
+        let is_left =
+            |project: &Arc<Project>| project.id == id && !project.stage.goes() && !is_used(project);
         if let Some(at) = self.projects.iter().position(is_left) {
             self.projects.remove(at);
         }
@@ -2474,6 +2490,11 @@ impl Model {
 /// Why nothing goes on in this project, and what to do.
 fn archived(project: &Project) -> String {
     let name = &project.name;
+    if project.stage.goes() {
+        return format!(
+            "the project {name:?} is being removed. What is left of it: kea project remove {name:?} --delete-all-data"
+        );
+    }
     format!("the project {name:?} is archived. To bring it back: kea project unarchive {name:?}")
 }
 

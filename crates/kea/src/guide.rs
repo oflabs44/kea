@@ -48,7 +48,7 @@ plugin and the extension run it, so they are always those of the Kea that is ins
 
 /// How the window shows the view of a plugin, what the person sets up once, and what only the link in an agent calls:
 /// nothing for an agent itself. And what is rare: `project --help` has it.
-const NOT_FOR_AGENTS: [&str; 19] = [
+const NOT_FOR_AGENTS: [&str; 20] = [
     "agent.context",
     "agent.model",
     "agent.opened",
@@ -67,6 +67,7 @@ const NOT_FOR_AGENTS: [&str; 19] = [
     "plugin.shows",
     "plugin.view",
     "project.archive",
+    "project.remove",
     "project.unarchive",
 ];
 

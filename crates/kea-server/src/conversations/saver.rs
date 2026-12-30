@@ -9,10 +9,10 @@
 //!
 //! The same moments tell which project is which: its number is another one when it left this computer and came back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 use std::{io, thread};
 
@@ -35,6 +35,9 @@ pub struct Saves {
     /// Each project as it was last, also one that is gone: a place for guests goes with its last pane, and what was said
     /// there is saved only after that.
     known: Mutex<BTreeMap<ProjectId, Named>>,
+    /// The projects that somebody removed. Nothing of them is saved any more. Whoever saves or names reads it meanwhile, so
+    /// that none of it comes after the deletion, and neither waits for the other.
+    removed: RwLock<BTreeSet<ProjectId>>,
     wanted: Mutex<Vec<Wanted>>,
     came: Condvar,
 }
@@ -51,6 +54,7 @@ impl Saves {
         Saves {
             store: Store::new(profile),
             known: Mutex::default(),
+            removed: RwLock::default(),
             wanted: Mutex::default(),
             came: Condvar::new(),
         }
@@ -64,6 +68,12 @@ impl Saves {
             None => wanted.push(Wanted { which, file }),
         }
         self.came.notify_one();
+    }
+
+    /// From now on, nothing of this project is saved. It waits for a save that goes on.
+    pub fn forget(&self, project: ProjectId) {
+        let mut removed = self.removed.write().unwrap_or_else(PoisonError::into_inner);
+        removed.insert(project);
     }
 
     /// The one that waits longest. `None`: none came for so long.
@@ -148,7 +158,7 @@ pub fn of_terminals(terminals: &Terminals, resumes: &Resumes) -> OfPanes {
 }
 
 /// Between two looks, these came or went. One that came is saved too, so that a server that starts knows of it.
-pub async fn changed(core: &Core, before: &Look, now: &Look) {
+pub async fn changed(core: &Arc<Core>, before: &Look, now: &Look) {
     let is_new = |project: &&Named| !before.projects.contains(project);
     let new = now.projects.iter().filter(is_new).cloned().collect();
     name(core, new, false).await;
@@ -169,13 +179,16 @@ pub async fn changed(core: &Core, before: &Look, now: &Look) {
 
 /// Writes down which projects these are. `makes`: also of those that have no folder here yet, because the next save cannot
 /// know it. When it fails, that save does what it can.
-pub async fn name(core: &Core, all: Vec<Named>, makes: bool) {
+pub async fn name(core: &Arc<Core>, all: Vec<Named>, makes: bool) {
     if all.is_empty() {
         return;
     }
-    let store = core.saves.store.clone();
+    let core = core.clone();
     let named = tokio::task::spawn_blocking(move || {
-        for project in &all {
+        let store = &core.saves.store;
+        let removed = &core.saves.removed;
+        let removed = removed.read().unwrap_or_else(PoisonError::into_inner);
+        for project in all.iter().filter(|project| !removed.contains(&project.id)) {
             if makes || store.has_folder(project.id) {
                 let _ = store.name(project);
             }
@@ -276,6 +289,11 @@ fn run(core: &Arc<Core>, runtime: &Handle) {
 
 fn save(core: &Core, one: &Wanted) -> Result<Done, String> {
     let Wanted { which, file } = one;
+    let removed = &core.saves.removed;
+    let removed = removed.read().unwrap_or_else(PoisonError::into_inner);
+    if removed.contains(&which.project) {
+        return Ok(Done::default());
+    }
     let newest = || {
         let found = files(&core.home, &which.id).into_iter();
         let own = found.filter(|(agent, ..)| *agent == which.agent);

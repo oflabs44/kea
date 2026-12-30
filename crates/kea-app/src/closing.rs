@@ -28,6 +28,8 @@ const WIDEST: f32 = 440.0;
 const AIR: f32 = 16.0;
 /// So many things that are in the way have a line each.
 const MOST: usize = 4;
+/// The person read what goes for good, and wants it.
+const DELETE: &str = "delete_all_data";
 
 /// What a person closes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -351,10 +353,12 @@ impl Window {
 
     fn send_closing(&mut self, about: About, calls: Vec<Call>, tx: &mut Tx) {
         let is_old = |(at, command, args): &&Call| {
-            let mut new = ["busy", "open"].into_iter();
+            let mut new = ["busy", "open", DELETE].into_iter();
             // The whole command can be new there.
             let is_archive = |name| *command == Goes::Archived.command() && name == "open";
-            let is_sent = |name| args.contains_key(name) || is_archive(name);
+            // Without it, an older Kea would remove the project and keep its data.
+            let is_remove = |name| *command == Goes::Removed.command() && name == DELETE;
+            let is_sent = |name| args.contains_key(name) || is_archive(name) || is_remove(name);
             new.any(|name| is_sent(name) && !self.takes(*at, command, name))
         };
         if let Some((at, ..)) = calls.iter().find(is_old) {
@@ -438,7 +442,10 @@ impl Window {
                     {
                         wrong.push("It did not end. It goes on, hidden.".to_owned());
                     }
-                    Ended::Did(_) => {}
+                    Ended::Did(result) => {
+                        let waits = result.get("waits").and_then(Value::as_str);
+                        wrong.extend(waits.map(clean));
+                    }
                     // It went by itself.
                     Ended::Refused(why) if why.reason == Reason::NoSuchPane => {
                         let is_there = |pane: &On<PaneId>| find(&self.machines, *pane).is_some();
@@ -497,10 +504,20 @@ impl Window {
         let is_one = matches!(&closing.about.is, What::Panes { panes, .. } if panes.len() == 1);
         let mut lines = Vec::new();
         let mut loses = false;
+        let mut stays = Vec::new();
+        // The machine that counted. A second one with the same says nothing new.
+        let mut others: Vec<(At, String)> = Vec::new();
         for part in &closing.parts {
             let Step::Kept(result) = &part.step else {
                 continue;
             };
+            let more = list(result, "stays").into_iter();
+            stays.extend(more.filter_map(|one| Some(clean(one.as_str()?))));
+            if let Some(says) = result.get("others").and_then(Value::as_str).map(clean)
+                && !others.iter().any(|(_, one)| *one == says)
+            {
+                others.push((part.machine, says));
+            }
             loses |= !list(result, "buffers").is_empty();
             let busy = list(result, "busy").into_iter();
             for (pane, why) in busy.zip(list(result, "why")) {
@@ -537,20 +554,38 @@ impl Window {
                         "“{name}” is away, so nobody knows what is open there."
                     ));
                 }
-                match tasks {
-                    _ if *goes == Goes::Archived => {}
-                    0 => {}
-                    1 => lines.push("Its open task is cancelled.".to_owned()),
-                    count => lines.push(format!("Its {count} open tasks are cancelled.")),
+                match goes {
+                    Goes::Archived => {
+                        let stay = "Its notes, tasks, and conversations stay.";
+                        lines.push(match is_shared {
+                            true => format!("It goes from your other computers too. {stay}"),
+                            false => stay.to_owned(),
+                        });
+                    }
+                    Goes::Removed => {
+                        let also = match is_shared {
+                            true => ", also on your other computers and in your account",
+                            false => "",
+                        };
+                        let open = match tasks {
+                            0 => String::new(),
+                            count => format!(" ({count} open)"),
+                        };
+                        lines.insert(0, format!(
+                            "Its tasks{open}, notes, and saved conversations are deleted for good{also}. Folders that you added stay."
+                        ));
+                        let others = others.iter().map(|(at, says)| match (is_shared, *at) {
+                            (false, _) => format!("Deleted too: {says}."),
+                            (true, HERE) => format!("Deleted too: {says}, counted here."),
+                            (true, at) => {
+                                let name = &self.machines[at.0].name;
+                                format!("Deleted too: {says}, counted on {name}.")
+                            }
+                        });
+                        lines.splice(1..1, others);
+                        lines.extend(stays.iter().map(|one| format!("This stays: {one}")));
+                    }
                 }
-                let stay = match goes {
-                    Goes::Archived => "Its notes, tasks, and conversations stay.",
-                    Goes::Removed => "Its folders stay on the disk.",
-                };
-                lines.push(match is_shared {
-                    true => format!("It goes from your other computers too. {stay}"),
-                    false => stay.to_owned(),
-                });
                 Spot::Cancel
             }
         };
@@ -626,6 +661,10 @@ impl Window {
             let command = match about.is {
                 What::Project { goes, .. } => goes.command(),
                 What::Panes { .. } => part.command,
+            };
+            match command == Goes::Removed.command() {
+                true => args.insert(DELETE.to_owned(), json!(true)),
+                false => args.remove(DELETE),
             };
             if matches!(spot, Spot::End | Spot::Archive) {
                 let is_project = matches!(about.is, What::Project { .. });

@@ -1932,6 +1932,7 @@ fn tree(project: Project) -> String {
         Stage::Active => {}
         Stage::Archiving => text += "  archived, and its panes end now\n",
         Stage::Archived => text += "  archived\n",
+        Stage::Removing | Stage::Removed => text += "  is being removed, with all its data\n",
     }
     for path in project.folders {
         text += &format!("  folder: {}\n", folder(path));

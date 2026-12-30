@@ -141,7 +141,11 @@ fn events_say_what_another_client_changes() {
             json!({"project": 2, "folder": "/a\u{1b}b"}),
             "shop: folder /a\\u{1b}b removed",
         ),
-        ("project.remove", json!({"project": "old"}), "old: removed"),
+        (
+            "project.remove",
+            json!({"delete_all_data": true, "project": "old"}),
+            "old: removed",
+        ),
         (
             "project.new",
             json!({"local": true, "name": "bare"}),
@@ -150,10 +154,17 @@ fn events_say_what_another_client_changes() {
     ];
     for (command, args, what) in steps {
         let revision = agent.call(command, args).unwrap().revision;
-        assert_eq!(line(&mut lines), format!("{revision}  {what}\n"));
-        follow(&mut copy);
+        let mut said = line(&mut lines);
+        // Its parts go one by one.
+        while said.ends_with("old: is being removed\n") {
+            said = line(&mut lines);
+        }
+        assert_eq!(said, format!("{revision}  {what}\n"));
         let state = agent.state();
-        assert_eq!(copy.position(), Some(&state.position));
+        // Each listener can get several changes as one, and not the same ones.
+        while copy.position() != Some(&state.position) {
+            follow(&mut copy);
+        }
         assert_eq!(copy.projects(), state.projects);
     }
     // A task is saved in a file of its own, so its answer does not say the revision.
@@ -425,7 +436,10 @@ fn changes_during_calls_wait_as_one() {
             ("project.new", json!({"local": true, "name": "site"})),
             ("task.new", json!({"title": "Prices", "project": "shop"})),
             ("project.rename", json!({"project": "shop", "name": "web"})),
-            ("project.remove", json!({"project": "old"})),
+            (
+                "project.remove",
+                json!({"delete_all_data": true, "project": "old"}),
+            ),
         ];
         for (command, args) in calls {
             let Value::Object(args) = args else {

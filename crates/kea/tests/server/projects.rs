@@ -365,7 +365,7 @@ fn projects_stand_in_the_order_of_the_person_also_after_a_restart() {
     assert_eq!(order(&server).last().unwrap(), odd);
 
     // One that is gone keeps no place.
-    home.call(&["project", "remove", "b"]);
+    home.call(&["project", "remove", "b", "--delete-all-data"]);
     assert_eq!(order(&server).len(), 5);
     assert_eq!(names(&home), ["c", "d", "a"]);
 }
@@ -413,7 +413,7 @@ fn a_project_stays_at_the_bottom_until_the_person_brings_it_back() {
     assert_eq!(bottom(&server), [] as [&str; 0]);
     // One that is gone leaves nothing.
     home.call(&["project", "move", "d", "--bottom"]);
-    home.call(&["project", "remove", "d"]);
+    home.call(&["project", "remove", "d", "--delete-all-data"]);
     assert_eq!(server.client().state().bottom, []);
 }
 
@@ -473,6 +473,6 @@ fn a_folded_project_is_folded_after_a_restart_too() {
     let far = format!("{}:7", "f".repeat(32));
     let args = json!({ "project": far, "among": [far] });
     server.client().call("project.fold", args).unwrap();
-    home.call(&["project", "remove", "b"]);
+    home.call(&["project", "remove", "b", "--delete-all-data"]);
     assert_eq!(server.client().state().folded, [ProjectKey::from(far)]);
 }

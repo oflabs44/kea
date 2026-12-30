@@ -6,7 +6,7 @@ Decided by Oladayo on 28 December 2026: "just buld the projects in artifacts! do
 
 - A project in the account is called **remote**. Its conversations are there too, and so is its code that is not pushed.
 - Made local, a project is deleted in the account, also its Git repository, after everything arrived and one line said so. Below, "Made local, or removed" says what Kea does today.
-- Removing a project deletes nothing. Today, its tasks and threads go.
+- Removing a project deletes nothing. Today, its tasks and threads go. *Changed on 30 December 2026: [record 22](22-archive-and-remove.md). Archiving deletes nothing, and removing deletes all data of the project.*
 
 ## Decision
 
@@ -27,7 +27,7 @@ Trial 7, on a real account: a commit is on the other computer after about 1.5 se
 - **Somebody is in the middle of a merge, or on another branch:** Kea waits. `kea cloud show` says so.
 - **A computer is off, or has no network:** it goes on alone, and does the rest when it is back. That counts for names and for removed projects too.
 - **Two computers take the same task:** the first one has it. The other one is refused, or hears it when it is connected again.
-- **Made local, or removed:** the project goes from the other computers. Where it has panes or open tasks, it stays, as a local one of that computer. The folders and the repository stay, because Kea deletes no work.
+- **Made local** (for removed ones, see [record 22](22-archive-and-remove.md)): the project goes from the other computers. Where it has panes or open tasks, it stays, as a local one of that computer. The folders and the repository stay, because Kea deletes no work.
 - **A local project with helpers on another computer goes to the account** (such helpers [end with decision 20](20-project-owns-conversations.md)): nothing starts again. What it had there is in the project now, with the same panes, programs, and tasks, and the lead hears each result once. A task that was done before stays only where it was done.
 - **In the window, it is one project,** also when it is on two computers. Its tabs and agents say where they run. Those of another computer are there when the window is connected to that one, as before (`[machines]` in the settings).
 - **A newer Kea can bring a newer Worker.** `kea cloud show` then says to run `kea cloud login` again. While the login is valid, that asks nothing.

@@ -12441,16 +12441,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         for says in [
             "Close 2 tabs and remove shop?",
             "is working.",
-            "Its 2 open tasks are cancelled.",
-            "Its folders stay on the disk.",
+            "Its tasks (2 open), notes, and saved conversations are deleted for good. Folders that you added stay.",
         ] {
             assert!(fake.has_text(says), "{says}");
         }
+        assert!(!fake.has_text("Deleted too"));
         fake.waits_for(1.0);
         fake.gets(rune::Key::Enter, false);
         assert_eq!(fake.called(), []);
         fake.press("close-project-0-1000");
-        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"] }));
+        let others = "57 other files in ~/kea/shop";
+        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"], "others": others }));
+        assert!(fake.has_text("Deleted too: 57 other files in ~/kea/shop."));
         // The second half of a double click falls beside the question.
         fake.mouse((500.0, 640.0), (500.0, 640.0));
         assert!(fake.asks_to_close());
@@ -12458,7 +12460,9 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.system_key(rune::Key::Tab);
         fake.system_key(rune::Key::Tab);
         fake.gets(rune::Key::Enter, false);
-        let end = json!({ "project": 1000, "open": "end", "panes": [1, 3], "seen": [3] });
+        let end = json!({
+            "project": 1000, "open": "end", "panes": [1, 3], "seen": [3], "delete_all_data": true,
+        });
         assert_eq!(fake.called(), [("project.remove", end)]);
         // Another tab opened since: the new question counts it.
         let tabs = vec![tab(10, &[1]), tab(20, &[3]), tab(30, &[4])];
@@ -12485,7 +12489,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.did(json!({ "panes": [1, 2], "busy": [2], "why": ["is working"] }));
         assert!(fake.has_text("Close 1 tab and archive shop?"));
         assert!(fake.has_text("Its notes, tasks, and conversations stay."));
-        assert!(!fake.has_text("Its open task is cancelled."));
+        assert!(!fake.has_text("deleted for good"));
         fake.gets(rune::Key::Escape, false);
 
         let archived = Project {

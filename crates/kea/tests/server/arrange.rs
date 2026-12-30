@@ -339,7 +339,7 @@ fn ending_a_pane_works_wherever_it_is() {
     let mut client = server.client();
     two_panes(&mut client);
     home.call(&["pane", "hide", "4"]);
-    let remove = json!({"project": 1});
+    let remove = json!({"project": 1, "delete_all_data": true});
     home.call(&["pane", "end", "3"]);
     assert_eq!(first(&mut client), "hidden 4");
     // Nobody may lose a hidden pane without a word.
@@ -787,7 +787,8 @@ fn everything_holds_after_any_commands_and_a_copy_is_exact() {
         let args = match *command {
             "project.new" => json!({"local": true, "name": format!("p{step}")}),
             "project.rename" => json!({"project": project, "name": format!("q{step}")}),
-            "project.remove" | "tab.new" => json!({"project": project}),
+            "project.remove" => json!({"project": project, "delete_all_data": true}),
+            "tab.new" => json!({"project": project}),
             "folder.add" | "folder.remove" => json!({"project": project, "folder": folder}),
             "tab.rename" => json!({"tab": tab, "name": format!("t{step}")}),
             "tab.close" => json!({"tab": tab}),
