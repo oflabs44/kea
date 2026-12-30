@@ -316,7 +316,8 @@ impl Sight {
                     }
                 }
             }
-            for (part, parts) in down.iter().zip(parts.chunks_exact_mut(Sight::PARTS)) {
+            let (rows, _) = parts.as_chunks_mut::<{ Sight::PARTS }>();
+            for (part, parts) in down.iter().zip(rows) {
                 // The rows of a part follow each other.
                 let first = part.first().map_or(0, |(y, _)| *y);
                 let Some((_, share)) = row.checked_sub(first).and_then(|at| part.get(at)) else {
