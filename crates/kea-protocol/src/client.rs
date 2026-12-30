@@ -419,6 +419,15 @@ pub enum Ask {
         /// How many bytes of its PNG came already.
         from: u64,
     },
+    /// A part of a file on the computer of the server, for a link that the window opens itself: an image, or a document
+    /// for an app of the computer where the person sits. Answer: [`ImagePiece`]. An older server refuses it.
+    #[serde(rename = "link.piece")]
+    LinkPiece {
+        /// The whole path.
+        file: Text,
+        /// How many bytes came already.
+        from: u64,
+    },
     /// Shows an editor: a picture of its pane, and then what changes, as Neovim's own events. It is a
     /// stream like that of a terminal. Answer: [`crate::worker::Done`].
     #[serde(rename = "editor.attach")]
@@ -512,7 +521,7 @@ pub struct Earlier {
 /// So many bytes of an image come at once, for the same reason.
 pub const IMAGE_PIECE: usize = 64 << 10;
 
-/// The next bytes of the PNG of an image.
+/// The next bytes of the PNG of an image, or of the file of a link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImagePiece {
     /// In Base64.
@@ -702,10 +711,15 @@ pub enum Event {
     /// The window of this client does this with an image of a pane.
     #[serde(rename = "window.image")]
     ShowsImage(ImageStep),
-    /// The window of this client opens this with the default app of its computer: an address, or the whole path of a file
-    /// on the computer of the server. An older window skips it.
+    /// The window of this client opens this: an address, or the whole path of a file on the computer of the server. An older
+    /// window skips it.
     #[serde(rename = "window.link")]
-    Opens { target: String },
+    Opens {
+        target: String,
+        /// Of a file. An older server does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is: Option<LinkIs>,
+    },
     /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
     #[serde(rename = "agent.turn")]
     Turn(Turn),
@@ -728,6 +742,20 @@ pub enum Event {
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
+}
+
+/// What the file of a link is, by its first bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkIs {
+    /// It opens in an editor, on the computer that has it.
+    Text,
+    /// One that the window can show.
+    Image,
+    Folder,
+    /// All else, such as a PDF or a program.
+    #[serde(other)]
+    Other,
 }
 
 /// What a window does with the images of a pane, which it shows large, one at a time.

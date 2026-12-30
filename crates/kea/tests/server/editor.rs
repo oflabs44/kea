@@ -697,6 +697,48 @@ fn a_file_with_unsaved_text_opens_again_at_the_line() {
     }
 }
 
+/// The text of a terminal is from others, and so is a project that somebody cloned.
+#[test]
+fn a_link_to_a_text_opens_it_at_its_place_and_runs_nothing_of_it() {
+    for folder in neovims() {
+        let editors = Editors::new(&folder);
+        let shop = editors.home.path.join("shop");
+        let ran = editors.home.path.join("ran");
+        let runs = format!("call writefile([], '{}')", ran.display());
+        fs::write(shop.join(".nvim.lua"), format!("vim.cmd([[{runs}]])")).unwrap();
+        fs::write(shop.join(".exrc"), &runs).unwrap();
+        let bad = format!(
+            "# vim: set foldexpr=writefile([],'{}') foldmethod=expr:\n",
+            ran.display()
+        );
+        let script = format!("#!/bin/sh\ntouch '{}'\n{bad}", ran.display());
+        fs::write(shop.join("run.sh"), script).unwrap();
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(shop.join("run.sh"), mode).unwrap();
+        fs::write(shop.join("plan.pdf"), "%PDF-1.7\n").unwrap();
+        let open = |target: &str, more: &[&str]| {
+            let args = ["link", "open", target, "--from", &editors.first];
+            editors.home.call(&[&args, more].concat())
+        };
+        let opened = open(shop.join("run.sh:2:3").to_str().unwrap(), &[]);
+        let captured = editors.capture(&opened["pane"].to_string());
+        let row = captured["cursor_row"].as_u64().unwrap() as usize;
+        assert!(rows(&captured)[row - 1].contains("touch"), "{captured:#}");
+        assert!(opened["tab"].is_u64(), "{opened}");
+        assert!(!ran.exists());
+        // From the folder of the shell, with a line.
+        let mut kea = editors.home.command(env!("CARGO_BIN_EXE_kea"));
+        kea.args(["link", "open", "a.txt:3", "--from", &editors.first]);
+        assert!(kea.current_dir(&shop).status().unwrap().success());
+        // From one of the folders, as the window asks for a click.
+        let folders = ["--ask", "--folders", shop.to_str().unwrap()];
+        let asked = open("plan.pdf", &folders);
+        assert_eq!(asked["is"], "other");
+        assert_eq!(asked["file"], shop.join("plan.pdf").to_str().unwrap());
+        assert!(open("a.txt:3", &folders)["pane"].is_u64());
+    }
+}
+
 #[test]
 fn a_neovim_that_outlives_its_worker_can_still_be_saved() {
     for folder in neovims() {

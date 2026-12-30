@@ -1272,8 +1272,9 @@ fn read<'a>(
         if command.name == "link.open"
             && !is_far
             && let Parsed::Args(args) = &mut parsed
+            && !args.contains_key("folders")
             && let Some(Value::String(target)) = args.get_mut("target")
-            && !target.contains(':')
+            && !(target.contains("://") || target.starts_with("mailto:"))
             && let Ok(folder) = std::env::current_dir()
             && let Ok(whole) = folder.join(&*target).into_os_string().into_string()
         {

@@ -330,7 +330,7 @@ profile = "main"
 | `kea plugin new hello`, `add`, `load`, `list`, `remove`, `off`, `on` | Makes a plugin, runs it again after a change, turns it off in a project, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
 | `kea page show pr`, `kea page close` | Shows the page of a plugin, or `board` or `settings`, in the window where you typed last. `close` closes the one that shows, and the tab comes back |
-| `kea link open https://…`, `kea link open plan.pdf` | Opens an address or a file with the default app of the computer where you sit, as Cmd+click does. Of a program, only its folder opens |
+| `kea link open https://…`, `kea link open plan.pdf` | Opens an address or a file, as Cmd+click does: text in the editor of Kea, an image in the window, the rest with the default app of the computer where you sit. Of a program, only its folder opens |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
 

@@ -42,6 +42,8 @@ pub struct Wait {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum To {
     NewPane,
+    /// The editor that a link opened, in whatever tab. A link to something else leaves them where they are.
+    Linked,
     NewTab,
     /// An empty pane, where a program starts.
     Start(PaneId),
@@ -199,6 +201,7 @@ impl Order {
         match self {
             Order::Waits(wait) if wait.is_slow => Some(match wait.to {
                 To::NewPane => "Opening a pane… What you type goes there.",
+                To::Linked => "Opening the file…",
                 To::NewTab => "Opening a tab… What you type goes there.",
                 To::Start(_) => "Starting… What you type goes to the program.",
                 To::Back(_) => "Bringing the pane back… What you type goes there.",
@@ -218,6 +221,11 @@ impl To {
             To::NewPane => End::Goes(
                 machine,
                 None,
+                id("pane").map(|pane| machine.on(PaneId(pane))),
+            ),
+            To::Linked => End::Goes(
+                machine,
+                tab,
                 id("pane").map(|pane| machine.on(PaneId(pane))),
             ),
             To::NewTab => End::Goes(machine, tab, None),

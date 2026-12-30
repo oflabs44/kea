@@ -18,6 +18,8 @@ use tokio::task::spawn_blocking;
 /// The most memory for them, in bytes. Those that nobody drew for the longest time go first. Rune keeps 96 MB for the
 /// window, and what is over that would come and go.
 const MOST: usize = 64 << 20;
+/// The longest side of an image from a file, in pixels. A square one has [`MOST`] bytes.
+const SIDE: u32 = 4096;
 /// One that did not come, or had to go at once, is asked for again after this at the earliest.
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -260,6 +262,21 @@ async fn fetch(before: &Before, name: Name) -> Result<(), Failed> {
         images().put(name, image, sight);
     }
     Ok(())
+}
+
+/// Keeps an image that is a file. A large one gets smaller here, as it counts as much as all others together.
+pub fn keep_file(file: &[u8]) -> Result<Name, String> {
+    let limits = ImageLimits::new();
+    let read = raster_rgba_contain(file, SIDE, SIDE, limits);
+    let (width, height, rgba) = read.map_err(|e| e.to_string())?;
+    let image = Image {
+        width,
+        height,
+        rgba,
+    };
+    let (name, sight) = (image.name(), Sight::of(&image));
+    images().put(name, image, sight);
+    Ok(name)
 }
 
 /// `None`: the program showed others since, or it is broken.

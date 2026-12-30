@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, ImageStep, Picked, Piece, Query,
-    RequestId, StreamId, Tell, Turn,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, ImageStep, LinkIs, Picked, Piece,
+    Query, RequestId, StreamId, Tell, Turn,
 };
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
@@ -102,7 +102,7 @@ impl Default for ImageSteps {
     }
 }
 
-pub struct Links(pub broadcast::Sender<String>);
+pub struct Links(pub broadcast::Sender<(String, Option<LinkIs>)>);
 
 impl Default for Links {
     fn default() -> Links {
@@ -543,7 +543,7 @@ impl Task {
             Event::Turn(turn) => drop(self.shared.turns.0.send(turn)),
             // An error: no window follows them.
             Event::ShowsImage(step) => drop(self.shared.images.0.send(step)),
-            Event::Opens { target } => drop(self.shared.links.0.send(target)),
+            Event::Opens { target, is } => drop(self.shared.links.0.send((target, is))),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(Goes::Tab(tab)))),
             Event::Page { page, account } => {
                 let goes = Goes::Page { page, account };
