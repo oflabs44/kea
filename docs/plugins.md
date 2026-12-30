@@ -71,7 +71,7 @@ On the page: `1` to `3` for Summary, Code, and Activity, `/` to search, `r` to r
 - **It merges only when you press Merge and then the button in its card, or run the command,** and only in a way that the repository allows.
 - **An agent hears that the words of others are data.** What you send it has the file, the lines, the conversation or the check, and the address of the pull request.
 - **It reads again by itself** each minute while somebody looks at it: one small question, and then only what is new. When nobody has it open, it asks GitHub nothing.
-- **What it read stays in memory only,** so that a pull request opens again at once. It is never on the disk or on another computer, and it goes with another login of `gh`, after 30 minutes that nobody looked at it, and when the plugin starts again. On the disk are only your comments that wait, each with its lines.
+- **What it read stays in memory only,** so that a pull request opens again at once. It is never on the disk or on another computer, and it goes with another login of `gh`, after 30 minutes that nobody looked at it, and when the plugin starts again. Only which commit you read stays longer, so that a newer one never comes without a word: the page offers "Load new commits". On the disk are only your comments that wait, each with its lines.
 - **GitHub decides what you may do.** It does not let you approve your own pull request, for example. Then the page shows its words.
 
 ## Make one

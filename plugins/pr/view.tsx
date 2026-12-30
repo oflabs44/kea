@@ -384,6 +384,16 @@ const Facts = ({ open, about }: { open: Open; about: About }) => {
 
 // ---- What the person can do ----
 
+/** A press in a card already closed it, and the next picture is not there yet. */
+let isClosed = false;
+/** Does it and closes the card. The second press of a double one does nothing. */
+const once = (does: () => void) => () => {
+	if (isClosed) return;
+	isClosed = true;
+	does();
+	close();
+};
+
 /** What an agent hears without words of the person. */
 const taskOf = (open: Open, about: About): { text: string; check?: string } => {
 	const failed = failedOf(open)[0];
@@ -394,7 +404,7 @@ const taskOf = (open: Open, about: About): { text: string; check?: string } => {
 const Agents = ({ open, onPick }: { open: Open; onPick: (agent: { pane: number; machine?: string }) => void }) => (
 	<>
 		{open.agents.map(({ pane, name, has_branch, computer, machine }) => (
-			<Item key={`${computer} ${pane}`} sign="agent" onPress={() => { onPick({ pane, ...(machine && { machine }) }); close(); }}>
+			<Item key={`${computer} ${pane}`} sign="agent" onPress={once(() => onPick({ pane, ...(machine && { machine }) }))}>
 				<Text>{name}</Text>
 				{has_branch && <Text color="quiet">has the branch</Text>}
 				<Space />
@@ -431,15 +441,17 @@ const METHODS: Record<string, { says: string; does: string }> = {
 	merge: { says: "Merge commit", does: "Merge" },
 	rebase: { says: "Rebase", does: "Rebase and merge" },
 };
+/** A card is for the commit that it opened on: with another one it has another name, and so it closes. */
+const cardOf = (name: string, { seen }: Open) => `${name} ${seen}`;
 /** The ways stand first, also when there is only one: so the second press of a double one never merges. */
 const MergeCard = ({ open, about }: { open: Open; about: About }) => {
 	const way = about.methods.includes(method) ? method : about.methods[0];
 	return (
-		<Card name="merge">
+		<Card name={cardOf("merge", open)}>
 			<col w="full" pad={8} gap={10}>
 				<col>{about.methods.map((one) => <Choice key={one} is={one === way} says={METHODS[one].says} onPress={() => { method = one; }} />)}</col>
 				<row align="center" gap={12}>
-					<Button main onPress={() => { merges = ""; call("merge", { pull: open.pull, commit: open.seen, method: way }); close(); }}>{METHODS[way].does}</Button>
+					<Button main onPress={once(() => { merges = ""; call("merge", { pull: open.pull, commit: open.seen, method: way }); })}>{METHODS[way].does}</Button>
 					<Quiet>as {about.you}</Quiet>
 				</row>
 			</col>
@@ -455,14 +467,13 @@ const VERDICTS: { is: string; says: string }[] = [
 const ReviewCard = ({ open, about, waiting }: { open: Open; about: About; waiting: number }) => {
 	const [name, choice] = [`review ${open.pull}`, `verdict ${open.pull}`];
 	const verdict = field(choice) || "comment";
-	const send = () => {
+	const send = once(() => {
 		call("review", { pull: open.pull, commit: open.seen, verdict, ...(field(name).trim() && { text: field(name) }) });
 		setField(name, "");
 		setField(choice, "");
-		close();
-	};
+	});
 	return (
-		<Card name="review">
+		<Card name={cardOf("review", open)}>
 			<col w="full" pad={8} gap={10}>
 				<TextArea name={name} placeholder="Your review" onSubmit={send} />
 				{/* Of their own one, GitHub takes only a comment. */}
@@ -476,7 +487,7 @@ const ReviewCard = ({ open, about, waiting }: { open: Open; about: About; waitin
 const Between = () => <col w="full" py={6}><Line /></col>;
 /** All that the main button does not do. */
 const More = ({ open, about, next, computer }: { open: Open; about: About; next: Next; computer: string }) => {
-	const act = (says: string, sign: SignName, does: () => void) => <Item key={says} onPress={() => { does(); close(); }}><Sign is={sign} color="ink" /><Text>{says}</Text></Item>;
+	const act = (says: string, sign: SignName, does: () => void) => <Item key={says} onPress={once(does)}><Sign is={sign} color="ink" /><Text>{says}</Text></Item>;
 	const [place, number] = open.pull.split("#");
 	return (
 		<Card name="more">
@@ -539,9 +550,9 @@ const Top = ({ open, about, waiting, computer }: { open: Open; about: About; wai
 	const [place, number] = open.pull.split("#");
 	const isCode = tab === "code";
 	const next = nextOf(open, about, waiting);
-	const main = isCode && isOpen(about) ? <Button main shortcut="r" opens="review">Finish review</Button>
+	const main = isCode && isOpen(about) ? <Button main shortcut="r" opens={cardOf("review", open)}>Finish review</Button>
 		: next === "review" ? <Button main shortcut="r" onPress={() => { tab = "code"; }}>Review</Button>
-		: next === "merge" ? <Button main opens="merge">Merge</Button>
+		: next === "merge" ? <Button main opens={cardOf("merge", open)}>Merge</Button>
 		: next === "agent" && <Button main opens="agents-main">Send to an agent</Button>;
 	const bar = (isShort: boolean) => (
 		<>
@@ -930,6 +941,7 @@ const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; compute
 };
 
 export function render(state: State | null, memory: Memory | null) {
+	isClosed = false;
 	// It never goes to another computer.
 	if (memory === null) return <row px={SIDE} py={18}><Quiet>This page shows only on its own computer</Quiet></row>;
 	const { open, list, computer } = memory;

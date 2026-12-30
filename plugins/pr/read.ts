@@ -155,7 +155,9 @@ type Search = { and?: true; words: string; only_counts?: true };
  *  private ones: GitHub looks only where a `repo:` in it says. */
 async function searchesOf(kea: Kea, words: string): Promise<Search[]> {
 	if (HAS_PLACE.test(words)) return [{ words: `is:pr ${words.trim()}` }];
-	const every = `is:pr ${words.trim()} archived:false`;
+	// In brackets, because an OR among them would else be for the whole search.
+	const wants = words.trim() && `(${words.trim()}) `;
+	const every = `is:pr ${wants}archived:false`;
 	const own: Search = { and: true, words: `${every} (review-requested:@me OR author:@me)` };
 	const places = (await repositories(kea)).map((name) => `repo:${name}`);
 	if (places.length === 0) return [own];
@@ -225,6 +227,9 @@ export async function list(kea: Kea, words: string, count: number): Promise<Rows
 		})),
 	};
 }
+
+/** Who is signed in with `gh`. */
+export const login = async (kea: Kea): Promise<string> => (await graphql(kea, "query { viewer { login } }", {})).viewer.login;
 
 export async function facets(kea: Kea): Promise<Facets> {
 	const every = "is:pr is:open archived:false";

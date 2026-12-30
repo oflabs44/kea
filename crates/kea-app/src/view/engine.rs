@@ -558,6 +558,28 @@ mod tests {
         );
     }
 
+    /// The second press comes before the page drew again. And a card is only for the commit that it opened on.
+    #[test]
+    fn a_card_sends_once_and_goes_with_its_commit() {
+        let mut person = Person::at(pull_page("corner/shop#1", "aaa"));
+        let all = person.buttons();
+        let at = all.iter().find(|(says, _)| says == "Submit review");
+        let at = at.unwrap().1;
+        let sends = [(), ()].map(|()| {
+            let did = (person.engine).event(at, Value::Null, true, &person.texts);
+            did.unwrap().calls.len()
+        });
+        assert_eq!(sends, [1, 0]);
+        // The next picture sends again.
+        person.sees(person.kept.clone());
+        assert_eq!(person.presses("Submit review").len(), 1);
+
+        let has = |person: &Person, card: &str| parts::float(&person.parts, card).is_some();
+        assert!(has(&person, "review aaa"));
+        person.sees(pull_page("corner/shop#1", "bbb"));
+        assert!(has(&person, "review bbb") && !has(&person, "review aaa"));
+    }
+
     /// The button in the bar only opens a card, whose first part is no merge: there the keys stand at first, and the
     /// second press of a double one comes.
     #[test]

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server};
+use crate::client::{Home, Server, eventually};
 use crate::plugin::{home_with_node, serve_with_login, write_program};
 
 const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/pr");
@@ -22,6 +22,7 @@ case "$*" in
     case "$request" in
     *'"mutation '*)
         printf '%s\n' "$request" >> changes
+        while [ -e waits ]; do sleep 0.05; done
         [ -e says ] || { echo '{"data":{"done":{}}}'; exit 0; }
         cat says >&2; exit "$(cat code)" ;;
     *search\(*) echo '{"data":{"viewer":{"login":"you"},"s0":{"issueCount":2,"nodes":[]},"s1":{"issueCount":3,"nodes":[]}}}' ;;
@@ -236,6 +237,31 @@ fn a_merge_names_the_commit_that_was_read_and_takes_only_an_allowed_way() {
 }
 
 /// Without a place or a person, never everything that the person can see.
+/// As a second press on the button does it, while the first one is on its way.
+#[test]
+fn a_review_that_is_sent_twice_goes_once() {
+    let (home, _server) = begins();
+    home.call(&["pr", "draft", PULL, "total.ts", "3", "Why?"]);
+    let changes = || fs::read_to_string(home.path.join("changes")).unwrap_or_default();
+    fs::write(home.path.join("waits"), "").unwrap();
+    let review = || {
+        let mut kea = home.command(env!("CARGO_BIN_EXE_kea"));
+        kea.args(["pr", "review", PULL, "aaa", "comment"]);
+        kea.spawn().unwrap()
+    };
+    let first = review();
+    eventually("the first one is on its way", || !changes().is_empty());
+    let second = review();
+    // Long enough for the second one to reach GitHub too.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    fs::remove_file(home.path.join("waits")).unwrap();
+    for mut kea in [first, second] {
+        assert!(kea.wait().unwrap().success());
+    }
+    assert_eq!(changes().lines().count(), 1);
+    assert_eq!(drafts(&home), [] as [Value; 0]);
+}
+
 #[test]
 fn the_list_has_what_is_of_the_person_and_of_their_projects() {
     let (home, _server) = begins();
@@ -244,7 +270,7 @@ fn the_list_has_what_is_of_the_person_and_of_their_projects() {
         let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
         (said["searched"].clone(), said["total"].clone())
     };
-    let own = "is:pr is:open archived:false (review-requested:@me OR author:@me)";
+    let own = "is:pr (is:open) archived:false (review-requested:@me OR author:@me)";
     assert_eq!(list("is:open"), (json!([own]), json!(2)));
 
     let folder = home.path.join("shop");
@@ -270,7 +296,7 @@ fn the_list_has_what_is_of_the_person_and_of_their_projects() {
     let folder = folder.to_str().unwrap();
     home.run(&["project", "new", "--local", "shop", "--folder", folder]);
     let others =
-        "is:pr is:open archived:false -review-requested:@me -author:@me (repo:corner/shop)";
+        "is:pr (is:open) archived:false -review-requested:@me -author:@me (repo:corner/shop)";
     assert_eq!(list("is:open"), (json!([own, others]), json!(5)));
     // Who names a place wants just that.
     let named = json!(["is:pr is:open repo:corner/till"]);

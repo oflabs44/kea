@@ -20,8 +20,6 @@ type Open = {
 	about?: read.Pull;
 	/** Of before all of this was read. So what changed meanwhile is new at the next question. */
 	glance?: read.Glance;
-	/** The commit that the person looks at. A review and a merge are for this one. `base`: where its change begins. */
-	seen?: { commit: string; base: string };
 	/** The entries before this one, and not the newest ones. */
 	before?: string;
 	timeline: read.Timeline;
@@ -49,6 +47,9 @@ let list = newList();
 const pulls = new Map<string, Open>();
 /** The one that the page shows. Without it: the list. */
 let shown: string | undefined;
+/** The commit of each that the person looks at. A review and a merge are for this one, and only the person takes a newer one.
+ *  So it stays when the rest is forgotten. `base`: where its change begins. */
+const seen = new Map<string, { commit: string; base: string }>();
 /** The login of `gh` that all of this was read with. */
 let you: string | undefined;
 
@@ -73,7 +74,10 @@ function forgetPull(pull: string) {
 /** Whether it is another login than before. Then nothing from before is there any more. */
 function knows(login: string): boolean {
 	const isOther = you !== undefined && you !== login;
-	if (isOther) forget();
+	if (isOther) {
+		forget();
+		seen.clear();
+	}
 	you = login;
 	return isOther;
 }
@@ -136,14 +140,15 @@ function short<T extends { text: string }>(said: T): T & Cut {
 }
 const timed = <T extends { at: string }>({ at, ...rest }: T): Omit<T, "at"> & When => ({ ...rest, ...when(at) });
 
-function openOf({ pull, load, about, seen, before, timeline, lines, commits, checks, files, agents, log }: Open) {
-	const at = commits.findIndex(({ id }) => seen?.commit.startsWith(id));
-	const isOld = about !== undefined && seen !== undefined && seen.commit !== about.commit;
+function openOf({ pull, load, about, before, timeline, lines, commits, checks, files, agents, log }: Open) {
+	const own = seen.get(pull);
+	const at = commits.findIndex(({ id }) => own?.commit.startsWith(id));
+	const isOld = about !== undefined && own !== undefined && own.commit !== about.commit;
 	const open = {
 		pull,
 		load,
-		seen: seen?.commit,
-		seen_base: seen?.base,
+		seen: own?.commit,
+		seen_base: own?.base,
 		/** Somebody pushed since. `commits` is not there after a forced push. */
 		...(isOld && { newer: at === -1 ? {} : { commits: commits.length - 1 - at } }),
 		...(about && { about: { ...short(about), age: age(about.opened) } }),
@@ -152,7 +157,8 @@ function openOf({ pull, load, about, seen, before, timeline, lines, commits, che
 		entries: timeline.entries.map((entry) => timed(short(entry))),
 		threads: timeline.threads.map((thread) => {
 			const { line, from, ...rest } = thread;
-			const place = (isOld && lines.get(thread.id)) || thread;
+			// Without a line where nobody knows the one in the older commit.
+			const place = isOld ? (lines.get(thread.id) ?? { outdated: false }) : thread;
 			return { ...rest, line: place.line, from: place.from, outdated: place.outdated, comments: thread.comments.map((said) => timed(short(said))) };
 		}),
 		commits: commits.map(({ id, title }) => ({ id, title })),
@@ -192,11 +198,13 @@ export type Page = ReturnType<typeof page>;
 
 const draw = ({ memory }: Kea) => memory.set(page());
 
-/** Kea still has the page of the version before. This one knows nothing of it but its place, and reads it anew. */
+/** Kea still has the page of the version before. This one knows nothing of it but its place and its commit, and reads it anew. */
 export async function begin(kea: Kea) {
 	const before: Page | null = await kea.memory.get();
-	shown = before?.open?.pull;
-	if (shown !== undefined) pulls.set(shown, newOpen(shown));
+	const open = before?.open;
+	shown = open?.pull;
+	if (open !== undefined) pulls.set(open.pull, newOpen(open.pull));
+	if (open?.seen && open.seen_base) seen.set(open.pull, { commit: open.seen, base: open.seen_base });
 	if (before === null) await draw(kea);
 	else await fresh(kea);
 }
@@ -261,10 +269,6 @@ async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false
 	if (open === undefined) return;
 	const number = ++open.readings.begun;
 	open.used = Date.now();
-	if (takes) {
-		open.load = { is: "loading" };
-		await draw(kea);
-	}
 	try {
 		let parts = wants === "new" ? ALL : wants;
 		let glance = open.glance;
@@ -290,7 +294,8 @@ async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false
 		if (pulls.get(pull) !== open || number < open.readings.taken) return;
 		open.readings.taken = number;
 		// It goes into another branch now, so its change is another one, also with the same commit.
-		if (open.seen && about && open.about && about.base !== open.about.base) open.seen.base = about.base_commit;
+		const own = seen.get(pull);
+		if (own && about && open.about && about.base !== open.about.base) own.base = about.base_commit;
 		Object.assign(open, {
 			load: { is: "ready" },
 			about,
@@ -301,11 +306,16 @@ async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false
 			...(checks && { checks }),
 			...(files && { files }),
 		});
-		if (about && (takes || open.seen === undefined)) open.seen = { commit: about.commit, base: about.base_commit };
-		if (about && open.seen?.commit === about.commit) open.lines = linesNow(open);
+		if (about && (takes || own === undefined)) seen.set(pull, { commit: about.commit, base: about.base_commit });
+		if (about && seen.get(pull)?.commit === about.commit) open.lines = linesNow(open);
 	} catch (error) {
 		if (error instanceof Told && error.kind === "signed_out") forget();
-		if (error instanceof Told && error.kind === "gone") forgetPull(pull);
+		if (error instanceof Told && error.kind === "gone") {
+			// Another login may not see it, and then nothing from before is for that one.
+			await read.login(kea).then(knows, () => {});
+			forgetPull(pull);
+			seen.delete(pull);
+		}
 		const now = pulls.get(pull) ?? (shown === pull ? newOpen(pull) : undefined);
 		if (now === undefined) return;
 		pulls.set(pull, now);
@@ -317,6 +327,7 @@ async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false
 /** With nothing of what was there. */
 async function again(kea: Kea, pull: string) {
 	forget();
+	seen.clear();
 	you = undefined;
 	pulls.set(pull, newOpen(pull));
 	await load(kea, pull, ALL);
@@ -340,6 +351,11 @@ async function findConflicts(kea: Kea, pull: string) {
 	await load(kea, pull, ["about"]);
 }
 
+async function begins(kea: Kea, open: Open) {
+	open.load = { is: "loading" };
+	await draw(kea);
+}
+
 export async function open(kea: Kea, name: string) {
 	const pull = nameOf(name);
 	shown = pull;
@@ -349,7 +365,8 @@ export async function open(kea: Kea, name: string) {
 	own.before = undefined;
 	// Where the branch is known, the agents need not wait.
 	const isKnown = own.about !== undefined;
-	await Promise.all([load(kea, pull, ALL, true), isKnown && findAgents(kea, pull)]);
+	await begins(kea, own);
+	await Promise.all([load(kea, pull, ALL, !seen.has(pull)), isKnown && findAgents(kea, pull)]);
 	await Promise.all([!isKnown && findAgents(kea, pull), findConflicts(kea, pull)]);
 }
 
@@ -373,7 +390,10 @@ export const did = (kea: Kea, name: string, parts: Part[]) => load(kea, nameOf(n
 
 /** The person wants to see the newest commit. Its checks and files must be there too, so it asks what is new. */
 export async function newest(kea: Kea) {
-	if (shown !== undefined) await load(kea, shown, "new", true);
+	const open = shown === undefined ? undefined : pulls.get(shown);
+	if (open === undefined) return;
+	await begins(kea, open);
+	await load(kea, open.pull, "new", true);
 }
 
 /** Older entries, or the newest ones again. */

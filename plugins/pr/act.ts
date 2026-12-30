@@ -116,8 +116,25 @@ async function submit(kea: Kea, pull: string, commit: string, verdict: Verdict, 
 	await change(kea, "addPullRequestReview", input);
 }
 
+/** The last review of each pull request that is on its way. */
+const onTheWay = new Map<string, Promise<number>>();
+
+/** One after the other, so that the comments that wait go once. A second press has nothing of its own: it is the first one. */
 export async function review(kea: Kea, pull: string, commit: string, verdict: string, text = "") {
 	if (!(verdict in VERDICTS)) throw new Told(`A review is one of: ${Object.keys(VERDICTS).join(", ")}`);
+	const name = nameOf(pull);
+	const before = onTheWay.get(name);
+	if (before && verdict === "comment" && !text.trim()) return before;
+	const own = Promise.resolve(before).catch(() => {}).then(() => reviewNow(kea, pull, commit, verdict as Verdict, text));
+	onTheWay.set(name, own);
+	try {
+		return await own;
+	} finally {
+		if (onTheWay.get(name) === own) onTheWay.delete(name);
+	}
+}
+
+async function reviewNow(kea: Kea, pull: string, commit: string, verdict: Verdict, text: string) {
 	await follow(kea, pull, commit);
 	const { all } = await drafts(kea, pull);
 	const lost = all.filter(({ line }) => line === undefined);
@@ -126,7 +143,7 @@ export async function review(kea: Kea, pull: string, commit: string, verdict: st
 		throw new Told(`The lines of a comment are not in this commit any more. Take it away first: ${which}`);
 	}
 	if (verdict !== "approve" && all.length === 0) has(text);
-	await submit(kea, pull, commit, verdict as Verdict, text, all);
+	await submit(kea, pull, commit, verdict, text, all);
 	const sent = new Set(all.map(({ id }) => id));
 	await changeDrafts(kea, pull, (now) => now && { ...now, all: now.all.filter(({ id }) => !sent.has(id)) });
 	return all.length;
