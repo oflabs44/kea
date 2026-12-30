@@ -917,8 +917,8 @@ fn all_of_a_removed_project_goes_on_each_computer_and_in_the_account() {
     joins(&one, &two);
     one.call(&["project", "new", "last"]);
     let folders = [&one, &two].map(|home| ["shop", "last"].map(|name| folder(home, name)));
-    for name in 0..2 {
-        fs::write(folders[0][name].join("notes.md"), "Red socks").unwrap();
+    for folder in &folders[0] {
+        fs::write(folder.join("notes.md"), "Red socks").unwrap();
     }
     eventually("both have the notes", || {
         let mut all = folders.iter().flatten();

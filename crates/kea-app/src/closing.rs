@@ -557,7 +557,7 @@ impl Window {
                     }
                     Goes::Removed => {
                         let also = match is_shared {
-                            true => ", also on your other computers and in your Cloudflare account",
+                            true => ", also on your other computers and in your account",
                             false => "",
                         };
                         let open = match tasks {
