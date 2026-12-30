@@ -25,14 +25,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 pub use kea_protocol::agent::Harness;
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
-    Earlier, EditorRoom, Field, FromMachine, Highlight, ImageStep, Kind, Look, MOST_COPIED,
+    Earlier, EditorRoom, Field, FromMachine, Highlight, ImageStep, Kind, LinkIs, Look, MOST_COPIED,
     MachineLink, PaneImage, PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState,
     Register, Role, ToMachine, Tried, Tries, Turn, TurnEnd, same_host,
 };
-use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
+use kea_protocol::client::{
+    FromServer, Hello, ImagePiece, MOST_DROPPED, RequestId, StreamId, Tell, VERSIONS,
+};
 pub use kea_protocol::conversation;
 use kea_protocol::frame::{self, Malformed};
 pub use kea_protocol::hello::MachineId;
@@ -283,9 +287,39 @@ impl Connection {
         self.shared.images.0.subscribe()
     }
 
-    /// What commands want to open on the computer of the window, from now on: addresses and whole paths.
-    pub fn links(&self) -> broadcast::Receiver<String> {
+    /// What commands want to open in the window, from now on: addresses and whole paths. Of a file, also what it is.
+    pub fn links(&self) -> broadcast::Receiver<(String, Option<LinkIs>)> {
         self.shared.links.0.subscribe()
+    }
+
+    /// A file of the computer of the server. `percent` hears how much is here. An error is for the person.
+    pub async fn file(&self, file: Text, percent: impl Fn(u64)) -> Result<Vec<u8>, String> {
+        let mut all = Vec::new();
+        loop {
+            let (file, from) = (file.clone(), all.len() as u64);
+            let piece = self.ask(Ask::LinkPiece { file, from }).await;
+            let piece: ImagePiece = piece.map_err(|error| match error {
+                Error::Refused(refused) if refused.reason == Reason::UnknownMessage => {
+                    "the Kea there is too old to give files. Update it there".to_owned()
+                }
+                error => error.to_string(),
+            })?;
+            let bytes = BASE64_STANDARD.decode(piece.bytes);
+            let bytes = bytes.map_err(|e| e.to_string())?;
+            let whole = (from + bytes.len() as u64).saturating_add(piece.more);
+            if whole > MOST_DROPPED {
+                let most = MOST_DROPPED >> 20;
+                return Err(format!("it has more than {most} MB"));
+            }
+            if bytes.is_empty() && piece.more > 0 {
+                return Err("it changed meanwhile".to_owned());
+            }
+            all.extend(bytes);
+            if piece.more == 0 {
+                return Ok(all);
+            }
+            percent(all.len() as u64 * 100 / whole);
+        }
     }
 
     /// Which machines are connected with the server.

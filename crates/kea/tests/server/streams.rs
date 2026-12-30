@@ -7,8 +7,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_client::{
-    Connection, Error, Exit, Goes, ImageStep, Input, News, Output, PaneId, PaneName, Reason, Role,
-    Size, StateCopy, Stream,
+    Connection, Error, Exit, Goes, ImageStep, Input, LinkIs, News, Output, PaneId, PaneName,
+    Reason, Role, Size, StateCopy, Stream, Text,
 };
 use kea_protocol::client::{
     Ask, EARLIER_BYTES, EARLIER_ROWS, Event, FromServer, RequestId, StreamId, Tell, WINDOW,
@@ -292,11 +292,30 @@ fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
             );
         }
         let mut links = window.links();
-        for target in ["https://a.test/x", "mailto:me@a.test", "/"] {
+        let text = home.path.join("notes.txt");
+        // More than one piece.
+        let says = "a line\n".repeat(20_000);
+        std::fs::write(&text, &says).unwrap();
+        let text = text.to_str().unwrap();
+        for (target, is) in [
+            ("https://a.test/x", None),
+            ("mailto:me@a.test", None),
+            ("/", Some(LinkIs::Folder)),
+            // Without a pane, the window chooses one, and asks for the same place.
+            (&format!("{text}:20:5"), Some(LinkIs::Text)),
+        ] {
             home.run(&["link", "open", target]);
             let came = timeout(LIMIT, links.recv()).await;
-            assert_eq!(came.expect("it comes").unwrap(), target);
+            assert_eq!(came.expect("it comes").unwrap(), (target.to_owned(), is));
         }
+        let came = window.file(Text::Utf8(text.to_owned()), |_| ()).await;
+        assert_eq!(came, Ok(says.into_bytes()));
+        assert!(
+            window
+                .file(Text::Utf8("/no/such/file".to_owned()), |_| ())
+                .await
+                .is_err()
+        );
         for wrong in ["vscode://x", "javascript:x", "/no/such/file"] {
             home.fails(&["link", "open", wrong]);
         }

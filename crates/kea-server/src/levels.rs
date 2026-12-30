@@ -40,6 +40,7 @@ pub fn of_ask(ask: &Ask) -> Level {
         | Ask::Peek { .. }
         | Ask::Connect { .. }
         | Ask::BeginDrop { .. }
-        | Ask::SendDrop { .. } => Level::Control,
+        | Ask::SendDrop { .. }
+        | Ask::LinkPiece { .. } => Level::Control,
     }
 }
