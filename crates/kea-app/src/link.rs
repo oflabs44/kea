@@ -267,6 +267,8 @@ pub struct Link {
     pub shows: watch::Receiver<Option<Goes>>,
     /// What commands want of the large image in the window.
     pub images: mpsc::UnboundedReceiver<ImageStep>,
+    /// What commands want to open here.
+    pub links: mpsc::UnboundedReceiver<String>,
     want: mpsc::UnboundedSender<Want>,
 }
 
@@ -281,11 +283,13 @@ impl Link {
         let (list, commands) = watch::channel(None);
         let (goes, shows) = watch::channel(None);
         let (step, images) = mpsc::unbounded_channel();
+        let (opens, links) = mpsc::unbounded_channel();
         let (is_home, home) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
             goes,
             step,
+            opens,
             wanted,
             look,
             tell,
@@ -312,6 +316,7 @@ impl Link {
             home,
             shows,
             images,
+            links,
             want,
         })
     }
@@ -328,6 +333,7 @@ impl Link {
             home: watch::channel(None).1,
             shows: watch::channel(None).1,
             images: mpsc::unbounded_channel().1,
+            links: mpsc::unbounded_channel().1,
             want,
         };
         (link, tell, wanted)
@@ -353,6 +359,7 @@ struct Follower {
     home: watch::Sender<Option<PathBuf>>,
     goes: watch::Sender<Option<Goes>>,
     step: mpsc::UnboundedSender<ImageStep>,
+    opens: mpsc::UnboundedSender<String>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -616,6 +623,7 @@ impl Follower {
         let mut silent = connection.silent();
         let mut shows = connection.shows();
         let mut images = connection.image_steps();
+        let mut links = connection.links();
         // The revision that the window has. Of this connection only: after a new start of the server, the
         // numbers mean something else.
         let (has, _) = watch::channel(0);
@@ -659,6 +667,10 @@ impl Follower {
                 }
                 Ok(step) = images.recv() => {
                     let _ = self.step.send(step);
+                    (self.wake)();
+                }
+                Ok(target) = links.recv() => {
+                    let _ = self.opens.send(target);
                     (self.wake)();
                 }
                 Ok(()) = silent.changed() => {

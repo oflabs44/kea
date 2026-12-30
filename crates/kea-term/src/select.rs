@@ -35,6 +35,73 @@ impl Screen {
         })
     }
 
+    /// The characters of a row, each with its column. A cell that nobody wrote is a blank.
+    pub fn characters(&self, row: u32) -> Result<Vec<(u16, String)>, Error> {
+        let mut all = Vec::new();
+        for col in 0..self.cols()? {
+            let (width, has_text) = self.terminal.width_and_text(ALL, col, row)?;
+            if matches!(
+                width,
+                ffi::CellWide::SPACER_TAIL | ffi::CellWide::SPACER_HEAD
+            ) {
+                continue;
+            }
+            let text = match has_text {
+                true => self.letters((col, row))?,
+                false => " ".to_owned(),
+            };
+            all.push((col, text));
+        }
+        Ok(all)
+    }
+
+    /// What is in this cell: a letter can have several code points.
+    fn letters(&self, (col, row): Place) -> Result<String, Error> {
+        let cell = self.terminal.cell(ALL, col, row)?;
+        let mut codes = vec![0u32; 8];
+        loop {
+            let mut count = 0;
+            // SAFETY: The reference is of now, and the library writes at most as many as there is room for.
+            let code = unsafe {
+                let to = codes.as_mut_ptr();
+                ffi::ghostty_grid_ref_graphemes(&raw const cell, to, codes.len(), &raw mut count)
+            };
+            if code == ffi::Result::OUT_OF_SPACE && count > codes.len() {
+                codes.resize(count, 0);
+                continue;
+            }
+            check("ghostty_grid_ref_graphemes", code)?;
+            let codes = codes[..count].iter();
+            return Ok(codes.filter_map(|code| char::from_u32(*code)).collect());
+        }
+    }
+
+    /// Where the link in this cell goes, as the program wrote it (OSC 8). `None`: it has none.
+    pub fn link(&self, (col, row): Place) -> Result<Option<String>, Error> {
+        let cell = self.terminal.cell(ALL, col, row)?;
+        let mut bytes = Vec::new();
+        loop {
+            let mut count = 0;
+            // SAFETY: The reference is of now, and the library writes at most as many bytes as there is room for.
+            let code = unsafe {
+                let to = bytes.as_mut_ptr();
+                ffi::ghostty_grid_ref_hyperlink_uri(
+                    &raw const cell,
+                    to,
+                    bytes.len(),
+                    &raw mut count,
+                )
+            };
+            if code == ffi::Result::OUT_OF_SPACE && count > bytes.len() {
+                bytes.resize(count, 0);
+                continue;
+            }
+            check("ghostty_grid_ref_hyperlink_uri", code)?;
+            bytes.truncate(count);
+            return Ok((count > 0).then(|| String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+
     /// The first and the last place of the word in this cell, also over the end of a row that was too short for its
     /// line. `None`: nothing was written there.
     pub fn word(&self, (col, row): Place) -> Result<Option<(Place, Place)>, Error> {
@@ -171,6 +238,18 @@ mod tests {
         assert_eq!(text.character((3, 0)).unwrap(), (2, 4));
         assert_eq!(text.text((2, 0), (4, 0), false).unwrap(), "漢");
         assert_eq!(text.text((1, 0), (2, 0), false).unwrap(), "b");
+    }
+
+    #[test]
+    fn a_cell_knows_its_link_and_its_letters() {
+        let text = screen(9, "\x1b]8;;https://a.b/c\x1b\\漢e\u{301}\x1b]8;;\x1b\\ x");
+        let link = |col| text.link((col, 0)).unwrap();
+        assert_eq!(link(0).as_deref(), Some("https://a.b/c"));
+        assert_eq!(link(2).as_deref(), Some("https://a.b/c"));
+        assert_eq!(link(4), None);
+        let all = text.characters(0).unwrap();
+        let all: Vec<_> = all.iter().map(|(col, c)| (*col, c.as_str())).collect();
+        assert_eq!(all[..4], [(0, "漢"), (2, "e\u{301}"), (3, " "), (4, "x")]);
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub struct Line {
     pub change: Option<(Change, Rgb)>,
     /// It is a closed fold of so many lines.
     pub fold: Option<u64>,
+    /// It goes on from the row above.
+    pub goes_on: bool,
 }
 
 /// Whether the line of the row above goes on here. Without a column of numbers nobody knows.

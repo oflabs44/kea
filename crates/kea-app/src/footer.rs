@@ -96,7 +96,7 @@ pub fn in_home(folder: &str, home: Option<&Path>) -> String {
 }
 
 /// What a report says about the folder.
-enum Reports {
+pub enum Reports {
     Here(String),
     /// A folder of another machine.
     Elsewhere,
@@ -105,7 +105,7 @@ enum Reports {
 }
 
 /// The path in `file://<host>/<path>`, where some bytes are written as `%20`.
-fn here(reported: &str, hosts: &[String]) -> Reports {
+pub fn here(reported: &str, hosts: &[String]) -> Reports {
     let Some((host, path)) = reported
         .strip_prefix("file://")
         .and_then(|rest| Some(rest.split_at(rest.find('/')?)))
@@ -128,7 +128,7 @@ pub fn short(host: &str) -> &str {
     host.split('.').next().unwrap_or_default()
 }
 
-fn decoded(path: &str) -> Option<String> {
+pub fn decoded(path: &str) -> Option<String> {
     let mut parts = path.split('%');
     let mut bytes = parts.next()?.as_bytes().to_vec();
     for part in parts {

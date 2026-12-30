@@ -10,6 +10,7 @@ use crate::choice::UNREAD;
 use crate::editor::Editor;
 use crate::editor::talk::Said;
 use crate::footer::Says;
+use crate::links::Hand;
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -205,6 +206,13 @@ impl Running {
                 Some(vec![Says::Words(format!("{row}:{col}"))])
             }
             What::Editor(editor) => editor.says(),
+        }
+    }
+
+    pub fn links(&mut self) -> &mut Hand {
+        match &mut self.what {
+            What::Terminal(terminal) => &mut terminal.links,
+            What::Editor(editor) => &mut editor.links,
         }
     }
 

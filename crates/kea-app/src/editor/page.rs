@@ -27,6 +27,7 @@ use crate::draw::rgb;
 use crate::glide::{Ends, Glide, Step};
 use crate::ground;
 use crate::layout::{INNER, LINE, Rect, round};
+use crate::links::{self, Base};
 use crate::scrollbar::{Part, ScrollBar};
 use crate::terminal::Shows;
 use crate::theme::size::{CHAPTER, HEAD, NAME, PAGE, TITLE};
@@ -87,8 +88,9 @@ impl Fonts {
 }
 
 /// A message as Markdown, such as a report: whole, without a cursor, and each line stays a line. Its words are as large
-/// as those of a page, and its headings smaller. A link to a file leads nowhere there, so it is only text.
-pub fn part(source: &str, width: f32, theme: &Theme) -> El {
+/// as those of a page, and its headings smaller. A link to a file is only text there, but for one who holds the key of
+/// a link. `links`: while they do.
+pub fn part(source: &str, width: f32, links: Option<&Base>, theme: &Theme) -> El {
     let mut fonts = Fonts::new(theme);
     let [.., head, title] = fonts.heads;
     fonts.heads = [head, title, title, title];
@@ -97,18 +99,23 @@ pub fn part(source: &str, width: f32, theme: &Theme) -> El {
     let looks = code::colour(&mut blocks, theme);
     for block in &mut blocks {
         match block {
-            Block::Text(says) => says.files.clear(),
+            Block::Text(says) => says.quiet.append(&mut says.files),
             Block::Table(rows) => rows
                 .iter_mut()
                 .flatten()
-                .for_each(|cell| cell.files.clear()),
+                .for_each(|cell| cell.quiet.append(&mut cell.files)),
             Block::Code { .. } | Block::Picture(_) | Block::Line(_) => {}
         }
     }
     let laid = blocks.iter().enumerate().map(|(nth, block)| {
         let before = nth.checked_sub(1).map(|before| &blocks[before]);
         let above = before.map_or(0.0, |before| gap(Some(before), block) * 0.7);
-        Laid::new(block, above.round(), (width, width), &looks, &fonts).view(&[], None, theme)
+        Laid::new(block, above.round(), (width, width), &looks, &fonts).view(
+            &[],
+            None,
+            links,
+            theme,
+        )
     });
     rune::col().w(width).children(laid)
 }
@@ -121,6 +128,7 @@ struct Cell {
     spans: Vec<Span>,
     links: Vec<(Range<usize>, String)>,
     files: Vec<(Range<usize>, String)>,
+    quiet: Vec<(Range<usize>, String)>,
     font: TextStyle,
     lines: Vec<MeasuredLineMetrics>,
     from: From,
@@ -174,6 +182,7 @@ impl Cell {
             spans,
             links: says.links.clone(),
             files: says.files.clone(),
+            quiet: says.quiet.clone(),
             font,
             lines,
             from: says.from.clone(),
@@ -467,7 +476,13 @@ impl Laid {
     }
 
     /// `cursor`: its byte, and how it looks.
-    pub fn view(&self, lit: &[Lit], cursor: Option<(usize, bool)>, theme: &Theme) -> El {
+    pub fn view(
+        &self,
+        lit: &[Lit],
+        cursor: Option<(usize, bool)>,
+        links: Option<&Base>,
+        theme: &Theme,
+    ) -> El {
         let (above, width) = (self.above, self.width);
         let line = |y: f32| {
             el().absolute(0.0, y)
@@ -549,7 +564,11 @@ impl Laid {
             for (at, url) in &cell.links {
                 says = says.link(Link::new(at.clone(), url.clone()).help(url.clone()));
             }
-            let says = says.on_link(|s: &mut Window, url, tx: &mut Tx| s.open_link(url, tx));
+            let mut says = says.on_link(|s: &mut Window, url, tx: &mut Tx| s.open_link(url, tx));
+            if let Some(base) = links {
+                let named = cell.files.iter().chain(&cell.quiet);
+                says = links::mark(says, &cell.text, &cell.links, named, base, theme);
+            }
             el().absolute(cell.at.0, cell.at.1).child(says)
         });
         let comments = self.comments.iter().map(|(y, one)| {
@@ -1064,7 +1083,12 @@ impl Reading {
     }
 
     /// The page in a pane of this size, and what Neovim must hear: what is ahead, and where the cursor goes.
-    pub fn view(&mut self, size: (f32, f32), shows: &Shows) -> (El, Vec<Input>) {
+    pub fn view(
+        &mut self,
+        size: (f32, f32),
+        links: Option<&Base>,
+        shows: &Shows,
+    ) -> (El, Vec<Input>) {
         let theme = shows.theme;
         let all = el().w_full().h_full().clip_corners([0.0; 4]);
         if self.blocks.is_empty() {
@@ -1135,7 +1159,7 @@ impl Reading {
         let mut blocks = Vec::new();
         while nth < self.blocks.len() && at < size.1 + spare {
             let laid = self.laid(nth);
-            let block = laid.view(&lit, cursor.filter(|_| nth == own), theme);
+            let block = laid.view(&lit, cursor.filter(|_| nth == own), links, theme);
             at += laid.height;
             let place = from + at - laid.height;
             blocks.push(

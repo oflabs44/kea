@@ -697,6 +697,10 @@ pub enum Event {
     /// The window of this client does this with an image of a pane.
     #[serde(rename = "window.image")]
     ShowsImage(ImageStep),
+    /// The window of this client opens this with the default app of its computer: an address, or the whole path of a file
+    /// on the computer of the server. An older window skips it.
+    #[serde(rename = "window.link")]
+    Opens { target: String },
     /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
     #[serde(rename = "agent.turn")]
     Turn(Turn),

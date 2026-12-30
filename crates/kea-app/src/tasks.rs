@@ -19,6 +19,7 @@ use crate::footer::ago;
 use crate::ground;
 use crate::layout::{self, EDGE, INNER, LINE, OVER, Rect, STEP, TITLE, round};
 use crate::link::{Answer, Ended, clean};
+use crate::links::Base;
 use crate::machine::{At, HERE, Machine, On};
 use crate::order::Did;
 use crate::panel::{Choice, Lists, step};
@@ -1113,9 +1114,11 @@ impl Window {
             Ok(_) => return None,
             Err(why) => return Some(quiet(why, theme).wrap().w(width).ml(side)),
         };
-        let brief = brief(page, &whole.task, width, theme);
+        let links = self.links_of_task(id, &whole.task);
+        let links = links.as_ref();
+        let brief = brief(page, &whole.task, width, links, theme);
         let brief = brief.map(|brief| brief.ml(side).pt(BETWEEN_PARTS));
-        let thread = self.thread(id, whole, room, is_24, theme);
+        let thread = self.thread(id, whole, room, is_24, links, theme);
         let all = col().key("task-thread").w_full().children(brief);
         Some(all.children(thread.map(|thread| thread.pt(BETWEEN_PARTS))))
     }
@@ -1128,6 +1131,7 @@ impl Window {
         whole: &Whole,
         (width, side): (f32, f32),
         is_24: bool,
+        links: Option<&Base>,
         theme: &Theme,
     ) -> Option<El> {
         let task = &whole.task;
@@ -1175,7 +1179,7 @@ impl Window {
             let (by, word, says) = match said {
                 Said::Entry(entry) => {
                     let key = format!("task-entry-{}", entry.number);
-                    let says = written(&key, &entry.text, room, &words);
+                    let says = written(&key, &entry.text, room, links, &words);
                     let is_open = entry.kind == EntryKind::Question && !whole.has_answer(entry);
                     let open = is_open.then(|| quiet("No answer yet", theme).mt(4.0));
                     let word = match entry.kind {
@@ -1187,11 +1191,11 @@ impl Window {
                     ((&entry.by, known(entry, task)), word, says)
                 }
                 Said::Result(report) => {
-                    let says = written("task-result", report, room, &words);
+                    let says = written("task-result", report, room, links, &words);
                     ((&doer, task.does.clone()), Some("Result"), says)
                 }
                 Said::Awaited { what, why } => {
-                    let why = why.map(|why| written("task-why", why, room, &words));
+                    let why = why.map(|why| written("task-why", why, room, links, &words));
                     let what = quiet(what, theme).wrap().w_full();
                     (
                         (&doer, task.does.clone()),
@@ -1308,7 +1312,7 @@ fn kind(word: &str, theme: &Theme) -> El {
 }
 
 /// What to do, folded when it is long, and how one sees that it is done.
-fn brief(page: &Tasks, task: &Task, width: f32, theme: &Theme) -> Option<El> {
+fn brief(page: &Tasks, task: &Task, width: f32, links: Option<&Base>, theme: &Theme) -> Option<El> {
     let about = task.about.as_deref();
     if about.is_none() && task.done_when.is_none() {
         return None;
@@ -1316,12 +1320,12 @@ fn brief(page: &Tasks, task: &Task, width: f32, theme: &Theme) -> Option<El> {
     let short = about.and_then(beginning);
     let shown = about.map(|about| {
         let shown = short.filter(|_| !page.shows_rest).unwrap_or(about);
-        written("task-text", shown, width, theme)
+        written("task-text", shown, width, links, theme)
     });
     let more = short.map(|_| fold(page.shows_rest, theme));
     let until = task.done_when.as_deref().map(|until| {
         let name = text("Done when").font(theme.name).color(rgb(theme.quiet));
-        let says = written("task-done-when", until, width, theme);
+        let says = written("task-done-when", until, width, links, theme);
         let above = match (about, short) {
             (None, _) => 0.0,
             (Some(_), None) => INNER,
@@ -1334,11 +1338,13 @@ fn brief(page: &Tasks, task: &Task, width: f32, theme: &Theme) -> Option<El> {
     Some(all.children(more).children(until))
 }
 
-/// A long text that somebody wrote, as Markdown.
-fn written(key: &str, source: &str, width: f32, theme: &Theme) -> El {
+/// A long text that somebody wrote, as Markdown. `links`: while the key of one is held.
+fn written(key: &str, source: &str, width: f32, links: Option<&Base>, theme: &Theme) -> El {
     let font = (theme.font.size.to_bits(), theme.font.family);
-    let version = (source, width.to_bits(), font, &theme.colours);
-    memo(key.to_owned(), version, || part(source, width, theme))
+    let version = (source, width.to_bits(), font, &theme.colours, links);
+    memo(key.to_owned(), version, || {
+        part(source, width, links, theme)
+    })
 }
 
 /// Opens and folds the rest of a long brief. The arrow keys do it too.

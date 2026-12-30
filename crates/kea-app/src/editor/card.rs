@@ -21,6 +21,7 @@ use super::page::Laid;
 use crate::draw::{floating, rgb};
 use crate::ground;
 use crate::layout::{LINE, Rect, round};
+use crate::links::{self, Base};
 use crate::machine::On;
 use crate::panel::{LINE_HEIGHT, PAD, one_of};
 use crate::shortcuts::InList;
@@ -266,6 +267,7 @@ impl Shown {
         word: Rect,
         menu: Option<Rect>,
         window: (f32, f32),
+        links: Option<&Base>,
         theme: &Theme,
     ) -> El {
         let theme = &theme.on(&theme.grounds.floats);
@@ -273,7 +275,7 @@ impl Shown {
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
         let width = width.min(most).max(most.min(160.0)).ceil();
-        let (body, height) = self.body(id, width, theme);
+        let (body, height) = self.body(id, width, links, theme);
         let call = self.parts.iter().find_map(|part| match part {
             Drawn::Call(call) => Some(call),
             _ => None,
@@ -379,7 +381,7 @@ impl Shown {
         let natural = self.parts.iter().map(|part| part.width(theme));
         let width = natural.fold(0.0, f32::max) + 2.0 * PAD;
         let width = width.clamp(SLIM, room.min(MIDDLE)).ceil();
-        let (body, height) = self.body(id, width, theme);
+        let (body, height) = self.body(id, width, None, theme);
         let (x, end) = match is_right {
             true => (menu.x + menu.w + BESIDE, menu.y + menu.h),
             false => (menu.x - BESIDE - width - 2.0 * LINE, menu.y + menu.h),
@@ -448,7 +450,7 @@ impl Shown {
         floating(card, theme)
     }
 
-    fn body(&self, id: On<PaneId>, width: f32, theme: &Theme) -> (El, f32) {
+    fn body(&self, id: On<PaneId>, width: f32, links: Option<&Base>, theme: &Theme) -> (El, f32) {
         let mut body = col().w(width);
         let mut height = 0.0;
         let mut nth = 0;
@@ -472,7 +474,7 @@ impl Shown {
                         LINE_HEIGHT,
                     )
                 }
-                part => part.view(width, theme),
+                part => part.view(width, links, theme),
             };
             body = body.child(part);
             height += tall;
@@ -595,7 +597,7 @@ impl Drawn {
     }
 
     /// With its height.
-    fn view(&self, width: f32, theme: &Theme) -> (El, f32) {
+    fn view(&self, width: f32, links: Option<&Base>, theme: &Theme) -> (El, f32) {
         let part = col().w_full().py(ABOVE);
         let room = width - 2.0 * PAD;
         match self {
@@ -605,7 +607,7 @@ impl Drawn {
                 from,
             } => {
                 let quiet = Span::new(*from, says.text.len()).color(rgb(theme.quiet));
-                let (words, tall) = words(says, vec![quiet], room - INDENT, theme);
+                let (words, tall) = words(says, vec![quiet], room - INDENT, links, theme);
                 let place = row().size(INDENT, theme.font.line_height).items_center();
                 let line = row().px(PAD).items_start();
                 let line = line.child(place.child(sign(*severity, theme))).child(words);
@@ -628,11 +630,15 @@ impl Drawn {
                         Block::Table(rows) => {
                             let table = Laid::table(rows, 0.0, (room, room), theme.font, theme);
                             let tall = table.height;
-                            (row().px(PAD).child(table.view(&[], None, theme)), tall)
+                            (
+                                row().px(PAD).child(table.view(&[], None, links, theme)),
+                                tall,
+                            )
                         }
                         Block::Text(says) | Block::Picture(says) => {
                             let before = indent(says);
-                            let (words, tall) = words(says, Vec::new(), room - before, theme);
+                            let (words, tall) =
+                                words(says, Vec::new(), room - before, links, theme);
                             let line = row().px(PAD).pl(PAD + says.depth as f32 * INDENT);
                             let line = line.children(
                                 says.sign
@@ -666,7 +672,7 @@ impl Drawn {
                 let part = part.child(row().px(PAD).child(form));
                 match call.argument.as_ref().and_then(|(at, _)| call.about(*at)) {
                     Some(about) => {
-                        let (about, more) = about.view(width, theme);
+                        let (about, more) = about.view(width, links, theme);
                         (part.child(about), ABOVE + tall + more)
                     }
                     None => (part.pb(ABOVE), tall + 2.0 * ABOVE),
@@ -700,7 +706,7 @@ impl Call {
     /// With the argument that needs the most room.
     fn height(&self, width: f32, theme: &Theme) -> f32 {
         let about = (0..self.about.len()).filter_map(|at| self.about(at));
-        let about = about.map(|about| about.view(width, theme).1);
+        let about = about.map(|about| about.view(width, None, theme).1);
         let (_, form) = self.form(width - 2.0 * PAD, theme);
         ABOVE + form + about.fold(ABOVE, f32::max)
     }
@@ -794,7 +800,13 @@ fn spans(says: &Text, theme: &Theme) -> Vec<Span> {
     marks.chain(links).collect()
 }
 
-fn words(says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
+fn words(
+    says: &Text,
+    more: Vec<Span>,
+    room: f32,
+    links: Option<&Base>,
+    theme: &Theme,
+) -> (El, f32) {
     let width = room.min(letters(theme.font));
     let mut all = spans(says, theme);
     all.extend(more);
@@ -806,7 +818,11 @@ fn words(says: &Text, more: Vec<Span>, room: f32, theme: &Theme) -> (El, f32) {
             .link(Link::new(at.clone(), url.clone()).help(url.clone()))
             .text_decoration(TextDecoration::underline(at.clone()).color(rgb(theme.active)));
     }
-    let words = words.on_link(move |s: &mut Window, url, tx| s.open_link(url, tx));
+    let mut words = words.on_link(move |s: &mut Window, url, tx| s.open_link(url, tx));
+    if let Some(base) = links {
+        let named = says.files.iter().chain(&says.quiet);
+        words = links::mark(words, &says.text, &says.links, named, base, theme);
+    }
     (words, tall)
 }
 
@@ -926,7 +942,7 @@ mod tests {
         };
         let stands = |lines, word, before| {
             let shown = Shown::new(card(1, vec![found(lines)]), before);
-            shown.view(id, word, None, (800.0, 600.0), &theme);
+            shown.view(id, word, None, (800.0, 600.0), None, &theme);
             (shown.stand.get().unwrap(), shown)
         };
         let (below, shown) = stands(1, word(100.0, 100.0), None);
@@ -966,7 +982,7 @@ mod tests {
                 of: 1,
             };
             let shown = Shown::new(card(1, vec![part]), before.take());
-            shown.view(id, word, menu, (800.0, 600.0), &theme);
+            shown.view(id, word, menu, (800.0, 600.0), None, &theme);
             let stand = shown.stand.get().unwrap();
             before = Some(shown);
             stand

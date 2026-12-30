@@ -17,6 +17,7 @@ mod words;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::rc::Rc;
 
 use kea_client::look::CurrentLine;
@@ -41,6 +42,7 @@ use crate::files::File;
 use crate::footer::Says;
 use crate::glide::{Ends, Glide, NOTCH, Step};
 use crate::layout::{self, EDGE, LINE, ROOM, Rect};
+use crate::links::{self, Hand, Letter};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::Contact;
@@ -106,6 +108,7 @@ pub struct Editor {
     /// The menu of a completion. The window draws it too.
     menu: Option<menu::Shown>,
     pointer: Pointer,
+    pub links: Hand,
     /// Something was selected at the last key, so a copy after it is of that.
     visual: Option<Visual>,
 }
@@ -167,6 +170,8 @@ impl Half {
 /// The picture as it was last taken.
 #[derive(Default)]
 struct Drawn {
+    /// Where the text is for the mouse.
+    spot: Option<Spot>,
     looks: HashMap<u64, Meaning>,
     body: Body,
     /// From the lowest to the highest. Only the pane that has the keys of its Neovim draws them, so that
@@ -324,6 +329,8 @@ struct Row {
     /// As Neovim gave it.
     from: Vec<screen::Cell>,
     line: Line,
+    /// The cells with text of the file.
+    says: Range<usize>,
     cells: Vec<Cell>,
     /// What stands before the text.
     gutter: Vec<gutter::Drawn>,
@@ -371,6 +378,17 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// The row and the column. `None`: it is beside the grid.
+    fn inside(&self, (x, y): (f32, f32)) -> Option<(u16, u16)> {
+        let (col, row) = (
+            (x - self.from.0) / self.cell.0,
+            (y - self.from.1) / self.cell.1,
+        );
+        let (cols, rows) = self.size;
+        let is_inside = col >= 0.0 && row >= 0.0 && col < cols.into() && row < rows.into();
+        is_inside.then_some((row as u16, col as u16))
+    }
+
     /// The row and the column. Beside the grid it is the nearest one, as for a drag that leaves it.
     fn at(&self, x: f32, y: f32) -> (u16, u16) {
         let count = |at: f32, from: f32, one: f32, all: u16| {
@@ -405,6 +423,7 @@ impl Editor {
             visual: None,
             menu: None,
             pointer: Pointer::default(),
+            links: Hand::default(),
         }
     }
 
@@ -686,17 +705,16 @@ impl Editor {
         self.menu.iter_mut().for_each(|menu| menu.turn(rows));
     }
 
+    /// The grid of the pane, and not of what floats over it.
+    pub fn is_own(&self, spot: Spot) -> bool {
+        self.own() == Some(spot.grid)
+    }
+
     /// The mouse is here over the text, or nowhere, or a button is down.
     pub fn point(&mut self, at: Option<(Spot, (f32, f32))>, now: f64) -> Option<f64> {
         // A page has no cells.
         let at = at.filter(|_| self.drawn.get_mut().page.is_none());
-        let cell = at.and_then(|(spot, (x, y))| {
-            let (x, y) = (x - spot.from.0, y - spot.from.1);
-            let (col, row) = (x / spot.cell.0, y / spot.cell.1);
-            let (rows, cols) = spot.size;
-            let is_inside = col >= 0.0 && row >= 0.0 && col < cols.into() && row < rows.into();
-            is_inside.then_some((row as u16, col as u16))
-        });
+        let cell = at.and_then(|(spot, at)| spot.inside(at));
         let card = self.card.as_ref().map(|shown| &shown.card);
         self.pointer = self.pointer.moves(cell, card, now);
         self.pointer.next()
@@ -753,7 +771,14 @@ impl Editor {
             w: (to + 1).saturating_sub(from) as f32 * shows.cell.0,
             h: bottom - top,
         };
-        Some(shown.view(id, word, menu, window, shows.theme))
+        Some(shown.view(
+            id,
+            word,
+            menu,
+            window,
+            self.links.base.as_ref(),
+            shows.theme,
+        ))
     }
 
     /// Somebody clicked this choice of the question.
@@ -1063,9 +1088,52 @@ impl Editor {
         }));
     }
 
+    /// The link under the mouse, while its key is held. Not in a page, whose texts have their own.
+    pub fn link(&self) -> Option<links::Shown> {
+        let (base, at) = self.links.looks()?;
+        let drawn = self.drawn.borrow();
+        let Body::Text(sheet) = &drawn.body else {
+            return None;
+        };
+        if drawn.page.is_some() || !drawn.glide.rests() {
+            return None;
+        }
+        let (row, col) = drawn.spot?.inside(at)?;
+        let (row, col) = (usize::from(row), usize::from(col));
+        if !sheet.rows.get(row)?.says.contains(&col) {
+            return None;
+        }
+        let goes_on = |row: &Row| row.line.goes_on;
+        let first = row
+            - sheet.rows[..=row]
+                .iter()
+                .rev()
+                .take_while(|row| goes_on(row))
+                .count();
+        let after = sheet.rows[row + 1..].iter().take_while(|row| goes_on(row));
+        let last = row + after.count();
+        let line: Vec<_> = (first..=last)
+            .flat_map(|at| {
+                let row = &sheet.rows[at];
+                let cells = row.says.clone().map(|col| (col, &row.from[col].text));
+                // The second half of a wide character has no text.
+                let cells = cells.filter(|(_, text)| !text.is_empty());
+                cells.map(move |(col, text)| Letter {
+                    row: at as i64,
+                    col: col as u16,
+                    text: text.clone(),
+                })
+            })
+            .collect();
+        let is_it = |letter: &Letter| letter.row == row as i64 && usize::from(letter.col) <= col;
+        let link = links::Shown::find(&line, line.iter().rposition(is_it)?, base);
+        link.filter(links::Shown::is_in_editors)
+    }
+
     /// The text of the pane, and its grid for the mouse.
     pub fn view(&self, shows: &Shows) -> (El, Option<Spot>) {
         let shows = &self.beside_command(shows);
+        let link = self.link();
         let theme = shows.theme;
         let drawn = &mut *self.drawn.borrow_mut();
         if let (Some(page), Body::Text(sheet)) = (&mut drawn.page, &drawn.body) {
@@ -1074,7 +1142,7 @@ impl Editor {
             let width = f32::from(sheet.cols) * w + left + right;
             // It scrolls by points, so it has the whole height.
             let height = sheet.rows.len() as f32 * h + top + shows.rest + bottom;
-            let (view, tells) = page.view((width, height), shows);
+            let (view, tells) = page.view((width, height), self.links.base.as_ref(), shows);
             for input in tells {
                 self.pane.send(input);
             }
@@ -1086,6 +1154,7 @@ impl Editor {
             glide,
             bar,
             kept,
+            spot: shown_at,
             ..
         } = drawn;
         let all = el().w_full().h_full();
@@ -1123,7 +1192,14 @@ impl Editor {
             .clip_y()
             .child(layer);
         let bar = bar.view(top, shows.is_calm, theme);
-        (all.child(text).child(bar), Some(spot))
+        *shown_at = Some(spot);
+        let link = link.map(|link| link.view(shows.cell, (left, top), theme));
+        (
+            all.child(text)
+                .children(link.into_iter().flatten())
+                .child(bar),
+            Some(spot),
+        )
     }
 
     /// What is over the panes, from the lowest to the highest, each with its grid. `own`: where the pane is, when it
@@ -1759,6 +1835,7 @@ fn lines(
     };
     let line = |(at, first): (usize, usize)| Line {
         fold: fold(at),
+        goes_on: at != first,
         is_this: this == Some(first),
         change: match at == first {
             true => None,
@@ -1829,6 +1906,7 @@ impl Row {
             return Row {
                 cells: Vec::new(),
                 from: from.to_vec(),
+                says: 0..0,
                 fold: None,
                 file: None,
                 words: None,
@@ -1907,9 +1985,13 @@ impl Row {
             let is_free = room.iter().all(|cell| cell.text == " ");
             Some((at, look(cell).file.filter(|_| is_free)?))
         });
+        let is_text =
+            |cell: &screen::Cell| !matches!(look(cell).part, Some(Part::Number | Part::Sign));
+        let begins = from.iter().position(is_text).unwrap_or(from.len());
         Row {
             cells: cells.collect(),
             from: from.to_vec(),
+            says: begins..ends.max(begins),
             fold,
             comment: None,
             file,

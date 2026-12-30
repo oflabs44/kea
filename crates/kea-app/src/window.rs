@@ -57,6 +57,7 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
+use crate::links::{Held, Pressed};
 use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, Whence, works};
 use crate::naming::{self, Naming, Renamed};
@@ -186,6 +187,8 @@ const NEEDS: WakeKey = WakeKey::new(7);
 const BOTTOM: WakeKey = WakeKey::new(8);
 const COPIED: WakeKey = WakeKey::new(10);
 pub const FRESH: WakeKey = WakeKey::new(9);
+/// See [`Held::New`].
+pub const LINKS: WakeKey = WakeKey::new(11);
 
 pub struct Window {
     /// This one first.
@@ -296,6 +299,10 @@ pub struct Window {
     is_lit: bool,
     /// A machine that still connects has done so for [`SLOW`].
     is_slow: bool,
+    /// The key of a link is held.
+    pub holds_link: Held,
+    /// The button went down on this link.
+    pub on_link: Option<Pressed>,
 }
 
 /// The files of the person, each time that one changed.
@@ -598,6 +605,7 @@ pub fn run(profile: Profile, machine: Option<&str>, pane: Option<PaneId>) -> Res
         .with_state(window)
         .on_key_capture(on_key)
         .on_ime(on_ime)
+        .on_modifiers(|s: &mut Window, held: rune::Mods, tx: &mut Tx| s.holds(held, tx))
         // The key that changes a setting can still be down.
         .on_close_request(|s: &mut Window, _: &mut Tx| {
             s.save_setting();
@@ -740,6 +748,8 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.goes(tx);
     is_new |= s.look_at_gallery(now, tx);
+    s.open_asked(tx);
+    is_new |= s.draws_links(now);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
@@ -1425,6 +1435,8 @@ impl Window {
             turned: 0.0,
             is_lit: true,
             is_slow: false,
+            holds_link: Held::No,
+            on_link: None,
         }
     }
 
@@ -3707,14 +3719,18 @@ impl Window {
     fn point(&mut self, pane: On<PaneId>, at: Option<(Spot, PointerEvent)>, tx: &mut Tx) {
         // Nothing else is over the text or has the keys.
         let is_calm = self.has_clipboard(pane) && matches!(self.hears, Hears::Leader(_));
+        let on_text = at.as_ref().map(|(_, event)| (event.x, event.y));
         let at = at.filter(|(_, event)| is_calm && !event.pressing);
         let now = tx.clock();
         if let Some(What::Editor(editor)) = self.what(pane) {
+            editor.links.at = on_text;
             let next = editor.point(at.map(|(spot, event)| (spot, (event.x, event.y))), now);
             next.into_iter()
                 .for_each(|next| tx.wake_at_key(POINTS, next));
         }
-        tx.live_only();
+        if self.holds_link == Held::No {
+            tx.live_only();
+        }
     }
 
     pub fn hover_card(&mut self, pane: On<PaneId>, is_there: bool, tx: &mut Tx) {
@@ -4692,6 +4708,13 @@ impl Window {
 
     /// The left or the middle button on an editor, or on what floats over it.
     fn mouse(&mut self, pane: On<PaneId>, spot: Spot, drag: &Drag, tx: &mut Tx) {
+        let is_own = match self.what(pane) {
+            Some(What::Editor(editor)) => editor.is_own(spot),
+            _ => false,
+        };
+        if is_own && self.follows(pane, drag, tx) {
+            return;
+        }
         if drag.phase == Phase::Down {
             if let Some(What::Editor(editor)) = self.what(pane) {
                 editor.hold(spot);
@@ -4713,6 +4736,9 @@ impl Window {
 
     /// A button on a terminal. All but the left one are only for a program that asked for the mouse.
     fn press(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) {
+        if self.follows(pane, drag, tx) {
+            return;
+        }
         let mouse = Mouse::new(drag, tx.button(), tx.mods());
         let is_heard = match self.what(pane) {
             Some(What::Terminal(terminal)) => {
@@ -4758,7 +4784,9 @@ impl Window {
         {
             terminal.hover((event.x, event.y), tx.mods(), cell);
         }
-        tx.live_only();
+        if self.holds_link == Held::No {
+            tx.live_only();
+        }
     }
 
     /// Puts a text that Kea itself took into the clipboard, and says so. What a program copies by itself does not
@@ -5143,12 +5171,18 @@ impl Window {
                 What::Terminal(terminal) => {
                     let is_calm = shows.is_calm;
                     let body = match terminal.gives_mouse(false) {
-                        true => body.on_pointer_move_local(move |s: &mut Window, event, tx| {
-                            s.hover(id, event, tx)
-                        }),
+                        true => body,
                         false => body.cursor(Cursor::Text),
                     };
                     body.key("text")
+                        .on_pointer_move_local(move |s: &mut Window, event, tx| {
+                            s.hover(id, event, tx)
+                        })
+                        .on_hover_change(move |s: &mut Window, is_there, _: &mut Tx| {
+                            if !is_there && let Some(What::Terminal(terminal)) = s.what(id) {
+                                terminal.links.at = None;
+                            }
+                        })
                         .fill(rgb(terminal.background()))
                         .pointer_buttons([
                             PointerButton::Primary,
@@ -5883,6 +5917,71 @@ pub mod tests {
         fake.frame();
         fake.frame();
         assert_eq!(kinds(&typed(&mut fake)), [(press, false), (release, true)]);
+    }
+
+    #[test]
+    fn a_click_with_the_key_held_opens_a_link_and_all_else_is_for_the_program() {
+        let holds = |fake: &mut Fake, held: rune::Mods| {
+            fake.window.hooks.on_mods = Some(|s, held, tx| s.holds(held, tx));
+            let held = rune::PhysicalInput::Modifiers(held);
+            fake.window.physical_input(held);
+            fake.frame();
+        };
+        let key = rune::Mods {
+            ctrl: cfg!(not(target_os = "macos")),
+            logo: cfg!(target_os = "macos"),
+            ..rune::Mods::CMD
+        };
+        let mut fake = Fake::new(1, pane(1));
+        let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        // The program has the mouse. The address goes on in the second row, and the third one says something else.
+        let long = format!("https://a.test/{}", "x".repeat(70));
+        terminal.has_cells();
+        terminal.writes(&format!(
+            "\x1b[?1002h\x1b[?1006h\x1b[H{long}\r\n\x1b]8;;mailto:me@a.test\x1b\\write to me\x1b]8;;\x1b\\\r\nno link here",
+        ));
+        fake.frame();
+        fake.frame();
+        fake.heard();
+        // In the middle of each row, below the header.
+        let row = cell(fake.window.state.theme.mono).1;
+        let at = |nth: f32| (40.0, 72.0 + nth * row);
+        // Without the key, the program has it all.
+        fake.mouse(at(0.0), at(0.0));
+        assert_eq!(fake.window.take_url_requests(), [""; 0]);
+        assert_eq!(fake.typed_into(), [1]);
+
+        holds(&mut fake, key);
+        // A link whose text says something else shows where it goes at once: a quick click comes before any rest.
+        let (x, y) = at(2.0);
+        fake.window.pointer_move(SIDE + x, y);
+        fake.waits_for(0.1);
+        let shows = fake.window.help_tooltip().map(|(says, _)| says);
+        assert_eq!(shows, Some("mailto:me@a.test"));
+        for (nth, target) in [(0.0, &long[..]), (1.0, &long), (2.0, "mailto:me@a.test")] {
+            fake.mouse(at(nth), at(nth));
+            assert_eq!(fake.window.take_url_requests(), [target]);
+            // A drag from there opens nothing.
+            fake.mouse(at(nth), (300.0, 300.0));
+            assert_eq!(fake.window.take_url_requests(), [""; 0]);
+        }
+        fake.mouse(at(3.0), at(3.0));
+        assert_eq!(fake.window.take_url_requests(), [""; 0]);
+        // The shell went to another computer: a file there does not open here, though there is one with this path.
+        holds(&mut fake, rune::Mods::NONE);
+        let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        terminal.writes(
+            "\x1b]7;file://far.test/\x1b\\\x1b[H\x1b[2J\x1b]8;;file:///\x1b\\files\x1b]8;;\x1b\\",
+        );
+        fake.frame();
+        holds(&mut fake, key);
+        fake.mouse(at(0.0), at(0.0));
+        fake.frame();
+        assert!(fake.has_text("This file is on far, and not on this computer."));
     }
 
     #[test]

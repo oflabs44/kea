@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use crate::draw::rgb;
 use crate::editor::markdown::is_link;
 use crate::layout::{EDGE, ROW, STEP, round};
+use crate::links::{self, Base};
 use crate::theme::{Theme, row_of};
 use crate::view::parts::{Event, Kind, Own, said};
 use crate::view::picture::{Picture, Pictures};
@@ -684,6 +685,18 @@ fn content(own: &Own) -> String {
     }
 }
 
+/// The links that somebody gets with the key of a link held, in a text that has no use of its own for a click on one.
+pub fn mark(e: El, own: &Own, base: &Base, theme: &Theme) -> El {
+    let mut begin = 0;
+    let named = items(own).iter().filter_map(|item| {
+        let from = begin;
+        begin += words_of(item).len();
+        Some((from..begin, item.get("href")?.as_str()?.to_owned()))
+    });
+    let named: Vec<_> = named.collect();
+    links::mark(e, &content(own), &named, std::iter::empty(), base, theme)
+}
+
 fn rich(mut e: El, own: &Own, ink: Color, theme: &Theme) -> Got<El> {
     let hears = own.hears(Event::Link).is_some();
     let (mut spans, mut strikes) = (Vec::new(), Vec::new());
@@ -714,7 +727,9 @@ fn rich(mut e: El, own: &Own, ink: Color, theme: &Theme) -> Got<El> {
                             "an address with http:// or https://, or the <rich> has 'onLink'",
                         );
                     }
-                    e = e.link(Link::new(begin..end, href));
+                    let link = Link::new(begin..end, href);
+                    // What the plugin does with it, it can say itself.
+                    e = e.link(if hears { link } else { link.help(href) });
                 }
                 _ => {
                     return Err(format!(

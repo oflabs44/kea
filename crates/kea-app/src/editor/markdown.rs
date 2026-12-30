@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::links;
+
 /// Deeper lists are text.
 const DEPTH: usize = 12;
 /// A narrow space at which no line breaks.
@@ -41,6 +43,8 @@ pub struct Text {
     pub links: Vec<(Range<usize>, String)>,
     /// Links to files: only a page has a folder that they are in.
     pub files: Vec<(Range<usize>, String)>,
+    /// Those that look like text, and open only with the key of a link held: to mail, and to files in a message.
+    pub quiet: Vec<(Range<usize>, String)>,
     /// In so many lists and quotes.
     pub depth: usize,
     /// What stands before it in a list.
@@ -253,6 +257,7 @@ impl Reader {
         cut(&mut text.marks, text.text.len());
         cut(&mut text.links, text.text.len());
         cut(&mut text.files, text.text.len());
+        cut(&mut text.quiet, text.text.len());
         text.from.retain(|(_, at)| *at < text.text.len());
         text
     }
@@ -391,6 +396,9 @@ impl Reader {
                     }
                     Some((from, url)) if is_file(&url) => {
                         self.text.files.push((from..at, url));
+                    }
+                    Some((from, url)) if links::is_address(&url) => {
+                        self.text.quiet.push((from..at, url));
                     }
                     _ => {}
                 },
