@@ -36,6 +36,7 @@ use crate::dropped::{self, Copying};
 use crate::editor::Editor;
 use crate::engine::Terminal;
 use crate::hears::{HEARS, HeardFolders, Hears};
+use crate::links;
 use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
 use crate::nvim::Nvim;
@@ -239,6 +240,7 @@ enum Finished {
     Attach(RequestId, Attach, Result<(), Refusal>),
     Earlier(RequestId, Option<PaneName>, Result<Earlier, Refusal>),
     Image(RequestId, Option<PaneName>, Result<ImagePiece, Refusal>),
+    LinkPiece(RequestId, Result<ImagePiece, Refusal>),
     /// Files that a client copies here can come now.
     BeginDrop(RequestId, Result<Copying, Refusal>),
     /// A piece of them is on the disk. The drop comes back until all are there.
@@ -975,6 +977,7 @@ impl Connection {
                     false => self.done(id, piece),
                 }
             }
+            Finished::LinkPiece(id, piece) => self.done(id, piece),
             Finished::BeginDrop(id, begun) => {
                 let begun = begun.map(|copying| {
                     self.last_drop += 1;
@@ -1259,6 +1262,16 @@ impl Connection {
                 tokio::spawn(async move {
                     let piece = commands::image(&core, stream, &name, from).await;
                     let _ = tell.send(Finished::Image(id, pane, piece)).await;
+                });
+                Ok(())
+            }
+            Ask::LinkPiece { file, from } => {
+                let heard_of = core.look(|model| self.hears.folders(model));
+                let tell = self.slow.tell.clone();
+                self.slow.open += 1;
+                tokio::spawn(async move {
+                    let piece = links::piece(heard_of, file, from).await;
+                    let _ = tell.send(Finished::LinkPiece(id, piece)).await;
                 });
                 Ok(())
             }

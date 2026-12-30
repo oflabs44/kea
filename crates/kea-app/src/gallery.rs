@@ -75,7 +75,8 @@ enum Waits {
 }
 
 pub struct Gallery {
-    pane: On<PaneId>,
+    /// The pane with the images. `None`: it is one from a file.
+    pane: Option<On<PaneId>>,
     /// Until it is known which ones there are, and with an older server, only the one that opened.
     all: Vec<One>,
     at: usize,
@@ -301,6 +302,15 @@ impl Window {
         // Without an answer, there is only this one.
         let lists = self.call("image.list", pane.machine, None, args);
         let waits = lists.map_or(Waits::Nothing, Waits::Lists);
+        self.open_gallery(Some(pane), name, waits, now);
+    }
+
+    /// Shows an image from a file, which the window has.
+    pub fn show_image(&mut self, name: Name, now: f64) {
+        self.open_gallery(None, name, Waits::Nothing, now);
+    }
+
+    fn open_gallery(&mut self, pane: Option<On<PaneId>>, name: Name, waits: Waits, now: f64) {
         self.composed.clear();
         self.hear(Hears::Gallery(Box::new(Gallery {
             pane,
@@ -317,9 +327,11 @@ impl Window {
     /// The keys go back to the pane.
     pub fn close_gallery(&mut self) {
         if let Hears::Gallery(gallery) = &self.hears {
-            self.ask_large(gallery.pane, Vec::new());
-            if let Some(terminal) = terminal(&self.running, gallery.pane) {
-                terminal.stop_finding();
+            if let Some(pane) = gallery.pane {
+                self.ask_large(pane, Vec::new());
+                if let Some(terminal) = terminal(&self.running, pane) {
+                    terminal.stop_finding();
+                }
             }
             self.hear(Hears::Leader(Leader::Ended));
         }
@@ -382,15 +394,19 @@ impl Window {
         let Hears::Gallery(gallery) = &self.hears else {
             return is_new;
         };
+        // It has all that it shows.
+        let Some(pane) = gallery.pane else {
+            return is_new | self.glide_gallery(now, tx);
+        };
         // Somebody closed the pane, or a command went to another tab.
-        if self.shown_pane(gallery.pane).is_none() {
+        if self.shown_pane(pane).is_none() {
             self.close_gallery();
             return true;
         }
         let Hears::Gallery(gallery) = &mut self.hears else {
             return is_new;
         };
-        let terminal = terminal(&self.running, gallery.pane);
+        let terminal = terminal(&self.running, pane);
         let open = gallery.all[gallery.at].name;
         if let Waits::Lists(lists) = &mut gallery.waits
             && let Some(ended) = lists.take()
@@ -422,12 +438,17 @@ impl Window {
                 None => gallery.take(small, open),
             };
         }
-        if gallery.zoom.gliding() {
-            is_new |= gallery.zoom.poll(now, tx);
-        }
-        let (pane, missing) = (gallery.pane, gallery.missing());
+        let missing = gallery.missing();
         self.ask_large(pane, missing);
-        is_new
+        is_new | self.glide_gallery(now, tx)
+    }
+
+    /// The next step of a zoom.
+    fn glide_gallery(&mut self, now: f64, tx: &mut Tx) -> bool {
+        match &mut self.hears {
+            Hears::Gallery(gallery) if gallery.zoom.gliding() => gallery.zoom.poll(now, tx),
+            _ => false,
+        }
     }
 
     fn take_step(&mut self, machine: At, step: ImageStep, now: f64) {

@@ -1,20 +1,26 @@
 //! Links in a text, for a click with the key held: Cmd on a Mac, Ctrl elsewhere. Which there are, and what may open.
 //!
-//! The text of a terminal is from others. So only an address of a page or of mail opens, or a file that is no program,
-//! and always with the default app of the system.
+//! The text of a terminal is from others. So only an address of a page or of mail opens, or a file that is no program. The
+//! server that has a file says what it is: a text opens in an editor there, an image large over this window, and all else
+//! with the default app of the system.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::ops::Range;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use kea_client::{Content, PaneId, Task, Text};
+use kea_client::{Content, LinkIs, PaneId, Task, Text};
 use rune::{Cursor, Drag, El, Link, LinkPaint, Mods, Phase, PointerButton, Tx, el};
+use serde_json::{Map, Value, json};
 
 use crate::draw::rgb;
 use crate::footer::{self, Reports};
+use crate::link::{Gets, Got, plain};
 use crate::machine::{At, HERE, On};
+use crate::order::To;
 use crate::running::What;
 use crate::team;
 use crate::theme::Theme;
@@ -137,6 +143,11 @@ const PROGRAMS: &[&str] = &[
     "pl",
     "sh",
     "zsh",
+];
+
+/// Of another computer, only these open here, as a copy. The apps for them run nothing from a file without a question.
+const DOCUMENTS: &[&str] = &[
+    "docx", "epub", "key", "numbers", "odp", "ods", "odt", "pages", "pdf", "pptx", "rtf", "xlsx",
 ];
 
 /// The app that Python installs on a Mac runs these.
@@ -267,7 +278,7 @@ fn seen(target: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct Pressed {
     target: String,
-    away: Option<String>,
+    base: Base,
 }
 
 /// What words count as a path.
@@ -283,6 +294,8 @@ pub enum Words {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Base {
     pub machine: At,
+    /// A file opens beside this pane. `None`: the text is in none.
+    pub pane: Option<PaneId>,
     /// The name of the computer where the shell of the pane went, over SSH.
     pub away: Option<String>,
     /// A path can be from each of these.
@@ -297,7 +310,7 @@ pub struct Base {
 pub struct Found {
     /// The bytes of the text.
     pub at: Range<usize>,
-    /// An address, or a whole path.
+    /// An address, or a path with the line that stands behind it. Here it is a whole one.
     pub target: String,
 }
 
@@ -312,7 +325,8 @@ impl Base {
             return Some(url.to_owned());
         }
         let path = url.split(['#', '?']).next().unwrap_or_default();
-        self.path(&footer::decoded(path)?)
+        let path = footer::decoded(path)?;
+        word_of(&path, &(0..path.len()), self).map(|(_, target)| target)
     }
 
     /// The whole path, when there is such a file. Of another computer nobody knows it, so there it only looks like one.
@@ -327,11 +341,14 @@ impl Base {
         }
         if !self.is_here() {
             let begins = is_whole || says.starts_with("./") || says.starts_with("../");
-            let (folder, name) = says.rsplit_once('/')?;
-            let has_end = name
-                .rsplit_once('.')
-                .is_some_and(|(_, end)| !end.is_empty());
-            return (begins || (has_end && !folder.is_empty())).then(|| says.to_owned());
+            let (folder, name) = says.rsplit_once('/').unwrap_or(("", says));
+            let end = name.rsplit_once('.').map_or("", |(_, end)| end);
+            // `ls` has names without a folder. A program with the mouse can have its own use for `cart.total`.
+            let is_file = match folder.is_empty() {
+                false => !end.is_empty(),
+                true => self.words == Words::All && is_ending(end),
+            };
+            return (begins || is_file).then(|| says.to_owned());
         }
         let is_there = |path: &PathBuf| fs::metadata(path).is_ok();
         let path = match own {
@@ -345,6 +362,12 @@ impl Base {
         };
         path?.into_os_string().into_string().ok()
     }
+}
+
+/// Such as `rs` or `mp4`, and not the end of `1.5` or `run.sh:2`.
+fn is_ending(end: &str) -> bool {
+    end.starts_with(|c: char| c.is_ascii_alphabetic())
+        && end.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// All links in a text of one line or more.
@@ -495,7 +518,7 @@ fn with_blanks(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<us
     })
 }
 
-/// The file in this word: as it is, or without what is around it and the line behind it.
+/// The file in this word: as it is, or without what is around it. The line behind it stays with it.
 fn word_of(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<usize>, String)> {
     let whole = &part[word.clone()];
     if let Some(target) = base.path(whole) {
@@ -508,7 +531,7 @@ fn word_of(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<usize>
     // `:20`, or `:20:5`.
     for _ in 0..3 {
         if let Some(target) = base.path(path) {
-            return Some((start..start + own.len(), target));
+            return Some((start..start + own.len(), target + &own[path.len()..]));
         }
         let (before, number) = path.rsplit_once(':')?;
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
@@ -519,16 +542,13 @@ fn word_of(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<usize>
     None
 }
 
-/// Where a click goes.
+/// How the default app of the system gets a file.
 #[derive(Debug, PartialEq)]
 pub enum Opens {
-    Address(String),
     /// A file or a folder, in the app of the system for it.
     Path(PathBuf),
     /// The folder that has it.
     Around(PathBuf),
-    /// It is on the computer with this name.
-    There(String),
 }
 
 /// The computer in `file://<host>/<path>`.
@@ -537,32 +557,60 @@ fn host_of(reported: &str) -> &str {
     footer::short(own.split('/').next().unwrap_or_default())
 }
 
-/// What a click on this target does. `hosts`: the names of this computer.
-pub fn opens(target: &str, hosts: &[String]) -> Result<Opens, String> {
+/// The path in a target that is no address, for the server of the computer with these names.
+fn path_in(target: &str, hosts: &[String]) -> Result<String, String> {
     if target.contains(char::is_control) {
         return Err("This link has characters that no link has.".to_owned());
     }
-    if is_address(target) {
-        return Ok(Opens::Address(target.to_owned()));
+    if !starts(target, FILE) {
+        // Such as `vscode://…`. What this window made of a text is always a path.
+        return match target.contains("://") {
+            true => Err("Kea opens pages, mail, and files, and no other link.".to_owned()),
+            false => Ok(target.to_owned()),
+        };
     }
-    let path = match starts(target, FILE) {
-        false if target.starts_with('/') => target.to_owned(),
-        false => return Err("Kea opens pages, mail, and files, and no other link.".to_owned()),
-        true => {
-            let own = format!("{FILE}{}", &target[FILE.len()..]);
-            match footer::here(&own, hosts) {
-                Reports::Here(path) => path,
-                Reports::Nothing => return Err("This link is not whole.".to_owned()),
-                Reports::Elsewhere => return Ok(Opens::There(host_of(&own).to_owned())),
-            }
-        }
-    };
+    let own = format!("{FILE}{}", &target[FILE.len()..]);
+    match footer::here(&own, hosts) {
+        Reports::Here(path) => Ok(path),
+        Reports::Nothing => Err("This link is not whole.".to_owned()),
+        Reports::Elsewhere => Err(is_on(host_of(&own))),
+    }
+}
+
+fn is_on(name: &str) -> String {
+    format!("This file is on {name}, and not on this computer.")
+}
+
+/// What the default app gets of a file of this computer.
+pub fn opens(path: &Path) -> Result<Opens, String> {
     // What it leads to counts, and not the name of a link to it.
-    let path = fs::canonicalize(&path).map_err(|_| format!("There is no {path}."))?;
+    let path = fs::canonicalize(path).map_err(|_| format!("There is no {}.", path.display()))?;
     Ok(match is_program(&path) {
         true => Opens::Around(path),
         false => Opens::Path(path),
     })
+}
+
+fn is_document(path: &Path) -> bool {
+    let end = path.extension().and_then(|end| end.to_str());
+    end.is_some_and(|end| DOCUMENTS.contains(&&end.to_ascii_lowercase()[..]))
+}
+
+/// Puts a file of another computer into a new folder that only this person can read. It stays there while its app has it,
+/// and the system clears it. Nobody can write to it: what one changes in a copy would be lost.
+pub fn keep_copy(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let nth = COPIES.fetch_add(1, Ordering::Relaxed);
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let own = format!("kea-{}-{}-{nth}", std::process::id(), since.as_millis());
+    let folder = std::env::temp_dir().join(own);
+    // One that is there already is an error.
+    DirBuilder::new().mode(0o700).create(&folder)?;
+    let path = folder.join(name);
+    let mut file = OpenOptions::new();
+    let mut file = file.write(true).create_new(true).mode(0o400).open(&path)?;
+    file.write_all(bytes)?;
+    Ok(path)
 }
 
 /// Whether to open it could run something. What nobody can read counts as one.
@@ -648,10 +696,8 @@ pub fn mark<'a>(
             says = says.link(Link::new(at, target).hover(paint));
         }
     }
-    let (machine, away) = (base.machine, base.away.clone());
-    says.on_link(move |s: &mut Window, target, tx: &mut Tx| {
-        s.open_target(machine, away.as_deref(), target, tx)
-    })
+    let base = base.clone();
+    says.on_link(move |s: &mut Window, target, tx: &mut Tx| s.open_target(&base, target, tx))
 }
 
 fn path_of(own: &Text) -> PathBuf {
@@ -695,7 +741,7 @@ impl Window {
         }
         let bases = self.views.iter().map(|view| match view.id.id {
             Where::Pane(pane) => self.links_of(view.id.machine.on(pane)),
-            Where::Page(_) => Some(self.base(view.id.machine, Vec::new())),
+            Where::Page(_) => Some(self.base(view.id.machine, None, Vec::new())),
         });
         let bases: Vec<_> = bases.map(|base| base.filter(|_| is_held)).collect();
         for (view, base) in self.views.iter_mut().zip(bases) {
@@ -703,9 +749,10 @@ impl Window {
         }
     }
 
-    fn base(&self, machine: At, folders: Vec<PathBuf>) -> Base {
+    fn base(&self, machine: At, pane: Option<PaneId>, folders: Vec<PathBuf>) -> Base {
         Base {
             machine,
+            pane,
             away: None,
             folders,
             home: self.home_of(machine),
@@ -717,7 +764,7 @@ impl Window {
     /// Of a pane that shows.
     fn links_of(&self, id: On<PaneId>) -> Option<Base> {
         let pane = self.shown_pane(id)?;
-        let mut base = self.base(id.machine, vec![path_of(&pane.folder)]);
+        let mut base = self.base(id.machine, Some(id.id), vec![path_of(&pane.folder)]);
         if let Content::Editor(editor) = &pane.content {
             let file = path_of(&editor.file);
             let near = file.parent().map(Path::to_owned);
@@ -756,7 +803,8 @@ impl Window {
                 folders.extend(project.folders.iter().map(path_of));
             }
         }
-        Some(self.base(machine, folders))
+        let pane = doer.map(|doer| doer.id);
+        Some(self.base(machine, pane, folders))
     }
 
     /// The button, when it went down on a link with its key held. False: it is for somebody else.
@@ -773,57 +821,167 @@ impl Window {
                     What::Terminal(terminal) => terminal.link(),
                     What::Editor(editor) => editor.link(),
                 };
-                Some((link?.target, running.links().base.as_ref()?.away.clone()))
+                let base = running.links().base.clone()?;
+                Some(Pressed {
+                    target: link?.target,
+                    base,
+                })
             });
-            let Some((target, away)) = link else {
+            let Some(pressed) = link else {
                 return false;
             };
             self.click_pane(pane, tx);
-            self.on_link = Some(Pressed { target, away });
+            self.on_link = Some(pressed);
             return true;
         }
-        let Some(Pressed { target, away }) = self.on_link.clone() else {
+        let Some(Pressed { target, base }) = self.on_link.clone() else {
             return false;
         };
         if drag.phase == Phase::Up {
             self.on_link = None;
             if drag.dx.hypot(drag.dy) < CLICK && !drag.cancelled() {
-                self.open_target(pane.machine, away.as_deref(), &target, tx);
+                self.open_target(&base, &target, tx);
             }
         }
         true
     }
 
-    /// Opens what commands asked for, on whatever machine they ran.
+    /// Opens what commands asked for, on whatever machine they ran. Nobody clicked, so of a file of another machine only an
+    /// image shows, and only while its tab does: an app never gets one, and the keys stay where they are.
     pub fn open_asked(&mut self, tx: &mut Tx) {
         for at in (0..self.machines.len()).map(At) {
-            while let Ok(target) = self.machines[at.0].link.links.try_recv() {
-                self.open_target(at, None, &target, tx);
+            while let Ok((target, is)) = self.machines[at.0].link.links.try_recv() {
+                let is_shown = self.at().is_some_and(|tab| tab.machine == at);
+                match is {
+                    _ if at != HERE
+                        && !is_address(&target)
+                        && !(is == Some(LinkIs::Image) && is_shown) =>
+                    {
+                        self.complain(&is_on(&self.machines[at.0].name), tx.clock());
+                    }
+                    Some(is) if is != LinkIs::Text => self.open_linked_file(at, &target, is, tx),
+                    _ => self.open_target(&self.base(at, None, Vec::new()), &target, tx),
+                }
             }
         }
     }
 
-    /// Opens an address or a file with the default app of the system. `machine`: where the text with it is. `away`: the
-    /// computer where the shell went from there.
-    pub fn open_target(&mut self, machine: At, away: Option<&str>, target: &str, tx: &mut Tx) {
-        let far = (machine != HERE).then(|| &self.machines[machine.0].name[..]);
-        let opens = match away.or(far) {
-            // A file with the same path can be here too, and it is another one.
-            Some(name) if !is_address(target) => Ok(Opens::There(name.to_owned())),
-            _ => opens(target, &self.machines[HERE.0].hosts),
+    /// Opens an address, or asks the server that has the file what it is. A text opens there at once, and for the rest see
+    /// [`Window::open_linked`]. `base`: of the text with the link.
+    pub fn open_target(&mut self, base: &Base, target: &str, tx: &mut Tx) {
+        if is_address(target) {
+            if let Err(why) = tx.open_url(target) {
+                self.complain(&why.to_string(), tx.clock());
+            }
+            return;
+        }
+        let machine = &self.machines[base.machine.0];
+        let path = match &base.away {
+            // Kea has no server there. A file with the same path can be here too, and it is another one.
+            Some(name) => Err(is_on(name)),
+            None => path_in(target, &machine.hosts),
         };
-        let failed = match opens {
-            Ok(Opens::Address(url)) => tx.open_url(&url).err().map(|why| why.to_string()),
+        let path = match path {
+            Ok(path) => path,
+            Err(why) => return self.complain(&why, tx.clock()),
+        };
+        let mut args = Map::from_iter([
+            ("target".to_owned(), json!(path)),
+            ("ask".to_owned(), json!(true)),
+        ]);
+        let beside = base.pane.or_else(|| self.pane_of(base.machine));
+        args.extend(beside.map(|pane| ("from".to_owned(), json!(pane))));
+        if !base.folders.is_empty() {
+            let folders = base.folders.iter().map(|one| one.clone().into_os_string());
+            let folders: Vec<_> = folders.map(Text::from).collect();
+            args.insert("folders".to_owned(), json!(folders));
+        }
+        // What went wrong stands where the person is.
+        let answer = self.call("link.open", base.machine, self.focus(), args);
+        self.wait(To::Linked, base.machine, answer, tx);
+    }
+
+    /// A pane for a text that opens from a page: the one with the keys, or else the first one of that machine.
+    fn pane_of(&self, machine: At) -> Option<PaneId> {
+        let focus = self.focus().filter(|pane| pane.machine == machine);
+        let first = || {
+            let mut projects = self.projects(machine).iter();
+            projects.find_map(|project| Some(project.panes().next()?.id))
+        };
+        focus.map(|pane| pane.id).or_else(first)
+    }
+
+    /// The answer to a click: what a file is that did not open there. `did`: of any command.
+    pub fn open_linked(&mut self, machine: At, did: &Map<String, Value>, tx: &mut Tx) {
+        let is = did.get("is").cloned().map(serde_json::from_value);
+        let Some(Ok(is)) = is else {
+            return;
+        };
+        match (is, did.get("file").and_then(Value::as_str)) {
+            (LinkIs::Text, _) => {
+                let why = "Open a project first: a text opens beside one of its panes.";
+                self.complain(why, tx.clock());
+            }
+            (_, Some(file)) => self.open_linked_file(machine, file, is, tx),
+            (_, None) => self.complain("The path of this file is no text.", tx.clock()),
+        }
+    }
+
+    /// Opens a file that is no text here, also one of another computer. `file`: its whole path there.
+    fn open_linked_file(&mut self, machine: At, file: &str, is: LinkIs, tx: &mut Tx) {
+        let path = Path::new(file);
+        let gets = match is {
+            LinkIs::Image => Gets::Image,
+            _ if machine == HERE => return self.open_with_app(path, tx),
+            LinkIs::Other if is_document(path) => Gets::Document,
+            _ => {
+                let why = is_on(&self.machines[machine.0].name);
+                return self.complain(&why, tx.clock());
+            }
+        };
+        self.fetch(machine, path.to_owned(), gets, tx.clock());
+    }
+
+    /// A file of this computer.
+    fn open_with_app(&mut self, path: &Path, tx: &mut Tx) {
+        let failed = match opens(path) {
             Ok(Opens::Path(path)) => open_path(path, tx).err(),
             Ok(Opens::Around(path)) => tx.reveal_path(path).err().map(|why| why.to_string()),
-            Ok(Opens::There(name)) => {
-                Some(format!("This file is on {name}, and not on this computer."))
-            }
             Err(why) => Some(why),
         };
         if let Some(why) = failed {
             self.complain(&why, tx.clock());
         }
+    }
+
+    /// Shows or opens a file that came. Gives whether there is something new to draw.
+    pub fn open_fetched(&mut self, tx: &mut Tx) -> bool {
+        let came = self.take_fetched();
+        let is_new = !came.is_empty();
+        for (machine, path, got) in came {
+            match got {
+                Ok(Got::Image(name)) => self.show_image(name, tx.clock()),
+                // The bytes are from another computer, so they count, and not only the name.
+                Ok(Got::Document(copy)) => match opens(&copy) {
+                    Ok(Opens::Path(copy)) => {
+                        if let Err(why) = open_path(copy, tx) {
+                            self.complain(&why, tx.clock());
+                        }
+                    }
+                    Ok(Opens::Around(_)) | Err(_) => {
+                        let why = is_on(&self.machines[machine.0].name);
+                        self.complain(&why, tx.clock());
+                    }
+                },
+                // Such as one that is too large for Kea. The app of the system can have a way.
+                Err(_) if machine == HERE => self.open_with_app(&path, tx),
+                Err(why) => {
+                    let name = path.file_name().unwrap_or_default().display();
+                    self.complain(&plain(&format!("{name}: {why}")), tx.clock());
+                }
+            }
+        }
+        is_new
     }
 }
 
@@ -834,6 +992,7 @@ mod tests {
     fn base(folder: &Path) -> Base {
         Base {
             machine: HERE,
+            pane: None,
             away: None,
             folders: vec![folder.to_owned()],
             home: Some(folder.to_owned()),
@@ -929,6 +1088,12 @@ mod tests {
         };
         let text = "~/x /etc and/or b/c.rs:2 main.rs";
         assert_eq!(found(text, &far), ["~/x", "/etc", "b/c.rs:2"]);
+        let shell = Base {
+            words: Words::All,
+            ..far
+        };
+        let text = "main.rs run.sh:2 (a.png), Makefile 1.5 and/or";
+        assert_eq!(found(text, &shell), ["main.rs", "run.sh:2", "a.png"]);
     }
 
     #[test]
@@ -962,7 +1127,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
             path
         };
-        let does = |path: &Path| opens(path.to_str().unwrap(), &[]).unwrap();
+        let does = |path: &Path| opens(path).unwrap();
         for path in [
             file("a.txt", "x", 0o644),
             file("a.pdf", "%PDF", 0o644),
@@ -1008,24 +1173,57 @@ mod tests {
     }
 
     #[test]
-    fn only_a_page_mail_and_a_file_of_this_computer_open() {
+    fn a_link_is_a_path_of_the_computer_that_it_names() {
         let hosts = ["pc".to_owned()];
-        let does = |target: &str| opens(target, &hosts);
-        assert_eq!(
-            does("mailto:a@b.c"),
-            Ok(Opens::Address("mailto:a@b.c".into()))
-        );
-        assert_eq!(does("file://pc.lan/"), Ok(Opens::Path("/".into())));
-        assert_eq!(does("file:///"), Ok(Opens::Path("/".into())));
-        assert_eq!(does("file://mac/a.txt"), Ok(Opens::There("mac".into())));
-        for bad in [
-            "javascript:x",
-            "vscode://x",
-            "a.txt",
-            "https://a.b/\u{1b}[2J",
-            "/gone/file",
+        let does = |target: &str| path_in(target, &hosts);
+        for (target, path) in [
+            ("/a.rs:20:5", "/a.rs:20:5"),
+            ("src/a.rs", "src/a.rs"),
+            ("file:///a%20b", "/a b"),
+            ("FILE://pc.lan/a", "/a"),
         ] {
+            assert_eq!(does(target).as_deref(), Ok(path));
+        }
+        let why = does("file://mac/a.txt").unwrap_err();
+        assert_eq!(why, "This file is on mac, and not on this computer.");
+        for bad in ["vscode://x", "file://pc", "/a\u{1b}[2J"] {
             assert!(does(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_copy_is_only_for_this_person_and_no_program_opens() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let copy = keep_copy("plan.pdf", b"%PDF-1.7").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7");
+        assert_eq!((mode(&copy), mode(copy.parent().unwrap())), (0o400, 0o700));
+        assert!(matches!(opens(&copy), Ok(Opens::Path(_))));
+        let other = keep_copy("plan.pdf", b"\x7fELF").unwrap();
+        assert!(matches!(opens(&other), Ok(Opens::Around(_))));
+        for (name, is) in [
+            ("a.PDF", true),
+            ("a.sh", false),
+            ("a.docm", false),
+            ("pdf", false),
+        ] {
+            assert_eq!(is_document(Path::new(name)), is, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_line_stays_with_a_path() {
+        let folder = folder("line");
+        fs::write(folder.join("a.rs"), "x").unwrap();
+        let base = base(&folder);
+        let whole = folder.join("a.rs").display().to_string();
+        let first = |text: &str| find(text, &base).remove(0).target;
+        assert_eq!(first("at (a.rs:20:5)."), format!("{whole}:20:5"));
+        assert_eq!(
+            first("at ./a.rs"),
+            folder.join("./a.rs").display().to_string()
+        );
+        assert_eq!(base.named("a.rs:7"), Some(format!("{whole}:7")));
+        assert_eq!(base.named("a.rs#top"), Some(whole));
     }
 }
