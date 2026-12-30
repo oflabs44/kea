@@ -96,7 +96,7 @@ export function greet({ who, times = 1, loud }: { who: string; times?: number; l
 `kea guide` has one line for all plugins that are on in the project of the pane: the names of the first 8, and how to see more. `kea plugin list` says what each is for, and `kea hello --help` shows all of one. For that, `plugin.json` can have two more things:
 
 - **`"help"`**, a longer text of at most 4 KiB, beside `"about"`.
-- **`"changes": true`** in a command that changes something, such as one that merges. Help and guide show the word. It is only information, and nothing checks it.
+- **`"changes": true`** in a command that changes something, such as one that merges. Help and guide show the word. A view does not run such a command [for a patch](#a-patch-line-by-line), and nothing else checks it.
 
 A plugin that is off in a project still runs. Only a call from a pane of that project is refused, with the command that turns it on.
 
@@ -247,6 +247,7 @@ Kea's parts:
 | `<Item>` | `onPress`, which Enter does too | words, `<Text>`, `<Space>` |
 | `<Button>` | `onPress`, `main` for the one that one mostly wants | words |
 | `<Field>` | `name`, `placeholder`, `onEnter`, `plain` for one without a frame | nothing |
+| `<Diff>` | [a patch, line by line](#a-patch-line-by-line) | `<Under>` |
 
 A design of your own:
 
@@ -272,6 +273,44 @@ A design of your own:
 - **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
 - **A view that does not answer is ended,** after 5 seconds, for example in a regular expression that takes very long. The pane says why and keeps what it showed, and the rest of Kea goes on. The next state or load starts it again, and after 3 in a row only a load. What it remembered by itself is lost.
 - **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
+
+### A patch, line by line
+
+`<Diff>` shows a patch, such as that of `git diff` or `gh pr diff`, with the colours of your theme. The text of the patch is the answer of a command of the plugin, so an agent reads the same with `kea review patch 12`:
+
+```tsx
+<Diff
+	from="patch"
+	args={{ number: 12, commit }}
+	at={go}
+	viewed={viewed}
+	onFile={(file) => { shown = file; }}
+	onViewed={({ file, viewed }) => call("viewed", { file, viewed })}
+	onLines={(lines) => { writes = lines; }}
+>
+	{threads.map((thread) => (
+		<Under key={thread.id} file={thread.file} side={thread.side} line={thread.line}>
+			<Row>{thread.text}</Row>
+		</Under>
+	))}
+</Diff>
+```
+
+| Property | Is |
+| --- | --- |
+| `from`, `args` | the command that answers with the patch, and its arguments. Kea asks again only when one of them is another one, or after a load, so put into `args` what makes a patch new, such as the commit |
+| `unified`, `split` | one or two sides. Without them, two from 680 points on |
+| `at` | goes to `{ file, side, line }` when that is another one than before. Only `file` must be there. With another `n` in it, it goes to the same place again |
+| `viewed` | the files that somebody has read. They have a tick, and are folded |
+| `onViewed` | gets `{ file, viewed }` from the box in the head of a file. Without it, there is no box |
+| `onFile` | gets the file in view, for a list beside the diff. It cannot `call()`, because nobody pressed anything |
+| `onLines` | gets `{ file, side, from, to }` when somebody presses the `+` of a line, or Enter on it. They can choose several, by the numbers or with `J` and `K`. `fromSide` is there too when `from` is on the other side |
+
+- **`<Under file side line>`** has what stands in a card below a line: a conversation, or the field for a comment. `side` is `new` without it. One whose line is not in the patch is not shown. When a `<Field>` comes below lines that somebody just pressed, they can write in it at once.
+- **It takes the room that is left** in the pane, and scrolls by itself. In a design of yours, what is around it needs `grow={1}` and `minH={0}`, as in `<row grow={1} minH={0}>`. A view has one `<Diff>`.
+- **The answer has at most 1 MB,** about 25,000 lines. The command must not have `"changes": true`, because nobody presses anything for it.
+- **Unchanged lines are folded.** They open when the patch has them (`git diff -U99999`). Else the row only says how many there are.
+- **The keys begin in the diff.** All that a list has works, and the names for the rest are in [`[list_keys]`](settings.md): the next change and file, more lines, fold, and viewed. Left and Right go to the other side. Down goes into the card below a line. Tab goes to what stands around the diff, and Esc back.
 
 ## A new version
 

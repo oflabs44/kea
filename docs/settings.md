@@ -180,6 +180,11 @@ Only this file counts. No file of a project can give a key something to do.
 | `half-page-down`, `half-page-up` | Four rows | None |
 | `first`, `last` | The first or the last row | None |
 | `close` | Closes the list, or leaves the question | `ctrl+c`, `ctrl+[` |
+| `next-change`, `previous-change` | Only in a diff that a plugin shows, as all below | `n`, `N` |
+| `next-file`, `previous-file` | The head of a file | `]`, `[` |
+| `more-down`, `more-up` | Chooses one more line | `J`, `K` |
+| `fold` | Folds the file, or opens it | `z` |
+| `viewed` | Says that you read the file, or not any more | `v` |
 
 - **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
 - **An action that you leave out keeps its key from this table.** One that you give a key has only yours.

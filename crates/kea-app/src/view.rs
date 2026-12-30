@@ -1,6 +1,7 @@
 //! A pane with the view of a plugin. The server has the code and what the plugin keeps, and says when there is
 //! something new. The window draws it, and tells the server which words are there, for `kea pane capture`.
 
+pub mod diff;
 mod draw;
 mod engine;
 mod hover;
@@ -20,6 +21,7 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, memo, text};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+use diff::{Holds, Keys};
 use draw::{Drawing, key_of};
 pub use engine::check;
 use engine::{Call, Engine};
@@ -36,7 +38,6 @@ use crate::machine::On;
 use crate::order::Did;
 use crate::panel::step;
 use crate::shortcuts::InList;
-use crate::theme::Theme;
 use crate::window::{Hears, Window};
 
 /// The server keeps no more words of a view, in bytes.
@@ -74,6 +75,10 @@ pub struct View {
     /// The texts that the view drew with.
     texts: Texts,
     pictures: Pictures,
+    /// There is one as long as the view has a `<Diff>`.
+    diff: Option<diff::Shown>,
+    /// The room of it, in points.
+    diff_width: f32,
     /// What the server knows of it.
     told: Map<String, Value>,
 }
@@ -166,13 +171,15 @@ impl View {
             fields: BTreeMap::new(),
             texts: Texts::new(),
             pictures: Pictures::new(),
+            diff: None,
+            diff_width: 0.0,
             told: Map::new(),
         }
     }
 
     #[cfg(test)]
     pub fn busy(&self) -> bool {
-        self.runner.busy()
+        self.runner.busy() || self.diff.as_ref().is_some_and(diff::Shown::reads)
     }
 
     #[cfg(test)]
@@ -181,14 +188,7 @@ impl View {
     }
 
     fn parts(&self) -> &[Part] {
-        match &self.shows {
-            Shows::Drawn(drawn)
-            | Shows::Wrong {
-                before: Some(drawn),
-                ..
-            } => &drawn.parts,
-            _ => &[],
-        }
+        drawn(&self.shows)
     }
 
     /// `known`: what the server has now. What to ask it, if anything.
@@ -521,6 +521,9 @@ impl View {
             Shows::Wrong { why, .. } => ("wrong", why.clone()),
             _ => ("words", words(self.parts())),
         };
+        if let Some(why) = self.diff.as_ref().and_then(diff::Shown::wrong) {
+            says = format!("{says}\nThe diff: {}", safe(why));
+        }
         // Else the agent that wrote it hears nothing of it.
         if let Some(why) = self.failed.as_ref().filter(|_| name == "words") {
             says.truncate(says.floor_char_boundary(MOST_WORDS / 2));
@@ -557,7 +560,8 @@ impl View {
     }
 
     /// `is_active`: the keys go to this pane. `typing`: the field that somebody writes in.
-    pub fn view(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> El {
+    pub fn view<S: Holds>(&self, s: &S, is_active: bool, typing: Option<&str>) -> El {
+        let theme = s.theme();
         let body = col().key(key(self.id)).w_full().h_full();
         let drawn = match &self.shows {
             Shows::Nothing => return body,
@@ -572,7 +576,9 @@ impl View {
                 ..
             } => drawn,
         };
+        let diff = self.diff.as_ref();
         let at = (is_active && self.mark == Mark::Shown).then_some(self.at.0);
+        let at = at.filter(|_| diff.is_none_or(|diff| diff.keys() != Keys::Lines));
         let font = (theme.font.size.to_bits(), theme.font.family);
         let typing = typing.and_then(|name| Some((name, self.fields.get(name)?)));
         // The caret moves also when no letter changes, so then it is always a new one.
@@ -580,7 +586,8 @@ impl View {
             self.writes.set(self.writes.get() + 1);
             self.writes.get()
         });
-        let version = (drawn.number, at, font, &theme.colours, writes);
+        let lines = diff.map(diff::Shown::changes);
+        let version = (drawn.number, at, font, &theme.colours, writes, lines);
         let rows = || {
             let mut drawing = Drawing {
                 pane: self.id,
@@ -590,14 +597,24 @@ impl View {
                 typing,
                 count: 0,
                 sides: layout::INNER,
+                diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
             };
             // What is there when the pane shows does not come: only what changes later moves.
             let rows = col().w_full().mount_whole();
+            let rows = match diff {
+                Some(_) => rows.h_full(),
+                None => rows,
+            };
             rows.children(drawing.all(&drawn.parts))
         };
         // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
         let rows = memo(format!("{}-rows", key(self.id)), version, rows);
-        let body = body.child(rows).scroll(ScrollSpec::default());
+        let body = body.child(rows);
+        // A diff takes the room that is left, and scrolls itself.
+        let body = match diff {
+            Some(_) => body,
+            None => body.scroll(ScrollSpec::default()),
+        };
         let pane = self.id;
         match any(&drawn.parts, &|own| own.hears(Event::Hover).is_some()) {
             true => body
@@ -606,6 +623,17 @@ impl View {
                 .on_hover_change(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx)),
             false => body,
         }
+    }
+}
+
+fn drawn(shows: &Shows) -> &[Part] {
+    match shows {
+        Shows::Drawn(drawn)
+        | Shows::Wrong {
+            before: Some(drawn),
+            ..
+        } => &drawn.parts,
+        _ => &[],
     }
 }
 
@@ -647,12 +675,13 @@ impl Window {
             let view = &mut views[nth];
             let moved = view.moves();
             let mut calls = Vec::new();
-            let changed = view.take(
+            let mut changed = view.take(
                 &mut self.view_numbers,
                 pictures,
                 &self.changes.wake,
                 &mut calls,
             );
+            changed |= view.follow_diff(&self.changes.wake, tx);
             for Call { command, args } in calls {
                 let mut asks = about(view.id.id);
                 asks.insert("command".to_owned(), json!(command));
@@ -688,6 +717,12 @@ impl Window {
                 view.asks = Asks::Waits { of, answer };
             }
             let (machine, pane) = (view.id.machine, view.id.id);
+            if let Some(shown) = &mut view.diff
+                && let Some(asks) = shown.wants(pane)
+                && let Some(answer) = self.call("plugin.answer", machine, None, asks)
+            {
+                shown.asked(answer);
+            }
             if let Some(name) = picture::next(&view.pictures, &parts::pictures(view.parts())) {
                 let name = name.to_owned();
                 let mut args = about(pane);
@@ -699,6 +734,7 @@ impl Window {
         }
         self.views = views;
         self.keep_typing();
+        self.open_field(tx);
         is_new
     }
 
@@ -758,6 +794,12 @@ impl Window {
                 _ => return,
             }
         }
+        if self.diff_hears(pane, did, tx) {
+            return;
+        }
+        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+            return;
+        };
         let shows = matches!(
             does,
             Some(InList::Take | InList::TakeBeside | InList::Next | InList::Previous)
@@ -813,6 +855,7 @@ impl Window {
             return;
         };
         view.choose(nth);
+        view.goes_to_spot(nth);
         let (press, field) = match spots(view.parts()).get(view.at.0).map(|spot| spot.does) {
             Some(Does::Press(at)) => (Some(at), None),
             Some(Does::Types(name)) => (None, Some(name.to_owned())),
@@ -828,6 +871,15 @@ impl Window {
                 typed.set_selection(typed.text.len(), typed.text.len());
                 typed.focused = true;
             }
+        }
+    }
+
+    /// Somebody pressed lines of a diff, and a field came below them.
+    fn open_field(&mut self, tx: &mut Tx) {
+        let Some(pane) = self.focus() else { return };
+        let view = self.views.iter_mut().find(|view| view.id == pane);
+        if let Some(nth) = view.and_then(View::opened_field) {
+            self.press_view(pane, nth, tx);
         }
     }
 
