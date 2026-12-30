@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use kea_client::dropped::What;
 use kea_client::{
-    Command, Computer, Connection, Error, FooterWord, Goes, ImageStep, Look, Machine, MachineId,
-    Notification, PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey,
-    Question, Reason, Refused, Role, StateCopy, Status, Task, Text,
+    Command, Computer, Connection, Error, FooterWord, Goes, ImageStep, LinkIs, Look, Machine,
+    MachineId, Notification, PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project,
+    ProjectKey, Question, Reason, Refused, Role, StateCopy, Status, Task, Text,
 };
+use kea_term::Name;
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::sleep;
 
 use crate::editor::stream as editor;
@@ -203,6 +204,8 @@ pub enum Want {
     /// Searches until the panel closes.
     Pick(Box<search::Reader>),
     Copy(Copies),
+    /// Gets a file of the machine.
+    Fetch(Fetch),
     /// Connects with the machine now, without a pause. When the window is connected, the server of this computer does.
     Connect,
     /// Calls a command. When the server refuses it, `failed` hears why.
@@ -227,6 +230,31 @@ pub struct Copies {
     pub percent: watch::Sender<u64>,
     /// Hears why, for the person.
     pub failed: Box<dyn FnOnce(String) + Send>,
+}
+
+/// What becomes of a file of the machine here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gets {
+    /// The window keeps it with the other images.
+    Image,
+    /// A copy, for an app of this computer.
+    Document,
+}
+
+#[derive(Debug)]
+pub enum Got {
+    Image(Name),
+    Document(PathBuf),
+}
+
+/// A file for a link that somebody opened.
+pub struct Fetch {
+    pub file: PathBuf,
+    pub gets: Gets,
+    /// How much is here. It goes at the end, also after a failure.
+    pub percent: watch::Sender<u64>,
+    /// An error is for the person.
+    pub done: oneshot::Sender<Result<Got, String>>,
 }
 
 /// Of a command. When it is in, the window has the state from after it.
@@ -268,7 +296,7 @@ pub struct Link {
     /// What commands want of the large image in the window.
     pub images: mpsc::UnboundedReceiver<ImageStep>,
     /// What commands want to open here.
-    pub links: mpsc::UnboundedReceiver<String>,
+    pub links: mpsc::UnboundedReceiver<(String, Option<LinkIs>)>,
     want: mpsc::UnboundedSender<Want>,
 }
 
@@ -359,7 +387,7 @@ struct Follower {
     home: watch::Sender<Option<PathBuf>>,
     goes: watch::Sender<Option<Goes>>,
     step: mpsc::UnboundedSender<ImageStep>,
-    opens: mpsc::UnboundedSender<String>,
+    opens: mpsc::UnboundedSender<(String, Option<LinkIs>)>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -532,7 +560,7 @@ impl Follower {
                     Some(Want::Show(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Edit(pane, reader)) => self.show(pane, *reader),
                     Some(Want::Pick(reader)) => self.pick(*reader),
-                    Some(Want::Call { .. }) => (self.wake)(),
+                    Some(Want::Call { .. } | Want::Fetch(_)) => (self.wake)(),
                     Some(Want::Connect) => self.hurry(),
                     Some(Want::Copy(Copies { there, failed, percent, .. })) => {
                         failed(format!("{there} is not connected, so nothing was pasted."));
@@ -696,6 +724,9 @@ impl Follower {
                     Some(Want::Copy(copies)) => {
                         tokio::spawn(copy(connection.clone(), copies, self.wake.clone()));
                     }
+                    Some(Want::Fetch(wanted)) => {
+                        tokio::spawn(fetch(connection.clone(), wanted, self.wake.clone()));
+                    }
                     Some(Want::Call { command, args, failed, done }) => {
                         let (connection, wake) = (connection.clone(), self.wake.clone());
                         let mut has = has.subscribe();
@@ -741,6 +772,40 @@ async fn copy(connection: Connection, copies: Copies, wake: Wake) {
     if let Err(why) = kea_client::dropped::copy(&connection, to, what, &there, says).await {
         failed(why);
     }
+    drop(percent);
+    wake();
+}
+
+async fn fetch(connection: Connection, wanted: Fetch, wake: Wake) {
+    let Fetch {
+        file,
+        gets,
+        percent,
+        done,
+    } = wanted;
+    let says = |now| {
+        if percent.send_if_modified(|before| std::mem::replace(before, now) != now) {
+            wake();
+        }
+    };
+    let path = Text::from(file.clone().into_os_string());
+    let got = match connection.file(path, says).await {
+        Err(why) => Err(why),
+        Ok(bytes) => {
+            // Both can take a while, and all panes have this thread.
+            let keeps = spawn_blocking(move || match gets {
+                Gets::Image => crate::image::keep_file(&bytes).map(Got::Image),
+                Gets::Document => {
+                    let name = file.file_name().and_then(|name| name.to_str());
+                    let name = name.ok_or("its name is no text")?;
+                    let copy = crate::links::keep_copy(name, &bytes);
+                    copy.map(Got::Document).map_err(|e| e.to_string())
+                }
+            });
+            keeps.await.unwrap_or_else(|e| Err(e.to_string()))
+        }
+    };
+    let _ = done.send(got);
     drop(percent);
     wake();
 }

@@ -42,6 +42,7 @@ use crate::far;
 use crate::hears::{HeardFolders, Hears};
 use crate::launch::{self, Lingering, Way};
 use crate::link::{Link, Trouble};
+use crate::links;
 use crate::login::State;
 use crate::messages::Caller;
 use crate::model::{
@@ -126,12 +127,6 @@ pub fn all() -> Registry {
         "tab.focus",
         "Show a tab in the window where the person typed last. Without a tab or a word, the one of the pane",
         tab_focus,
-    );
-    all.add_wait(
-        "link.open",
-        "Open an address or a file with the default app of the computer where the person sits, as a click on it with Cmd \
-         or Ctrl does. Of a program or a script, only its folder opens. A file of another computer does not open",
-        link_open,
     );
     all.add_wait(
         "page.show",
@@ -347,6 +342,7 @@ pub fn all() -> Registry {
     messages::add(&mut all);
     opening::add(&mut all);
     dropped::add(&mut all);
+    links::add(&mut all);
     notify::add(&mut all);
     tasks::add(&mut all);
     orchestrator::add(&mut all);
@@ -748,11 +744,6 @@ fields! {
         count: Option<u64>,
         /// A pane of the tab where `to` begins. In a pane of Kea, it is that one
         from: Option<PaneRef>,
-    }
-
-    struct LinkOpen {
-        /// An address with `https://`, `http://`, or `mailto:`, or the path of a file or a folder
-        target: String,
     }
 
     struct PageShow {
@@ -3915,6 +3906,28 @@ async fn edit(core: Arc<Core>, args: PaneEdit) -> Result<Answer<NewPane>, Refusa
     open_editor(core, beside, opening).await
 }
 
+/// The same for a link, beside this pane. Gives the new pane and its tab.
+pub async fn edit_beside(
+    core: Arc<Core>,
+    pane: PaneRef,
+    file: Text,
+    (line, column): (Option<u64>, Option<u64>),
+) -> Result<(PaneId, Option<TabId>), Refusal> {
+    let args = PaneEdit {
+        pane,
+        file,
+        line,
+        column,
+        name: None,
+        direction: None,
+        reuse: None,
+        row: None,
+    };
+    let NewPane { pane } = edit(core.clone(), args).await?.result;
+    let tab = core.look(|model| model.tab_of(pane).map(|(project, at)| project.tabs[at].id));
+    Ok((pane, tab.ok()))
+}
+
 /// A new pane with an editor.
 struct OpenEditor {
     goes_to: GoesTo,
@@ -4977,31 +4990,6 @@ async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>,
     })?;
     core.shows_tab(tab);
     Ok(ShownPane { tab }.into())
-}
-
-async fn link_open(core: Arc<Core>, args: LinkOpen) -> Result<Answer<Nothing>, Refusal> {
-    let target = args.target;
-    let wrong = |why: String| refuse(Reason::InvalidParams, why);
-    if target.contains(char::is_control) {
-        return wrong("`target` has characters that no link has".to_owned());
-    }
-    let start = target.split_once(':').map(|(start, _)| start);
-    let start = start.unwrap_or_default().to_ascii_lowercase();
-    if !matches!(&start[..], "https" | "http" | "mailto") {
-        if !Path::new(&target).is_absolute() {
-            return wrong(
-                "`target` must be an address with https://, http://, or mailto:, or a whole path"
-                    .to_owned(),
-            );
-        }
-        let path = target.clone();
-        let is_there = tokio::task::spawn_blocking(move || std::fs::metadata(path)).await;
-        if let Ok(Err(e)) = is_there {
-            return wrong(format!("{target}: {e}"));
-        }
-    }
-    core.tell_window(client::Event::Opens { target });
-    Ok(Nothing {}.into())
 }
 
 async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, Refusal> {

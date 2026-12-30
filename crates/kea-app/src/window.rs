@@ -56,7 +56,9 @@ use crate::ground;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
 use crate::leader::{self, Leader, Press, Then};
-use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
+use crate::link::{
+    Answer, Copies, Ended, Fetch, Gets, Got, Server, Wake, Want, Work, about, clean, plain,
+};
 use crate::links::{Held, Pressed};
 use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, Whence, works};
@@ -284,6 +286,8 @@ pub struct Window {
     dragged_over: Option<On<PaneId>>,
     /// The files that go to other machines now.
     copying: Vec<Copying>,
+    /// The files on their way here, for links.
+    fetching: Vec<Fetching>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
     /// The word that says that Kea copied, while it is there.
@@ -430,6 +434,7 @@ fn neighbour(gone: TabId, before: &Work, now: &Work) -> Option<TabId> {
 
 /// Files that go to a pane of another machine.
 struct Copying {
+    /// It says how much is there.
     pane: On<PaneId>,
     /// For the person.
     says: String,
@@ -438,6 +443,13 @@ struct Copying {
     /// For [`SLOW`]. Mostly it is over before.
     is_slow: bool,
     percent: watch::Receiver<u64>,
+}
+
+/// A file on its way here, for a link.
+struct Fetching {
+    machine: At,
+    file: PathBuf,
+    done: oneshot::Receiver<Result<Got, String>>,
 }
 
 /// Whether one pane fills the tab. This is of the window alone, as the shown tab is.
@@ -744,11 +756,13 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         // A folder that became a project, whose orchestrator did not start.
         if let Some(machine) = machine {
             s.agent_did_not_start(Harness::Claude, machine, &did, tx);
+            s.open_linked(machine, &did, tx);
         }
     }
     is_new |= s.goes(tx);
     is_new |= s.look_at_gallery(now, tx);
     s.open_asked(tx);
+    is_new |= s.open_fetched(tx);
     is_new |= s.draws_links(now);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
@@ -1426,6 +1440,7 @@ impl Window {
             half_line: None,
             dragged_over: None,
             copying: Vec::new(),
+            fetching: Vec::new(),
             left: None,
             entered: None,
             copied: None,
@@ -2731,6 +2746,50 @@ impl Window {
                 percent,
             });
         }
+    }
+
+    /// Gets a file of this machine for a link. See [`Window::take_fetched`].
+    pub fn fetch(&mut self, machine: At, file: PathBuf, gets: Gets, now: f64) {
+        let ((percent, how_much), (done, came)) = (watch::channel(0), oneshot::channel());
+        let wanted = Fetch {
+            file: file.clone(),
+            gets,
+            percent,
+            done,
+        };
+        let there = &self.machines[machine.0];
+        if !there.link.want(Want::Fetch(wanted)) {
+            return;
+        }
+        if let Some(pane) = self.focus().filter(|_| machine != HERE) {
+            let name = file.file_name().unwrap_or_default().display().to_string();
+            self.copying.push(Copying {
+                pane,
+                says: format!("Copying {} from {}…", plain(&name), there.name),
+                since: now,
+                is_slow: false,
+                percent: how_much,
+            });
+        }
+        self.fetching.push(Fetching {
+            machine,
+            file,
+            done: came,
+        });
+    }
+
+    /// Those that are here, or why they are not. One whose connection ended says nothing: each pane says that.
+    pub fn take_fetched(&mut self) -> Vec<(At, PathBuf, Result<Got, String>)> {
+        let mut came = Vec::new();
+        self.fetching.retain_mut(|one| match one.done.try_recv() {
+            Ok(got) => {
+                came.push((one.machine, one.file.clone(), got));
+                false
+            }
+            Err(oneshot::error::TryRecvError::Empty) => true,
+            Err(oneshot::error::TryRecvError::Closed) => false,
+        });
+        came
     }
 
     /// True: a pane says something else about the files on their way.
@@ -5450,6 +5509,8 @@ pub mod tests {
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
     use crate::view::diff::Holds;
+    use base64::Engine as _;
+    use base64::prelude::BASE64_STANDARD;
     use kea_client::{Axis, Cause, Computer, HiddenPane, Level, ProjectId, Reason, Refused};
     use rune_kit_core::diff::{LineRef, Side};
     use tokio::sync::{mpsc, watch};
@@ -5530,6 +5591,8 @@ pub mod tests {
         now: f64,
         /// The files for the second machine.
         copies: Vec<Copies>,
+        /// And those from it.
+        fetches: Vec<Fetch>,
     }
 
     const SIDE: f32 = sidebar::WIDTH;
@@ -5610,6 +5673,7 @@ pub mod tests {
                 waits: Vec::new(),
                 now: 0.0,
                 copies: Vec::new(),
+                fetches: Vec::new(),
             }
         }
 
@@ -5773,7 +5837,7 @@ pub mod tests {
                 match want {
                     Want::Show(pane, reader) => self.readers.push((pane.0, *reader)),
                     Want::Edit(pane, reader) => self.editors.push((pane.0, *reader)),
-                    Want::Pick(_) | Want::Copy(_) | Want::Connect => {}
+                    Want::Pick(_) | Want::Copy(_) | Want::Fetch(_) | Want::Connect => {}
                     Want::Call {
                         command,
                         args,
@@ -5982,6 +6046,87 @@ pub mod tests {
         fake.mouse(at(0.0), at(0.0));
         fake.frame();
         assert!(fake.has_text("This file is on far, and not on this computer."));
+    }
+
+    /// A click on a file of another computer. Its server says what it is, and only a document comes here as a copy.
+    #[test]
+    fn a_file_of_another_computer_opens_there_or_comes_here() {
+        let holds = |fake: &mut Fake, held: rune::Mods| {
+            fake.window.hooks.on_mods = Some(|s, held, tx| s.holds(held, tx));
+            (fake.window).physical_input(rune::PhysicalInput::Modifiers(held));
+            fake.frame();
+        };
+        let key = rune::Mods {
+            ctrl: cfg!(not(target_os = "macos")),
+            logo: cfg!(target_os = "macos"),
+            ..rune::Mods::CMD
+        };
+        let tabs = vec![tab(10, &[1]), tab(20, &[3])];
+        let mut fake = on_pc(vec![project(1, "bar", tabs)]);
+        let Some(What::Terminal(terminal)) = fake.window.state.what(At(1).on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        terminal.has_cells();
+        terminal.writes("\x1b[Hsrc/main.rs:20:5");
+        fake.frame();
+        fake.frame();
+        fake.other_called();
+        holds(&mut fake, key);
+        let at = (40.0, 72.0);
+        let click = |fake: &mut Fake, result: Value| {
+            fake.mouse(at, at);
+            let mut args = None;
+            while let Ok(want) = fake.other_wants.try_recv() {
+                if let Want::Call {
+                    command,
+                    args: own,
+                    done,
+                    ..
+                } = want
+                    && command == "link.open"
+                {
+                    args = Some(Value::from(own));
+                    let result = result.as_object().unwrap().clone();
+                    done.send(Ok(result)).unwrap();
+                }
+            }
+            fake.frame();
+            fake.frame();
+            args.expect("the server there is asked")
+        };
+        let is = |is: &str, file: &str| json!({ "is": is, "file": file });
+        let args = click(&mut fake, is("other", "/shop/run"));
+        assert_eq!(args["target"], "src/main.rs:20:5");
+        assert_eq!((&args["from"], &args["ask"]), (&json!(1), &json!(true)));
+        assert!(args["folders"].is_array(), "{args}");
+        assert!(fake.has_text("This file is on pc, and not on this computer."));
+        fake.other_called();
+        assert_eq!(fake.fetches.len(), 0);
+        for (kind, file, gets) in [
+            ("image", "/shop/a.png", Gets::Image),
+            ("other", "/shop/plan.pdf", Gets::Document),
+        ] {
+            click(&mut fake, is(kind, file));
+            fake.other_called();
+            let wanted = fake.fetches.pop().expect(file);
+            assert_eq!((wanted.file, wanted.gets), (file.into(), gets));
+        }
+        // An image from there is large over the window.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAC0lEQVR4nGP4DwUAI+UH+Yo0eLMAAAAASUVORK5CYII=";
+        let png = BASE64_STANDARD.decode(png).unwrap();
+        click(&mut fake, is("image", "/shop/a.png"));
+        fake.other_called();
+        let name = crate::image::keep_file(&png).unwrap();
+        let done = fake.fetches.pop().unwrap().done;
+        done.send(Ok(Got::Image(name))).unwrap();
+        fake.frame();
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Gallery(_)));
+        fake.window.state.close_gallery();
+        fake.frame();
+        // The editor with a text gets the keys, also in another tab.
+        click(&mut fake, json!({ "pane": 3, "tab": 20 }));
+        assert_eq!(fake.window.state.focus(), Some(At(1).on(PaneId(3))));
     }
 
     #[test]
@@ -10354,6 +10499,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 match want {
                     Want::Show(_, reader) => readers.push(*reader),
                     Want::Edit(..) | Want::Pick(_) => {}
+                    Want::Fetch(wanted) => self.fetches.push(wanted),
                     Want::Copy(copies) => self.copies.push(copies),
                     Want::Connect => called.push("connect"),
                     Want::Call { command, done, .. } => {

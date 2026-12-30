@@ -77,9 +77,19 @@ fn go_to_first(reader: &mut Lines, line: u64) -> io::Result<(u64, u64)> {
     Ok((first, before))
 }
 
+/// The first bytes of a file.
+pub fn start(file: &Path) -> io::Result<Vec<u8>> {
+    Ok(open(file)?.fill_buf()?.to_owned())
+}
+
+/// `start`: the first bytes.
+pub fn is_text(start: &[u8]) -> bool {
+    !start.contains(&0)
+}
+
 pub fn of(file: &Path, line: u64) -> io::Result<Preview> {
     let mut reader = open(file)?;
-    if reader.fill_buf()?.contains(&0) {
+    if !is_text(reader.fill_buf()?) {
         return Ok(Preview::Binary);
     }
     let (first, _) = go_to_first(&mut reader, line)?;

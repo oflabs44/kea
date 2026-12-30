@@ -169,6 +169,7 @@ impl Hears {
             | Ask::Join { .. }
             | Ask::Earlier { .. }
             | Ask::Image { .. }
+            | Ask::LinkPiece { .. }
             | Ask::SendDrop { .. }
             | Ask::Unknown => Ok(()),
             Ask::GetState {} | Ask::Subscribe { .. } => not_here(),
