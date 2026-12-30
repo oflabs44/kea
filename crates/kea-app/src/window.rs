@@ -6051,6 +6051,49 @@ export const render = () => <><Field name="find" onEnter={() => { call("add", { 
         assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
     }
 
+    #[test]
+    fn a_text_area_in_a_view_takes_lines_and_submits_them_all() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r##"import { call, field, Markdown, TextArea } from "@kea/view";
+let open = false;
+export const save = () => ({ open });
+export const restore = (old) => { open = old.open; };
+export const render = () => <><box w={300} h={20} onPress={() => { open = true; }} />
+{open && <TextArea name="review" autoFocus onSubmit={() => call("send", { text: field("review") })} />}
+<Markdown>{"# Head\n\n- [x] done"}</Markdown></>;"##;
+        let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
+        fake.did(gives(7));
+        fake.frame();
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        // The press opened it, and it has the keys by itself.
+        fake.frame();
+        fake.writes("a");
+        fake.system_key(rune::Key::Enter);
+        fake.writes("b");
+        fake.frame();
+        let words = "review: [a\nb]\n# Head\n\n- [x] done";
+        assert_eq!(told_words(&mut fake).unwrap()["words"], words);
+
+        // A new version of the view takes nothing of it away.
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8));
+        fake.frame();
+        fake.writes("c");
+        fake.window.key(KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::NONE
+            },
+        });
+        fake.frame();
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(pressed.unwrap().1["args"], "{\"text\":\"a\\nbc\"}");
+    }
+
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 let open = false;
 export const save = () => ({ open });

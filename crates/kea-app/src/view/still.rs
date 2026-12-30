@@ -184,6 +184,8 @@ fn paint(
     let mut args = vec![
         "--snap".to_owned(),
         file.display().to_string(),
+        // The layout tells a Markdown its width, and only the next draw has its text.
+        "--settle".to_owned(),
         "--size".to_owned(),
         format!("{width}x{}", height.unwrap_or(*HEIGHTS.end())),
         "--scale".to_owned(),
