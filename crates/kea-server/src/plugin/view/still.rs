@@ -17,6 +17,7 @@ use tokio::time::timeout;
 
 use super::{APP, CHECKED_IN, answer_of, found, now, plugin_of, until_decided};
 use crate::core::Core;
+use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::plugin::aside;
@@ -89,7 +90,14 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
             }
             Says::Need(names) => asks["pictures"] = pictures(&folder, names).await,
             Says::Asks { command, args } => {
-                let answer = answer_of(core, pane, &plugin, &command, &args).await;
+                // A picture is for all who may read, and a command of a plugin is not.
+                let answer = match Caller::is_limited() {
+                    true => refuse(
+                        Reason::NotAllowed,
+                        "a computer that may only read gets no patch",
+                    ),
+                    false => answer_of(core, Some(pane), &plugin, &command, &args).await,
+                };
                 asks["patch"] = match answer {
                     Ok(text) => json!({ "text": text }),
                     Err(refusal) => json!({ "not": harmless(&refusal.why) }),

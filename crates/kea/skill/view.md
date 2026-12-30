@@ -20,6 +20,9 @@ It needs "view": "view.tsx" in plugin.json, and that file:
   }
 - 'state' is what state.get() gives in background.ts: null before the first change. 'render' runs
   again after each state.change and each press. So background.ts reads and works, and the view shows.
+- For all projects at once, plugin.json can make the view a page of the window too, in the place of the Board:
+  "page": { "title": "Pull requests", "icon": "pull-request" }. The icon is one of pull-request, branch, list,
+  chart, clock, inbox, star, globe, box, plugin. Kea draws the head with the title. Look at it in a pane.
 - call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It
   gives nothing back: let the command change the state. When the command throws, the pane shows why.
   Only the person presses, so try the same commands in your shell.

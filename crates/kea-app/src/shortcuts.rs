@@ -365,7 +365,12 @@ impl Keys {
 
     /// Every way to do this by keys, for a person. Empty: there is none.
     pub fn ways(&self, action: Action) -> String {
-        let does = |bound: &Bound| bound.call == Call::Act(action);
+        self.ways_to(&Call::Act(action))
+    }
+
+    /// The same for all that a key can call.
+    pub fn ways_to(&self, call: &Call) -> String {
+        let does = |bound: &Bound| bound.call == *call;
         let after = self.after.iter().filter(|(_, bound)| does(bound));
         let after = after.map(|(keys, _)| format!("{} {}", self.anywhere.written, written(keys)));
         let direct = self.direct.iter().filter(|(_, bound)| does(bound));
@@ -463,6 +468,7 @@ fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
     let call = Call::read(&calls.is).or_else(|why| wrong(line, why))?;
     let says = match (&call, &calls.is) {
         (Call::Act(action), _) => command::says(*action).to_owned(),
+        (Call::Page(plugin), _) => format!("The page of {plugin}"),
         (_, Calls::Command(written)) => written.clone(),
         (_, Calls::Program(program, _)) => program.join(" "),
     };

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use kea_protocol::client::{Command, Field, Kind};
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::{PAGE_ICONS, PluginPage};
 use kea_protocol::text::Text;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,6 +24,9 @@ const MOST_ARGUMENTS: usize = 64 << 10;
 const MOST_MANIFEST: u64 = 64 << 10;
 
 const MOST_HELP: usize = 4 << 10;
+
+/// Of a page, in characters. It stands over its icon and in its head.
+const LONGEST_TITLE: usize = 30;
 
 const VIEW: &str = "view.tsx";
 const MOST_VIEW: u64 = 128 << 10;
@@ -47,6 +51,8 @@ pub struct Manifest {
     claude: Option<String>,
     /// Always [`VIEW`], as the code of the commands is always in `background.ts`.
     view: Option<String>,
+    /// The view is a page of the window too.
+    page: Option<Page>,
     /// What is in that file.
     #[serde(skip)]
     pub code: Option<Arc<str>>,
@@ -61,6 +67,22 @@ impl Manifest {
             claude: self.claude.clone(),
         }
     }
+
+    pub fn page(&self) -> Option<PluginPage> {
+        let Page { title, icon } = self.page.as_ref()?;
+        let usual = || PAGE_ICONS[PAGE_ICONS.len() - 1].to_owned();
+        Some(PluginPage {
+            title: title.clone(),
+            icon: icon.clone().unwrap_or_else(usual),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    title: String,
+    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +214,28 @@ fn check(manifest: &Manifest) -> Result<(), String> {
         return Err(format!(
             "'view' is always \"{VIEW}\", a file beside plugin.json"
         ));
+    }
+    if let Some(Page { title, icon }) = &manifest.page {
+        if manifest.view.is_none() {
+            return Err(format!(
+                "a 'page' shows the view, so it needs \"view\": \"{VIEW}\""
+            ));
+        }
+        let length = title.chars().count();
+        if title.trim().is_empty() || length > LONGEST_TITLE || title.contains(char::is_control) {
+            return Err(format!(
+                "the 'title' of a page is one line of 1 to {LONGEST_TITLE} characters"
+            ));
+        }
+        if let Some(icon) = icon
+            .as_ref()
+            .filter(|icon| !PAGE_ICONS.contains(&&icon[..]))
+        {
+            let all = PAGE_ICONS.join(", ");
+            return Err(format!(
+                "there is no icon {icon:?} for a page. There are: {all}"
+            ));
+        }
     }
     let is_text = |c: char| c == '\n' || !c.is_control();
     if manifest.help.len() > MOST_HELP || !manifest.help.chars().all(is_text) {

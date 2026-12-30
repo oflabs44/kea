@@ -3,10 +3,10 @@
 //! through what the plugin keeps nor through the code of the view.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use kea_client::PaneId;
 use kea_client::theme::Behind;
 use kea_term::Key as Pressed;
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -23,14 +23,14 @@ use serde_json::{Map, Value, json};
 use super::draw::{Drawing, key_of};
 use super::parts::{self, Does, Part, Spot, spots};
 use super::process::Job;
-use super::{Mark, View};
+use super::{Mark, View, Where};
 use crate::draw::rgb;
 use crate::editor::card::item;
 use crate::editor::look::Look;
 use crate::editor::markdown::Sign;
 use crate::ground;
 use crate::layout::{EDGE, INNER, SMALL_BUTTON, STEP, round};
-use crate::link::{Answer, Ended, Wake, about, clean};
+use crate::link::{Answer, Ended, Wake, clean};
 use crate::machine::On;
 use crate::order;
 use crate::shortcuts::{InDiff, InList};
@@ -351,10 +351,10 @@ impl Shown {
         }
     }
 
-    /// What to ask the server, when it is time for that.
-    pub fn wants(&self, pane: PaneId) -> Option<Map<String, Value>> {
+    /// What to ask the server, when it is time for that. `view`: what names the view.
+    pub fn wants(&self, view: Map<String, Value>) -> Option<Map<String, Value>> {
         matches!(self.patch, Patch::Wanted).then(|| {
-            let mut asks = about(pane);
+            let mut asks = view;
             asks.insert("command".to_owned(), json!(self.asks.command));
             asks.insert(
                 "args".to_owned(),
@@ -691,8 +691,19 @@ fn reads(patch: String, mode: DiffMode, wake: &Wake) -> Patch {
     }
 }
 
+/// Who reads a patch has to see also what turns or hides other text. What joins emoji and letters stays.
+fn seen(patch: &str) -> String {
+    let hides = |c: char| {
+        let is_known = matches!(c, '\n' | '\r' | '\t');
+        let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}');
+        let is_empty = matches!(c, '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2060}'..='\u{2065}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+        (c.is_control() && !is_known) || turns || is_empty
+    };
+    patch.replace(hides, "\u{fffd}")
+}
+
 fn prepare(patch: &str, mode: DiffMode) -> PreparedDiff {
-    let mut files = parse_folded(patch, AROUND);
+    let mut files = parse_folded(&seen(patch), AROUND);
     // Kea marks whole lines.
     let hunks = files.iter_mut().flat_map(|file| &mut file.hunks);
     for line in hunks.flat_map(|hunk| &mut hunk.lines) {
@@ -708,16 +719,15 @@ fn id_of(under: &Under, nth: usize) -> String {
 
 /// Who has the views: the window, or what makes a picture of one.
 pub trait Holds: 'static {
-    fn view(&self, pane: On<PaneId>) -> Option<&View>;
-    fn theme(&self) -> &Theme;
+    fn view(&self, pane: On<Where>) -> Option<&View>;
     /// Without a diff in this pane, it is one with nothing in it.
-    fn diff(&self, pane: On<PaneId>) -> &DiffState;
-    fn change_diff(&mut self, pane: On<PaneId>) -> &mut DiffState;
-    fn did_in_diff(&mut self, pane: On<PaneId>, did: Did, tx: &mut Tx);
+    fn diff(&self, pane: On<Where>) -> &DiffState;
+    fn change_diff(&mut self, pane: On<Where>) -> &mut DiffState;
+    fn did_in_diff(&mut self, pane: On<Where>, did: Did, tx: &mut Tx);
     /// Another file is in view.
-    fn sees_file(&mut self, pane: On<PaneId>);
-    fn pressed_diff(&mut self, pane: On<PaneId>, tx: &mut Tx);
-    fn sized_diff(&mut self, pane: On<PaneId>, width: f32);
+    fn sees_file(&mut self, pane: On<Where>);
+    fn pressed_diff(&mut self, pane: On<Where>, tx: &mut Tx);
+    fn sized_diff(&mut self, pane: On<Where>, width: f32);
 }
 
 impl View {
@@ -782,6 +792,12 @@ impl View {
             .field(parts::diff(parts)?, &spots(parts))
     }
 
+    /// Whether Escape still has somewhere to go back to in its diff.
+    pub fn is_in_diff(&self) -> bool {
+        let is_in = |own: &Shown| own.keys != Keys::Lines || own.state.selection().is_some();
+        self.diff.as_ref().is_some_and(is_in)
+    }
+
     /// The keys go to where this spot is.
     pub fn goes_to_spot(&mut self, nth: usize) {
         let spots = spots(super::drawn(&self.shows));
@@ -806,7 +822,7 @@ enum Goes {
 
 impl Window {
     /// A key in a view with a diff. False: there is none, or the key is for the rest of the view.
-    pub fn diff_hears(&mut self, pane: On<PaneId>, did: &order::Did, tx: &mut Tx) -> bool {
+    pub fn diff_hears(&mut self, pane: On<Where>, did: &order::Did, tx: &mut Tx) -> bool {
         let order::Did::Key(key) = did else {
             return false;
         };
@@ -900,7 +916,7 @@ impl Window {
         true
     }
 
-    fn change_view(&mut self, pane: On<PaneId>) -> Option<&mut View> {
+    fn change_view(&mut self, pane: On<Where>) -> Option<&mut View> {
         self.views.iter_mut().find(|view| view.id == pane)
     }
 }
@@ -916,26 +932,22 @@ fn heard(key: &Pressed, keys: &crate::shortcuts::Keys) -> Option<Heard> {
 }
 
 impl Holds for Window {
-    fn view(&self, pane: On<PaneId>) -> Option<&View> {
+    fn view(&self, pane: On<Where>) -> Option<&View> {
         self.view_in(pane)
     }
 
-    fn theme(&self) -> &Theme {
-        &self.theme
-    }
-
-    fn diff(&self, pane: On<PaneId>) -> &DiffState {
+    fn diff(&self, pane: On<Where>) -> &DiffState {
         let shown = self.view_in(pane).and_then(|view| view.diff.as_ref());
         shown.map_or(&self.no_diff, Shown::state)
     }
 
-    fn change_diff(&mut self, pane: On<PaneId>) -> &mut DiffState {
+    fn change_diff(&mut self, pane: On<Where>) -> &mut DiffState {
         let view = self.views.iter_mut().find(|view| view.id == pane);
         let shown = view.and_then(|view| view.diff.as_mut());
         shown.map_or(&mut self.no_diff, Shown::change)
     }
 
-    fn did_in_diff(&mut self, pane: On<PaneId>, did: Did, tx: &mut Tx) {
+    fn did_in_diff(&mut self, pane: On<Where>, did: Did, tx: &mut Tx) {
         let Some((diff, shown)) = self.change_view(pane).and_then(View::diff_with) else {
             return;
         };
@@ -949,7 +961,7 @@ impl Holds for Window {
         }
     }
 
-    fn sees_file(&mut self, pane: On<PaneId>) {
+    fn sees_file(&mut self, pane: On<Where>) {
         let wake = self.changes.wake.clone();
         if let Some(view) = self.change_view(pane) {
             view.tell_file(&wake);
@@ -957,7 +969,7 @@ impl Holds for Window {
     }
 
     /// Before what the press does.
-    fn pressed_diff(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+    fn pressed_diff(&mut self, pane: On<Where>, tx: &mut Tx) {
         // Rune says it also when something else lies over the pane.
         if !matches!(self.hears, Hears::Leader(_) | Hears::Field(..)) {
             return tx.live_only();
@@ -966,7 +978,7 @@ impl Holds for Window {
         if !tx.text_focused() {
             tx.blur();
         }
-        self.click_pane(pane, tx);
+        self.click_place(pane, tx);
         if let Some(view) = self.change_view(pane) {
             view.mark = Mark::Hidden;
             if let Some(shown) = &mut view.diff {
@@ -975,7 +987,7 @@ impl Holds for Window {
         }
     }
 
-    fn sized_diff(&mut self, pane: On<PaneId>, width: f32) {
+    fn sized_diff(&mut self, pane: On<Where>, width: f32) {
         if let Some(view) = self.change_view(pane) {
             view.sized_diff(width);
         }
@@ -1010,11 +1022,15 @@ pub fn draw<S: Holds>(s: &S, diff: &Diff, drawing: &Drawing, first: usize) -> El
     let counts = counts(diff, first);
     let at = drawing.at;
     let typing = drawing.typing.map(|(name, _)| name.to_owned());
+    // As here also where only the rows are drawn again.
+    let own = Rc::new(theme.clone());
+    let on = own.clone();
     let below = move |s: &S, own: &Annotation| {
-        under(s, pane, own, &counts, at, typing.as_deref()).unwrap_or_else(col)
+        under(s, pane, own, &counts, at, typing.as_deref(), &on).unwrap_or_else(col)
     };
     let kit = kit(theme);
     let has_button = diff.on_lines.is_some();
+    let on = own.clone();
     let rows = DiffView::new(
         move |s: &S| s.diff(pane),
         move |s: &mut S| s.change_diff(pane),
@@ -1027,7 +1043,7 @@ pub fn draw<S: Holds>(s: &S, diff: &Diff, drawing: &Drawing, first: usize) -> El
     .labels(label)
     .scroll_bar(true)
     .annotation(below)
-    .decorate_row(move |s: &S, row, line| signed(s, pane, row, line, has_button))
+    .decorate_row(move |s: &S, row, line| signed(s, pane, row, line, has_button, &on))
     .on_visible_file(move |s: &mut S, _| s.sees_file(pane));
     let rows = match diff.on_lines {
         Some(_) => rows.on_comment(move |s: &mut S, lines, tx| {
@@ -1036,7 +1052,9 @@ pub fn draw<S: Holds>(s: &S, diff: &Diff, drawing: &Drawing, first: usize) -> El
         None => rows,
     };
     let rows = match diff.on_viewed {
-        Some(_) => rows.header_actions(move |s: &S, file| viewed(s, pane, file).unwrap_or_else(el)),
+        Some(_) => {
+            rows.header_actions(move |s: &S, file| viewed(s, pane, file, &own).unwrap_or_else(el))
+        }
         None => rows,
     };
     place.child(rows.build(s, &kit))
@@ -1055,17 +1073,17 @@ fn counts(diff: &Diff, first: usize) -> Vec<usize> {
 
 fn under<S: Holds>(
     s: &S,
-    pane: On<PaneId>,
+    pane: On<Where>,
     own: &Annotation,
     counts: &[usize],
     at: Option<usize>,
     typing: Option<&str>,
+    theme: &Theme,
 ) -> Option<El> {
     let view = s.view(pane)?;
     let diff = parts::diff(view.parts())?;
     let mut unders = diff.unders().enumerate();
     let (nth, under) = unders.find(|(nth, under)| id_of(under, *nth) == own.id)?;
-    let theme = s.theme();
     let typing: Option<(&str, &TextEdit)> =
         typing.and_then(|name| Some((name, view.fields.get(name)?)));
     let mut drawing = Drawing {
@@ -1094,8 +1112,8 @@ fn under<S: Holds>(
 }
 
 /// The box in the head of a file.
-fn viewed<S: Holds>(s: &S, pane: On<PaneId>, file: usize) -> Option<El> {
-    let (view, theme) = (s.view(pane)?, s.theme());
+fn viewed<S: Holds>(s: &S, pane: On<Where>, file: usize, theme: &Theme) -> Option<El> {
+    let view = s.view(pane)?;
     let is_viewed = view
         .diff
         .as_ref()?
@@ -1140,8 +1158,15 @@ fn is_removed(state: &DiffState, file: usize, line: u32) -> bool {
 
 /// A line with its `+` or `−`, which Rune does not have: with two sides, one for each. The button of a line comes to
 /// the same place, at the cursor and under the mouse.
-fn signed<S: Holds>(s: &S, pane: On<PaneId>, line: DiffRowMeta, own: El, has_button: bool) -> El {
-    let (state, theme) = (s.diff(pane), s.theme());
+fn signed<S: Holds>(
+    s: &S,
+    pane: On<Where>,
+    line: DiffRowMeta,
+    own: El,
+    has_button: bool,
+    theme: &Theme,
+) -> El {
+    let state = s.diff(pane);
     let (old, new) = match (line.kind, line.old_line, line.new_line) {
         (DiffRowKind::Line, Some(old), Some(_)) if !is_removed(state, line.file, old) => {
             return own;
@@ -1291,4 +1316,18 @@ fn code(kit: &Kit, theme: &Theme) -> SyntaxTheme {
         let own = Look::of_group(group, theme).color.unwrap_or(theme.ink);
         all.with(kind, rgb(own))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_sees_what_turns_or_hides_the_text_of_a_patch() {
+        let patch =
+            "--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1 @@\n+\tif (admin\u{202e}) {\u{200b} // \u{1b}[8m\n";
+        let read = prepare(patch, DiffMode::Unified);
+        let line = &read.files()[0].hunks[0].lines[0];
+        assert_eq!(line.text, "\tif (admin\u{fffd}) {\u{fffd} // \u{fffd}[8m");
+    }
 }

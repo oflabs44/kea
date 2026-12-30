@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::diff::{self, Did, Holds};
 use super::parts::{self, pictures};
 use super::picture::{self, Picture};
-use super::{Drawn, Engine, Shows, View, key};
+use super::{Drawn, Engine, Shows, View, Where, key};
 use crate::draw::rgb;
 use crate::link::Wake;
 use crate::machine::{HERE, On};
@@ -86,7 +86,7 @@ fn of(asks: Asks) -> Result<Value, String> {
         .map(|h| within("height", h, HEIGHTS))
         .transpose()?;
 
-    let pane = HERE.on(PaneId(0));
+    let pane = HERE.on(Where::Pane(PaneId(0)));
     let mut view = View::new(pane, String::new());
     let draw =
         Engine::start(&asks.code).and_then(|mut engine| engine.draw(&asks.state, &view.texts));
@@ -178,36 +178,32 @@ struct Still {
 }
 
 impl Holds for Still {
-    fn view(&self, _: On<PaneId>) -> Option<&View> {
+    fn view(&self, _: On<Where>) -> Option<&View> {
         Some(&self.view)
     }
 
-    fn theme(&self) -> &Theme {
-        &self.theme
-    }
-
-    fn diff(&self, _: On<PaneId>) -> &DiffState {
+    fn diff(&self, _: On<Where>) -> &DiffState {
         let shown = self.view.diff.as_ref();
         shown.map_or(&self.no_diff, diff::Shown::state)
     }
 
-    fn change_diff(&mut self, _: On<PaneId>) -> &mut DiffState {
+    fn change_diff(&mut self, _: On<Where>) -> &mut DiffState {
         let shown = self.view.diff.as_mut();
         shown.map_or(&mut self.no_diff, diff::Shown::change)
     }
 
-    fn sized_diff(&mut self, _: On<PaneId>, width: f32) {
+    fn sized_diff(&mut self, _: On<Where>, width: f32) {
         self.view.sized_diff(width);
     }
 
     // Nobody presses anything.
-    fn did_in_diff(&mut self, _: On<PaneId>, _: Did, _: &mut Tx) {}
-    fn sees_file(&mut self, _: On<PaneId>) {}
-    fn pressed_diff(&mut self, _: On<PaneId>, _: &mut Tx) {}
+    fn did_in_diff(&mut self, _: On<Where>, _: Did, _: &mut Tx) {}
+    fn sees_file(&mut self, _: On<Where>) {}
+    fn pressed_diff(&mut self, _: On<Where>, _: &mut Tx) {}
 }
 
 fn draw(still: &Still, _: &mut Cx<Still>) -> El {
-    let pane = still.view.view(still, false, None);
+    let pane = still.view.view(still, false, None, &still.theme);
     el().w_full()
         .h_full()
         .fill(rgb(still.theme.surface))

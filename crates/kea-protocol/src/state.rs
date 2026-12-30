@@ -1209,7 +1209,32 @@ pub struct PluginView {
     /// Where the plugin is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<ProjectId>,
+    /// It is also a page of the window, beside the Board. That belongs to no project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PluginPage>,
 }
+
+/// How the page of a plugin stands in the foot of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPage {
+    pub title: String,
+    /// One of [`PAGE_ICONS`], or one of a newer server.
+    pub icon: String,
+}
+
+/// The icons of Kea that the page of a plugin can have. The last one is for a plugin that names none.
+pub const PAGE_ICONS: [&str; 10] = [
+    "pull-request",
+    "branch",
+    "list",
+    "chart",
+    "clock",
+    "inbox",
+    "star",
+    "globe",
+    "box",
+    "plugin",
+];
 
 /// A pane with a program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -308,7 +308,7 @@ profile = "main"
 | `kea project remote-control shop on` | Lets the person follow the orchestrator from their phone, with the remote control of Claude Code, now and at each later start. `off` switches it on no more, and says how the person ends a connection that is open. Without a word it says how it is. `project new` takes `--remote-control` |
 | `kea cloud login` | Connects this computer to your Cloudflare account, once. `kea cloud invite` prints the command for each other computer, and `kea cloud show` says how it is connected and what waits |
 | `kea project move shop --before web` | Gives a project another place in the sidebar, or `--after` one. In the window: drag its row, or "Move this project up" and "down". A local project of another machine has no name here: move it in the window |
-| `kea project move shop --bottom` | Fixes a project to the bottom of the sidebar, as one row. Beside a project of the list, or with `--top`, it comes back up. In the window: drag its row there, or "Move this project to the bottom, or back up" |
+| `kea project move shop --bottom` | Fixes a project to the bottom of the sidebar, as one row. While an agent of it works, the window shows it with the others. Beside a project of the list, or with `--top`, it comes back up. In the window: drag its row there, or "Move this project to the bottom, or back up" |
 | `kea project fold shop` | Folds a project in the sidebar, also after a new start. `--off` opens it. In the window: click its row, or "Fold or open this project" |
 | `kea project notes shop` | The small folder of a project. Makes it for one that has none |
 | `kea project open ~/code/shop` | Goes to the project of this folder, or makes one with the name of the folder, which starts with its orchestrator, as each new project. In the window: "Open a folder as a project" |
@@ -415,11 +415,12 @@ Two exceptions to "Kea draws everything": the inside of a float that a plugin of
 
 ### Views from plugins
 
-See section 8. A view can be in one of three places. The plugin can suggest one, and the person or agent decides.
+See section 8. A view can be in one of four places. The plugin can suggest one, and the person or agent decides.
 
 1. A pane.
 2. A floating pane, for a quick look.
 3. A small status entry in the sidebar or a header.
+4. A page of the window, as the Board is, for a plugin that belongs to no project. The manifest says so, with a title and an icon.
 
 ## 8. Plugins
 

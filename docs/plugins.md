@@ -310,7 +310,23 @@ A design of your own:
 - **It takes the room that is left** in the pane, and scrolls by itself. In a design of yours, what is around it needs `grow={1}` and `minH={0}`, as in `<row grow={1} minH={0}>`. A view has one `<Diff>`.
 - **The answer has at most 1 MB,** about 25,000 lines. The command must not have `"changes": true`, because nobody presses anything for it.
 - **Unchanged lines are folded.** They open when the patch has them (`git diff -U99999`). Else the row only says how many there are.
-- **The keys begin in the diff.** All that a list has works, and the names for the rest are in [`[list_keys]`](settings.md): the next change and file, more lines, fold, and viewed. Left and Right go to the other side. Down goes into the card below a line. Tab goes to what stands around the diff, and Esc back.
+- **The keys begin in the diff.** All that a list has works, and the names for the rest are in [`[list_keys]`](settings.md): the next change and file, more lines, fold, and viewed. Left and Right go to the other side. Down goes into the card below a line. Tab goes to what stands around the diff, and Esc back. On a page, one more Esc closes the page.
+
+## A page of its own
+
+What belongs to no project, such as all your pull requests, gets a page in the place of the Board. `plugin.json` says so, beside the view:
+
+```json
+"view": "view.tsx",
+"page": { "title": "Pull requests", "icon": "pull-request" }
+```
+
+- **An icon stands beside that of the Board,** in the foot of the sidebar, with the title over it. A click opens the page, and one more closes it. So does its title in the command panel, and a key: `"R" = "plugin.page name=pulls"` in `keys.toml`. Escape, `q`, and the cross close it too.
+- **The title** has 30 characters at most. **The icon** is one of Kea's: `pull-request`, `branch`, `list`, `chart`, `clock`, `inbox`, `star`, `globe`, `box`, or `plugin`, which it has when you name none. The foot has room for two such icons. The command panel has all pages.
+- **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
+- **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
+- **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
+- **The window shows the page of its own computer.** When the plugin is not there, it shows that of the first computer in your settings that has it, and never two. A computer that is only in your account shows none: its window hears only of the projects of the account.
 
 ## A new version
 
