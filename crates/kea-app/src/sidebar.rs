@@ -49,7 +49,7 @@ const ABOVE_BOTTOM: f32 = 16.0;
 /// Between the last row at the bottom and the line above the foot: as much as is above the icons of the foot.
 const ABOVE_FOOT: f32 = (FOOT - tools::SIZE) / 2.0 - BETWEEN;
 
-static FOLDED: Icon = Icon::svg(
+pub static FOLDED: Icon = Icon::svg(
     "folded",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m6 4 4 4-4 4"/></svg>"#,
 );

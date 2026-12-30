@@ -5,7 +5,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 
 use kea_client::{
-    Entry, EntryKind, Giver, Label, Owner, ProjectId, Task, TaskState, WaitsFor, Who,
+    Entry, EntryKind, Giver, Label, Owner, ProgramStatus, ProjectId, Task, TaskState, WaitsFor, Who,
 };
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
@@ -70,6 +70,30 @@ const BELOW: f32 = 18.0;
 const BETWEEN_PARTS: f32 = 24.0;
 /// A brief with more lines or bytes shows its beginning first.
 const LONG: (usize, usize) = (10, 700);
+
+/// What is free at each side of the task, beside the list.
+const ASIDE: f32 = 32.0;
+/// The place of the sign of a fact: as large as that of an agent.
+const FACT: f32 = 20.0;
+
+/// The states of a task that no agent has a sign for: nobody has it yet, it waits for something else than the person, and
+/// it is done.
+static NEXT: Icon = Icon::svg(
+    "next",
+    r#"<svg viewBox="0 0 16 16"><circle fill="none" stroke="currentColor" stroke-width="1.5" cx="8" cy="8" r="6"/></svg>"#,
+);
+static WAITS: Icon = Icon::svg(
+    "waits",
+    r#"<svg viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M6.5 5.75v4.5M9.5 5.75v4.5"/></g></svg>"#,
+);
+static DONE: Icon = Icon::svg(
+    "done",
+    r#"<svg viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="m5.25 8.25 2 2 3.5-4"/></g></svg>"#,
+);
+static CLOCK: Icon = Icon::svg(
+    "clock",
+    r#"<svg viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/></g></svg>"#,
+);
 
 /// Of the person, where an agent has its own.
 static YOU: Icon = Icon::svg(
@@ -624,7 +648,9 @@ impl Window {
         };
         let head = bar(left).window_drag();
         let head = if reads {
-            head.child(back(theme)).child(spacer())
+            head.children(self.path(true, theme))
+                .child(spacer())
+                .children(self.buttons(page, theme))
         } else {
             let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
             let find = tools::lens("Find a task", theme);
@@ -656,8 +682,13 @@ impl Window {
             let between = el().w(LINE).h_full().fill(rgb(theme.line));
             let right = bar((0.0, buttons.1))
                 .window_drag()
+                .children(
+                    self.path(false, theme)
+                        .map(|path| path.ml(ASIDE - INNER + OVER)),
+                )
                 .child(spacer())
-                .child(close);
+                .children(self.buttons(page, theme))
+                .child(close.ml(STEP));
             let chosen = col().w(width).h_full().child(right);
             let chosen = chosen.child(
                 col()
@@ -862,109 +893,212 @@ impl Window {
         })
     }
 
-    /// All of the chosen task: its title and state above, and its thread below. Only the long texts come later, below
-    /// all else, so that nothing moves.
+    /// All of the chosen task below its bar: the title, one row of facts, what to do, and the thread. The long texts come
+    /// later, below all else, so that nothing moves.
     fn chosen_view(&self, page: &Tasks, width: f32, is_narrow: bool, is_24: bool) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let (id, task) = self.chosen_task()?;
-        let side = if is_narrow { INNER } else { 32.0 };
+        let side = if is_narrow { INNER } else { ASIDE };
         let room = (width - 2.0 * side).min(LONGEST).floor();
-        let teams = Teams::new(&self.machines);
-        let does = who(&teams, &self.machines, id.machine, task).map(|name| {
-            let pane = team::doer(&self.machines, id.machine, task);
-            let pane = pane.filter(|pane| pane.machine != HERE && teams.called(*pane).is_some());
-            match pane {
-                Some(pane) => format!("{name} on {}", self.machines[pane.machine.0].name),
-                None => name,
-            }
-        });
-        let whom = (&task.giver, &task.gave);
-        let (giver, _) = somebody(&teams, &self.machines, id.machine, whom, task.is_done());
-        let facts = [
-            Some(word(task).to_owned()),
-            does,
-            Some(ago(task.since, self.time)),
-            Some(format!("from {giver}")),
-        ];
-        let facts = facts
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        let facts = text(facts).font(theme.aside).color(rgb(theme.quiet));
         let title = text(task.title.clone()).font(theme.head);
         let title = title.color(rgb(theme.ink)).wrap().w_full();
-        let words = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(4.0)
-            .child(title)
-            .child(facts.min_w(0.0).truncate());
-        let buttons = self.buttons(page, (id, task));
-        let (beside, below) = match (page.does, is_narrow) {
-            (Does::Asks { .. }, _) | (_, true) => (None, buttons),
-            _ => (buttons, None),
-        };
         let head = col()
             .w(room + 2.0 * side)
             .px(side)
-            .pt(if is_narrow { STEP } else { 4.0 })
-            .pb(EDGE)
+            .pt(if is_narrow { INNER } else { BETWEEN_PARTS })
             .gap(EDGE)
-            .child(row().w_full().gap(EDGE).child(words).children(beside))
-            .children(below);
+            .child(title)
+            .child(self.facts((id, task), theme));
         let body = col().key(text_key(id)).w_full().grow(1.0).min_h(0.0);
-        let body = body.pt(STEP).pb(32.0);
+        let body = body.pb(32.0).child(head);
         let body = body.children(self.texts(page, id, (room, side), is_24));
-        let all = col().w(width).h_full().child(head);
+        // What does not go away with the text: the edge of the bar, and what the person has to know or answer first.
+        let line = || between(1.0, theme).w_full();
+        let first = self.first(page, (id, task)).map(|first| {
+            let first = row().w_full().px(side).py(STEP).child(first);
+            col().w_full().child(first).child(line())
+        });
+        let all = col().w(width).h_full().child(line()).children(first);
         Some(all.child(body.scroll(ScrollSpec::default())))
     }
 
-    /// What one can do with it, or the question before it goes for ever.
-    fn buttons(&self, page: &Tasks, (id, task): Item) -> Option<El> {
+    /// What is true of the task now, each with its sign: its state, who does it and on which computer, since when, and
+    /// who gave it.
+    fn facts(&self, (id, task): Item, theme: &Theme) -> El {
+        let teams = Teams::new(&self.machines);
+        let known = |by: &Giver, who: &Who| {
+            seen(
+                &teams,
+                &self.machines,
+                id.machine,
+                (by, who),
+                task.is_done(),
+            )
+        };
+        let an_agent = || "an agent".to_owned();
+        let small = |icon: &'static Icon| {
+            let icon = rune::icon(icon, layout::icon::FULL).color(rgb(theme.quiet));
+            el().size(FACT, FACT).center().child(icon)
+        };
+        let sign_of = |sign: Option<Sign>| match sign {
+            Some(sign) => sign.view(None, true, theme),
+            None => small(&YOU),
+        };
+        let fact = |sign: El, before: Option<&str>, says: String, about: &str| {
+            let color = rgb(resting(theme));
+            let before = before.map(|before| quiet(before, theme).nowrap().mr(4.0));
+            let words = text(says.clone()).font(theme.name).color(color);
+            row()
+                .label(format!("{about}: {says}"))
+                .help(about.to_owned())
+                .min_w(0.0)
+                // More than between two lines.
+                .mr(10.0)
+                .items_center()
+                .child(sign.mr(6.0))
+                .children(before)
+                .child(words.min_w(0.0).truncate())
+        };
+        let (state, says) = match &task.state {
+            TaskState::Next => (small(&NEXT), word(task)),
+            TaskState::Working { .. } => {
+                let ring = agent::working(theme);
+                (el().size(FACT, FACT).center().child(ring), word(task))
+            }
+            TaskState::Waits {
+                on: WaitsFor::Person(_),
+                ..
+            } => {
+                let dot = agent::dot(ProgramStatus::Blocked { kind: None }, theme);
+                let dot = el().size(FACT, FACT).center().children(dot);
+                (dot, "Waits for you")
+            }
+            TaskState::Waits { .. } => (small(&WAITS), word(task)),
+            TaskState::Done { .. } => (small(&DONE), word(task)),
+        };
+        let does = match doer(task) {
+            Some(by) => {
+                let (name, sign) = known(&by, &task.does);
+                let name = name.unwrap_or_else(an_agent);
+                let name = match task.no_agent {
+                    true => format!("{name}, no agent"),
+                    false => name,
+                };
+                Some((name, sign))
+            }
+            None => task.is_done().then(|| (an_agent(), Some(Sign::Agent))),
+        };
+        let does = does.map(|(name, sign)| fact(sign_of(sign), None, name, "Who does it"));
+        let pane = team::doer(&self.machines, id.machine, task);
+        let on = match (pane, &task.does_there) {
+            (Some(pane), _) => {
+                let name = self.machines[pane.machine.0].name.clone();
+                Some((sidebar::sign_of_machine(pane.machine), name))
+            }
+            (None, Some(there)) => Some((&sidebar::MACHINE, there.host.clone())),
+            (None, None) => None,
+        };
+        let on = on.map(|(sign, name)| fact(small(sign), None, name, "Computer"));
+        let (gave, sign) = known(&task.giver, &task.gave);
+        let gave = gave.unwrap_or_else(an_agent);
+        let line = row()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(STEP)
+            // The edge of the first sign is that of the title.
+            .ml(-3.0);
+        line.child(fact(state, None, says.to_owned(), "State"))
+            .children(does)
+            .children(on)
+            .child(fact(
+                small(&CLOCK),
+                None,
+                ago(task.since, self.time),
+                "Since",
+            ))
+            .child(fact(sign_of(sign), Some("from"), gave, "Who gave it"))
+    }
+
+    /// Where the chosen task is: its project, or in a narrow window the way back to the list, and its number.
+    fn path(&self, is_narrow: bool, theme: &Theme) -> Option<El> {
+        let (id, task) = self.chosen_task()?;
+        let from = if is_narrow {
+            back(theme)
+        } else {
+            let project = project_name(&self.machines, id.machine.on(task.project));
+            let project = project.unwrap_or_else(|| project_of(&self.machines, id, task));
+            named(&project, theme.medium, theme.quiet)
+        };
+        let then = rune::icon(&sidebar::FOLDED, layout::icon::SMALL).color(rgb(theme.quiet));
+        let number = text(id.id.to_string()).font(theme.medium);
+        let number = number.color(rgb(theme.ink)).nowrap();
+        let line = row()
+            .min_w(0.0)
+            .items_center()
+            .gap(if is_narrow { 0.0 } else { 4.0 });
+        Some(
+            line.child(from)
+                .child(then)
+                .child(number.ml(if is_narrow { 4.0 } else { 0.0 })),
+        )
+    }
+
+    /// What the person has to know or answer before all else: that its machine is away, or whether it goes for ever.
+    fn first(&self, page: &Tasks, (id, task): Item) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
-        let line = row().h(layout::BUTTON).gap(STEP).items_center();
+        let line = row().w_full().flex_wrap().gap(STEP).items_center();
         let machine = &self.machines[id.machine.0];
-        let is_open = Group::of(task) == Group::Now;
         if machine.server.now().is_none() {
+            let is_open = Group::of(task) == Group::Now;
             let trouble = machine.server.trouble().filter(|_| is_open)?;
-            let says = text(format!("{}: {trouble}", machine.name)).font(theme.font);
-            return Some(line.child(says.color(rgb(theme.quiet)).nowrap()));
+            let says = format!("{}: {trouble}", machine.name);
+            return Some(line.child(quiet(&says, theme).min_w(0.0).truncate()));
         }
-        if let Does::Asks { is_yes } = page.does {
-            let [yes, no] = [is_yes, !is_yes].map(|is_chosen| match is_chosen {
-                true => Is::Chosen,
-                false => Is::Ready,
-            });
-            let asks = "Take this task away for ever?";
-            let asks = text(asks).font(theme.font).color(rgb(theme.ink));
-            let yes = button::button("Cancel the task", Rank::Danger, yes, theme);
-            let no = button::button("Keep it", Rank::Other, no, theme);
-            return Some(
-                line.child(asks)
-                    .child(yes.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx)))
-                    .child(no.on_press(|s: &mut Window| {
-                        if let Some(page) = &mut s.tasks {
-                            page.does = Does::Reads;
-                        }
-                    })),
-            );
+        let Does::Asks { is_yes } = page.does else {
+            return None;
+        };
+        let [yes, no] = [is_yes, !is_yes].map(|is_chosen| match is_chosen {
+            true => Is::Chosen,
+            false => Is::Ready,
+        });
+        let asks = "Take this task away for ever?";
+        let asks = text(asks).font(theme.font).color(rgb(theme.ink));
+        let yes = button::button("Cancel the task", Rank::Danger, yes, theme);
+        let no = button::button("Keep it", Rank::Other, no, theme);
+        Some(
+            line.child(asks)
+                .child(yes.on_press(|s: &mut Window, tx: &mut Tx| s.cancel_task(tx)))
+                .child(no.on_press(|s: &mut Window| {
+                    if let Some(page) = &mut s.tasks {
+                        page.does = Does::Reads;
+                    }
+                })),
+        )
+    }
+
+    /// What one can do with the chosen task, for the right end of its bar.
+    fn buttons(&self, page: &Tasks, theme: &Theme) -> Option<El> {
+        let (id, task) = self.chosen_task()?;
+        let is_away = self.machines[id.machine.0].server.now().is_none();
+        if is_away || matches!(page.does, Does::Asks { .. }) {
+            return None;
         }
         let go = self.place_of((id, task)).map(|_| {
             let go = button::button("Go to the pane", Rank::Other, Is::Ready, theme);
-            go.on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
+            go.no_window_drag()
+                .on_press(|s: &mut Window, tx: &mut Tx| s.go_to_task(tx))
         });
         let has_agent = task.pane().is_some() || task.does_there.is_some();
-        let more = is_open.then(|| {
+        let more = (Group::of(task) == Group::Now).then(|| {
             let more = tools::more(&task.title, true, theme);
             more.on_press(move |s: &mut Window| s.find(Lists::Task { has_agent }))
         });
-        let all: Vec<_> = [go, more].into_iter().flatten().collect();
-        (!all.is_empty()).then(|| line.children(all))
+        let line = row().gap(STEP).items_center();
+        Some(line.children(go).children(more))
     }
 
-    /// The long texts: what the task is, on a ground of its own, and below it the thread. `room`: how wide they are, and
-    /// what is free beside them.
+    /// The long texts: what the task is, and below it the thread. `room`: how wide they are, and what is free beside them.
     fn texts(&self, page: &Tasks, id: On<u64>, room: (f32, f32), is_24: bool) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let (width, side) = room;
@@ -974,11 +1108,10 @@ impl Window {
             Err(why) => return Some(quiet(why, theme).wrap().w(width).ml(side)),
         };
         let brief = brief(page, &whole.task, width, theme);
-        let above = if brief.is_some() { BETWEEN_PARTS } else { 0.0 };
-        let brief = brief.map(|brief| brief.ml(side));
+        let brief = brief.map(|brief| brief.ml(side).pt(BETWEEN_PARTS));
         let thread = self.thread(id, whole, room, is_24, theme);
         let all = col().key("task-thread").w_full().children(brief);
-        Some(all.children(thread.map(|thread| thread.pt(above))))
+        Some(all.children(thread.map(|thread| thread.pt(BETWEEN_PARTS))))
     }
 
     /// The oldest first, with a line between two entries: what each one wrote, what the task waits for, and its result.
@@ -1168,34 +1301,31 @@ fn kind(word: &str, theme: &Theme) -> El {
         .child(says.color(rgb(theme.ink)).nowrap())
 }
 
-/// What to do, folded when it is long, and how one sees that it is done. It is no part of the thread, so it has a
-/// ground of its own.
+/// What to do, folded when it is long, and how one sees that it is done.
 fn brief(page: &Tasks, task: &Task, width: f32, theme: &Theme) -> Option<El> {
     let about = task.about.as_deref();
     if about.is_none() && task.done_when.is_none() {
         return None;
     }
-    let room = width - 2.0 * INNER;
     let short = about.and_then(beginning);
     let shown = about.map(|about| {
         let shown = short.filter(|_| !page.shows_rest).unwrap_or(about);
-        written("task-text", shown, room, theme)
+        written("task-text", shown, width, theme)
     });
     let more = short.map(|_| fold(page.shows_rest, theme));
     let until = task.done_when.as_deref().map(|until| {
         let name = text("Done when").font(theme.name).color(rgb(theme.quiet));
-        let says = written("task-done-when", until, room, theme);
+        let says = written("task-done-when", until, width, theme);
         let above = match (about, short) {
             (None, _) => 0.0,
-            (Some(_), None) => EDGE,
+            (Some(_), None) => INNER,
             // The room around "Show more" is there already.
             (Some(_), Some(_)) => STEP,
         };
-        col().w(room).pt(above).child(name).child(says)
+        col().w(width).pt(above).child(name).child(says)
     });
-    let card = col().w(width).px(INNER).py(EDGE).radius(round::CARD);
-    let card = card.fill(ground::card(theme));
-    Some(card.children(shown).children(more).children(until))
+    let all = col().w(width).children(shown);
+    Some(all.children(more).children(until))
 }
 
 /// A long text that somebody wrote, as Markdown.
@@ -1270,8 +1400,24 @@ fn somebody(
     (by, who): (&Giver, &Who),
     is_over: bool,
 ) -> (String, Option<Sign>) {
+    let (name, sign) = seen(teams, machines, at, (by, who), is_over);
+    let name = name.unwrap_or_else(|| match by {
+        Giver::There { from_there } => format!("an agent on {}", from_there.host),
+        Giver::Pane { .. } | Giver::Nobody {} => "an agent".to_owned(),
+    });
+    (name, sign)
+}
+
+/// The same, without a name when nobody knows it.
+fn seen(
+    teams: &Teams,
+    machines: &[Machine],
+    at: At,
+    (by, who): (&Giver, &Who),
+    is_over: bool,
+) -> (Option<String>, Option<Sign>) {
     if let Giver::Nobody {} = by {
-        return ("you".to_owned(), None);
+        return (Some("you".to_owned()), None);
     }
     let who = all_of(by, who);
     let pane = team::giver(machines, at, by);
@@ -1280,10 +1426,6 @@ fn somebody(
     let then = then.map(str::to_owned);
     let now = pane.and_then(|pane| teams.called(pane));
     let name = if is_over { then.or(now) } else { now.or(then) };
-    let name = name.unwrap_or_else(|| match by {
-        Giver::There { from_there } => format!("an agent on {}", from_there.host),
-        Giver::Pane { .. } | Giver::Nobody {} => "an agent".to_owned(),
-    });
     let now = pane.and_then(|pane| teams.sign(pane));
     let sign = app
         .map(Sign::of_agent)

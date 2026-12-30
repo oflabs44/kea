@@ -6653,7 +6653,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_long_title_of_a_task_goes_on_in_a_new_line_before_the_buttons() {
+    fn a_long_title_of_a_task_goes_on_in_a_new_line_below_the_buttons() {
         let mut fake = Fake::new(1, pane(1));
         let title = "a title of many words ".repeat(12);
         let on = json!({ "for": "outside", "title": "an answer" });
@@ -6663,7 +6663,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         let all = fake.window.elements();
         let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
-        let more = more.unwrap().rect[0];
+        let more = more.unwrap().rect;
         // Right of the list.
         let is_it = |one: &&rune::ElementInfo| {
             let says = one.text.as_deref().unwrap_or_default();
@@ -6672,7 +6672,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let title = all.iter().find(is_it).unwrap().rect;
         // Words that stay in one line go on over the end of their place.
         assert!(title[3] > 30.0, "{title:?}");
-        assert!(title[0] + title[2] < more, "{title:?} of {more}");
+        assert!(title[1] > more[1] + more[3], "{title:?} of {more:?}");
     }
 
     #[test]
