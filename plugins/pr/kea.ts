@@ -1,23 +1,16 @@
-// What Kea knows on this computer and on those that it is connected with: the projects, and the agents.
+// What Kea knows on this computer: the projects, and the agents. No other computer: private code stays where its login is.
 
-import { hostname } from "node:os";
-import { type Kea, Told } from "./github.ts";
+import { type Host, type Kea, Told } from "./github.ts";
 
-async function ask({ run }: Kea, line: string, values = {}): Promise<any> {
+async function ask({ run }: Pick<Host, "run">, line: string, values = {}): Promise<any> {
 	const { output, errors, code } = await run(line, values);
 	// With `--json`, Kea says also what went wrong as JSON. A notice can stand before it.
 	if (code !== 0) throw new Told(JSON.parse(errors.slice(errors.indexOf("{"))).error.message);
 	return JSON.parse(output);
 }
 
-/** As the person knows it. */
-export const computer = hostname().replace(/\.local$/, "");
-
 type Project = { folders: string[]; tabs: { id: number; name: string }[] };
-const projectsOf = async (kea: Kea, machine?: string): Promise<Project[]> =>
-	(machine === undefined ? await ask(kea, "kea project list --json") : await ask(kea, "kea project list --json --on {machine}", { machine })).projects;
-const agentsOf = async (kea: Kea, machine?: string): Promise<any[]> =>
-	(machine === undefined ? await ask(kea, "kea agent list --json") : await ask(kea, "kea agent list --json --on {machine}", { machine })).agents;
+const projectsOf = async (kea: Kea): Promise<Project[]> => (await ask(kea, "kea project list --json")).projects;
 
 /** The address begins at the name of GitHub, so what somebody wrote before it, such as a token, stays there. */
 const REMOTES = `sh -c 'git -C "$0" remote -v | grep -o "github[.]com.*"' {folder}`;
@@ -30,8 +23,7 @@ export async function repositories(kea: Kea): Promise<string[]> {
 	return [...new Set(all.map(([, name]) => name))];
 }
 
-/** `machine` is there when it is on another computer: its name for `--on`. */
-export type Agent = { pane: number; name: string; project: string; state: string; has_branch: boolean; computer: string; machine?: string };
+export type Agent = { pane: number; name: string; project: string; state: string; has_branch: boolean };
 
 /** Each pane of a project with its folder, also those in a split and the hidden ones. */
 function panes(within: any): { id: number; folder: string }[] {
@@ -40,17 +32,17 @@ function panes(within: any): { id: number; folder: string }[] {
 	return [...own, ...Object.values(within).flatMap(panes)];
 }
 
-async function agentsOn(kea: Kea, branch: string, machine?: string): Promise<Agent[]> {
-	const [agents, projects] = await Promise.all([agentsOf(kea, machine), projectsOf(kea, machine)]);
+/** First the one that has the branch. */
+export async function agents(kea: Kea, branch: string): Promise<Agent[]> {
+	const [{ agents }, projects] = await Promise.all([ask(kea, "kea agent list --json"), projectsOf(kea)]);
 	const folders = new Map(projects.flatMap((project) => panes(project).map((pane) => [pane.id, pane.folder])));
 	const tabs = new Map(projects.flatMap(({ tabs }) => tabs.map(({ id, name }) => [id, name])));
-	/** Git answers only here. Elsewhere the names have to do: a worktree mostly has that of its branch. */
 	const has = async (folder: string | undefined, name: string | undefined) => {
+		// A worktree mostly has the name of its branch.
 		if (name === branch || folder?.split("/").includes(branch.replaceAll("/", "-"))) return true;
-		if (folder === undefined || machine !== undefined) return false;
-		return (await kea.run("git -C {folder} branch --show-current", { folder })).output.trim() === branch;
+		return folder !== undefined && (await kea.run("git -C {folder} branch --show-current", { folder })).output.trim() === branch;
 	};
-	return Promise.all(
+	const all: Agent[] = await Promise.all(
 		agents.map(async ({ pane, pane_name, tab, name: project, state }: any) => ({
 			pane,
 			// As the sidebar has it.
@@ -58,23 +50,19 @@ async function agentsOn(kea: Kea, branch: string, machine?: string): Promise<Age
 			project,
 			state,
 			has_branch: await has(folders.get(pane), pane_name ?? tabs.get(tab)),
-			computer: machine ?? computer,
-			...(machine !== undefined && { machine }),
 		})),
 	);
-}
-
-/** Of all computers that are connected now. First the one that has the branch, then those of this computer. */
-export async function agents(kea: Kea, branch: string): Promise<Agent[]> {
-	const { machines } = await ask(kea, "kea machine list --json");
-	const connected = machines.filter(({ connection }: any) => connection.startsWith("connected"));
-	// One that does not answer leaves the others.
-	const far = connected.map(({ name }: any) => agentsOn(kea, branch, name).catch(() => []));
-	const all = (await Promise.all([agentsOn(kea, branch), ...far])).flat();
 	return all.sort((a, b) => Number(b.has_branch) - Number(a.has_branch));
 }
 
-export const tell = (kea: Kea, pane: number, message: string, machine?: string) =>
-	machine === undefined
-		? ask(kea, "kea message send {pane} {message} --json", { pane, message })
-		: ask(kea, "kea message send {pane} {message} --json --on {machine}", { pane, message, machine });
+export const tell = (kea: Kea, pane: number, message: string) => ask(kea, "kea message send {pane} {message} --json", { pane, message });
+
+/** What `accounts` says on each other computer that is connected. `on`: its name for `--on`. */
+export async function elsewhere(kea: Host): Promise<{ on: string; said: string }[]> {
+	const { machines } = await ask(kea, "kea machine list --json");
+	const connected = machines.filter(({ connection }: any) => connection.startsWith("connected"));
+	const here = async ({ name: on }: any) => ({ on, said: (await ask(kea, "kea pr accounts --here --json --on {on}", { on })).text });
+	// One that does not answer, or has no such plugin, leaves the others.
+	const all = await Promise.all(connected.map((one: any) => here(one).catch(() => undefined)));
+	return all.filter((one) => one !== undefined);
+}

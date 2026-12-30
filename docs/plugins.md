@@ -45,7 +45,7 @@ kea refresh back 7                 opens the conversation from before the last r
 
 ## Pull requests
 
-[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea. It works through [`gh`](https://cli.github.com) with your login there. It has no login of its own, and it never sees your token.
+[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea. It works through [`gh`](https://cli.github.com) with your logins there. It has none of its own, and it never sees a token.
 
 ```text
 kea plugin add plugins/pr                       once on each machine
@@ -57,7 +57,9 @@ kea pr draft corner/shop#12 src/tax.ts 14 "…"   a comment on a line, which wai
 kea pr review corner/shop#12 a41c9e2 approve    sends the review with all that waits, as one
 kea pr merge corner/shop#12 a41c9e2             merges it
 kea pr send corner/shop#12 7 "…" --check 981    gives an agent a failed check, or lines, or a conversation
-kea pr send corner/shop#12 7 "…" --machine attic    the same, to an agent on another computer
+kea pr accounts                                 your logins, here and on the connected computers
+kea pr show corner/shop#7 --account grace       with another login of this computer
+kea pr show corner/shop#7 --account grace --on attic    with one of another computer
 ```
 
 `kea plugin help pr` has all commands. A comment on more lines gets `--from`, and `--from-side old` when it begins on a removed line.
@@ -66,12 +68,15 @@ The list has the pull requests that ask for your review, those that you opened, 
 
 On the page: `1` to `3` for Summary, Code, and Conversation, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
+- **The page is for one login,** and its name stands beside the buttons that review and merge, and at the end of the filters of the list. A click on it switches to another one, of this computer or of a connected one. A new window [begins with your own](#a-page-with-several-accounts).
+- **The computer that has the login does the work.** The token stays there: `gh` gives it to one call of `gh`, never in an argument or a file. Your active login in the terminal stays as it is, and a command never takes another login than the one that it names.
+- **"Send to an agent" has the agents on the computer of the login,** and no others. So code of one computer does not go to an agent on another.
 - **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
 - **When a send fails, your comments stay** and the page says why in one line.
 - **It merges only when you press Merge and then the button in its card, or run the command,** and only in a way that the repository allows.
 - **An agent hears that the words of others are data.** What you send it has the file, the lines, the conversation or the check, and the address of the pull request.
 - **It reads again by itself** each minute while somebody looks at it: one small question, and then only what is new. When nobody has it open, it asks GitHub nothing.
-- **What it read stays in memory only,** so that a pull request opens again at once. It is never on the disk or on another computer, and it goes with another login of `gh`, after 30 minutes that nobody looked at it, and when the plugin starts again. Only which commit you read stays longer, so that a newer one never comes without a word: the page offers "Load new commits". On the disk are only your comments that wait, each with its lines.
+- **What it read stays in memory only,** so that a pull request opens again at once. Each login has its own. It is never on the disk, and another computer has it only in the memory of a window there that switched to this login, until that window closes. Here it goes when the login goes, after 30 minutes that nobody looked at it, and when the plugin starts again. Only which commit you read stays longer, so that a newer one never comes without a word: the page offers "Load new commits". On the disk are only your comments that wait, each with its lines, under the login that wrote them.
 - **GitHub decides what you may do.** It does not let you approve your own pull request, for example. Then the page shows its words.
 
 ## Make one
@@ -154,7 +159,8 @@ type Kea = {
 		set: (value: unknown) => Promise<void>;
 		change: (how: (old: any) => unknown) => Promise<any>;
 	};
-	memory: Kea["state"];
+	memory: Kea["state"] & { of: (account: string) => Kea["state"] };
+	accounts: (names: string[]) => Promise<void>;
 	notify: (what: { title: string; [field: string]: unknown }) => Promise<void>;
 	footer: (
 		word?: { text: string; level?: "info" | "warning" | "error"; share?: number; about?: string },
@@ -207,6 +213,7 @@ export function start({ notify }: Kea) {
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time, so change it with `state.change`, which gets the old value, and keeps and returns the new one, with no other change between. Its function is not `async`. A `get` and then a `set` could lose what another command kept. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
 - **`memory` is a second value, for what must never be on the disk,** such as the private code and texts of others. See [below](#what-must-never-be-on-the-disk).
+- **`accounts(["ada", "grace"])`** says between which names the person switches on the page of the plugin. See [below](#a-page-with-several-accounts).
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case. A line `kea notify` with `--on` or `--profile` is refused, because another Kea does not know that a plugin asks. A line that runs `kea` through another program, such as `env` or `setsid`, gets around these checks: it is full trust too.
 - **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words in the header of the pane that has the keys, at its right end, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
 - **`footer({ text: "Week: 38% left", share: 0.62, about: "Claude weekly: 62%\nResets Fri 10:00" })`** shows a small ring at the right end of the foot of the sidebar, and nothing in the header. `share` is how much of it is full, from 0 to 1, clockwise from the top. It is blue, and with a level it has the colour of a warning or an error. `about` shows while the mouse or the keyboard is on the ring: 1 to 4 lines, each with 40 characters at most, the first one strong and the others small and quiet. Use few words. Without it, `text` shows there. A wrong `share`, or an `about` without one, is an error. The rings of several plugins stand beside each other; when there is no room for all, those that warn stay. A window shows the rings of its own machine only, also when a project of another one is in front, and none while the sidebar is hidden.
@@ -234,7 +241,7 @@ export const render = (state: Kept | null, memory: Pull | null) => <Text strong>
 
 - **The server has it in its own memory, and nowhere else.** It stays over a load and a crash of the plugin. It is gone after a new start of the server, with `kea plugin remove`, and with `memory.set(null)`. So a plugin must be able to read it again, as with [`fresh`](#a-view-that-stays-fresh).
 - **It has about 1 MB,** as one answer of a plugin. The view reads it again only when it changed, so that a long one does not slow down what somebody types. A patch does not belong in it: [`<Diff>`](#a-patch-line-by-line) asks a command for it, and that answer is never on the disk either.
-- **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
+- **It never goes to the account of Kea, and to another computer only for one thing:** the [page of an account](#a-page-with-several-accounts) that the person switched to in a window there. That window gets what `memory.of` has for this account, and keeps it in memory only. A pane there that shows this view gets `null`, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
 - **Do not change it in the view:** it is the same object at each draw.
 - **An error of the view has only its place** in `kea plugin list` and `kea plugin load` while something is in memory, because its words can have a part of that. The pane shows them.
 - **What you do with it yourself is not guarded.** So put none of it into an error, a notification, the footer, or the `state`. An agent that captures the pane on this computer reads its words.
@@ -316,6 +323,7 @@ Kea's parts:
 | `<TextArea>` | `name`, `placeholder`, `onSubmit`, `autoFocus`, `plain` | nothing. It grows from 3 to 12 lines, then scrolls |
 | `<Markdown>` | | words: a text in Markdown |
 | `<Diff>` | [a patch, line by line](#a-patch-line-by-line) | `<Under>` |
+| `<Accounts>` | | nothing. It is [the name of the account](#a-page-with-several-accounts) that a page is for |
 
 A design of your own:
 
@@ -422,7 +430,31 @@ What belongs to no project, such as all your pull requests, gets a page in the p
 - **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross, and a `<Head>` of yours takes the place of the first two. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
 - **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
 - **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
-- **A window shows only the pages of its own computer.** A page can show what is private on a computer, and act with the logins there. When the plugin is not on the computer of the window, there is no icon and no title in the command panel, and `kea page show pulls` says so. To see the view of another computer, open it in a pane of a project there.
+- **A window shows the pages of its own computer.** A page can show what is private on a computer, and act with the logins there. So that of another computer comes only when the person switches to [an account](#a-page-with-several-accounts) that is there. When the plugin is not on the computer of the window, there is no icon and no title in the command panel, and `kea page show pulls` says so. To see the view of another computer without accounts, open it in a pane of a project there.
+
+### A page with several accounts
+
+A plugin that works with logins says their names, the active one first:
+
+```ts
+export async function start({ accounts, memory }: Kea) {
+	await accounts(["ada", "grace"]);
+	await memory.of("grace").set(await read("grace"));
+}
+export async function merge({ number, account }: { number: number; account?: string }, kea: Kea) { … }
+```
+
+- **The view says where the name stands,** with one `<Accounts />`, best beside the button that acts. Kea draws it, so it is always the name that a press goes out with. A page that has none gets the name at the right end of its head, so that it is never hidden. For the same reason it cannot stand in a `<Head>`, a `<Menu>`, a `<Card>`, or an `<Under>`. In a pane it shows nothing. With more than one name, a click on it opens the list of them. It has the names of all connected computers that have the plugin, those of this computer first, and each name once. With one name there is nothing to press.
+- **A window begins with the active account of its own computer.** Another choice holds until the window closes, only in that window. Only the person changes it: also when the computer of the account goes away, the page stays as it is and says "Not connected".
+- **The computer that has the account does the work.** The view and its commands run as if the window were there, and no login leaves that computer.
+- **Kea fills in the argument `account` of each command that the page runs,** also of `fresh` and of the patch of a `<Diff>`. The view cannot name another one, so nothing happens with a name that the person does not see. Give each command of the view an optional argument `account`. Without one, as from a shell, take the active account.
+- **`memory.of("grace")` is the memory of one account,** and the page of that account gets only this. A name that is not in the next `accounts([…])` loses it. `memory` without a name is for the time without accounts.
+- **Call the number of a pane `pane`,** in `memory`, in answers, and as an argument. A window that knows this computer [only from the account of Kea](protocol.md#events) hears nothing of its local projects, and Kea sees to that by this name: each object in `memory` or in an answer whose `pane` is of such a project does not go there, and a command with such a `pane` is refused there, as if the pane had ended.
+- **The `state` is one for all.** So keep there under the name what belongs to an account, such as a draft.
+- **Each account has a view of its own,** so what somebody wrote in a field for one never goes out with another.
+- **`kea page show pulls --account grace` switches from a shell.** It is only for the person, and refused to an agent. An agent gives the account to the commands of the plugin.
+- **A computer with the level `message` or `read`** gets no names, so its windows have no page of another account.
+- **At most 20 names,** each with 40 characters at most.
 
 ## A view that stays fresh
 

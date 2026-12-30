@@ -20,7 +20,7 @@ use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{
-    Notification, PaneId, PaneStatus, Position, Project, ProjectId, Task, There,
+    Notification, PaneId, PaneStatus, PluginView, Position, Project, ProjectId, Task, There,
 };
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
@@ -118,6 +118,8 @@ struct Connection {
     /// Only for a client from another machine: somebody here wants a connection from there.
     wanted: Option<broadcast::Receiver<()>>,
     is_window: bool,
+    /// It says that it is one. Of a computer of the account, it is no [`Connection::is_window`].
+    is_app: bool,
     /// Of a connection that came backwards, until its caller said its pane: the only Kea that it can be.
     unnamed: Option<MachineId>,
     /// Of the account only, from the first time that it subscribed to that.
@@ -330,6 +332,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         alive: Alive::default(),
         wanted: None,
         is_window: false,
+        is_app: false,
         unnamed,
         hears: Hears::All,
     };
@@ -394,7 +397,8 @@ impl Connection {
         };
         self.agreement = client::VERSIONS.agree(hello.versions);
         // A window is where the person sits, and this caller is on another machine.
-        self.is_window = hello.role == client::Role::App && self.unnamed.is_none();
+        self.is_app = hello.role == client::Role::App;
+        self.is_window = self.is_app && self.unnamed.is_none();
         if let Caller::Process { is_here, .. } = &mut self.caller {
             *is_here = hello.here;
         }
@@ -1119,6 +1123,15 @@ impl Connection {
             Err(refusal) => return self.done(id, Err::<Done, _>(refusal)),
         };
         let hides = matches!(&ask, Ask::CallCommand { command, .. } if command == "project.local");
+        let mut ask = ask;
+        // The page of an account is for each window that the person switched to it.
+        let mut draws = self.is_window;
+        if let Ask::CallCommand { command, args } = &mut ask {
+            draws |= self.is_app && view::is_of_an_account(command, args);
+            if !draws && !matches!(self.caller, Caller::Process { is_here: true, .. }) {
+                view::without_memory(command, args);
+            }
+        }
         match ask {
             // They do not get here: see `hands_over`.
             Ask::Lend(_) | Ask::Join { .. } => Ok(()),
@@ -1157,7 +1170,7 @@ impl Connection {
                 self.refuse(Some(id), Reason::InvalidParams, why)
             }
             Ask::CallCommand { command, .. }
-                if view::OF_THE_WINDOW.contains(&&command[..]) && !self.is_window =>
+                if view::OF_THE_WINDOW.contains(&&command[..]) && !draws =>
             {
                 let why = "only the window of Kea does this. An agent runs the command of the plugin itself, and \
                            'kea pane capture' says what a view shows";
@@ -1197,6 +1210,7 @@ impl Connection {
                     &mut state.statuses,
                     &mut state.tasks,
                     &mut state.notifications,
+                    &mut state.views,
                 );
                 self.done(id, Ok(state))
             }
@@ -1439,6 +1453,7 @@ impl Connection {
             &mut changed.statuses,
             tasks,
             notifications,
+            &mut changed.views,
         );
         self.subscription = Subscription::From(changed.position.clone(), level);
         self.write(Event::Changed(Box::new(changed)).encode())
@@ -1452,15 +1467,18 @@ impl Connection {
     }
 }
 
-/// Comments quote lines of files, what an agent asks can quote a command, and a task can have a text of its thread.
+/// Comments quote lines of files, what an agent asks can quote a command, and a task can have a text of its thread. The
+/// page of an account can act, so whoever may not has no name to switch to.
 fn hide(
     level: Level,
     projects: &mut [Project],
     statuses: &mut [PaneStatus],
     tasks: &mut [Task],
     notifications: &mut [Notification],
+    views: &mut [PluginView],
 ) {
     if level < Level::Control {
+        views.iter_mut().for_each(|view| view.accounts.clear());
         projects
             .iter_mut()
             .for_each(|project| project.comments.clear());

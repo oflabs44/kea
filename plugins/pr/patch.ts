@@ -2,9 +2,9 @@
 
 import { type Kea, place, Told, why } from "./github.ts";
 
-const PATCH = 'gh api {path} -H "Accept: application/vnd.github.diff"';
-const EACH_FILE = `sh -c 'gh api "$0" --jq ".files[] | {filename, status, previous_filename, patch}" | head -c 1000000' {path}`;
-const HEADS = "gh api {path} --jq '[.base.sha, .head.sha] | @tsv'";
+const PATCH = `sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; GH_TOKEN=$t gh api "$1" -H "Accept: application/vnd.github.diff"' {account} {path}`;
+const EACH_FILE = `sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; GH_TOKEN=$t gh api "$1" --jq ".files[] | {filename, status, previous_filename, patch}" | head -c 1000000' {account} {path}`;
+const HEADS = `sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; GH_TOKEN=$t gh api "$1" --jq "[.base.sha, .head.sha] | @tsv"' {account} {path}`;
 /** Kea takes 1 MB as an answer. */
 const MOST = 1_000_000;
 
@@ -12,9 +12,11 @@ const MOST = 1_000_000;
 
 /** Of all of them, in letters. */
 const MOST_KEPT = 16_000_000;
-type Known = { pull: string; text: string; used: number };
+type Known = { account: string; pull: string; text: string; used: number };
 /** The one that somebody read last is the last. */
 const kept = new Map<string, Known>();
+/** Another login may not see it. */
+const keyOf = ({ account }: Kea, path: string) => `${account} ${path}`;
 /** A branch moves, and a short name can become that of another commit. */
 const isFixed = (commit: string) => /^[0-9a-f]{40}$/.test(commit);
 
@@ -43,7 +45,7 @@ export async function patch(kea: Kea, name: string, commit?: string, { only = fa
 	if (!only || commit === undefined) {
 		let [from, to] = [base, commit];
 		if (from === undefined || to === undefined) {
-			const heads = await kea.run(HEADS, { path: `${here}/pulls/${number}` });
+			const heads = await kea.run(HEADS, { account: kea.account, path: `${here}/pulls/${number}` });
 			if (heads.code !== 0) throw why(heads);
 			const [newestBase, newest] = heads.output.trim().split("\t");
 			[from, to] = [from ?? newestBase, to ?? newest];
@@ -51,14 +53,14 @@ export async function patch(kea: Kea, name: string, commit?: string, { only = fa
 		path = `${here}/compare/${from}...${to}`;
 		ends = [from, to];
 	}
-	const text = kept.get(path)?.text ?? (await read(kea, path));
-	if (ends.every(isFixed)) keep(path, { pull: `${owner}/${repo}#${number}`, text, used: Date.now() });
+	const text = kept.get(keyOf(kea, path))?.text ?? (await read(kea, path));
+	if (ends.every(isFixed)) keep(keyOf(kea, path), { account: kea.account, pull: `${owner}/${repo}#${number}`, text, used: Date.now() });
 	return text;
 }
 
 async function read(kea: Kea, path: string): Promise<string> {
 	// More than 1 MB: Kea refuses the output.
-	const whole = await kea.run(PATCH, { path }).catch(() => undefined);
+	const whole = await kea.run(PATCH, { account: kea.account, path }).catch(() => undefined);
 	if (whole?.code === 0 && whole.output.length < MOST) return whole.output;
 	if (whole !== undefined && whole.code !== 0 && !/too_large|HTTP 406/.test(whole.output + whole.errors)) throw why(whole);
 	return joined(kea, path);
@@ -70,7 +72,7 @@ const MOST_FILES = 300;
 /** File by file, for a change that GitHub does not give as one patch. Each file stands there, and what has no room or what
  *  GitHub keeps back is named in the place of its lines. */
 async function joined(kea: Kea, path: string): Promise<string> {
-	const ran = await kea.run(EACH_FILE, { path });
+	const ran = await kea.run(EACH_FILE, { account: kea.account, path });
 	if (ran.output === "") throw why(ran);
 	const heads: string[] = [];
 	let [all, count, isCut] = ["", 0, false];

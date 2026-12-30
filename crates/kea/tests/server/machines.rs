@@ -75,7 +75,7 @@ fn two_machines(far: &Home) -> (Near<'_>, Server, u64, u64) {
 }
 
 /// The ID of the Kea of the near machine, after its server began.
-fn id_of(near: &Near) -> String {
+pub fn id_of(near: &Near) -> String {
     let id = fs::read_to_string(near.path.join("state/kea-near/machine")).unwrap();
     id.trim().to_owned()
 }
@@ -667,7 +667,7 @@ pub struct Back<'a> {
     pub near: Near<'a>,
     pub server: Option<Server>,
     /// What `--on` takes there for the near machine.
-    host: String,
+    pub host: String,
 }
 
 impl<'a> Back<'a> {
@@ -1533,7 +1533,7 @@ fn a_client_from_there_is_not_asked_again_and_again() {
 }
 
 /// The far server, started again where `ssh` only leaves a note.
-fn without_ssh(far: &Home, server: Server) -> Server {
+pub fn without_ssh(far: &Home, server: Server) -> Server {
     let socket = server.socket.clone();
     server.kill();
     let folder = far.path.join("no-ssh-of-the-server");

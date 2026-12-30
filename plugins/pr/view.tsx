@@ -2,7 +2,7 @@
 // The rest is one press away, or at GitHub. The memory of the plugin has what stands here (`page.ts`), its state has the
 // comments that wait, and each press runs a command that an agent can run too.
 
-import { Button, call, Card, close, copy, Diff, Field, field, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
+import { Accounts, Button, call, Card, close, copy, Diff, Field, field, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
 
 type When = { day: string; time: string };
 type Label = { name: string; color: string };
@@ -21,7 +21,7 @@ type Thread = {
 type Entry = Said & { is: "comment" | "review"; id?: string; says?: string };
 type Check = { id: string; name: string; workflow: string; state: string; says: string; seconds: number; url: string; has_log: boolean };
 type File = { path: string; added: number; removed: number; change: string; viewed: string };
-type Agent = { pane: number; name: string; has_branch: boolean; computer: string; machine?: string };
+type Agent = { pane: number; name: string; has_branch: boolean };
 type Draft = { id: number; file: string; side: "old" | "new"; line?: number; from?: number; text: string };
 type About = {
 	url: string; title: string; state: string; by: string; age: string; text: string; cut?: true; base: string; branch: string;
@@ -36,11 +36,11 @@ type Open = {
 };
 type Facets = { asks_you: number; yours: number; open: number; repositories: Count[]; authors: Count[]; labels: Count[] };
 type Memory = {
-	computer: string;
+	account: string;
 	list: { words: string; count: number; load: Load; found?: { total: number; pulls: Row[] }; facets?: Facets };
 	open?: Open;
 };
-type State = { drafts: Record<string, { commit: string; all: Draft[] }> };
+type State = { accounts?: Record<string, Record<string, { commit: string; all: Draft[] }>> };
 
 // ---- What the view remembers by itself ----
 
@@ -99,7 +99,6 @@ const signs = {
 	right: "m6 4 4 4-4 4",
 	back: "m10 4-4 4 4 4",
 	more: [3.25, 8, 12.75].map((x) => `M${x + 0.5} 8a.5.5 0 1 1-1 0a.5.5 0 1 1 1 0`).join(""),
-	screen: "M1.75 2.25h12.5v6.5l-2 2H1.75zM5 13.75h6",
 	copy: "M5.5 5.5h8v8h-8zM3 10.5h-.5v-8h8V3",
 	cross: "m4 4 8 8M12 4l-8 8",
 	check: "m3 8 3.5 3.5L13 5",
@@ -275,6 +274,7 @@ const List = ({ list }: { list: Memory["list"] }) => {
 							<Sign is="down" size={14} />
 						</row>
 					))}
+					<Accounts />
 				</row>
 			</col>
 			<Line />
@@ -402,15 +402,12 @@ const taskOf = (open: Open, about: About): { text: string; check?: string } => {
 	if (about.merge === "conflicts") return { text: "The branch of this pull request has conflicts with its base. Mend them on the branch." };
 	return { text: "Look at this pull request, and say what is still to do." };
 };
-const Agents = ({ open, onPick }: { open: Open; onPick: (agent: { pane: number; machine?: string }) => void }) => (
+const Agents = ({ open, onPick }: { open: Open; onPick: (agent: { pane: number }) => void }) => (
 	<>
-		{open.agents.map(({ pane, name, has_branch, computer, machine }) => (
-			<Item key={`${computer} ${pane}`} sign="agent" onPress={once(() => onPick({ pane, ...(machine && { machine }) }))}>
+		{open.agents.map(({ pane, name, has_branch }) => (
+			<Item key={String(pane)} sign="agent" onPress={once(() => onPick({ pane }))}>
 				<Text>{name}</Text>
 				{has_branch && <Text color="quiet">has the branch</Text>}
-				<Space />
-				<Sign is="screen" />
-				<Text color="quiet">{computer}</Text>
 			</Item>
 		))}
 		{open.agents.length === 0 && <Item><Text color="quiet">No agent runs</Text></Item>}
@@ -487,7 +484,7 @@ const ReviewCard = ({ open, about, waiting }: { open: Open; about: About; waitin
 
 const Between = () => <col w="full" py={6}><Line /></col>;
 /** All that the main button does not do. */
-const More = ({ open, about, next, computer }: { open: Open; about: About; next: Next; computer: string }) => {
+const More = ({ open, about, next }: { open: Open; about: About; next: Next }) => {
 	const act = (says: string, sign: SignName, does: () => void) => <Item key={says} onPress={once(does)}><Sign is={sign} color="ink" /><Text>{says}</Text></Item>;
 	const [place, number] = open.pull.split("#");
 	return (
@@ -502,8 +499,6 @@ const More = ({ open, about, next, computer }: { open: Open; about: About; next:
 				{isOpen(about) && about.can_close && act("Close pull request", "cross", () => call("close", { pull: open.pull }))}
 				{about.state === "closed" && about.can_reopen && act("Open again", "pull", () => call("reopen", { pull: open.pull }))}
 			</Rows>
-			<Between />
-			<row px={16} h={30} align="center"><Quiet>{computer}, as {about.you}</Quiet></row>
 		</Card>
 	);
 };
@@ -556,13 +551,16 @@ const Place = ({ open }: { open: Open }) => {
 			<box w={24} h={24} ml={-8} center radius="part" hover="hover" shrink={false} onPress={leave}><Sign is="back" /></box>
 			<rich noWrap items={[{ text: `${place} #${number}${href ? " ↗" : ""}`, color: "quiet", ...(href && { href }) }]} />
 			{open.load.is === "loading" && <Runs />}
+			{/* Later it stands by the button that acts. */}
+			{!open.about && <spacer />}
+			{!open.about && <Accounts />}
 			<Key name="Escape" onPress={leave} />
 		</row>
 	);
 };
 
 /** The same in all tabs, so that the button keeps its place. The title and the tabs stay while one scrolls. */
-const Top = ({ open, about, waiting, computer }: { open: Open; about: About; waiting: number; computer: string }) => {
+const Top = ({ open, about, waiting }: { open: Open; about: About; waiting: number }) => {
 	const next = nextOf(open, about, waiting);
 	const isCode = tab === "code";
 	const main = isCode && isOpen(about) ? <Button main shortcut="r" opens={cardOf("review", open)}>Finish review</Button>
@@ -579,6 +577,7 @@ const Top = ({ open, about, waiting, computer }: { open: Open; about: About; wai
 					<row align="center" gap={8} h={30} shrink={false}>
 						{main}
 						<box w={24} h={24} center radius="part" hover="hover" shrink={false} opens="more"><Sign is="more" color="ink" /></box>
+						<Accounts />
 					</row>
 				</row>
 				<row align="center" px={SIDE} pt={2} wrap>
@@ -592,7 +591,7 @@ const Top = ({ open, about, waiting, computer }: { open: Open; about: About; wai
 			</col>
 			{TABS.map((name, at) => <Key key={name} name={String(at + 1)} onPress={() => { tab = name; }} />)}
 			<Key name="u" onPress={() => call("fresh", { all: true })} />
-			<More open={open} about={about} next={next} computer={computer} />
+			<More open={open} about={about} next={next} />
 			{isOpen(about) && <ReviewCard open={open} about={about} waiting={waiting} />}
 			{next === "merge" && <MergeCard open={open} about={about} />}
 			{next === "agent" && <Card name="agents-main"><Rows><Agents open={open} onPick={(agent) => call("send", { pull: open.pull, ...agent, commit: open.seen, ...taskOf(open, about) })} /></Rows></Card>}
@@ -914,7 +913,7 @@ const Code = ({ open, about, drafts }: { open: Open; about: About; drafts: Draft
 
 // ---- All of it ----
 
-const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; computer: string }) => {
+const Pull = ({ open, drafts }: { open: Open; drafts: Draft[] }) => {
 	const { about, newer } = open;
 	if (!about) {
 		return (
@@ -926,7 +925,7 @@ const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; compute
 	}
 	return (
 		<>
-			<Top open={open} about={about} waiting={drafts.length} computer={computer} />
+			<Top open={open} about={about} waiting={drafts.length} />
 			{/* Always there, so that what is below keeps its place. */}
 			<col shrink={false}>
 				<Trouble load={open.load} />
@@ -947,8 +946,8 @@ const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; compute
 
 export function render(state: State | null, memory: Memory | null) {
 	isClosed = false;
-	// It never goes to another computer.
+	// Only the page of a login has it on another computer, and no pane there.
 	if (memory === null) return <row px={SIDE} py={18}><Quiet>This page shows only on its own computer</Quiet></row>;
-	const { open, list, computer } = memory;
-	return open ? <Pull open={open} drafts={state?.drafts?.[open.pull]?.all ?? []} computer={computer} /> : <List list={list} />;
+	const { open, list, account } = memory;
+	return open ? <Pull open={open} drafts={state?.accounts?.[account]?.[open.pull]?.all ?? []} /> : <List list={list} />;
 }

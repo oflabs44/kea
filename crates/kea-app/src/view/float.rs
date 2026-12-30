@@ -310,7 +310,7 @@ impl Window {
         };
         let within = match pane.id {
             Where::Pane(id) => format!("pane-{}-{}", pane.machine.0, id.0),
-            Where::Page(_) => plugin_page::KEY.to_owned(),
+            Where::Page(..) => plugin_page::KEY.to_owned(),
         };
         let theme = self.theme().on(&self.theme().grounds.floats);
         self.view_in(pane)?.float(typing, within, &theme)

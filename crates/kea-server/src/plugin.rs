@@ -59,6 +59,10 @@ const LONGEST_WORD: usize = 30;
 /// Over a ring: so many lines, each with so many characters. More would not fit above the foot of the sidebar.
 const MOST_LINES: usize = 4;
 const LONGEST_LINE: usize = 40;
+/// The names between which one switches on a page, and the characters of each.
+const MOST_ACCOUNTS: usize = 20;
+const LONGEST_ACCOUNT: usize = 40;
+const NO_NAMES: &str = "'accounts' takes at most 20 different names, each with 1 to 40 characters";
 /// Windows hear of new words only so often, and then of the last ones.
 const WORDS_EACH: Duration = Duration::from_secs(1);
 /// A version that ran so long is started again when its process ends. One that ends sooner would only end again.
@@ -134,9 +138,12 @@ struct Plugin {
     turn: u64,
     /// It kept something so many times, on the disk or in memory.
     kept: u64,
-    /// What it keeps in memory only, as it gave it. It can be private: it never goes to the disk, to the account, or to
-    /// another computer. A line of a plugin has at most 1 MB, so this too.
-    memory: Option<Arc<str>>,
+    /// The names between which one switches on its page, the active one first.
+    accounts: Vec<String>,
+    /// What it keeps in memory only, as it gave it, of each of those and of none. It can be private: it never goes to
+    /// the disk or to the account of Kea, and to another computer only for the page of that name in a window there. A
+    /// line of a plugin has at most 1 MB, so each of them too.
+    memory: BTreeMap<Option<String>, Arc<str>>,
     state: State,
     /// All that run, also an old one that ends its last calls. They end when this is dropped.
     versions: JoinSet<()>,
@@ -176,8 +183,8 @@ struct Version {
     page: Option<PluginPage>,
     /// Of that view too.
     fresh: Option<Fresh>,
-    /// Held while that command runs.
-    refreshes: Arc<Mutex<()>>,
+    /// Held while that command runs, for each account.
+    refreshes: std::sync::Mutex<BTreeMap<Option<String>, Arc<Mutex<()>>>>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -638,19 +645,56 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
 }
 
 /// The same for what is in memory only. With `null`, it is forgotten.
-fn remember(core: &Core, name: &str, turn: u64, value: String) -> Result<(), String> {
-    let mut answers = false;
+fn remember(
+    core: &Core,
+    name: &str,
+    turn: u64,
+    of: Option<String>,
+    value: String,
+) -> Result<(), String> {
+    let mut did = Err(IS_OLD.to_owned());
     core.plugins.all.send_if_modified(|all| {
-        let Some(plugin) = all.get_mut(name) else {
+        let Some(plugin) = all.get_mut(name).filter(|plugin| plugin.is_of(turn)) else {
             return false;
         };
-        answers = plugin.state.version(turn).is_some();
-        if !answers {
+        if let Some(of) = of.as_ref().filter(|of| !plugin.accounts.contains(of)) {
+            let of = harmless(of);
+            did = Err(format!("'{of}' is none of the names that 'accounts' said"));
             return false;
         }
-        plugin.memory = (value != "null").then(|| value.into());
+        match value == "null" {
+            true => plugin.memory.remove(&of),
+            false => plugin.memory.insert(of, value.into()),
+        };
         plugin.kept += 1;
+        did = Ok(());
         true
+    });
+    did
+}
+
+/// The names between which one switches on the page. What is in memory of one that is no more goes with it.
+fn has_accounts(core: &Core, name: &str, turn: u64, names: Vec<String>) -> Result<(), String> {
+    let is_good = |name: &String| {
+        (1..=LONGEST_ACCOUNT).contains(&name.chars().count()) && harmless(name) == *name
+    };
+    let is_there_once = |(at, name): (usize, &String)| !names[..at].contains(name);
+    if names.len() > MOST_ACCOUNTS
+        || !names.iter().all(is_good)
+        || !names.iter().enumerate().all(is_there_once)
+    {
+        return Err(NO_NAMES.to_owned());
+    }
+    let mut answers = false;
+    core.plugins.all.send_if_modified(|all| {
+        let Some(plugin) = all.get_mut(name).filter(|plugin| plugin.is_of(turn)) else {
+            return false;
+        };
+        answers = true;
+        (plugin.memory).retain(|of, _| of.as_ref().is_none_or(|of| names.contains(of)));
+        let is_new = plugin.accounts != names;
+        plugin.accounts = names;
+        is_new
     });
     match answers {
         true => Ok(()),
@@ -1027,7 +1071,7 @@ async fn load(
             view,
             page,
             fresh,
-            refreshes: Arc::default(),
+            refreshes: Default::default(),
         });
     });
     let name = name.to_owned();
@@ -1041,6 +1085,11 @@ fn starts_again(core: Arc<Core>, name: String, folder: Text, needs: Needs) {
 }
 
 impl Plugin {
+    /// Whether the version of this load is the one that answers.
+    fn is_of(&self, turn: u64) -> bool {
+        self.state.answers().is_some_and(|own| own.turn == turn)
+    }
+
     fn change(&mut self, change: impl FnOnce(State) -> State) {
         self.state = change(std::mem::replace(&mut self.state, State::Starting));
     }
@@ -1060,7 +1109,8 @@ impl Plugins {
                 commands: Vec::new(),
                 turn,
                 kept: 0,
-                memory: None,
+                accounts: Vec::new(),
+                memory: BTreeMap::new(),
                 state: State::Starting,
                 versions: JoinSet::new(),
             };

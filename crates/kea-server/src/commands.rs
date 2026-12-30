@@ -749,6 +749,8 @@ fields! {
     struct PageShow {
         /// `board`, `settings`, or the name of a plugin with a page
         page: String,
+        /// Switch the page of a plugin to this name, on whichever connected computer it is. Only the person does this
+        account: Option<String>,
     }
 
     struct ClosedTab {
@@ -4992,8 +4994,29 @@ async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>,
     Ok(ShownPane { tab }.into())
 }
 
+/// Whether nothing says that a program calls for an agent. Who is not known, or is on another computer, is no person. A
+/// guard against mistakes, as [`resume::agent_that_calls`]: this one asks for the whole pane, also behind a shell.
+fn can_be_person(core: &Core) -> bool {
+    if Caller::chain().is_empty() || resume::agent_that_calls(core).is_some() {
+        return false;
+    }
+    let pane = crate::plugin::caller(core);
+    !pane.is_some_and(|pane| core.look(|model| model.says_status(pane)))
+}
+
 async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, Refusal> {
-    let page = args.page;
+    let PageShow { page, account } = args;
+    if account.is_some() {
+        if matches!(&page[..], "board" | "settings") {
+            return refuse(Reason::InvalidParams, format!("'{page}' has no accounts"));
+        }
+        // What the person presses there acts with it, so they must know which one it is.
+        if !can_be_person(&core) {
+            let why = "only the person switches the account of a page. An agent names one to the commands of the \
+                       plugin, such as with `--account`";
+            return refuse(Reason::InvalidParams, why);
+        }
+    }
     let has_page = |view: &PluginView| view.plugin == page && view.page.is_some();
     let is_there = matches!(&page[..], "board" | "settings")
         || core.look(|model| model.views.iter().any(has_page));
@@ -5003,12 +5026,12 @@ async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, R
         );
         return refuse(Reason::InvalidParams, why);
     }
-    core.shows_page(Some(page));
+    core.shows_page(Some(page), account);
     Ok(Nothing {}.into())
 }
 
 async fn page_close(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
-    core.shows_page(None);
+    core.shows_page(None, None);
     Ok(Nothing {}.into())
 }
 

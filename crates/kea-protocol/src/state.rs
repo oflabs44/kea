@@ -1218,6 +1218,10 @@ pub struct PluginView {
     /// While a window shows it, it asks for `plugin.fresh` each time that so many seconds went by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every: Option<u64>,
+    /// The names between which a person switches on the page, the active one first. With some, a window on another
+    /// computer can show the page too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
 }
 
 /// How the page of a plugin stands in the foot of the sidebar.

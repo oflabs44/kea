@@ -741,25 +741,8 @@ impl Window {
         let theme = &self.theme.on(&self.theme.grounds.floats);
         let lines = self.whose_lines().into_iter().enumerate();
         let lines = lines.map(|(at, (of, name))| {
-            let check = (of == page.of)
-                .then(|| rune::icon(&CHECK, layout::icon::SMALL).color(rgb(theme.ink)));
-            let line = row()
-                .role("menuitemradio")
-                .label(name.clone())
-                .h(layout::SMALL_BUTTON)
-                .pl(6.0)
-                .pr(12.0)
-                .gap(6.0)
-                .items_center()
-                .radius(round::PART)
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut Window| s.pick_whose(Some(at)))
-                .child(el().size(16.0, 16.0).center().children(check))
-                .child(text(name).font(theme.font).color(rgb(theme.ink)).nowrap());
-            match at == nth {
-                true => line.fill(ground::chosen(theme)),
-                false => line.hover_fill(ground::hover(theme)),
-            }
+            let line = choice(name, of == page.of, at == nth, theme);
+            line.on_press(move |s: &mut Window| s.pick_whose(Some(at)))
         });
         let menu = col().key("tasks-whose-menu").role("menu").padding(4.0);
         let menu = floating(menu.children(lines.collect::<Vec<_>>()), theme);
@@ -1532,6 +1515,27 @@ pub fn project_of(machines: &[Machine], id: On<u64>, task: &Task) -> String {
     match at.filter(|at| *at != HERE) {
         Some(at) => format!("{project}, {}", machines[at.0].name),
         None => project.to_owned(),
+    }
+}
+
+/// A row of a small list below a name, such as the projects. `is_at`: the keys are on it.
+pub fn choice(name: String, is_chosen: bool, is_at: bool, theme: &Theme) -> El {
+    let check = is_chosen.then(|| rune::icon(&CHECK, layout::icon::SMALL).color(rgb(theme.ink)));
+    let line = row()
+        .role("menuitemradio")
+        .label(name.clone())
+        .h(layout::SMALL_BUTTON)
+        .pl(6.0)
+        .pr(12.0)
+        .gap(6.0)
+        .items_center()
+        .radius(round::PART)
+        .cursor(rune::Cursor::Pointer)
+        .child(el().size(16.0, 16.0).center().children(check))
+        .child(text(name).font(theme.font).color(rgb(theme.ink)).nowrap());
+    match is_at {
+        true => line.fill(ground::chosen(theme)),
+        false => line.hover_fill(ground::hover(theme)),
     }
 }
 

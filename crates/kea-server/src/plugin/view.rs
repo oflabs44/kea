@@ -14,7 +14,7 @@ use base64::prelude::BASE64_STANDARD;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, PluginView};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -27,6 +27,7 @@ pub use still::{Looks, still};
 use super::manifest::read_picture;
 use super::{Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;
+use crate::hears::Hears;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -41,6 +42,21 @@ const ANSWER: &str = "plugin.answer";
 const FRESH: &str = "plugin.fresh";
 /// What only the window does, as with [`crate::comments::SEND`].
 pub const OF_THE_WINDOW: [&str; 3] = [PRESS, SHOWS, FRESH];
+const OF_A_PAGE: [&str; 6] = [VIEW, PICTURE, ANSWER, PRESS, SHOWS, FRESH];
+/// The argument of a command that says for whom it works.
+const ACCOUNT: &str = "account";
+
+/// Whether this asks for the page of an account, which the person switched to. A window on another computer may.
+pub fn is_of_an_account(command: &str, args: &Object) -> bool {
+    OF_A_PAGE.contains(&command) && args.get(ACCOUNT).is_some_and(Value::is_string)
+}
+
+/// Takes out what goes only to a window, when somebody else on another computer asks.
+pub fn without_memory(command: &str, args: &mut Object) {
+    if command == VIEW {
+        args.remove("memory");
+    }
+}
 
 /// It is in the same folder as `kea`.
 const APP: &str = "kea-app";
@@ -78,9 +94,11 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
         /// The number of the load whose code you have. Then the code comes only when it is another one
         has: Option<u64>,
-        /// Also what the plugin keeps in memory only. A window asks for it only on its own computer
+        /// Also what the plugin keeps in memory only. A window on another computer gets only that of an account
         memory: Option<bool>,
     }
     struct View {
@@ -102,6 +120,8 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
         /// The file, from the folder of the plugin
         name: String,
     }
@@ -114,6 +134,8 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
         /// The command of its plugin, without the name of the plugin
         command: String,
         /// The arguments, as a JSON object
@@ -124,6 +146,8 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
         /// The command of its plugin, without the name of the plugin. One that changes something is refused
         command: String,
         /// The arguments, as a JSON object
@@ -134,6 +158,8 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
     }
     struct Did {
         /// What the plugin answered
@@ -144,6 +170,8 @@ fields! {
         pane: Option<PaneRef>,
         /// In place of a pane: the plugin whose view is a page
         plugin: Option<String>,
+        /// With `plugin`: the name that the page is switched to
+        account: Option<String>,
         /// The number of the load that it shows
         load: u64,
         /// The number of what the plugin kept, as the view has it
@@ -201,17 +229,44 @@ fn plugin_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, String), Refusal> {
     })
 }
 
-/// The same for a pane or a page. A page belongs to no project, so its plugin is off nowhere.
+/// Where a view is.
+struct Place {
+    /// `None`: it is a page.
+    pane: Option<PaneId>,
+    plugin: String,
+    /// Of a page, the name that a person switched it to.
+    account: Option<String>,
+}
+
+/// A page belongs to no project, so its plugin is off nowhere.
 fn shown_in(
     core: &Core,
     pane: Option<PaneRef>,
     plugin: Option<String>,
-) -> Result<(Option<PaneId>, String), Refusal> {
-    match (pane, plugin) {
-        (Some(pane), None) => plugin_of(core, &pane).map(|(pane, plugin)| (Some(pane), plugin)),
-        (None, Some(plugin)) => Ok((None, plugin)),
-        _ => refuse(Reason::InvalidParams, "either `pane` or `plugin`"),
+    account: Option<String>,
+) -> Result<Place, Refusal> {
+    let (pane, plugin) = match (pane, plugin) {
+        (Some(pane), None) if account.is_none() => {
+            plugin_of(core, &pane).map(|(pane, plugin)| (Some(pane), plugin))?
+        }
+        (None, Some(plugin)) => (None, plugin),
+        _ => {
+            let why = "either `pane` or `plugin`, and `account` only with `plugin`";
+            return refuse(Reason::InvalidParams, why);
+        }
+    };
+    if let Some(account) = &account {
+        let all = core.plugins.all.borrow();
+        if !(all.get(&plugin)).is_some_and(|plugin| plugin.accounts.contains(account)) {
+            let why = format!("{} is not signed in here any more", harmless(account));
+            return refuse(Reason::Plugin, why);
+        }
     }
+    Ok(Place {
+        pane,
+        plugin,
+        account,
+    })
 }
 
 /// The view of the version that answers, or why there is none, for the person who looks at the pane.
@@ -255,39 +310,59 @@ async fn view(core: Arc<Core>, asks: Which) -> Result<Answer<View>, Refusal> {
     let Which {
         pane,
         plugin,
+        account,
         has,
         memory,
     } = asks;
-    let (_, plugin) = shown_in(&core, pane, plugin)?;
+    let place = shown_in(&core, pane, plugin, account)?;
+    let Place {
+        plugin, account, ..
+    } = place;
     until_decided(&core, &plugin).await;
     // The number first: a state that is newer than it only comes twice.
     let (load, count, code) = found(&core, &plugin)?;
     let state = now(&core, &plugin).await;
-    let memory = (memory == Some(true)).then(|| in_memory(&core, &plugin));
+    let memory = (memory == Some(true)).then(|| match &account {
+        // The connection takes `memory` out for whoever is on another computer and is no window.
+        Some(_) => memory_of(&core, &plugin, account.as_ref()),
+        None => in_memory(&core, &plugin),
+    });
+    let memory = memory.flatten().map(|memory| {
+        Hears::caller_gets_less(&core, &memory).unwrap_or_else(|| memory.to_string())
+    });
     Ok(View {
         plugin,
         load,
         kept: count,
         code: (has != Some(load)).then(|| code.to_string()),
         state: state.or_else(|why| refuse(Reason::System, why))?,
-        memory: memory.flatten().map(|memory| memory.to_string()),
+        memory,
     }
     .into())
 }
 
-/// What the plugin keeps in memory only, for whoever asks now. It never goes to another computer.
+/// What the plugin keeps in memory only, for whoever asks now and names no account. It never goes to another computer.
 fn in_memory(core: &Core, plugin: &str) -> Option<Arc<str>> {
-    memory_of(core, plugin).filter(|_| Caller::is_here())
+    memory_of(core, plugin, None).filter(|_| Caller::is_here())
 }
 
 /// Whether the words of a window can have something that the caller must not get.
 fn hides_memory(core: &Core, plugin: &str) -> bool {
-    !Caller::is_here() && memory_of(core, plugin).is_some()
+    !Caller::is_here() && has_memory(core, plugin)
 }
 
-/// Only for the server itself.
-fn memory_of(core: &Core, plugin: &str) -> Option<Arc<str>> {
-    core.plugins.all.borrow().get(plugin)?.memory.clone()
+fn has_memory(core: &Core, plugin: &str) -> bool {
+    let all = core.plugins.all.borrow();
+    all.get(plugin)
+        .is_some_and(|plugin| !plugin.memory.is_empty())
+}
+
+/// Only for the server itself. Without an account, that of the active one, where each window begins.
+fn memory_of(core: &Core, plugin: &str, account: Option<&String>) -> Option<Arc<str>> {
+    let all = core.plugins.all.borrow();
+    let plugin = all.get(plugin)?;
+    let account = account.or(plugin.accounts.first());
+    plugin.memory.get(&account.cloned()).cloned()
 }
 
 /// What the server says of a view that cannot be drawn with what is in memory. The words of the error can have a part of
@@ -306,7 +381,7 @@ async fn now(core: &Core, plugin: &str) -> Result<String, String> {
 }
 
 async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>, Refusal> {
-    let (_, plugin) = shown_in(&core, asks.pane, asks.plugin)?;
+    let Place { plugin, .. } = shown_in(&core, asks.pane, asks.plugin, asks.account)?;
     let folder = (core.plugins.all.borrow().get(&plugin)).map(|plugin| plugin.folder.clone());
     let Some(folder) = folder else {
         return refuse(Reason::Plugin, format!("The plugin {plugin} is not here"));
@@ -320,74 +395,91 @@ async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>,
 
 /// Nobody presses anything for it, so it is only for a command that changes nothing.
 async fn answer(core: Arc<Core>, asks: Asked) -> Result<Answer<Did>, Refusal> {
-    let (pane, plugin) = shown_in(&core, asks.pane, asks.plugin)?;
-    let text = answer_of(&core, pane, &plugin, &asks.command, &asks.args).await?;
+    let place = shown_in(&core, asks.pane, asks.plugin, asks.account)?;
+    let text = answer_of(&core, &place, &asks.command, &asks.args).await?;
     Ok(Did { text }.into())
 }
 
 async fn answer_of(
     core: &Core,
-    pane: Option<PaneId>,
-    plugin: &str,
+    place: &Place,
     command: &str,
     args: &str,
 ) -> Result<String, Refusal> {
+    let plugin = &place.plugin;
     if (core.plugins.describe(&format!("{plugin}.{command}"))).is_some_and(|own| own.changes) {
         let why = format!(
             "'{plugin} {command}' changes something, so a view runs it only when somebody presses"
         );
         return refuse(Reason::InvalidParams, why);
     }
-    run(core, pane, plugin, command, args).await
+    run(core, place, command, args).await
 }
 
 async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
-    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
-    let text = run(&core, pane, &plugin, &args.command, &args.args).await?;
+    let place = shown_in(&core, args.pane, args.plugin, args.account)?;
+    let text = run(&core, &place, &args.command, &args.args).await?;
     Ok(Did { text }.into())
 }
 
-/// The pane or the page says whose command it is, so a view reaches those of its own plugin only.
-async fn run(
-    core: &Core,
-    pane: Option<PaneId>,
-    plugin: &str,
-    command: &str,
-    args: &str,
-) -> Result<String, Refusal> {
+/// The pane or the page says whose command it is, so a view reaches those of its own plugin only. The page says the
+/// account too, so a view never acts with another one than the person sees.
+async fn run(core: &Core, place: &Place, command: &str, args: &str) -> Result<String, Refusal> {
+    let Place {
+        pane,
+        plugin,
+        account,
+    } = place;
     let Some(own) = core.plugins.describe(&format!("{plugin}.{command}")) else {
         let why = format!("{plugin} has no command '{command}'");
         return refuse(Reason::UnknownCommand, why);
     };
-    let Ok(args) = serde_json::from_str::<Object>(args) else {
+    let Ok(mut args) = serde_json::from_str::<Object>(args) else {
         return refuse(Reason::InvalidParams, "`args` is not a JSON object");
     };
-    let mut answer = core.plugins.call(own, args, pane).await?.result;
+    let named = args.get("pane").and_then(Value::as_u64);
+    if named.is_some_and(|named| !Hears::caller_has_pane(core, named)) {
+        return refuse(Reason::NoSuchPane, "there is no such pane");
+    }
+    if let Some(account) = account {
+        if !own.args.iter().any(|arg| arg.name == ACCOUNT) {
+            let why = format!(
+                "'{plugin} {command}' takes no `{ACCOUNT}`, so it is not for a page that has some"
+            );
+            return refuse(Reason::InvalidParams, why);
+        }
+        args.insert(ACCOUNT.to_owned(), json!(account));
+    }
+    let mut answer = core.plugins.call(own, args, *pane).await?.result;
     Ok(match answer.remove("text") {
-        Some(Value::String(text)) => text,
+        Some(Value::String(text)) => Hears::caller_gets_less(core, &text).unwrap_or(text),
         _ => String::new(),
     })
 }
 
 /// The window does not wait for it: what is new comes with the state.
 async fn fresh(core: Arc<Core>, args: Shows) -> Result<Answer<Nothing>, Refusal> {
-    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
+    let place = shown_in(&core, args.pane, args.plugin, args.account)?;
     let asks = {
         let all = core.plugins.all.borrow();
-        let version = all.get(&plugin).and_then(|plugin| plugin.state.answers());
+        let version = all
+            .get(&place.plugin)
+            .and_then(|plugin| plugin.state.answers());
         version.and_then(|version| {
+            let mut all = (version.refreshes.lock()).unwrap_or_else(PoisonError::into_inner);
+            let runs = all.entry(place.account.clone()).or_default().clone();
             // Another window asked for it just before.
-            let runs = version.refreshes.clone().try_lock_owned().ok()?;
+            let runs = runs.try_lock_owned().ok()?;
             Some((version.turn, version.fresh.clone()?.command, runs))
         })
     };
     if let Some((turn, command, runs)) = asks {
         tokio::spawn(async move {
-            let ran = run(&core, pane, &plugin, &command, "{}").await;
+            let ran = run(&core, &place, &command, "{}").await;
             drop(runs);
             if let Err(Refusal { why, .. }) = ran {
                 (core.plugins).fails_by_itself(
-                    &plugin,
+                    &place.plugin,
                     turn,
                     harmless(&format!("{command}: {why}")),
                 );
@@ -398,7 +490,7 @@ async fn fresh(core: Arc<Core>, args: Shows) -> Result<Answer<Nothing>, Refusal>
 }
 
 async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal> {
-    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
+    let Place { pane, plugin, .. } = shown_in(&core, args.pane, args.plugin, args.account)?;
     let says = match (args.words, args.wrong) {
         (Some(words), None) if words.len() <= MOST_WORDS => Says::Words(words),
         (None, Some(why)) if why.len() <= MOST_WORDS => Says::Wrong(why),
@@ -408,7 +500,7 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
         }
     };
     if let Says::Wrong(why) = &says {
-        let why = match memory_of(&core, &plugin).is_some() {
+        let why = match has_memory(&core, &plugin) {
             true => only_place(why),
             false => harmless(why),
         };
@@ -504,8 +596,7 @@ async fn check(
     command.arg("--check-view").env_clear().kill_on_drop(true);
     (command.stdin(Stdio::piped()).stdout(Stdio::piped())).stderr(Stdio::null());
     sys::leave_no_core(command.as_std_mut());
-    let asks = serde_json::json!({ "code": code, "states": states, "memory": memory.as_deref() })
-        .to_string();
+    let asks = json!({ "code": code, "states": states, "memory": memory.as_deref() }).to_string();
     let checks = async {
         let mut child = command.spawn()?;
         let mut to = child.stdin.take().expect("it is a pipe");
@@ -561,11 +652,11 @@ pub async fn check_new(
     folder: &Path,
 ) -> Result<Vec<String>, String> {
     let nothing = "null".to_owned();
-    let memory = memory_of(core, name);
+    let memory = memory_of(core, name, None);
     let mut states = vec![nothing.clone()];
     let state = Some(now(core, name).await?);
     states.extend(state.filter(|state| *state != nothing || memory.is_some()));
-    let is_private = memory.is_some();
+    let is_private = has_memory(core, name);
     match check(core, code, states, memory, Some(folder)).await {
         Checked::Words(_) => Ok(Vec::new()),
         Checked::Wrong(why) if is_private => Err(only_place(&why)),
@@ -590,10 +681,11 @@ pub(super) async fn tell(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<Str
                     plugin: name.clone(),
                     load: version.turn,
                     kept: plugin.kept,
-                    memory: plugin.memory.is_some(),
+                    memory: !plugin.memory.is_empty(),
                     off: plugin.off.clone(),
                     page: version.page.clone(),
                     every: version.fresh.as_ref().map(|fresh| fresh.every),
+                    accounts: plugin.accounts.clone(),
                 })
             })
             .collect();

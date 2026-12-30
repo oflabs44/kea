@@ -25,6 +25,8 @@ It needs "view": "view.tsx" in plugin.json, and that file:
 - For all projects at once, plugin.json can make the view a page of the window too, in the place of the Board:
   "page": { "title": "Pull requests", "icon": "pull-request" }. The icon is one of pull-request, branch, list,
   chart, clock, inbox, star, globe, box, plugin. Kea draws the head with the title. Look at it in a pane.
+  When background.ts says 'accounts', put one <Accounts /> beside the button that acts: Kea draws the name of the
+  account there, and the way to the others. Without it, the name stands in the head. Draw no switch yourself.
 - A view has no timer. "fresh": { "command": "look", "every": 60 } in plugin.json runs that command when
   somebody opens the view, and each 60 seconds while they look at it. It takes no argument.
 - call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It

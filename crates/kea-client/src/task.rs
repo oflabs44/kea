@@ -545,7 +545,10 @@ impl Task {
             Event::ShowsImage(step) => drop(self.shared.images.0.send(step)),
             Event::Opens { target, is } => drop(self.shared.links.0.send((target, is))),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(Goes::Tab(tab)))),
-            Event::Page { page } => drop(self.shared.shows.send_replace(Some(Goes::Page(page)))),
+            Event::Page { page, account } => {
+                let goes = Goes::Page { page, account };
+                drop(self.shared.shows.send_replace(Some(goes)));
+            }
             Event::Over {
                 stream,
                 reason,

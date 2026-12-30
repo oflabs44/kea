@@ -47,7 +47,7 @@ use crate::links::Base;
 use crate::machine::{HERE, On};
 use crate::order::Did;
 use crate::panel::step;
-use crate::plugin_page::{PageId, on_page};
+use crate::plugin_page::{AccountId, PageId};
 use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
 use crate::window::{FRESH, Hears, Which, Window};
@@ -67,8 +67,8 @@ const MOST_ENDS: u8 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Where {
     Pane(PaneId),
-    /// In the place of the Board.
-    Page(PageId),
+    /// In the place of the Board, and each account has a view of its own there: its texts and what is open.
+    Page(PageId, Option<AccountId>),
 }
 
 /// The view of this pane.
@@ -79,12 +79,14 @@ pub fn in_pane(pane: On<PaneId>) -> On<Where> {
 pub struct View {
     pub id: On<Where>,
     plugin: String,
+    /// Of a page. Each question and each press has it, so that they are for the one that the person sees.
+    account: Option<String>,
     asks: Asks,
     /// The newest code, and the load that it is from.
     code: Option<(u64, String)>,
     /// What the plugin keeps, and how many times it did.
     state: (u64, String),
-    /// What it keeps in memory only. Never of another computer.
+    /// What it keeps in memory only. Of another computer only on the page of an account there.
     memory: Arc<str>,
     shows: Shows,
     runner: Runner,
@@ -233,6 +235,7 @@ impl View {
         View {
             id,
             plugin,
+            account: None,
             asks: Asks::Never,
             code: None,
             state: (0, "null".to_owned()),
@@ -343,7 +346,13 @@ impl View {
     fn named(&self) -> Map<String, Value> {
         match self.id.id {
             Where::Pane(pane) => about(pane),
-            Where::Page(_) => Map::from_iter([("plugin".to_owned(), json!(self.plugin))]),
+            Where::Page(..) => {
+                let mut named = Map::from_iter([("plugin".to_owned(), json!(self.plugin))]);
+                if let Some(account) = &self.account {
+                    named.insert("account".to_owned(), json!(account));
+                }
+                named
+            }
         }
     }
 
@@ -361,7 +370,8 @@ impl View {
         if let Some((load, _)) = &self.code {
             args.insert("has".to_owned(), json!(load));
         }
-        if known.is_some_and(|known| known.memory) && self.id.machine == HERE {
+        let is_for_here = self.id.machine == HERE || self.account.is_some();
+        if known.is_some_and(|known| known.memory) && is_for_here {
             args.insert("memory".to_owned(), json!(true));
         }
         Some(args)
@@ -791,7 +801,7 @@ impl View {
     ) -> El {
         let head = match self.id.id {
             Where::Pane(_) => self.head_line(is_active, typing, theme),
-            Where::Page(_) => None,
+            Where::Page(..) => None,
         };
         let all = col().w_full().h_full().children(head);
         let body = col().key(key(self.id)).w_full().grow(1.0).min_h(0.0);
@@ -827,6 +837,10 @@ impl View {
         all.child(if hears { hovered(body, pane) } else { body })
     }
 
+    pub fn has_accounts(&self) -> bool {
+        parts::has_accounts(self.parts())
+    }
+
     /// As high as all of it, for a picture.
     fn whole<S: Holds>(&self, s: &S, theme: &Theme) -> El {
         let all = col().key(format!("{}-whole", key(self.id))).w_full();
@@ -850,8 +864,10 @@ impl View {
             return None;
         };
         let at = self.at_in_view(is_active);
+        let switch = (self.has_accounts().then(|| s.switch(self.id))).flatten();
         let rows = || {
             let mut drawing = Drawing {
+                switch: switch.clone(),
                 diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
                 ..self.drawing(Layer::View, at, typing, theme)
             };
@@ -864,7 +880,7 @@ impl View {
             rows.children(drawing.all(&drawn.parts))
         };
         // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
-        let version = self.version(at, typing, theme);
+        let version = (self.version(at, typing, theme), switch.clone());
         Some(memo(format!("{}-rows", key(self.id)), version, rows))
     }
 
@@ -956,6 +972,8 @@ impl View {
             widths: &self.widths,
             count: 0,
             sides: INNER,
+            // As the diffs.
+            switch: None,
             // Only the view itself has one.
             diffs: &|_, _, _| el(),
         }
@@ -999,7 +1017,7 @@ fn all_spots(shows: &Shows, is_scrolled: bool) -> Vec<Spot<'_>> {
 fn key(of: On<Where>) -> String {
     match of.id {
         Where::Pane(pane) => format!("view-{}-{}", of.machine.0, pane.0),
-        Where::Page(page) => format!("view-{}-{page:?}", of.machine.0),
+        Where::Page(page, account) => format!("view-{}-{page:?}-{account:?}", of.machine.0),
     }
 }
 
@@ -1029,7 +1047,7 @@ impl Window {
     /// The view that has the keys.
     pub fn focused_view(&self) -> Option<On<Where>> {
         match self.shown_page() {
-            Some(Which::Plugin(page)) => Some(on_page(page)),
+            Some(Which::Plugin(page)) => Some(self.on_page(page)),
             _ => self
                 .focus()
                 .filter(|pane| self.has_view(*pane))
@@ -1045,7 +1063,9 @@ impl Window {
         views.retain(|view| self.still_has(view));
         for (id, plugin) in &shown {
             if !views.iter().any(|view| view.id == *id) {
-                views.push(View::new(*id, plugin.clone()));
+                let mut view = View::new(*id, plugin.clone());
+                view.account = self.account_of(id.id).map(str::to_owned);
+                views.push(view);
             }
         }
         let mut is_new = false;
@@ -1069,7 +1089,11 @@ impl Window {
                 let mut asks = view.named();
                 asks.insert("command".to_owned(), json!(command));
                 asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
-                match self.call("plugin.press", view.id.machine, None, asks) {
+                // Else it is lost on the way, and nobody knows if it was done.
+                let machine = view.id.machine;
+                let is_there = self.machines[machine.0].server.now().is_some();
+                let press = || self.call("plugin.press", machine, None, asks);
+                match is_there.then(press).flatten() {
                     Some(answer) => view.calls.push((answer, took)),
                     None => {
                         view.failed = Some(Failed::Press("Not connected.".to_owned()));
@@ -1084,7 +1108,7 @@ impl Window {
             if let Some(text) = view.copies.take() {
                 let of = match view.id.id {
                     Where::Pane(pane) => Some(view.id.machine.on(pane)),
-                    Where::Page(_) => None,
+                    Where::Page(..) => None,
                 };
                 copies = Some((of, text));
             }
@@ -1101,7 +1125,7 @@ impl Window {
             // One whose plugin went asks once more, and its program ends with the answer.
             let is_gone = match view.id.id {
                 Where::Pane(_) => false,
-                Where::Page(page) => !self.plugin_page(page).is_there,
+                Where::Page(page, _) => !self.plugin_page(page).is_there,
             };
             if !is_gone && !shown.iter().any(|(id, _)| *id == view.id) {
                 continue;
@@ -1180,7 +1204,7 @@ impl Window {
 
     fn shown_views(&self) -> Vec<(On<Where>, String)> {
         if let Some(Which::Plugin(page)) = self.shown_page() {
-            return vec![(on_page(page), self.plugin_page(page).plugin.clone())];
+            return vec![(self.on_page(page), self.plugin_page(page).plugin.clone())];
         }
         let places = self
             .tab()
@@ -1206,7 +1230,9 @@ impl Window {
         }
         let id = match view.id.id {
             Where::Pane(id) => id,
-            Where::Page(_) => return true,
+            // The one from before the window knew an account.
+            Where::Page(page, None) => return self.plugin_page(page).chosen.is_none(),
+            Where::Page(_, Some(_)) => return true,
         };
         let Some(work) = self.machines[view.id.machine.0].server.last() else {
             return true;
@@ -1449,7 +1475,7 @@ impl Window {
     pub fn click_place(&mut self, place: On<Where>, tx: &mut Tx) {
         match place.id {
             Where::Pane(pane) => self.click_pane(place.machine.on(pane), tx),
-            Where::Page(_) => self.hear(Hears::Leader(Leader::Off)),
+            Where::Page(..) => self.hear(Hears::Leader(Leader::Off)),
         }
     }
 

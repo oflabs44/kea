@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kea_client::{Machine, MachineId, Profile, Role, StateCopy};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::PaneId;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home, Server, Way, copy_program, eventually};
+use crate::events::block_on;
+use crate::machines::Back;
 use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::with_project;
@@ -30,17 +33,21 @@ pub fn home_with_node() -> Home {
 }
 
 fn with_node(home: Home) -> Home {
-    let state = home.folder();
-    fs::create_dir_all(&state).unwrap();
-    let private = Command::new("chmod").arg("700").arg(&state).status();
+    gets_node(&home.folder());
+    home
+}
+
+/// `state`: the folder of the profile.
+pub fn gets_node(state: &Path) {
+    fs::create_dir_all(state).unwrap();
+    let private = Command::new("chmod").arg("700").arg(state).status();
     assert!(private.unwrap().success());
-    let own = kea_server::node_of(&state).unwrap();
+    let own = kea_server::node_of(state).unwrap();
     let around = own.parent().unwrap();
     fs::create_dir_all(around).unwrap();
     let private = Command::new("chmod").arg("700").arg(around).status();
     assert!(private.unwrap().success());
     symlink(node().join("bin/node"), own).unwrap();
-    home
 }
 
 /// A plugin whose commands have no arguments.
@@ -2015,7 +2022,7 @@ fn a_view_that_somebody_looks_at_is_kept_fresh_by_one_run_at_a_time() {
     let code = "let runs = 0;
 export const look = async (_, { state }) => {
   await state.set(++runs);
-  if (runs === 2) throw new Error('no network');
+  if (runs > 1) throw new Error('no network');
   await new Promise((done) => setTimeout(done, 1500));
 };";
     fs::write(folder.join("background.ts"), code).unwrap();
@@ -2040,7 +2047,8 @@ export const look = async (_, { state }) => {
     assert_eq!(runs(&mut window), "1");
     eventually("it runs again after the first one", || {
         other.call("plugin.fresh", page()).unwrap();
-        runs(&mut window) == "2"
+        // One that fails is over at once, so the next one can be there already.
+        runs(&mut window) != "1"
     });
     // Nobody waits for its answer, so the list says what went wrong.
     eventually("the list has the error", || {
@@ -2283,6 +2291,206 @@ fn a_plugin_hears_the_pane_of_the_caller() {
         let said = client.call("tool.who", json!({})).unwrap().result;
         assert_eq!(is(&json!(said)), says);
     }
+}
+
+/// The folder of a plugin with a page of two accounts. Each has a secret of its own in memory.
+fn two_accounts(home: &Home) -> String {
+    let code = r#"
+export const start = async ({ accounts, memory }) => {
+	await accounts(["ada", "grace"]);
+	await memory.of("ada").set("OF ADA");
+	await memory.of("grace").set("OF GRACE");
+};
+let ran = [];
+export const act = ({ account = "nobody" }) => { ran.push(account); return ran.join(" "); };
+export const look = ({ account = "nobody" }) => `a patch for ${account}`;
+export const names = ({ names }, { accounts }) => accounts(JSON.parse(names));
+export const stray = (_, { memory }) => memory.of("eve").set("x");"#;
+    let folder = PathBuf::from(write(home, "shop", &[], code));
+    let account = json!({"name": "account", "type": "text", "about": "Test", "optional": true});
+    let manifest = json!({"name": "shop", "about": "Test", "view": "view.tsx",
+        "page": {"title": "Shop"}, "fresh": {"command": "look", "every": 60}, "commands": [
+        {"name": "act", "about": "Test", "changes": true, "args": [account]},
+        {"name": "look", "about": "Test", "args": [account]},
+        {"name": "names", "about": "Test", "args": [{"name": "names", "type": "text", "about": "Test"}]},
+        {"name": "stray", "about": "Test"}]});
+    fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    let view = "export const render = (_, memory) => <text>{memory}</text>;";
+    fs::write(folder.join("view.tsx"), view).unwrap();
+    folder.to_str().unwrap().to_owned()
+}
+
+/// A window anywhere acts with the account that the person sees, and with no other one that the view could name.
+#[test]
+fn a_page_of_an_account_acts_with_it_and_its_memory_goes_only_to_a_window() {
+    let home = home_with_node();
+    let server = home.serve();
+    let added = home.kea(&["plugin", "add", &two_accounts(&home)]);
+    assert!(added.status.success(), "{added:?}");
+    let mut window = server.client();
+    eventually("both have their memory", || {
+        let asks = json!({"plugin": "shop", "account": "grace", "memory": true});
+        let shown = window.call("plugin.view", asks);
+        shown.is_ok_and(|shown| shown.result.get("memory") == Some(&json!("\"OF GRACE\"")))
+    });
+    let press = |client: &mut Client, account: &str| {
+        let asks = json!({"plugin": "shop", "account": account, "command": "act", "args": "{\"account\":\"ada\"}"});
+        client.call("plugin.press", asks)
+    };
+    assert_eq!(press(&mut window, "grace").unwrap().result["text"], "grace");
+    assert_eq!(press(&mut window, "eve").unwrap_err(), Reason::Plugin);
+    let asks = json!({"plugin": "shop", "account": "grace", "command": "look", "args": "{}"});
+    let answer = window.call("plugin.answer", asks).unwrap();
+    assert_eq!(answer.result["text"], "a patch for grace");
+    // Without a name, it is the active one.
+    let asks = json!({"plugin": "shop", "memory": true});
+    let shown = window.call("plugin.view", asks).unwrap().result;
+    assert_eq!(shown["memory"], "\"OF ADA\"");
+
+    // A command from another computer is no window.
+    let near = Near::new(&home, &["pc"]);
+    let asks = [
+        "plugin",
+        "view",
+        "--plugin",
+        "shop",
+        "--account",
+        "grace",
+        "--memory",
+        "--json",
+    ];
+    let said = near.kea(&[&["--on", "pc"], &asks[..]].concat());
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert!(
+        said.contains("\"code\"") && !said.contains("OF GRACE"),
+        "{said}"
+    );
+
+    // One that signs out takes its memory along.
+    home.call(&["shop", "names", r#"["ada"]"#]);
+    home.call(&["shop", "names", r#"["ada","grace"]"#]);
+    let asks = json!({"plugin": "shop", "account": "grace", "memory": true});
+    let shown = window.call("plugin.view", asks).unwrap().result;
+    assert_eq!(shown.get("memory"), None);
+    assert!(
+        home.fails(&["shop", "stray"])
+            .2
+            .contains("none of the names")
+    );
+    for wrong in [r#"["ada","ada"]"#, r#"[""]"#, r#""ada""#] {
+        assert!(
+            home.fails(&["shop", "names", wrong])
+                .2
+                .contains("different names")
+        );
+    }
+}
+
+/// Else the person presses Merge with a login that an agent chose.
+#[test]
+fn only_the_person_switches_the_account_of_a_page() {
+    let home = home_with_node();
+    let server = home.serve();
+    let added = home.kea(&["plugin", "add", &two_accounts(&home)]);
+    assert!(added.status.success(), "{added:?}");
+    eventually("the person switches", || {
+        let switched = home.kea(&["page", "show", "shop", "--account", "grace"]);
+        switched.status.success()
+    });
+    // Also behind a shell of its own. The server hears a moment later that it is one.
+    let kea = env!("CARGO_BIN_EXE_kea");
+    let does = format!(
+        r#"printf '\033]7501;state=working:app=claude\033\'; sh -c '{kea} page show shop && echo shown; until {kea} page show shop --account grace 2>&1 | grep "only the person"; do sleep 0.1; done'; exec sleep 1000"#
+    );
+    home.call(&["project", "new", "--local", "own"]);
+    let pane = home.run(&["tab", "new", "own", "--", "sh", "-c", &does])["pane"].to_string();
+    let says = || {
+        let screen = home.kea(&["pane", "capture", &pane]);
+        String::from_utf8_lossy(&screen.stdout).into_owned()
+    };
+    eventually("the agent is refused", || {
+        says().contains("only the person")
+    });
+    assert!(says().contains("shown"), "{}", says());
+    let (mut far, _) = crate::machines::far_client(&server);
+    let asks = json!({"page": "shop", "account": "grace"});
+    let refused = far.call("page.show", asks);
+    assert_eq!(refused.unwrap_err(), Reason::InvalidParams);
+}
+
+/// Most computers know each other only so. The page can act, so one that may only read has no name to switch to.
+#[test]
+fn a_window_of_a_computer_of_the_account_has_the_page_only_with_the_level_control() {
+    let far = Home::new();
+    let _server = far.serve();
+    let back = Back::new(&far);
+    gets_node(&back.near.path.join("state/kea-near"));
+    let added = back.near.kea(&["plugin", "add", &two_accounts(&far)]);
+    assert!(added.status.success(), "{added:?}");
+    let list = back.near.kea(&["--json", "machine", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let id = list["machines"][0]["identity"].as_str().unwrap().to_owned();
+    let allows = |level: &str| {
+        back.near.settings(&format!(
+            "[machines.pc]\naddresses = [\"pc\"]\nprofile = {:?}\n[allow]\n\"{id}\" = \"{level}\"\n",
+            far.profile()
+        ));
+    };
+    let near = MachineId::try_from(crate::machines::id_of(&back.near));
+    let near = near.ok().unwrap();
+    let profile = Profile::choose(Some(far.profile().into())).unwrap();
+    let mut machine = Machine::of_account(&profile, "The big Mac", &near).unwrap();
+    machine.through(far.socket());
+    block_on(async {
+        let link = machine.wait_for(&near, Role::App, |_| {}).await.unwrap();
+        let connection = link.connection();
+        let mut changes = connection.subscribe_account(None).await.unwrap();
+        let mut copy = StateCopy::default();
+        let has_names = async {
+            while copy
+                .views()
+                .first()
+                .is_none_or(|view| view.accounts.len() < 2)
+            {
+                copy.apply(changes.next().await.unwrap()).unwrap();
+            }
+        };
+        let came = tokio::time::timeout(Duration::from_secs(30), has_names).await;
+        came.expect("the page comes");
+        let calls = |command: &str, args: Value| {
+            let args = args.as_object().unwrap().clone();
+            connection.call(command.to_owned(), args)
+        };
+        let page = |account: Option<&str>| {
+            let mut args = json!({"plugin": "shop", "memory": true});
+            args.as_object_mut()
+                .unwrap()
+                .extend(account.map(|name| ("account".to_owned(), json!(name))));
+            args
+        };
+        let press = || {
+            let args =
+                json!({"plugin": "shop", "account": "grace", "command": "act", "args": "{}"});
+            calls("plugin.press", args)
+        };
+        let shown = calls("plugin.view", page(Some("grace"))).await;
+        assert_eq!(shown.ok().unwrap().result["memory"], "\"OF GRACE\"");
+        assert_eq!(press().await.ok().unwrap().result["text"], "grace");
+        assert!(calls("plugin.view", page(None)).await.is_err());
+
+        allows("read");
+        let has_none = async {
+            while copy.views().iter().any(|view| !view.accounts.is_empty()) {
+                copy.apply(changes.next().await.unwrap()).unwrap();
+            }
+        };
+        // The settings are read with the next change.
+        back.near.kea(&["shop", "names", r#"["grace"]"#]);
+        let went = tokio::time::timeout(Duration::from_secs(30), has_none).await;
+        went.expect("the names go");
+        assert!(calls("plugin.view", page(Some("grace"))).await.is_err());
+        assert!(press().await.is_err());
+    });
 }
 
 /// Such as by the system, when memory is short. One that is broken would only end again and again.

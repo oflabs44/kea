@@ -75,7 +75,11 @@ use task::{Carrier, Job, Listener, Shared};
 pub enum Goes {
     Tab(TabId),
     /// `board`, `settings`, or the name of a plugin. `None`: back from the page that shows.
-    Page(Option<String>),
+    Page {
+        page: Option<String>,
+        /// The page of a plugin switches to it.
+        account: Option<String>,
+    },
 }
 
 /// A command that the server did not do.

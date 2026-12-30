@@ -702,7 +702,12 @@ pub enum Event {
     /// The window of this client goes to this page: `board`, `settings`, or the name of a plugin. Without one, it goes
     /// back from the page that it shows. An older window skips it.
     #[serde(rename = "window.page")]
-    Page { page: Option<String> },
+    Page {
+        page: Option<String>,
+        /// The page of a plugin switches to it, on whichever computer it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
     /// The window of this client does this with an image of a pane.
     #[serde(rename = "window.image")]
     ShowsImage(ImageStep),
