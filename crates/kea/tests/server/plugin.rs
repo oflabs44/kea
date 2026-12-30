@@ -14,7 +14,7 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::PaneId;
 use serde_json::{Value, json};
 
-use crate::client::{Home, Server, Way, copy_program, eventually};
+use crate::client::{Client, Home, Server, Way, copy_program, eventually};
 use crate::messages::{DOES, asks, is_linked};
 use crate::remote::Near;
 use crate::screens::with_project;
@@ -195,7 +195,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `page`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `page`, `fresh`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -243,6 +243,18 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         (
             format!(r#"{{"name":"tool","view":"view.tsx","page":{{"title":" "}},{command}}}"#),
             "one line of 1 to 30 characters",
+        ),
+        (
+            format!(
+                r#"{{"name":"tool","view":"view.tsx","fresh":{{"command":"x","every":60}},{command}}}"#
+            ),
+            "'fresh' needs a command of this plugin that takes no argument",
+        ),
+        (
+            format!(
+                r#"{{"name":"tool","view":"view.tsx","fresh":{{"command":"run","every":1}},{command}}}"#
+            ),
+            "is 10 to 86400 seconds",
         ),
     ];
     for (text, named) in cases {
@@ -1914,6 +1926,54 @@ fn the_page_of_a_plugin_needs_no_project() {
         let refused = window.call("plugin.view", asks).err();
         assert_eq!(refused, Some(Reason::InvalidParams));
     }
+}
+
+/// Two windows can show the same view, and what it waits for can be slow.
+#[test]
+fn a_view_that_somebody_looks_at_is_kept_fresh_by_one_run_at_a_time() {
+    let home = home_with_node();
+    let server = home.serve();
+    let folder = with_view(&home, "sums");
+    let code = "let runs = 0;
+export const look = async (_, { state }) => {
+  await state.set(++runs);
+  if (runs === 2) throw new Error('no network');
+  await new Promise((done) => setTimeout(done, 1500));
+};";
+    fs::write(folder.join("background.ts"), code).unwrap();
+    let manifest = json!({"name": "sums", "about": "Test", "view": "view.tsx",
+        "fresh": {"command": "look", "every": 60}, "commands": [{"name": "look", "about": "Test"}]});
+    fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success(), "{added:?}");
+
+    let (mut window, mut other) = (server.client(), server.client());
+    eventually("the state says how often", || {
+        let views = window.state().views;
+        views.first().and_then(|view| view.every) == Some(60)
+    });
+    let page = || json!({"plugin": "sums"});
+    window.call("plugin.fresh", page()).unwrap();
+    other.call("plugin.fresh", page()).unwrap();
+    let runs =
+        |client: &mut Client| client.call("plugin.view", page()).unwrap().result["state"].clone();
+    eventually("it ran", || runs(&mut window) == "1");
+    other.call("plugin.fresh", page()).unwrap();
+    assert_eq!(runs(&mut window), "1");
+    eventually("it runs again after the first one", || {
+        other.call("plugin.fresh", page()).unwrap();
+        runs(&mut window) == "2"
+    });
+    // Nobody waits for its answer, so the list says what went wrong.
+    eventually("the list has the error", || {
+        let plugin = state(&home, "sums");
+        plugin["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("look: ") && why.contains("no network"))
+    });
+    // Only a person looks at it.
+    let agent = home.fails(&["plugin", "fresh", "--plugin", "sums"]);
+    assert_eq!(agent.1, "invalid_params");
 }
 
 /// A view shows pictures from its own folder, and nothing else that is on the machine.
