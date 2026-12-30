@@ -10,17 +10,22 @@
     "sh -c 'gh run view --repo \"$0\" --job \"$1\" --log-failed | cut -f 3- | tail -c 200000' {repo} {check}",
     "sh -c 'gh run view --repo \"$0\" --job \"$1\" --log | cut -f 3- | tail -c 200000' {repo} {check}",
     "gh run rerun --repo {repo} --job {check}",
-    "kea agent list --json",
-    "kea project list --json",
+    "sh -c 'git -C \"$0\" remote -v | grep -o \"github[.]com.*\"' {folder}",
     "git -C {folder} branch --show-current",
-    "kea message send {pane} {message} --json"
+    "kea machine list --json",
+    "kea agent list --json",
+    "kea agent list --json --on {machine}",
+    "kea project list --json",
+    "kea project list --json --on {machine}",
+    "kea message send {pane} {message} --json",
+    "kea message send {pane} {message} --json --on {machine}"
   ],
   "commands": [
     {
       "name": "list",
       "about": "Find pull requests",
       "args": [
-        { "name": "words", "type": "text", "about": "The search words of GitHub, such as \"is:open review-requested:@me label:bug\". Without a place or a person: your repositories and those of your organisations", "optional": true },
+        { "name": "words", "type": "text", "about": "The search words of GitHub, such as \"is:open review-requested:@me label:bug\". Without a place or a person: yours, those for your review, and those of your projects", "optional": true },
         { "name": "count", "type": "number", "about": "How many, 100 at most. Without it: 25", "optional": true }
       ]
     },
@@ -33,7 +38,7 @@
     },
     {
       "name": "timeline",
-      "about": "What happened there, the oldest first, and the conversations on lines",
+      "about": "Its comments and reviews, the oldest first, and the conversations on lines",
       "args": [
         { "name": "pull", "type": "text", "about": "Such as owner/name#12, or its address" },
         { "name": "before", "type": "text", "about": "The cursor of an entry: the 50 before it", "optional": true }
@@ -74,6 +79,7 @@
       "args": [
         { "name": "pull", "type": "text", "about": "Such as owner/name#12, or its address" },
         { "name": "commit", "type": "text", "about": "Up to this commit. Without it: the newest", "optional": true },
+        { "name": "base", "type": "text", "about": "From this commit. Without it: the newest one of its base", "optional": true },
         { "name": "only", "type": "flag", "about": "Only what this one commit changed" }
       ]
     },
@@ -86,7 +92,7 @@
     },
     {
       "name": "agents",
-      "about": "The agents on this computer, first the one that has the branch",
+      "about": "The agents on this computer and on those that it is connected with, first the one that has the branch",
       "args": [
         { "name": "pull", "type": "text", "about": "Such as owner/name#12, or its address" }
       ]
@@ -210,6 +216,7 @@
         { "name": "pull", "type": "text", "about": "Such as owner/name#12, or its address" },
         { "name": "pane", "type": "number", "about": "The pane of the agent" },
         { "name": "text", "type": "text", "about": "What it should do" },
+        { "name": "machine", "type": "text", "about": "The computer of the pane, when it is another one", "optional": true },
         { "name": "file", "type": "text", "about": "The file that it is about", "optional": true },
         { "name": "line", "type": "number", "about": "The last line", "optional": true },
         { "name": "from", "type": "number", "about": "The first line, when there are several", "optional": true },
@@ -244,7 +251,10 @@
     },
     {
       "name": "fresh",
-      "about": "Read again what the page shows"
+      "about": "Read again what is new of what the page shows",
+      "args": [
+        { "name": "all", "type": "flag", "about": "All of it, also what did not seem to change" }
+      ]
     },
     {
       "name": "newest",
