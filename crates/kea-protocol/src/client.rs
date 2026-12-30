@@ -687,6 +687,9 @@ pub enum Event {
     /// The window of this client goes to this tab. The state with the tab can come later.
     #[serde(rename = "window.shows")]
     Shows { tab: TabId },
+    /// The window of this client does this with an image of a pane.
+    #[serde(rename = "window.image")]
+    ShowsImage(ImageStep),
     /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
     #[serde(rename = "agent.turn")]
     Turn(Turn),
@@ -709,6 +712,38 @@ pub enum Event {
     /// From a newer server. Skip it.
     #[serde(other)]
     Unknown,
+}
+
+/// What a window does with the images of a pane, which it shows large, one at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "does", rename_all = "snake_case")]
+pub enum ImageStep {
+    Open {
+        pane: PaneId,
+        /// As in [`Ask::Image`].
+        image: String,
+    },
+    /// These are for the one that is open.
+    Next,
+    Previous,
+    First,
+    Last,
+    Close,
+    /// From a newer server. Skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// An image that a program shows in its terminal, also one that scrolled away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneImage {
+    /// Its place among those of the pane, from 1. The oldest is the first.
+    pub number: u64,
+    /// As in [`Ask::Image`].
+    pub image: String,
+    /// In pixels, as the program sent it.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The agent in a pane ended a turn, or left its conversation.
@@ -1048,6 +1083,8 @@ pub enum Kind {
     Entry,
     /// A saved conversation: [`crate::conversation::Saved`].
     Conversation,
+    /// An image in a terminal: [`PaneImage`].
+    Image,
     /// A process that the system has: `pid`, `group`, `name`.
     Process,
     /// The whole picture of an editor: its windows that float, the messages, the highlights, and the

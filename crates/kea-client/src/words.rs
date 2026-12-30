@@ -445,6 +445,7 @@ fn value(kind: &Kind, word: &OsString, caller: &Caller) -> Result<Value, &'stati
         | Kind::Task
         | Kind::Entry
         | Kind::Conversation
+        | Kind::Image
         | Kind::PickRow
         | Kind::Process
         | Kind::List(_) => serde_json::from_str(text).map_err(|_| "is not JSON"),
@@ -530,6 +531,7 @@ pub fn kind_name(kind: &Kind) -> String {
         Kind::Task => "task".to_owned(),
         Kind::Entry => "entry".to_owned(),
         Kind::Conversation => "conversation".to_owned(),
+        Kind::Image => "image".to_owned(),
         Kind::PickRow => "row".to_owned(),
         Kind::Program => "program".to_owned(),
         Kind::Environment => "NAME[=VALUE]".to_owned(),
