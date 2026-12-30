@@ -21,6 +21,10 @@ jobs:
         with:
           cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Its own key leaves out the build profiles of Cargo.toml: after a change there, it would restore what
+          # no longer fits, build everything again, and save nothing.
+          key: ${{ hashFiles('Cargo.toml') }}
       - run: just lint
 
   test:
@@ -49,6 +53,10 @@ jobs:
       # Keeps the built dependencies, also the native library of kea-term. After mise, so that its key has the
       # version of Rust.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Its own key leaves out the build profiles of Cargo.toml: after a change there, it would restore what
+          # no longer fits, build everything again, and save nothing.
+          key: ${{ hashFiles('Cargo.toml') }}
       # The tests start workers as services of the user, and fail when there is no systemd for them.
       - name: Start the systemd of this user
         run: |

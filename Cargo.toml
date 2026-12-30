@@ -17,9 +17,14 @@ dbg_macro = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 
-# Without this, Cargo gives crates that a build script shares with Kea another setting in a build, in
-# Clippy, and in a test of one crate. Each then builds libghostty-vt again, for more than a minute.
-[profile.dev.build-override]
+# Less debug information, so that the linker has less to write: a test build takes seconds and not
+# minutes. A backtrace still names file and line in Kea; a debugger shows no variables.
+[profile.dev]
+debug = "line-tables-only"
+
+# Also for what build scripts use, so that it has the same setting in a build, in Clippy, and in a test
+# of one crate. Else each builds libghostty-vt again.
+[profile.dev.package."*"]
 debug = false
 
 [workspace.dependencies]
