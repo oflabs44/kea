@@ -36,6 +36,7 @@ const VIEW: &str = "plugin.view";
 const PRESS: &str = "plugin.press";
 const SHOWS: &str = "plugin.shows";
 const PICTURE: &str = "plugin.picture";
+const ANSWER: &str = "plugin.answer";
 /// What only the window does, as with [`crate::comments::SEND`].
 pub const OF_THE_WINDOW: [&str; 2] = [PRESS, SHOWS];
 
@@ -106,6 +107,14 @@ fields! {
         /// The arguments, as a JSON object
         args: String,
     }
+    struct Asked {
+        /// The pane with the view
+        pane: PaneRef,
+        /// The command of its plugin, without the name of the plugin. One that changes something is refused
+        command: String,
+        /// The arguments, as a JSON object
+        args: String,
+    }
     struct Did {
         /// What the plugin answered
         text: String,
@@ -135,6 +144,11 @@ pub fn add_to(all: &mut Registry) {
         PICTURE,
         "Show a PNG or JPEG from the folder of the plugin whose view is in a pane",
         picture,
+    );
+    all.add_wait(
+        ANSWER,
+        "Show what a command of the plugin whose view is in a pane answers, such as the patch that the view draws",
+        answer,
     );
     all.add_wait(
         PRESS,
@@ -230,23 +244,55 @@ async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>,
     Ok(Picture { picture }.into())
 }
 
-/// The pane says whose command it is, so a view reaches those of its own plugin only.
+/// Nobody presses anything for it, so it is only for a command that changes nothing.
+async fn answer(core: Arc<Core>, asks: Asked) -> Result<Answer<Did>, Refusal> {
+    let (pane, plugin) = plugin_of(&core, &asks.pane)?;
+    let text = answer_of(&core, pane, &plugin, &asks.command, &asks.args).await?;
+    Ok(Did { text }.into())
+}
+
+async fn answer_of(
+    core: &Core,
+    pane: PaneId,
+    plugin: &str,
+    command: &str,
+    args: &str,
+) -> Result<String, Refusal> {
+    if (core.plugins.describe(&format!("{plugin}.{command}"))).is_some_and(|own| own.changes) {
+        let why = format!(
+            "'{plugin} {command}' changes something, so a view runs it only when somebody presses"
+        );
+        return refuse(Reason::InvalidParams, why);
+    }
+    run(core, pane, plugin, command, args).await
+}
+
 async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
     let (pane, plugin) = plugin_of(&core, &args.pane)?;
-    let name = format!("{plugin}.{}", args.command);
-    let Some(command) = core.plugins.describe(&name) else {
-        let why = format!("{plugin} has no command '{}'", args.command);
+    let text = run(&core, pane, &plugin, &args.command, &args.args).await?;
+    Ok(Did { text }.into())
+}
+
+/// The pane says whose command it is, so a view reaches those of its own plugin only.
+async fn run(
+    core: &Core,
+    pane: PaneId,
+    plugin: &str,
+    command: &str,
+    args: &str,
+) -> Result<String, Refusal> {
+    let Some(own) = core.plugins.describe(&format!("{plugin}.{command}")) else {
+        let why = format!("{plugin} has no command '{command}'");
         return refuse(Reason::UnknownCommand, why);
     };
-    let Ok(args) = serde_json::from_str::<Object>(&args.args) else {
+    let Ok(args) = serde_json::from_str::<Object>(args) else {
         return refuse(Reason::InvalidParams, "`args` is not a JSON object");
     };
-    let mut answer = core.plugins.call(command, args, Some(pane)).await?.result;
-    let text = match answer.remove("text") {
+    let mut answer = core.plugins.call(own, args, Some(pane)).await?.result;
+    Ok(match answer.remove("text") {
         Some(Value::String(text)) => text,
         _ => String::new(),
-    };
-    Ok(Did { text }.into())
+    })
 }
 
 async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal> {

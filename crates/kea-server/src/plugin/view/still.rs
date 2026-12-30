@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::{APP, CHECKED_IN, found, now, plugin_of, until_decided};
+use super::{APP, CHECKED_IN, answer_of, found, now, plugin_of, until_decided};
 use crate::core::Core;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -43,6 +43,11 @@ pub struct Looks {
 enum Says {
     Png(String),
     Need(Vec<String>),
+    /// The command whose answer is the patch of its diff.
+    Asks {
+        command: String,
+        args: String,
+    },
     /// The view cannot be drawn.
     Wrong(String),
     /// There is no picture for another reason.
@@ -73,8 +78,8 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
         "height": looks.height,
     });
     let app = core.starter.binary.with_file_name(APP);
-    // The first run says which pictures the view shows, and the second one has them.
-    for _ in 0..2 {
+    // A run says what the view needs, and the next one has it: its pictures, and its patch.
+    for _ in 0..3 {
         let says = run(&app, &asks).await;
         match says.or_else(|why| refuse(Reason::System, why))? {
             Says::Png(png) if png.len() <= MOST => return Ok(png),
@@ -83,6 +88,13 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
                 return refuse(Reason::InvalidParams, why);
             }
             Says::Need(names) => asks["pictures"] = pictures(&folder, names).await,
+            Says::Asks { command, args } => {
+                let answer = answer_of(core, pane, &plugin, &command, &args).await;
+                asks["patch"] = match answer {
+                    Ok(text) => json!({ "text": text }),
+                    Err(refusal) => json!({ "not": harmless(&refusal.why) }),
+                };
+            }
             Says::Wrong(why) => {
                 let why = format!("the view cannot be drawn: {}", harmless(&why));
                 return refuse(Reason::Plugin, why);
@@ -90,7 +102,7 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
             Says::Not(why) => return refuse(Reason::InvalidParams, harmless(&why)),
         }
     }
-    let why = format!("'{APP}' asks for the pictures again and again");
+    let why = format!("'{APP}' asks for the same again and again");
     refuse(Reason::System, why)
 }
 

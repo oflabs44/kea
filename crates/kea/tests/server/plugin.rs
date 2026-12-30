@@ -1718,10 +1718,12 @@ fn the_examples_of_the_guide_run() {
 
 /// A plugin with a view, which adds the numbers that it gets.
 fn with_view(home: &Home, name: &str) -> PathBuf {
-    let code = "export const add = ({ number }, { state }) => state.change((old) => (old ?? 0) + number).then(String);";
+    let code = "export const add = ({ number }, { state }) => state.change((old) => (old ?? 0) + number).then(String);
+export const patch = ({ number }) => `@@ ${number} @@\\n`;";
     let folder = PathBuf::from(write(home, name, &[], code));
     let manifest = json!({"name": name, "about": "Test", "view": "view.tsx", "commands": [
-        {"name": "add", "about": "Test", "args": [{"name": "number", "type": "number", "about": "Test"}]}]});
+        {"name": "add", "about": "Test", "changes": true, "args": [{"name": "number", "type": "number", "about": "Test"}]},
+        {"name": "patch", "about": "Test", "args": [{"name": "number", "type": "number", "about": "Test"}]}]});
     fs::write(folder.join("plugin.json"), manifest.to_string()).unwrap();
     let view = "export const render = (sum) => <text>Sum {sum ?? 0}</text>;";
     fs::write(folder.join("view.tsx"), view).unwrap();
@@ -1757,6 +1759,11 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
         |command: &str| json!({"pane": pane, "command": command, "args": "{\"number\": 5}"});
     let pressed = window.call("plugin.press", press("add")).unwrap();
     assert_eq!(pressed.result["text"], "5");
+    // Nobody presses anything for a patch, so its command changes nothing.
+    let patch = window.call("plugin.answer", press("patch")).unwrap();
+    assert_eq!(patch.result["text"], "@@ 5 @@\n");
+    let refused = window.call("plugin.answer", press("add")).err();
+    assert_eq!(refused, Some(Reason::InvalidParams));
     // Neither those of others, nor those of Kea.
     for command in ["run", "other.run", "../other.run", "pane.close"] {
         let refused = window.call("plugin.press", press(command)).err();
