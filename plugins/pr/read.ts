@@ -203,14 +203,13 @@ function counts(names: string[]): Count[] {
 
 const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
 
-export async function list(kea: Kea, words: string, count: number): Promise<Rows & { you: string }> {
+export async function list(kea: Kea, words: string, count: number): Promise<Rows> {
 	const searches = await searchesOf(kea, words);
 	// GitHub gives 100 at once.
 	const most = Math.min(Math.max(count, 1), 100);
 	const { you, counts, pulls } = await find(kea, searches, most, ROW);
 	const all = pulls.length === 1 ? pulls[0] : sorted(pulls.flat(), words).slice(0, most);
 	return {
-		you,
 		searched: searches.map(({ words }) => words),
 		total: sum(counts),
 		pulls: all.map((pull) => ({
@@ -227,9 +226,6 @@ export async function list(kea: Kea, words: string, count: number): Promise<Rows
 		})),
 	};
 }
-
-/** Who is signed in with `gh`. */
-export const login = async (kea: Kea): Promise<string> => (await graphql(kea, "query { viewer { login } }", {})).viewer.login;
 
 export async function facets(kea: Kea): Promise<Facets> {
 	const every = "is:pr is:open archived:false";
@@ -311,12 +307,11 @@ function mergeOf({ mergeable, mergeStateStatus: is }: any): Pull["merge"] {
 }
 
 /** What is another one when something changed that the page shows. A check that ends changes no time at GitHub. */
-export type Glance = { you: string; commit: string; base: string; updated: string; checks: string; resolved: string; merge: string };
+export type Glance = { commit: string; base: string; updated: string; checks: string; resolved: string; merge: string };
 const GLANCE = `updatedAt state isDraft headRefOid baseRefName reviewDecision mergeable mergeStateStatus ${ROLLUP}
 	resolved: reviewThreads(last: 100) { nodes { isResolved } }`;
 
-const glanceOf = (you: string, pull: any): Glance => ({
-	you,
+const glanceOf = (pull: any): Glance => ({
 	commit: pull.headRefOid,
 	base: pull.baseRefName,
 	updated: pull.updatedAt,
@@ -327,8 +322,7 @@ const glanceOf = (you: string, pull: any): Glance => ({
 
 /** One small question: what `show` would say, only to compare it. */
 export async function glance(kea: Kea, name: string): Promise<Glance> {
-	const { you, pull } = await ask(kea, place(name), GLANCE);
-	return glanceOf(you, pull);
+	return glanceOf((await ask(kea, place(name), GLANCE)).pull);
 }
 
 export const show = async (kea: Kea, name: string): Promise<Pull> => (await showWithGlance(kea, name)).about;
@@ -367,7 +361,7 @@ export async function showWithGlance(kea: Kea, name: string): Promise<{ about: P
 		can_close: pull.viewerCanClose,
 		can_reopen: pull.viewerCanReopen,
 	};
-	return { about, glance: glanceOf(you, pull) };
+	return { about, glance: glanceOf(pull) };
 }
 
 /** What a change needs to know: its ID, and the newest commit. */
@@ -485,14 +479,14 @@ export async function checks(kea: Kea, name: string): Promise<Check[]> {
 	});
 }
 
-const FAILED_LOG = `sh -c 'gh run view --repo "$0" --job "$1" --log-failed | cut -f 3- | tail -c 200000' {repo} {check}`;
-const WHOLE_LOG = `sh -c 'gh run view --repo "$0" --job "$1" --log | cut -f 3- | tail -c 200000' {repo} {check}`;
+const FAILED_LOG = `sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; GH_TOKEN=$t gh run view --repo "$1" --job "$2" --log-failed | cut -f 3- | tail -c 200000' {account} {repo} {check}`;
+const WHOLE_LOG = `sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; GH_TOKEN=$t gh run view --repo "$1" --job "$2" --log | cut -f 3- | tail -c 200000' {account} {repo} {check}`;
 
 /** The steps that failed, or all of them when none did. Without the time before each line and without colours. */
 export async function log(kea: Kea, name: string, check: string): Promise<string> {
 	const { owner, repo } = place(name);
 	for (const line of [FAILED_LOG, WHOLE_LOG]) {
-		const ran = await kea.run(line, { repo: `${owner}/${repo}`, check });
+		const ran = await kea.run(line, { account: kea.account, repo: `${owner}/${repo}`, check });
 		if (ran.output.trim() !== "") return plain(ran.output);
 		// One that never began, such as without money for it: `checks` says why.
 		if (/log not found/.test(ran.errors)) return "";

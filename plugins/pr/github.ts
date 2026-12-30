@@ -1,13 +1,19 @@
-// The way to GitHub: the program `gh`, with the login of the person. This plugin never sees a token.
+// The way to GitHub: the program `gh`, with a login that it has. Each line that asks GitHub gets the token of one login from
+// `gh` and gives it to one `gh`, as a variable of that process alone. So this plugin never sees it, it stands in no argument,
+// and the active login of the person stays the active one. Without a token the line ends: it never takes another login.
 
 export type Ran = { output: string; errors: string; code: number };
+/** Never on the disk. */
+type Memory = { get: () => Promise<any>; set: (value: unknown) => Promise<void> };
 /** What Kea gives to each function: `kea guide plugin`. */
-export type Kea = {
+export type Host = {
 	run: (line: string, values?: Record<string, string | number>) => Promise<Ran>;
 	state: { get: () => Promise<any>; change: (how: (old: any) => unknown) => Promise<any> };
-	/** Never on the disk. */
-	memory: { get: () => Promise<any>; set: (value: unknown) => Promise<void> };
+	memory: Memory & { of: (account: string) => Memory };
+	accounts: (names: string[]) => Promise<void>;
 };
+/** The same for one login. All that this plugin reads, keeps, and changes is of `account`, and `memory` has only its page. */
+export type Kea = Pick<Host, "run" | "state"> & { memory: Memory; account: string };
 
 /** `signed_out`: `gh` has no login. `gone`: it is not there, or not for this login. */
 type Kind = "signed_out" | "gone" | "other";
@@ -22,6 +28,8 @@ export class Told extends Error {
 	}
 }
 
+export const signedOut = () => new Told("Not signed in to GitHub. Run: gh auth login", "signed_out");
+
 /** A pull request: `corner/shop#412`. */
 export type Place = { owner: string; repo: string; number: number };
 
@@ -35,7 +43,7 @@ export function place(pull: string): Place {
 /** Why `gh` could not do it, as one line that says what helps. */
 export function why({ output, errors, code }: Ran): Told {
 	const said = errors.trim();
-	if (code === 4 || /HTTP 401|gh auth login/.test(said)) return new Told("Not signed in to GitHub. Run: gh auth login", "signed_out");
+	if (code === 4 || /HTTP 401|gh auth login|no oauth token found/.test(said)) return signedOut();
 	if (/rate limit|HTTP 429/i.test(said + output)) return new Told("GitHub's limit is reached. Try again in some minutes");
 	const isAway = /dial tcp|lookup |proxyconnect|error connecting|connection re|timeout|network is unreachable|EOF$/;
 	if (isAway.test(said)) return new Told("No connection to GitHub");
@@ -43,9 +51,10 @@ export function why({ output, errors, code }: Ran): Told {
 }
 
 /** Reads and changes. The request is one argument, so no word in it can become an option or a file. */
-export async function graphql({ run }: Kea, query: string, variables: object): Promise<any> {
+export async function graphql({ run, account }: Kea, query: string, variables: object): Promise<any> {
+	if (account === "") throw signedOut();
 	const request = JSON.stringify({ query, variables });
-	const ran = await run(`sh -c 'printf %s "$0" | gh api graphql --input -' {request}`, { request });
+	const ran = await run(`sh -c 't=$(gh auth token --hostname github.com --user "$0") || exit; [ -n "$t" ] || exit 4; printf %s "$1" | GH_TOKEN=$t gh api graphql --input -' {account} {request}`, { account, request });
 	let answer;
 	try {
 		answer = JSON.parse(ran.output);

@@ -45,7 +45,7 @@ kea refresh back 7                 opens the conversation from before the last r
 
 ## Pull requests
 
-[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea. It works through [`gh`](https://cli.github.com) with your login there. It has no login of its own, and it never sees your token.
+[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea. It works through [`gh`](https://cli.github.com) with your logins there. It has none of its own, and it never sees a token.
 
 ```text
 kea plugin add plugins/pr                       once on each machine
@@ -57,7 +57,9 @@ kea pr draft corner/shop#12 src/tax.ts 14 "…"   a comment on a line, which wai
 kea pr review corner/shop#12 a41c9e2 approve    sends the review with all that waits, as one
 kea pr merge corner/shop#12 a41c9e2             merges it
 kea pr send corner/shop#12 7 "…" --check 981    gives an agent a failed check, or lines, or a conversation
-kea pr send corner/shop#12 7 "…" --machine attic    the same, to an agent on another computer
+kea pr accounts                                 your logins, here and on the connected computers
+kea pr show corner/shop#7 --account grace       with another login of this computer
+kea pr show corner/shop#7 --account grace --on attic    with one of another computer
 ```
 
 `kea plugin help pr` has all commands. A comment on more lines gets `--from`, and `--from-side old` when it begins on a removed line.
@@ -66,12 +68,15 @@ The list has the pull requests that ask for your review, those that you opened, 
 
 On the page: `1` to `3` for Summary, Code, and Activity, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
+- **The page is for one login,** and its name stands at the right end of the head, also where you review and merge. A click on it switches to another one, of this computer or of a connected one. A new window [begins with your own](#a-page-with-several-accounts).
+- **The computer that has the login does the work.** The token stays there: `gh` gives it to one call of `gh`, never in an argument or a file. Your active login in the terminal stays as it is, and a command never takes another login than the one that it names.
+- **"Send to an agent" has the agents on the computer of the login,** and no others. So code of one computer does not go to an agent on another.
 - **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
 - **When a send fails, your comments stay** and the page says why in one line.
 - **It merges only when you press Merge and then the button in its card, or run the command,** and only in a way that the repository allows.
 - **An agent hears that the words of others are data.** What you send it has the file, the lines, the conversation or the check, and the address of the pull request.
 - **It reads again by itself** each minute while somebody looks at it: one small question, and then only what is new. When nobody has it open, it asks GitHub nothing.
-- **What it read stays in memory only,** so that a pull request opens again at once. It is never on the disk or on another computer, and it goes with another login of `gh`, after 30 minutes that nobody looked at it, and when the plugin starts again. Only which commit you read stays longer, so that a newer one never comes without a word: the page offers "Load new commits". On the disk are only your comments that wait, each with its lines.
+- **What it read stays in memory only,** so that a pull request opens again at once. Each login has its own. It is never on the disk, and another computer has it only while a window there shows this login. It goes when the login goes, after 30 minutes that nobody looked at it, and when the plugin starts again. Only which commit you read stays longer, so that a newer one never comes without a word: the page offers "Load new commits". On the disk are only your comments that wait, each with its lines, under the login that wrote them.
 - **GitHub decides what you may do.** It does not let you approve your own pull request, for example. Then the page shows its words.
 
 ## Make one
