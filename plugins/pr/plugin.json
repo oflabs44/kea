@@ -101,6 +101,7 @@
         { "name": "line", "type": "number", "about": "The last line, as the patch counts it" },
         { "name": "text", "type": "text", "about": "In Markdown" },
         { "name": "from", "type": "number", "about": "The first line, when there are several", "optional": true },
+        { "name": "from_side", "type": "text", "about": "old or new, when the first line is on the other side", "optional": true },
         { "name": "old", "type": "flag", "about": "The numbers of the old side, for removed lines" },
         { "name": "commit", "type": "text", "about": "The commit that you read. Without it: the newest", "optional": true },
         { "name": "now", "type": "flag", "about": "Send it at once, alone" }
@@ -211,6 +212,7 @@
         { "name": "file", "type": "text", "about": "The file that it is about", "optional": true },
         { "name": "line", "type": "number", "about": "The last line", "optional": true },
         { "name": "from", "type": "number", "about": "The first line, when there are several", "optional": true },
+        { "name": "from_side", "type": "text", "about": "old or new, when the first line is on the other side", "optional": true },
         { "name": "old", "type": "flag", "about": "The numbers of the old side, for removed lines" },
         { "name": "commit", "type": "text", "about": "The commit that you read. Without it: the newest", "optional": true },
         { "name": "thread", "type": "text", "about": "A conversation, from 'timeline'", "optional": true },
@@ -241,8 +243,7 @@
     },
     {
       "name": "fresh",
-      "about": "Read again what the page shows",
-      "changes": true
+      "about": "Read again what the page shows"
     },
     {
       "name": "newest",
@@ -266,5 +267,13 @@
       ]
     }
   ],
-  "view": "view.tsx"
+  "view": "view.tsx",
+  "page": {
+    "title": "Pull requests",
+    "icon": "pull-request"
+  },
+  "fresh": {
+    "command": "fresh",
+    "every": 60
+  }
 }

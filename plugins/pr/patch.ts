@@ -66,7 +66,8 @@ const spelled = (name: string) => (/[\x00-\x1f"\\\x7f]/.test(name) ? JSON.string
 // ---- Lines ----
 
 export type Side = "old" | "new";
-export type Spot = { file: string; side: Side; line: number; from?: number };
+/** `from_side` is there when the first line is on the other side, such as from a removed line to the new one. */
+export type Spot = { file: string; side: Side; line: number; from?: number; from_side?: Side };
 /** With its sign, and its number on each side that has it. */
 type Line = { text: string; old?: number; new?: number };
 
@@ -114,13 +115,13 @@ function named(line: string): string {
 }
 
 /** The lines of a spot, with their signs. GitHub takes a comment only on lines that the patch has. */
-export function quoted(files: Map<string, Line[]>, { file, side, line, from = line }: Spot): string {
+export function quoted(files: Map<string, Line[]>, { file, side, line, from = line, from_side = side }: Spot): string {
 	const lines = files.get(file);
 	if (lines === undefined) throw new Told(`The pull request does not change ${file}`);
-	const at = (number: number) => lines.findIndex((one) => one[side] === number);
-	const [first, last] = [at(from), at(line)];
+	const at = (number: number, side: Side) => lines.findIndex((one) => one[side] === number);
+	const [first, last] = [at(from, from_side), at(line, side)];
 	if (first === -1 || last === -1 || first > last) {
-		throw new Told(`The change of ${file} does not show line ${first === -1 ? from : line} on its ${side} side`);
+		throw new Told(`The change of ${file} does not show line ${first === -1 ? `${from} on its ${from_side}` : `${line} on its ${side}`} side`);
 	}
 	return lines.slice(first, last + 1).map(({ text }) => text).join("\n");
 }
@@ -128,15 +129,16 @@ export function quoted(files: Map<string, Line[]>, { file, side, line, from = li
 /** Where the same words are in a newer patch: the nearest place. A sign can be another one now. */
 export function moved(files: Map<string, Line[]>, spot: Spot, quote: string): Spot | undefined {
 	const lines = files.get(spot.file) ?? [];
+	const { file, side, from_side } = spot;
 	const words = quote.split("\n").map((text) => text.slice(1));
 	const fits = lines.flatMap((_, at) => {
 		const some = lines.slice(at, at + words.length);
-		const [from, line] = [some[0]?.[spot.side], some.at(-1)?.[spot.side]];
+		const [from, line] = [some[0]?.[from_side ?? side], some.at(-1)?.[side]];
 		const isSame = some.length === words.length && some.every(({ text }, n) => text.slice(1) === words[n]);
 		return isSame && from !== undefined && line !== undefined ? [{ from, line }] : [];
 	});
 	const far = ({ line }: { line: number }) => Math.abs(line - spot.line);
 	const best = fits.sort((a, b) => far(a) - far(b))[0];
 	if (best === undefined) return undefined;
-	return { file: spot.file, side: spot.side, line: best.line, ...(best.from !== best.line && { from: best.from }) };
+	return { file, side, line: best.line, ...(from_side && { from_side }), ...((from_side || best.from !== best.line) && { from: best.from }) };
 }

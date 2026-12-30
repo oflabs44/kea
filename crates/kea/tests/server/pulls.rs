@@ -103,6 +103,16 @@ fn a_review_goes_as_one_request_for_the_commit_that_was_read_and_a_failure_keeps
     draft(&["total.ts", "3", "Why?", "--from", "2"]);
     // A removed line that looks like the head of a file.
     draft(&["total.ts", "2", "Good.", "--old"]);
+    // From a removed line to the new ones.
+    draft(&[
+        "total.ts",
+        "3",
+        "Both?",
+        "--from",
+        "2",
+        "--from-side",
+        "old",
+    ]);
     draft(&["gone.ts", "1", "Say \"why\" in $HOME", "--old"]);
     for (file, line) in [("total.ts", "9"), ("other.ts", "1")] {
         let why = home.fails(&["pr", "draft", PULL, file, line, "x"]).2;
@@ -130,7 +140,7 @@ fn a_review_goes_as_one_request_for_the_commit_that_was_read_and_a_failure_keeps
         let said = home.fails(&["pr", "review", PULL, "aaa", "changes"]).2;
         // One line, with no place in the code.
         assert!(said.contains(why) && !said.contains(".ts:"), "{said}");
-        assert_eq!(drafts(&home).len(), 3);
+        assert_eq!(drafts(&home).len(), 4);
     }
     fs::remove_file(home.path.join("says")).unwrap();
 
@@ -146,6 +156,7 @@ fn a_review_goes_as_one_request_for_the_commit_that_was_read_and_a_failure_keeps
     let threads = json!([
         {"path": "total.ts", "side": "RIGHT", "line": 3, "startLine": 2, "startSide": "RIGHT", "body": "Why?"},
         {"path": "total.ts", "side": "LEFT", "line": 2, "body": "Good."},
+        {"path": "total.ts", "side": "RIGHT", "line": 3, "startLine": 2, "startSide": "LEFT", "body": "Both?"},
         {"path": "gone.ts", "side": "LEFT", "line": 1, "body": "Say \"why\" in $HOME"},
     ]);
     let review = json!({"pullRequestId": "PR_1", "commitOID": "aaa", "event": "REQUEST_CHANGES", "body": "Two things", "threads": threads});

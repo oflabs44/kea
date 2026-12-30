@@ -1,7 +1,7 @@
 // The page: a list, and one pull request with four tabs, in the order and the words of GitHub. The state of the plugin
 // has what stands here (`page.ts`), and each press runs a command that an agent can run too.
 
-import { Button, call, Diff, Field, field, Markdown, setField, TextArea, Under } from "@kea/view";
+import { Button, call, Card, close, Diff, Field, field, Head, Item, Key, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
 
 type When = { day: string; time: string };
 type Label = { name: string; color: string };
@@ -47,14 +47,15 @@ type State = {
 // ---- What the view remembers by itself ----
 
 type Tab = "conversation" | "commits" | "checks" | "files";
-type Lines = { file: string; side: "old" | "new"; from: number; to: number };
-/** What lies over the page. Only one at a time. */
-type Over = { is: "none" } | { is: "filter"; name: string } | { is: "review" } | { is: "agents"; name: string };
+type Side = "old" | "new";
+/** `fromSide` is there when the first line is on the other side. */
+type Lines = { file: string; side: Side; from: number; to: number; fromSide?: Side };
 
 let tab: Tab = "conversation";
-let over: Over = { is: "none" };
 let verdict = "comment";
 let method = "";
+/** The pull request and the commit that somebody pressed to merge. The next press does it. */
+let merging = "";
 let writes: Lines | null = null;
 let goes: { file: string; side?: string; line?: number; n: number } | undefined;
 let inView = "";
@@ -74,14 +75,6 @@ const stop = () => {
 	writes = null;
 	setField("say", "");
 };
-const close = () => {
-	over = { is: "none" };
-};
-const isOver = (is: Over["is"], name?: string) => over.is === is && (name === undefined || (over as { name?: string }).name === name);
-const toggle = (next: Over, same: boolean) => {
-	over = same ? { is: "none" } : next;
-};
-
 // ---- Signs ----
 
 const dot = (x: number, y: number) => `M${x + 1.75} ${y}a1.75 1.75 0 1 1-3.5 0a1.75 1.75 0 1 1 3.5 0`;
@@ -134,23 +127,6 @@ const Letter = ({ who, small = false }: { who: string; small?: boolean }) => (
 	<box w={small ? 24 : 36} h={small ? 24 : 36} center fill="floats" radius={small ? "part" : "control"} shrink={false}>
 		<text size={small ? 14 : 16} weight="semibold">{(who[0] ?? "?").toUpperCase()}</text>
 	</box>
-);
-/** Lies over the page. A press beside it closes it. */
-const Card = ({ top, right, left, w, children }: { top: number; right?: number; left?: number; w: number; children?: unknown }) => (
-	<box pin={{ top: 0, left: 0, right: 0, bottom: 0 }} onPress={close}>
-		<col pin={{ top, ...(right !== undefined ? { right } : { left }) }} w={w} maxH={420} scrollY pad={6} gap={1} fill="floats" border="line"
-			radius="group" shadow="floating" onPress={() => {}}>
-			{children}
-		</col>
-	</box>
-);
-const Choice = ({ is, says, quiet, color, onPress }: { is?: boolean; says: string; quiet?: string; color?: string; onPress: () => void }) => (
-	<row key={says} align="center" gap={8} h={32} px={8} radius="control" hover="hover" onPress={onPress}>
-		<box w={14} shrink={false}>{is && <Sign is="check" size={14} color="ink" />}</box>
-		{color && <box w={8} h={8} radius="group" fill={color} shrink={false} />}
-		<text grow={1} truncate noWrap>{says}</text>
-		{quiet && <text color="quiet" size={14} noWrap>{quiet}</text>}
-	</row>
 );
 /** One line above the content. What was there stays. */
 const Trouble = ({ load }: { load: Load }) =>
@@ -239,16 +215,36 @@ const Listed = (row: Row) => {
 	);
 };
 
+const Choices = ({ filter, words }: { filter: Filter; words: string }) => {
+	const now = chosen(filter, words);
+	const { name, begins, alone, of } = filter;
+	const item = ({ says, value, quiet }: Filter["of"][number], short = says) => (
+		<Item key={says} ticked={value === "" ? now.length === 0 : now.some((one) => one.value === value)} onPress={() => find(flipped(words, begins, value, alone))}>
+			<Text>{short}</Text>
+			{quiet && <Space />}
+			{quiet && <Text color="quiet">{quiet}</Text>}
+		</Item>
+	);
+	const ownerOf = (repo: string) => repo.split("/")[0];
+	const owners = begins === "repo" ? [...new Set(of.map(({ says }) => ownerOf(says)))] : [];
+	return (
+		<Menu name={name} many={!alone} {...(of.length > 6 && { filter: `Find a ${name.toLowerCase()}` })}>
+			{owners.map((owner) => <Section key={owner} title={owner}>{of.filter(({ says }) => ownerOf(says) === owner).map((one) => item(one, one.says.slice(owner.length + 1)))}</Section>)}
+			{owners.length === 0 && of.map((one) => item(one))}
+			{of.length === 0 && <Item><Text color="quiet">None in the open ones</Text></Item>}
+		</Menu>
+	);
+};
+
 const List = ({ list }: { list: State["list"] }) => {
 	const { found, facets, load } = list;
 	const all = filters(facets);
-	const open = over.is === "filter" ? all.find(({ name }) => isOver("filter", name)) : undefined;
 	return (
-		<col w="full" minH={open ? 540 : 0}>
+		<col w="full">
 			<col px="edge" pt={8} pb={12} gap={10} shrink={false}>
 				<row align="center" gap={8} h={36} px={10} fill="floats" radius="control">
 					<Sign is="search" />
-					<box grow={1}><Field plain name="words" placeholder={list.words || "Search, such as is:open label:bug"} onEnter={() => find(field("words"))} /></box>
+					<box grow={1}><Field plain name="words" shortcut="/" placeholder={list.words || "Search, such as is:open label:bug"} onEnter={() => find(field("words"))} /></box>
 					{load.is === "loading" && <Runs />}
 					{list.words !== "is:open" && <box pad={4} radius="part" hover="hover" onPress={() => find("is:open")}><Sign is="cross" size={14} /></box>}
 				</row>
@@ -266,8 +262,7 @@ const List = ({ list }: { list: State["list"] }) => {
 					</row>
 					<spacer />
 					{all.map((filter) => (
-						<row key={filter.name} align="center" gap={4} h={28} px={6} radius="part" hover="hover"
-							onPress={() => toggle({ is: "filter", name: filter.name }, isOver("filter", filter.name))}>
+						<row key={filter.name} align="center" gap={4} h={28} px={6} radius="part" hover="hover" opens={filter.name}>
 							{filter.name === "Sort" && <Sign is="sort" />}
 							<text color={chosen(filter, list.words).length > 0 ? "ink" : "quiet"} noWrap>{says(filter, list.words)}</text>
 							<Sign is="down" size={14} />
@@ -293,19 +288,7 @@ const List = ({ list }: { list: State["list"] }) => {
 				)}
 				{!found && load.is === "loading" && <box px="edge" py={16}><Quiet>Asks GitHub</Quiet></box>}
 			</col>
-			{open && (
-				<Card top={88} right={16} w={300}>
-					{open.of.map(({ says, value, quiet, color }) => (
-						<Choice key={says} says={says} quiet={quiet} color={color}
-							is={value === "" ? chosen(open, list.words).length === 0 : chosen(open, list.words).some((one) => one.value === value)}
-							onPress={() => {
-								if (open.alone) close();
-								find(flipped(list.words, open.begins, value, open.alone));
-							}} />
-					))}
-					{open.of.length === 0 && <box pad={8}><Quiet>None in the open ones</Quiet></box>}
-				</Card>
-			)}
+			{all.map((filter) => <Choices key={filter.name} filter={filter} words={list.words} />)}
 		</col>
 	);
 };
@@ -327,50 +310,58 @@ const Pill = ({ state }: { state: string }) => (
 const Branch = ({ children }) => (
 	<box px={6} h={22} center fill="floats" radius="part" shrink={false}><text mono size={14} color="info" noWrap>{children}</text></box>
 );
+const isOpen = ({ state }: About) => state === "open" || state === "draft";
+const leave = () => {
+	stop();
+	call("back");
+};
 const REVIEWS: { is: string; says: string }[] = [
 	{ is: "comment", says: "Comment" },
 	{ is: "approve", says: "Approve" },
 	{ is: "changes", says: "Request changes" },
 ];
 
-const Head = ({ open, about, waiting }: { open: Open; about: About; waiting: number }) => {
-	const isSmall = tab === "files";
-	const tabs: { is: Tab; says: string; sign: SignName; count: number }[] = [
-		{ is: "conversation", says: "Conversation", sign: "talk", count: about.comments },
-		{ is: "commits", says: "Commits", sign: "commit", count: about.commits },
-		{ is: "checks", says: "Checks", sign: "list", count: open.checks.length },
-		{ is: "files", says: "Files changed", sign: "file", count: about.files },
+/** Its corners below lie under the content, as those of a tab of paper. */
+const TabOf = ({ is, says, sign, count, name }: { is: boolean; says: string; sign: SignName; count: number; name: Tab }) => (
+	<box key={name} h={40} mb={-1} clip shrink={false} onPress={() => { tab = name; }}>
+		<row align="center" gap={7} h={48} pb={9} px={12} radius="control" {...(is ? { border: "line", fill: "surface" } : { hover: "hover" })}>
+			<Sign is={sign} color={is ? "ink" : "quiet"} />
+			<text size={15} weight={is ? "semibold" : "regular"} color={is ? "ink" : "quiet"} noWrap>{says}</text>
+			<box px={7} h={20} center fill="floats" radius="group"><text size={14} color="quiet" tabular>{count}</text></box>
+		</row>
+	</box>
+);
+
+const Top = ({ open, about, waiting }: { open: Open; about: About; waiting: number }) => {
+	const isFiles = tab === "files";
+	const tabs: { name: Tab; says: string; sign: SignName; count: number }[] = [
+		{ name: "conversation", says: "Conversation", sign: "talk", count: about.comments },
+		{ name: "commits", says: "Commits", sign: "commit", count: about.commits },
+		{ name: "checks", says: "Checks", sign: "list", count: open.checks.length },
+		{ name: "files", says: "Files changed", sign: "file", count: about.files },
 	];
-	const back = () => {
-		close();
-		writes = null;
-		call("back");
-	};
-	const does = <Button onPress={() => toggle({ is: "review" }, isOver("review"))}>{waiting > 0 ? `Review changes ${waiting}` : "Review changes"}</Button>;
-	const isOpen = about.state === "open" || about.state === "draft";
+	const does = isOpen(about) && <Button shortcut="r" opens="review">{waiting > 0 ? `Review changes ${waiting}` : "Review changes"}</Button>;
+	const short = (
+		<>
+			<Pill state={about.state} />
+			<text size={16} weight="semibold" truncate noWrap shrink minW={0}>{about.title}</text>
+			<text size={16} color="quiet" noWrap shrink={false}>{nameOf(about.pull)}</text>
+			<Space />
+			{open.load.is === "loading" && <Runs />}
+			{does}
+		</>
+	);
 	return (
-		<col shrink={false}>
-			{isSmall ? (
-				<row align="center" gap={8} px="edge" h={44}>
-					<box pad={4} radius="part" hover="hover" onPress={back}><Sign is="back" /></box>
-					<Pill state={about.state} />
-					<text size={16} weight="semibold" truncate noWrap shrink>{about.title}</text>
-					<text size={16} color="quiet" noWrap shrink={false}>{nameOf(about.pull)}</text>
-					<spacer />
-					{open.load.is === "loading" && <Runs />}
-					{isOpen && does}
-				</row>
-			) : (
-				<col px="edge" pt={6} gap={8}>
-					<row align="center" gap={6}>
-						<row align="center" gap={6} h={28} pr={8} radius="part" hover="hover" onPress={back}><Sign is="back" /><Quiet>Pull requests</Quiet></row>
-						<spacer />
-						{open.load.is === "loading" && <Runs />}
-						<box pad={6} radius="part" hover="hover" onPress={() => call("fresh")}><Sign is="again" size={14} /></box>
-					</row>
+		<>
+			{isFiles ? <Head onBack={leave}>{short}</Head> : (
+				<Head onBack={leave}><Text>Pull requests</Text><Space />{open.load.is === "loading" && <Runs />}</Head>
+			)}
+			{!isFiles && <Head scrolled onBack={leave}>{short}</Head>}
+			{!isFiles && (
+				<col px="edge" pt={6} gap={8} shrink={false}>
 					<row align="start" gap={16}>
 						<col grow={1} shrink minW={0} w={0}><rich size={22} lineHeight={30} wrap items={[{ text: about.title, weight: "semibold" }, { text: ` #${about.pull.split("#")[1]}`, color: "quiet", href: about.url }]} /></col>
-						{isOpen && does}
+						{does}
 					</row>
 					<row align="center" gap={8} wrap>
 						<Pill state={about.state} />
@@ -381,39 +372,33 @@ const Head = ({ open, about, waiting }: { open: Open; about: About; waiting: num
 					</row>
 				</col>
 			)}
-			<row align="end" gap={2} px="edge" ml={-10} pt={isSmall ? 0 : 14} wrap>
-				{tabs.map((one) => (
-					<col key={one.is} shrink={false} onPress={() => { close(); tab = one.is; }}>
-						<row align="center" gap={6} h={38} px={10} hover={tab === one.is ? undefined : "hover"} radius="control">
-							<Sign is={one.sign} color={tab === one.is ? "ink" : "quiet"} />
-							<text size={15} weight={tab === one.is ? "semibold" : "regular"} color={tab === one.is ? "ink" : "quiet"} noWrap>{one.says}</text>
-							<box px={7} h={20} center fill="floats" radius="group"><text size={14} color="quiet" tabular>{one.count}</text></box>
-						</row>
-						<box h={2} mx={10} radius="group" fill={tab === one.is ? "active" : undefined} />
-					</col>
-				))}
-				<spacer />
-				<box h={38} center shrink={false}><rich noWrap items={[{ text: `+${about.added}`, color: "done" }, { text: ` −${about.removed}`, color: "failed" }]} /></box>
-			</row>
-			<Line />
-		</col>
+			<col fill="surface" shrink={false} sticky>
+				<row align="end" px="edge" pt={isFiles ? 0 : 14} wrap>
+					{tabs.map((one) => <TabOf {...one} is={tab === one.name} />)}
+					<row grow={1} w={0} minW={0} h={38} align="center" justify="end" clip><rich noWrap items={[{ text: `+${about.added}`, color: "done" }, { text: ` −${about.removed}`, color: "failed" }]} /></row>
+				</row>
+				<Line />
+			</col>
+			{tabs.map(({ name }, at) => <Key key={name} name={String(at + 1)} onPress={() => { tab = name; }} />)}
+			<Key name="u" onPress={() => call("fresh")} />
+		</>
 	);
 };
 
 const Review = ({ open, waiting }: { open: Open; waiting: number }) => {
 	const send = () => {
-		close();
 		call("review", { pull: open.pull, commit: open.seen, verdict, ...(field("review").trim() && { text: field("review") }) });
+		close();
 	};
 	const isOwn = open.about?.by === open.about?.you;
 	return (
-		<Card top={tab === "files" ? 44 : 76} right={16} w={440}>
-			<col pad={8} gap={12}>
+		<Card name="review">
+			<col w="full" pad={8} gap={12}>
 				<TextArea name="review" placeholder="Your review" onSubmit={send} />
 				<col>
 					{REVIEWS.filter(({ is }) => is === "comment" || !isOwn).map(({ is, says }) => (
 						<row key={is} align="center" gap={10} h={30} px={4} radius="part" hover="hover" onPress={() => { verdict = is; }}>
-							<box w={16} h={16} radius="group" center border={verdict === is ? "active" : "quiet"} shrink={false}>{verdict === is && <box w={8} h={8} radius="group" fill="active" />}</box>
+							<box w={16} h={16} radius="group" center border={verdict === is ? "active" : "quiet"} fill={verdict === is ? "active" : undefined} shrink={false}>{verdict === is && <box w={6} h={6} radius="group" fill="surface" />}</box>
 							<text weight={verdict === is ? "medium" : "regular"}>{says}</text>
 						</row>
 					))}
@@ -424,30 +409,26 @@ const Review = ({ open, waiting }: { open: Open; waiting: number }) => {
 	);
 };
 
-/** The agents open right below the button. */
+/** `name` is that of its menu, and no other one on the page has it. */
 const ToAgent = ({ name, open, words, about }: { name: string; open: Open; words: () => string; about: Record<string, unknown> }) => {
-	const is = isOver("agents", name);
 	const send = (pane: number) => {
 		call("send", { pull: open.pull, pane, text: words(), commit: open.seen, ...about });
-		close();
 		if (name === "write") stop();
 	};
 	return (
-		<col gap={6} align="start">
-			<Button onPress={() => toggle({ is: "agents", name }, is)}>Send to an agent</Button>
-			{is && (
-				<col w={300} pad={6} gap={1} fill="floats" border="line" radius="group">
-					{open.agents.map((agent) => (
-						<row key={agent.pane} align="center" gap={8} h={34} px={8} radius="control" hover="hover" onPress={() => send(agent.pane)}>
-							<Sign is="agent" />
-							<text grow={1} truncate noWrap>{agent.name}</text>
-							<text size={14} color="quiet" noWrap>{agent.has_branch ? "Has this branch" : agent.state === "working" ? "Works" : agent.project}</text>
-						</row>
-					))}
-					{open.agents.length === 0 && <box pad={8}><Quiet>No agent runs on this computer</Quiet></box>}
-				</col>
-			)}
-		</col>
+		<>
+			<Button opens={`agents-${name}`}>Send to an agent</Button>
+			<Menu name={`agents-${name}`}>
+				{open.agents.map((agent) => (
+					<Item key={agent.pane} sign="agent" onPress={() => send(agent.pane)}>
+						<Text>{agent.name}</Text>
+						<Space />
+						<Text color="quiet">{agent.has_branch ? "Has this branch" : agent.state === "working" ? "Works" : agent.project}</Text>
+					</Item>
+				))}
+				{open.agents.length === 0 && <Item><Text color="quiet">No agent runs on this computer</Text></Item>}
+			</Menu>
+		</>
 	);
 };
 const MEND = "This check failed. Find out why, and mend it on the branch of the pull request.";
@@ -455,8 +436,8 @@ const MEND = "This check failed. Find out why, and mend it on the branch of the 
 // ---- Conversation ----
 
 const Frame = ({ children }) => <col grow={1} minW={0} border="line" radius="group" clip>{children}</col>;
-const Text = ({ said, url }: { said: { text: string; cut?: true }; url: string }) => (
-	<col gap={8}>
+const Words = ({ said, url }: { said: { text: string; cut?: true }; url: string }) => (
+	<col w="full" gap={8}>
 		{said.text.trim() === "" ? <Quiet>No text</Quiet> : <Markdown>{said.text}</Markdown>}
 		{said.cut && <rich items={[{ text: "Read the rest at GitHub", color: "quiet", href: url }]} />}
 	</col>
@@ -471,7 +452,7 @@ const Post = ({ by, does, when, said, url, more }: { by: string; does: string; w
 				{more && <box px={6} h={20} center fill="hover" radius="part"><text size={14} weight="medium">{more}</text></box>}
 			</row>
 			<Line />
-			<box px={16} pt={12} pb={14}><Text said={said} url={url} /></box>
+			<box px={16} pt={12} pb={14}><Words said={said} url={url} /></box>
 		</Frame>
 	</row>
 );
@@ -487,12 +468,12 @@ const Day = ({ says }: { says: string }) => (
 	</row>
 );
 
-const Small = ({ who, when, tag, children }: { who: string; when?: When; tag?: string; children?: unknown }) => (
+const Small = ({ who, name = who, when, tag, children }: { who: string; name?: string; when?: When; tag?: string; children?: unknown }) => (
 	<row key={`${who}${when?.day}${when?.time}`} gap={10} align="start">
 		<Letter small who={who} />
 		<col grow={1} minW={0} gap={2}>
 			<row gap={8} align="center" h={24}>
-				<Strong>{who}</Strong>
+				<Strong>{name}</Strong>
 				{tag && <box px={6} h={20} center fill="hover" radius="part"><text size={14} weight="medium">{tag}</text></box>}
 				{when && <Quiet>{when.day === "Today" ? "" : `${when.day} `}{when.time}</Quiet>}
 			</row>
@@ -518,7 +499,7 @@ const Talk = ({ thread, open, inFiles = false }: { thread: Thread; open: Open; i
 	return (
 		<col>
 			{(!inFiles || thread.resolved) && (
-				<row align="center" gap={8} h={38} px={16} fill="floats" hover="hover" onPress={thread.resolved ? flip : () => {
+				<row align="center" gap={8} h={38} px={16} {...(inFiles ? { radius: "group" } : { fill: "floats" })} hover="hover" onPress={thread.resolved ? flip : () => {
 					tab = "files";
 					goes = { file: thread.file, side: thread.side, line: thread.line, n: (goes?.n ?? 0) + 1 };
 				}}>
@@ -530,11 +511,11 @@ const Talk = ({ thread, open, inFiles = false }: { thread: Thread; open: Open; i
 			)}
 			{!isFolded && (
 				<col px={16} pt={14} pb={16} gap={12}>
-					{thread.comments.map((said, at) => <Small key={at} who={said.by} when={said}><Text said={said} url={open.about!.url} /></Small>)}
+					{thread.comments.map((said, at) => <Small key={at} who={said.by} when={said}><Words said={said} url={open.about!.url} /></Small>)}
 					<Field name={name} placeholder="Reply" onEnter={send} />
 					<row gap={8} wrap>
 						<Button onPress={() => call("resolve", { pull: open.pull, thread: thread.id, ...(thread.resolved && { not: true }) })}>{thread.resolved ? "Open again" : "Resolve"}</Button>
-						<ToAgent name={thread.id} open={open} words={() => field(name).trim() || "Look into this conversation, and do what it asks."} about={{ thread: thread.id }} />
+						<ToAgent name={thread.id} open={open} words={() => field(name).trim() || "Look into this conversation. Say if its point about the code is right, and propose a change."} about={{ thread: thread.id }} />
 					</row>
 				</col>
 			)}
@@ -570,7 +551,7 @@ const Happened = ({ entry, open }: { entry: Entry; open: Open }) => {
 		return (
 			<col gap={8}>
 				<Event sign={sign} color={color}><Strong>{by}</Strong><Quiet>{does} {time}</Quiet></Event>
-				{!!entry.text?.trim() && <row pl={48}><Frame><box px={16} py={12}><Text said={entry as Said} url={url} /></box></Frame></row>}
+				{!!entry.text?.trim() && <row pl={48}><Frame><box px={16} py={12}><Words said={entry as Said} url={url} /></box></Frame></row>}
 				{threads.map((thread) => <row key={thread.id} pl={48}><Frame><Talk thread={thread} open={open} /></Frame></row>)}
 			</col>
 		);
@@ -621,6 +602,8 @@ const MergeBox = ({ open, about }: { open: Open; about: About }) => {
 	};
 	const way = about.methods.includes(method) ? method : about.methods[0];
 	const can = about.merge === "ready" && about.state === "open" && open.newer === undefined;
+	const what = `${open.pull} ${open.seen}`;
+	const isSure = can && merging === what;
 	const first = (all: string[]) => andOf(all).replace(/^you\b/, "You");
 	return (
 		<row gap={12} align="start">
@@ -632,13 +615,13 @@ const MergeBox = ({ open, about }: { open: Open; about: About }) => {
 				{total > 0 && (
 					<Fact is={failed.length ? "failed" : running ? "running" : "passed"}
 						strong={failed.length ? `${failed.length} of ${plural(total, "check")} failed` : running ? `${running} of ${plural(total, "check")} still ${running === 1 ? "runs" : "run"}` : total === 1 ? "The check passed" : `All ${total} checks passed`}
-						right={failed.length > 0 && <ToAgent name={failed[0].id} open={open} words={() => MEND} about={{ check: failed[0].id }} />}>
+						right={failed.length > 0 && <ToAgent name="failed" open={open} words={() => MEND} about={{ check: failed[0].id }} />}>
 						{(failed.length > 0 || running > 0) && (
 							<col pt={4}>
 								{open.checks.map((check) => (
 									<row key={check.id} align="center" gap={8} minH={28} radius="part" hover="hover" onPress={() => { tab = "checks"; call("read_log", { check: check.id }); }}>
 										<Done is={check.state} />
-										<text shrink truncate noWrap weight={check.state === "failed" ? "medium" : "regular"}>{check.name}</text>
+										<text shrink={false} noWrap weight={check.state === "failed" ? "medium" : "regular"}>{check.name}</text>
 										<text color="quiet" truncate noWrap shrink>{check.state === "failed" && check.says ? check.says : check.seconds > 0 ? seconds(check.seconds) : ""}</text>
 									</row>
 								))}
@@ -648,10 +631,13 @@ const MergeBox = ({ open, about }: { open: Open; about: About }) => {
 				)}
 				<Fact is={merges[about.merge].is} strong={about.state === "draft" ? "It is a draft" : merges[about.merge].says} />
 				<row align="center" gap={8} px={16} py={12} fill="floats" wrap>
-					{way === undefined ? <Quiet>You may not merge here</Quiet> : can
-						? <Button main onPress={() => call("merge", { pull: open.pull, commit: open.seen, method: way })}>{METHODS[way]}</Button>
+					{way === undefined ? <Quiet>You may not merge here</Quiet> : isSure
+						? <Button main onPress={() => { merging = ""; call("merge", { pull: open.pull, commit: open.seen, method: way }); }}>Confirm {METHODS[way].toLowerCase()}</Button>
+						: can
+						? <Button main onPress={() => { merging = what; }}>{METHODS[way]}</Button>
 						: <box h={32} px={14} center radius="control" fill="hover" opacity={0.5}><text weight="medium">{METHODS[way]}</text></box>}
-					{about.methods.length > 1 && about.methods.map((one) => one !== way && (
+					{isSure && <Button onPress={() => { merging = ""; }}>Cancel</Button>}
+					{!isSure && about.methods.length > 1 && about.methods.map((one) => one !== way && (
 						<box key={one} px={8} h={28} center radius="part" hover="hover" onPress={() => { method = one; }}><Quiet>{METHODS[one]}</Quiet></box>
 					))}
 				</row>
@@ -683,7 +669,6 @@ const Aside = ({ about }: { about: About }) => (
 );
 
 const Conversation = ({ open, about }: { open: Open; about: About }) => {
-	const isOpen = about.state === "open" || about.state === "draft";
 	const say = () => {
 		if (field("comment").trim() === "") return;
 		call("comment", { pull: open.pull, text: field("comment") });
@@ -702,14 +687,14 @@ const Conversation = ({ open, about }: { open: Open; about: About }) => {
 						return <col key={at} gap={14}>{isNew && <Day says={entry.day} />}<Happened entry={entry} open={open} /></col>;
 					})}
 					{open.before && <row pl={48}><Button onPress={() => call("older", { not: true })}>Show the newest</Button></row>}
-					{isOpen && <MergeBox open={open} about={about} />}
+					{isOpen(about) && <MergeBox open={open} about={about} />}
 					<row gap={12} align="start">
 						<Letter who={about.you} />
 						<col grow={1} minW={0} gap={10}>
 							<TextArea name="comment" placeholder="Comment" onSubmit={say} />
 							<row gap={8} wrap>
 								<Button onPress={say}>Comment</Button>
-								{isOpen && about.can_close && <Button onPress={() => call("close", { pull: open.pull })}>Close pull request</Button>}
+								{isOpen(about) && about.can_close && <Button onPress={() => call("close", { pull: open.pull })}>Close pull request</Button>}
 								{about.state === "closed" && about.can_reopen && <Button onPress={() => call("reopen", { pull: open.pull })}>Open again</Button>}
 							</row>
 						</col>
@@ -793,7 +778,7 @@ const CheckList = ({ open }: { open: Open }) => {
 							<text size={15} weight="semibold" truncate noWrap>{is.name}</text>
 							<Quiet>{does[is.state]}{is.seconds > 0 ? ` after ${seconds(is.seconds)}` : ""}</Quiet>
 						</col>
-						{is.state === "failed" && <ToAgent name={is.id} open={open} words={() => MEND} about={{ check: is.id }} />}
+						{is.state === "failed" && <ToAgent name="check" open={open} words={() => MEND} about={{ check: is.id }} />}
 						{is.has_log && <Button onPress={() => call("rerun", { pull: open.pull, check: is.id })}>Run again</Button>}
 					</row>
 					<Line />
@@ -818,12 +803,12 @@ const Tree = ({ open, notes }: { open: Open; notes: (file: string) => number }) 
 	const folderOf = (path: string) => path.split("/").slice(0, -1).join("/");
 	const folders = [...new Set(files.map(({ path }) => folderOf(path)))];
 	return (
-		<col w={280} shrink={false}>
+		<col w={280} shrink minW={0} clip>
 			<box pad={8} shrink={false}><Field name="files" placeholder="Filter files" /></box>
 			<col grow={1} minH={0} scrollY px={8} pb={8} gap={1}>
 				{folders.map((folder) => (
 					<col key={folder} gap={1}>
-						{folder && <row align="center" gap={8} h={30} px={8}><Sign is="folder" /><text size={15} color="quiet" truncate noWrap>{folder}</text></row>}
+						{folder !== "" && <row align="center" gap={8} h={30} px={8}><Sign is="folder" /><text size={15} color="quiet" truncate noWrap>{folder}</text></row>}
 						{files.filter(({ path }) => folderOf(path) === folder).map((file) => (
 							<row key={file.path} align="center" gap={8} h={30} pl={folder ? 24 : 8} pr={8} radius="control" fill={inView === file.path ? "chosen" : undefined} hover="hover"
 								onPress={() => { goes = { file: file.path, n: (goes?.n ?? 0) + 1 }; }}>
@@ -841,6 +826,11 @@ const Tree = ({ open, notes }: { open: Open; notes: (file: string) => number }) 
 	);
 };
 
+/** As the commands take them. */
+const linesOf = ({ file, side, from, to, fromSide }: Lines) => ({
+	file, line: to, from, ...(side === "old" && { old: true }), ...(fromSide && { from_side: fromSide }),
+});
+
 const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draft[] }) => {
 	const viewed = open.files.filter((file) => file.viewed === "yes").map(({ path }) => path);
 	const lines = open.threads.filter(({ line, outdated }) => line !== undefined && !outdated);
@@ -849,20 +839,29 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 	const isPart = open.commits.some(({ id }) => id === only);
 	const write = (now: boolean) => {
 		if (writes === null || field("say").trim() === "") return;
-		const { file, side, from, to } = writes;
-		call("draft", { pull: open.pull, file, line: to, text: field("say"), commit: open.seen, ...(from !== to && { from }), ...(side === "old" && { old: true }), ...(now && { now }) });
+		call("draft", { pull: open.pull, text: field("say"), commit: open.seen, ...linesOf(writes), ...(now && { now }) });
 		stop();
 	};
 	return (
 		<row grow={1} minH={0} align="stretch">
 			{hasTree && <Tree open={open} notes={notes} />}
 			{hasTree && <box w={1} fill="line" shrink={false} />}
-			<col grow={1} minW={0}>
-				<row align="center" gap={12} h={44} px="edge" shrink={false}>
+			<col grow={1} w={420} minW={420}>
+				<row align="center" gap={12} minH={44} py={6} px="edge" shrink={false} wrap>
 					<box pad={4} radius="part" hover="hover" onPress={() => { hasTree = !hasTree; }}><Sign is="tree" /></box>
-					{isPart ? <row align="center" gap={6}><text mono size={14}>{only}</text><box pad={4} radius="part" hover="hover" onPress={() => { only = ""; }}><Sign is="cross" size={14} /></box></row> : <Quiet>All commits</Quiet>}
+					<row align="center" gap={4} h={28} px={6} radius="part" hover="hover" opens="commits">
+						<text color="quiet" noWrap mono={isPart}>{isPart ? only : "All commits"}</text>
+						<Sign is="down" size={14} />
+					</row>
+					<Menu name="commits">
+						<Item ticked={!isPart} onPress={() => { only = ""; }}><Text>All commits</Text></Item>
+						{[...open.commits].reverse().map(({ id, title }) => (
+							<Item key={id} ticked={only === id} onPress={() => { only = id; stop(); }}><Text>{title}</Text><Space /><Text color="quiet">{id}</Text></Item>
+						))}
+					</Menu>
 					<spacer />
 					<text color="quiet" noWrap>{viewed.length} of {about.files} viewed</text>
+					<box w={72} h={4} radius="group" fill="floats" clip shrink={false}><box w={Math.round((72 * viewed.length) / Math.max(1, about.files))} h={4} fill="active" /></box>
 					<row fill="floats" radius="control" pad={2} shrink={false}>
 						{[false, true].map((is) => (
 							<box key={String(is)} h={24} px={10} center radius="part" fill={isSplit === is ? "chosen" : undefined} hover="hover" onPress={() => { isSplit = is; }}>
@@ -887,7 +886,7 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 					{!isPart && drafts.filter(({ line }) => line !== undefined).map((draft) => (
 						<Under key={`draft-${draft.id}`} file={draft.file} side={draft.side} line={draft.line}>
 							<col px={14} py={12} gap={8}>
-								<Small who={about.you} tag="Pending"><Markdown>{draft.text}</Markdown></Small>
+								<Small who={about.you} name="you" tag="Pending"><Markdown>{draft.text}</Markdown></Small>
 								<row pl={34}><Button onPress={() => call("undraft", { pull: open.pull, id: draft.id })}>Take away</Button></row>
 							</col>
 						</Under>
@@ -895,12 +894,12 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 					{writes && (
 						<Under key="new" file={writes.file} side={writes.side} line={writes.to}>
 							<col pad={10} gap={10}>
-								<TextArea name="say" placeholder={`Comment on ${placeOf({ from: writes.from, line: writes.to })}`} onSubmit={() => write(false)} />
+								<TextArea name="say" autoFocus placeholder={`Comment on ${placeOf({ from: writes.from, line: writes.to })}`} onSubmit={() => write(false)} />
 								<row gap={8} wrap align="start">
 									<Button main onPress={() => write(false)}>{drafts.length > 0 ? "Add to review" : "Start a review"}</Button>
 									<Button onPress={() => write(true)}>Add single comment</Button>
 									<ToAgent name="write" open={open} words={() => field("say").trim() || "Look at these lines."}
-										about={{ file: writes.file, line: writes.to, from: writes.from, ...(writes.side === "old" && { old: true }) }} />
+										about={linesOf(writes)} />
 									<Button onPress={stop}>Cancel</Button>
 								</row>
 							</col>
@@ -918,29 +917,32 @@ const Pull = ({ open, drafts }: { open: Open; drafts: Draft[] }) => {
 	const { about, newer } = open;
 	if (!about) {
 		return (
-			<col w="full" h="full">
-				<row align="center" gap={6} h={44} px="edge"><row align="center" gap={6} h={28} pr={8} radius="part" hover="hover" onPress={() => call("back")}><Sign is="back" /><Quiet>Pull requests</Quiet></row></row>
+			<>
+				<Head onBack={leave}><Text>Pull requests</Text></Head>
 				<Trouble load={open.load} />
 				{open.load.is === "loading" && <row px="edge" gap={8} align="center"><Runs /><Quiet>{nameOf(open.pull)}</Quiet></row>}
-			</col>
+			</>
 		);
 	}
 	return (
-		<col w="full" {...(tab === "files" ? { h: "full" } : {})}>
-			<Head open={open} about={about} waiting={drafts.length} />
-			<Trouble load={open.load} />
-			{newer && (
-				<row align="center" gap={12} px="edge" h={48} fill="floats" shrink={false}>
-					<Strong>{newer.commits ? plural(newer.commits, "new commit") : "New commits"}</Strong>
-					<Button main onPress={() => call("newest")}>{newer.commits === 1 ? "Load new commit" : "Load new commits"}</Button>
-				</row>
-			)}
+		<>
+			<Top open={open} about={about} waiting={drafts.length} />
+			{/* Always there, so that what is below keeps its place. */}
+			<col shrink={false}>
+				<Trouble load={open.load} />
+				{newer && (
+					<row align="center" gap={12} px="edge" h={48} fill="floats" shrink={false}>
+						<Strong>{newer.commits ? plural(newer.commits, "new commit") : "New commits"}</Strong>
+						<Button main onPress={() => call("newest")}>{newer.commits === 1 ? "Load new commit" : "Load new commits"}</Button>
+					</row>
+				)}
+			</col>
 			{tab === "conversation" && <Conversation open={open} about={about} />}
 			{tab === "commits" && <CommitList open={open} />}
 			{tab === "checks" && <CheckList open={open} />}
 			{tab === "files" && <Files open={open} about={about} drafts={drafts} />}
-			{over.is === "review" && <Review open={open} waiting={drafts.filter(({ line }) => line !== undefined).length} />}
-		</col>
+			{isOpen(about) && <Review open={open} waiting={drafts.filter(({ line }) => line !== undefined).length} />}
+		</>
 	);
 };
 

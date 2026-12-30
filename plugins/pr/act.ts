@@ -5,7 +5,7 @@ import { linesOf, moved, patch, quoted, type Side, type Spot } from "./patch.ts"
 import { type Check, checks, head, log, type Method, show, timeline } from "./read.ts";
 
 /** A comment on lines that waits for the review. `line` is not there when a newer commit took the lines away. */
-export type Draft = { id: number; file: string; side: Side; line?: number; from?: number; text: string; quote: string };
+export type Draft = { id: number; file: string; side: Side; line?: number; from?: number; from_side?: Side; text: string; quote: string };
 /** The lines are those of `commit`. */
 export type Drafts = { commit: string; all: Draft[] };
 /** The part of the state that is no copy of something at GitHub. By the pull request. */
@@ -47,19 +47,27 @@ export async function follow(kea: Kea, pull: string, commit: string, lines?: Ret
 		const all = now.all.map((draft): Draft => {
 			const { line, from, ...rest } = draft;
 			// One that lost its lines keeps its words, and can find them again in a later commit.
-			const near = { file: draft.file, side: draft.side, line: line ?? 1 };
+			const near = { file: draft.file, side: draft.side, line: line ?? 1, ...(draft.from_side && { from_side: draft.from_side }) };
 			return { ...rest, ...moved(files, near, draft.quote) };
 		});
 		return { commit, all };
 	});
 }
 
-type Note = { file: string; line: number; text: string; from?: number; old?: boolean; commit?: string };
+export type Lines = { file: string; line: number; from?: number; from_side?: string; old?: boolean };
+type Note = Lines & { text: string; commit?: string };
 
-export async function draft(kea: Kea, pull: string, { file, line, text, from, old, commit: seen }: Note, now: boolean) {
+function spotOf({ file, line, from, from_side, old }: Lines): Spot {
+	const side = old ? "old" : "new";
+	if (from_side !== undefined && from_side !== "old" && from_side !== "new") throw new Told("'from_side' is one of: old, new");
+	if (from !== undefined && from_side !== undefined && from_side !== side) return { file, side, line, from, from_side };
+	return { file, side, line, ...(from !== undefined && from !== line && { from }) };
+}
+
+export async function draft(kea: Kea, pull: string, { text, commit: seen, ...lines }: Note, now: boolean) {
 	const commit = seen ?? (await head(kea, pull)).commit;
 	const files = linesOf(await patch(kea, pull, commit));
-	const spot: Spot = { file, side: old ? "old" : "new", line, ...(from !== undefined && from !== line && { from }) };
+	const spot = spotOf(lines);
 	const own = { ...spot, text: has(text), quote: quoted(files, spot) };
 	if (now) return submit(kea, pull, commit, "comment", "", [{ id: 0, ...own }]);
 	await follow(kea, pull, commit, files);
@@ -85,11 +93,11 @@ export type Verdict = keyof typeof VERDICTS;
 async function submit(kea: Kea, pull: string, commit: string, verdict: Verdict, text: string, all: Draft[]) {
 	const { id } = await head(kea, pull);
 	const sides = { old: "LEFT", new: "RIGHT" };
-	const threads = all.map(({ file, side, line, from, text }) => ({
+	const threads = all.map(({ file, side, line, from, from_side = side, text }) => ({
 		path: file,
 		side: sides[side],
 		line,
-		...(from !== undefined && { startLine: from, startSide: sides[side] }),
+		...(from !== undefined && { startLine: from, startSide: sides[from_side] }),
 		body: text,
 	}));
 	const input = { pullRequestId: id, commitOID: commit, event: VERDICTS[verdict], body: text, threads };
@@ -149,7 +157,7 @@ export async function rerun(kea: Kea, pull: string, check: string) {
 
 export type Agent = { pane: number; name: string; project: string; state: string; has_branch: boolean };
 
-export async function ask({ run }: Kea, line: string, values = {}): Promise<any> {
+async function ask({ run }: Kea, line: string, values = {}): Promise<any> {
 	const { output, errors, code } = await run(line, values);
 	// With `--json`, Kea says also what went wrong as JSON. A notice can stand before it.
 	if (code !== 0) throw new Told(JSON.parse(errors.slice(errors.indexOf("{"))).error.message);
@@ -157,7 +165,7 @@ export async function ask({ run }: Kea, line: string, values = {}): Promise<any>
 }
 
 /** Each pane of a project with its folder, also those in a split and the hidden ones. */
-export function panes(within: any): { id: number; name?: string; folder: string; content: any }[] {
+function panes(within: any): { id: number; folder: string }[] {
 	if (typeof within !== "object" || within === null) return [];
 	const own = within.content !== undefined && within.folder !== undefined ? [within] : [];
 	return [...own, ...Object.values(within).flatMap(panes)];
@@ -180,7 +188,7 @@ export async function agents(kea: Kea, branch: string): Promise<Agent[]> {
 }
 
 /** What the person points at: lines, a conversation on lines, or a check. */
-export type About = { file?: string; line?: number; from?: number; old?: boolean; commit?: string; thread?: string; check?: string };
+export type About = Partial<Lines> & { commit?: string; thread?: string; check?: string };
 
 /** Kea takes 16 KB as a message. */
 const MOST_QUOTED = 5_000;
@@ -196,7 +204,7 @@ export async function send(kea: Kea, pull: string, pane: number, text: string, a
 	const { url, title, branch, commit: newest } = await show(kea, pull);
 	const commit = about.commit ?? newest;
 	const blocks: string[] = [];
-	let { file, line, from, old } = about;
+	let { file, line, from, from_side, old } = about;
 	if (about.thread !== undefined) {
 		const thread = (await timeline(kea, pull)).threads.find(({ id }) => id === about.thread);
 		if (thread === undefined) throw new Told("There is no such conversation");
@@ -205,9 +213,8 @@ export async function send(kea: Kea, pull: string, pane: number, text: string, a
 		blocks.push(`The conversation there (${thread.id}):`, fenced("", cut(thread.comments.map(({ by, text }) => `${by}: ${text}`).join("\n\n"))));
 	}
 	if (file !== undefined && line !== undefined) {
-		const side = old ? "old" : "new";
-		const spot = { file, side, line, ...(from !== undefined && { from }) } as Spot;
-		const where = from !== undefined && from !== line ? `lines ${from} to ${line}` : `line ${line}`;
+		const spot = spotOf({ file, line, from, from_side, old });
+		const where = spot.from !== undefined ? `lines ${from}${spot.from_side ? ` (${from_side})` : ""} to ${line}` : `line ${line}`;
 		// The lines of a conversation can be gone, and it is still worth reading.
 		const lines = await patch(kea, pull, commit).then((all) => quoted(linesOf(all), spot)).catch((error) => {
 			if (about.thread === undefined) throw error;

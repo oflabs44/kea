@@ -1,11 +1,11 @@
 // What the page shows. The state has only that: the list, one pull request, and the drafts.
 
-import { type Agent, agents, ask, follow, type Kept, nameOf, panes } from "./act.ts";
+import { type Agent, agents, follow, type Kept, nameOf } from "./act.ts";
 import type { Kea } from "./github.ts";
 import * as read from "./read.ts";
 
 /** `failed` keeps what was there before. */
-type Load = { is: "loading" } | { is: "ready"; at: number } | { is: "failed"; why: string; at: number };
+type Load = { is: "loading" } | { is: "ready" } | { is: "failed"; why: string };
 /** A time as the person reads it. */
 type When = { day: string; time: string };
 /** A long text ends early, and the page links to GitHub for the rest. */
@@ -44,7 +44,6 @@ export type State = Kept & { page: "list" | "pull"; list: List; open?: Open };
 export const ROWS = 25;
 const EMPTY: State = { page: "list", list: { words: "is:open", count: ROWS, load: { is: "loading" } }, drafts: {} };
 const whole = (old: any): State => ({ ...EMPTY, ...old });
-const now = () => Math.floor(Date.now() / 1000);
 const whyOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 // ---- Times ----
@@ -117,7 +116,7 @@ async function loadList(kea: Kea, words: string, count: number) {
 	const mine = (how: (old: List) => List) => change(kea, (old) => (isSame(old.list) ? { ...old, list: how(old.list) } : old));
 	const rows = async () => {
 		const { total, pulls } = await read.list(kea, words, count);
-		await mine((old) => ({ ...old, load: { is: "ready", at: now() }, found: { total, pulls: pulls.map(rowOf) } }));
+		await mine((old) => ({ ...old, load: { is: "ready" }, found: { total, pulls: pulls.map(rowOf) } }));
 	};
 	// The rows do not wait for the numbers of the filters.
 	const filters = async () => {
@@ -128,7 +127,7 @@ async function loadList(kea: Kea, words: string, count: number) {
 	try {
 		await Promise.all([rows(), filters()]);
 	} catch (error) {
-		await mine((old) => ({ ...old, load: { is: "failed", why: whyOf(error), at: now() } }));
+		await mine((old) => ({ ...old, load: { is: "failed", why: whyOf(error) } }));
 	}
 }
 
@@ -160,14 +159,19 @@ async function loadPull(kea: Kea, pull: string, before: string | undefined, take
 			const at = commits.findIndex(({ id }) => seen.startsWith(id));
 			return {
 				pull,
-				load: { is: "ready", at: now() },
+				load: { is: "ready" },
 				seen,
 				...(seen !== about.commit && { newer: at === -1 ? {} : { commits: commits.length - 1 - at } }),
 				about: { ...short(rest), ...when(opened) },
 				before,
 				entries: timeline.entries.map((entry) => timed("text" in entry ? short(entry) : entry)) as Entry[],
 				has_older: timeline.has_older,
-				threads: timeline.threads.map((thread) => ({ ...thread, comments: thread.comments.map(saidOf) })),
+				threads: timeline.threads.map((thread) => ({
+					// GitHub counts the lines in the newest commit, and the page can still show the one before.
+					...((seen !== about.commit && old.threads.find(({ id }) => id === thread.id)) || thread),
+					resolved: thread.resolved,
+					comments: thread.comments.map(saidOf),
+				})),
 				commits: commits.map(timed),
 				checks,
 				files,
@@ -176,7 +180,7 @@ async function loadPull(kea: Kea, pull: string, before: string | undefined, take
 			};
 		});
 	} catch (error) {
-		await changeOpen(kea, pull, (old) => ({ ...old, load: { is: "failed", why: whyOf(error), at: now() } }));
+		await changeOpen(kea, pull, (old) => ({ ...old, load: { is: "failed", why: whyOf(error) } }));
 	}
 }
 
@@ -223,31 +227,8 @@ export async function readLog(kea: Kea, check: string) {
 	const mine = (load: Load, text: string) => changeOpen(kea, open.pull, (old) => ({ ...old, log: { check, load, text } }));
 	await mine({ is: "loading" }, "");
 	try {
-		await mine({ is: "ready", at: now() }, (await read.log(kea, open.pull, check)).slice(-24_000));
+		await mine({ is: "ready" }, (await read.log(kea, open.pull, check)).slice(-24_000));
 	} catch (error) {
-		await mine({ is: "failed", why: whyOf(error), at: now() }, "");
+		await mine({ is: "failed", why: whyOf(error) }, "");
 	}
 }
-
-// ---- By itself ----
-
-/** In seconds. GitHub allows 5,000 points in an hour, and one look takes fewer than ten. */
-const EVERY = { calm: 60, running: 30 };
-
-/** Somebody can see it: a pane has the view. */
-async function isOpen(kea: Kea) {
-	const { projects } = await ask(kea, "kea project list --json");
-	return panes(projects).some(({ content }) => content.view?.plugin === "pr");
-}
-
-/** Reads again what shows, while it is open. After a failure it tries again as calmly. */
-export async function look(kea: Kea) {
-	const { page, list, open } = whole(await kea.state.get());
-	const load = page === "pull" && open ? open.load : list.load;
-	const isRunning = page === "pull" && open?.checks.some(({ state }) => state === "running");
-	const every = isRunning ? EVERY.running : EVERY.calm;
-	// `loading` can be from before a new start of Kea, so it does not count when nothing came of it.
-	const isDue = load.is === "loading" ? now() - began > every : now() - load.at >= every;
-	if (isDue && (await isOpen(kea))) await fresh(kea);
-}
-const began = now();

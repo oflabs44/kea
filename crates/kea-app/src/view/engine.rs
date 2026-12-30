@@ -362,6 +362,60 @@ mod tests {
         Ok(words(&Engine::start(code)?.draw(state, &Texts::new())?))
     }
 
+    /// A load draws only the empty page, so it does not find a fault in the others.
+    #[test]
+    fn each_part_of_a_pull_request_draws() {
+        let code = include_str!("../../../../plugins/pr/view.tsx");
+        let when = json!({"day": "Today", "time": "09:41"});
+        let said = json!({"by": "mira", "text": "Does it round **once**?", "day": "Today", "time": "09:41"});
+        let about = json!({
+            "pull": "corner/shop#412", "id": "PR_1", "url": "https://github.com/corner/shop/pull/412",
+            "title": "Charge the tax of the country", "state": "open", "by": "ada", "you": "you", "text": "It takes 19 %.",
+            "day": "Today", "time": "09:41", "base": "main", "branch": "country-tax", "commit": "bbb", "commits": 2,
+            "files": 1, "added": 2, "removed": 1, "review": "required", "merge": "ready", "methods": ["squash", "merge"], "comments": 1, "can_close": true, "can_reopen": false,
+            "reviewers": [{"who": "you", "says": "waits"}], "assignees": ["ada"],
+            "labels": [{"name": "checkout", "color": "#d4c5f9"}], "closes": [{"pull": "corner/shop#398", "title": "Wrong tax"}],
+        });
+        let thread = json!({"id": "T_1", "file": "total.ts", "side": "new", "line": 3, "from": 2, "resolved": false,
+            "outdated": false, "review": "R_1", "comments": [said]});
+        let mut review = said.clone();
+        review["is"] = json!("review");
+        review["id"] = json!("R_1");
+        review["says"] = json!("changes");
+        let mut commit = when.clone();
+        commit["is"] = json!("commit");
+        commit["id"] = json!("bbb");
+        commit["by"] = json!("ada");
+        commit["title"] = json!("Find the rate");
+        let open = json!({
+            "pull": "corner/shop#412", "load": {"is": "ready"}, "seen": "aaa", "newer": {"commits": 1}, "about": about,
+            "entries": [review, commit], "threads": [thread], "has_older": true, "commits": [commit],
+            "checks": [{"id": "7", "name": "test", "state": "failed", "says": "1 failed", "seconds": 61, "workflow": "CI", "url": "https://github.com", "has_log": true}],
+            "files": [{"path": "src/total.ts", "change": "changed", "added": 2, "removed": 1, "viewed": "no"}],
+            "agents": [{"pane": 4, "name": "country-tax", "project": "shop", "state": "idle", "has_branch": true}],
+        });
+        let note = json!({"id": 1, "file": "total.ts", "side": "new", "line": 3, "text": "Both?", "quote": "+two"});
+        let list =
+            json!({"words": "is:open", "count": 25, "load": {"is": "failed", "why": "No network"}});
+        let state = json!({"page": "pull", "list": list, "open": open,
+            "drafts": {"corner/shop#412": {"commit": "aaa", "all": [note]}}});
+        for (tab, has) in [
+            ("conversation", "1 of 1 check failed"),
+            ("commits", "Find the rate"),
+            ("checks", "test"),
+            ("files", "All commits"),
+        ] {
+            let first = "let tab: Tab = \"conversation\"";
+            assert!(code.contains(first));
+            let code = code.replace(first, &format!("let tab: Tab = {tab:?}"));
+            let words = drawn(&code, &state.to_string()).unwrap();
+            assert!(
+                words.contains(has) && words.contains("Load new commit"),
+                "{words}"
+            );
+        }
+    }
+
     #[test]
     fn a_view_draws_its_state_and_hears_presses() {
         let code = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
