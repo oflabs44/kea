@@ -36,6 +36,7 @@ mod pick;
 mod pictures;
 mod plugin;
 mod projects;
+mod pulls;
 mod questions;
 mod remote;
 mod remote_control;

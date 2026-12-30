@@ -25,7 +25,7 @@ fn node() -> PathBuf {
     PathBuf::from(node.expect("set KEA_TEST_NODE to the folder of a Node 26, with bin/node in it"))
 }
 
-fn home_with_node() -> Home {
+pub fn home_with_node() -> Home {
     with_node(Home::new())
 }
 
@@ -1080,7 +1080,7 @@ fn ask_for(home: &Home, name: &str, field: &str, value: Value) {
 }
 
 /// A program that only the PATH of the login shell has.
-fn write_program(home: &Home, name: &str, script: &str) {
+pub fn write_program(home: &Home, name: &str, script: &str) {
     let folder = home.path.join("login-bin");
     fs::create_dir_all(&folder).unwrap();
     let startup = format!(
@@ -1097,7 +1097,7 @@ fn write_program(home: &Home, name: &str, script: &str) {
 }
 
 /// It has a small PATH, as when a service starts it.
-fn serve_with_login(home: &Home) -> Server {
+pub fn serve_with_login(home: &Home) -> Server {
     let mut serve = home.command(env!("CARGO_BIN_EXE_kea"));
     serve
         .arg("serve")

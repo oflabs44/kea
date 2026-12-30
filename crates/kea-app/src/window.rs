@@ -6407,6 +6407,39 @@ export const render = () => <><box w={300} h={20} onPress={() => { open = true; 
         assert_eq!(pressed.unwrap().1["args"], "{\"text\":\"a\\nbc\"}");
     }
 
+    #[test]
+    fn a_text_that_did_not_go_out_is_in_its_field_again() {
+        let code = r##"import { call, field, setField, TextArea } from "@kea/view";
+const send = () => { call("send", { text: field("say") }); setField("say", ""); };
+export const render = () => <TextArea name="say" autoFocus onSubmit={send} />;"##;
+        let mut fake = shows_view(code, "null");
+        let submits = |fake: &mut Fake| {
+            fake.window.key(KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods {
+                    cmd: true,
+                    ..rune::Mods::NONE
+                },
+            });
+            fake.frame();
+        };
+        let has = |fake: &mut Fake, words: &str| {
+            let told = told_words(fake).unwrap();
+            let said = told["words"].as_str().unwrap().to_owned();
+            assert_eq!(said.lines().next(), Some(words));
+        };
+        fake.writes("One");
+        submits(&mut fake);
+        has(&mut fake, "say: []");
+        fake.refuses();
+        has(&mut fake, "say: [One]");
+        // What somebody wrote meanwhile stays.
+        submits(&mut fake);
+        fake.writes("Two");
+        fake.refuses();
+        has(&mut fake, "say: [Two]");
+    }
+
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 let open = false;
 export const save = () => ({ open });

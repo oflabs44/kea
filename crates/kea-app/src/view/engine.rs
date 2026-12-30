@@ -362,6 +362,192 @@ mod tests {
         Ok(words(&Engine::start(code)?.draw(state, &Texts::new())?))
     }
 
+    const PR: &str = include_str!("../../../../plugins/pr/view.tsx");
+
+    /// The page of the plugin `pr` with one pull request, of which somebody saw `seen`.
+    fn pull_page(pull: &str, seen: &str) -> Value {
+        let when = json!({"day": "Today", "time": "09:41"});
+        let said = json!({"by": "mira", "text": "Does it round **once**?", "day": "Today", "time": "09:41"});
+        let about = json!({
+            "pull": pull, "id": "PR_1", "url": "https://github.com/corner/shop/pull/412",
+            "title": "Charge the tax of the country", "state": "open", "by": "ada", "you": "you", "text": "It takes 19 %.",
+            "day": "Today", "time": "09:41", "base": "main", "branch": "country-tax", "commit": "bbb", "commits": 2,
+            "files": 1, "added": 2, "removed": 1, "review": "required", "merge": "ready", "methods": ["squash", "merge"], "comments": 1, "can_close": true, "can_reopen": false,
+            "reviewers": [{"who": "you", "says": "waits"}], "assignees": ["ada"],
+            "labels": [{"name": "checkout", "color": "#d4c5f9"}], "closes": [{"pull": "corner/shop#398", "title": "Wrong tax"}],
+        });
+        let thread = json!({"id": "T_1", "file": "total.ts", "side": "new", "line": 3, "from": 2, "resolved": false,
+            "outdated": false, "review": "R_1", "comments": [said]});
+        let mut review = said.clone();
+        review["is"] = json!("review");
+        review["id"] = json!("R_1");
+        review["says"] = json!("changes");
+        let mut commit = when.clone();
+        commit["is"] = json!("commit");
+        commit["id"] = json!("bbb");
+        commit["by"] = json!("ada");
+        commit["title"] = json!("Find the rate");
+        let open = json!({
+            "pull": pull, "load": {"is": "ready"}, "seen": seen, "about": about,
+            "entries": [review, commit], "threads": [thread], "has_older": true, "commits": [commit],
+            "checks": [{"id": "7", "name": "test", "state": "failed", "says": "1 failed", "seconds": 61, "workflow": "CI", "url": "https://github.com", "has_log": true}],
+            "files": [{"path": "src/total.ts", "change": "changed", "added": 2, "removed": 1, "viewed": "no"}],
+            "agents": [{"pane": 4, "name": "country-tax", "project": "shop", "state": "idle", "has_branch": true}],
+        });
+        let note = json!({"id": 1, "file": "total.ts", "side": "new", "line": 3, "text": "Both?", "quote": "+two"});
+        let list =
+            json!({"words": "is:open", "count": 25, "load": {"is": "failed", "why": "No network"}});
+        json!({"page": "pull", "list": list, "open": open,
+            "drafts": {pull: {"commit": seen, "all": [note]}}})
+    }
+
+    /// A load draws only the empty page, so it does not find a fault in the others.
+    #[test]
+    fn each_part_of_a_pull_request_draws() {
+        let mut state = pull_page("corner/shop#412", "aaa");
+        state["open"]["newer"] = json!({"commits": 1});
+        for (tab, has) in [
+            ("conversation", "1 of 1 check failed"),
+            ("commits", "Find the rate"),
+            ("checks", "test"),
+            ("files", "All commits"),
+        ] {
+            let first = "let tab: Tab = \"conversation\"";
+            assert!(PR.contains(first));
+            let code = PR.replace(first, &format!("let tab: Tab = {tab:?}"));
+            let words = drawn(&code, &state.to_string()).unwrap();
+            assert!(
+                words.contains(has) && words.contains("Load new commit"),
+                "{words}"
+            );
+        }
+    }
+
+    /// Somebody at the page of the plugin `pr`.
+    struct Person {
+        engine: Engine,
+        texts: Texts,
+        state: Value,
+        parts: Vec<Part>,
+    }
+
+    impl Person {
+        fn at(state: Value) -> Person {
+            let mut person = Person {
+                engine: Engine::start(PR).unwrap(),
+                texts: Texts::new(),
+                state: Value::Null,
+                parts: Vec::new(),
+            };
+            person.sees(state);
+            person
+        }
+
+        fn sees(&mut self, state: Value) {
+            self.parts = self.engine.draw(&state.to_string(), &self.texts).unwrap();
+            self.state = state;
+        }
+
+        fn does(&mut self, at: u64, arg: Value) -> Vec<Call> {
+            let did = self.engine.event(at, arg, true, &self.texts).unwrap();
+            self.texts.extend(did.set);
+            self.sees(self.state.clone());
+            did.calls
+        }
+
+        /// The parts that one can press, in their order: their words, and what each does.
+        fn buttons(&self) -> Vec<(String, u64)> {
+            parts::presses(&self.parts)
+        }
+
+        fn presses(&mut self, says: &str) -> Vec<Call> {
+            let all = self.buttons();
+            let own = all.iter().find(|(own, _)| own.contains(says));
+            let at = own.unwrap_or_else(|| panic!("no {says} in {all:?}")).1;
+            self.does(at, Value::Null)
+        }
+
+        /// In the field whose name begins so.
+        fn writes(&mut self, begins: &str, text: &str) {
+            let all = parts::fields(&self.parts);
+            let own = all.iter().find(|(name, _)| name.starts_with(begins));
+            let name = own.unwrap().0.to_owned();
+            self.texts.insert(name, text.to_owned());
+            self.sees(self.state.clone());
+        }
+
+        fn chooses(&mut self, lines: Value) {
+            let at = parts::diff(&self.parts).unwrap().on_lines.unwrap();
+            self.does(at, lines);
+        }
+    }
+
+    #[test]
+    fn a_review_belongs_to_one_pull_request_and_is_empty_after_it_went() {
+        let [one, two] = ["corner/shop#1", "corner/shop#2"].map(|pull| pull_page(pull, "aaa"));
+        let mut person = Person::at(one.clone());
+        person.writes("review", "Fine");
+        person.writes("comment", "Thanks");
+        person.presses("Approve");
+        person.sees(two);
+        let sent = person.presses("Submit review");
+        let plain = json!({"pull": "corner/shop#2", "commit": "aaa", "verdict": "comment"});
+        assert_eq!(Value::from(sent[0].args.clone()), plain);
+        assert!(person.presses("Comment").is_empty());
+
+        person.sees(one);
+        let sent = person.presses("Submit review");
+        assert_eq!(sent[0].args["pull"], "corner/shop#1");
+        assert_eq!(
+            (&sent[0].args["verdict"], &sent[0].args["text"]),
+            (&json!("approve"), &json!("Fine"))
+        );
+        let sent = person.presses("Submit review");
+        assert_eq!(sent[0].args["verdict"], "comment");
+        assert_eq!(sent[0].args.get("text"), None);
+    }
+
+    #[test]
+    fn a_comment_on_lines_names_the_commit_that_somebody_wrote_it_at() {
+        let mut person = Person::at(pull_page("corner/shop#1", "aaa"));
+        person.presses("Files changed");
+        person.chooses(json!({"file": "total.ts", "side": "new", "from": 20, "to": 20}));
+        person.writes("say", "Why?");
+        // Another one shows nothing of it.
+        person.sees(pull_page("corner/shop#2", "ccc"));
+        let all = person.buttons();
+        assert!(!all.iter().any(|(says, _)| says == "Add single comment"));
+
+        person.sees(pull_page("corner/shop#1", "bbb"));
+        let sent = person.presses("Add single comment");
+        let args = &sent[0].args;
+        assert_eq!(
+            (&args["line"], &args["commit"], &args["to"]),
+            (&json!(20), &json!("aaa"), &json!("bbb"))
+        );
+    }
+
+    /// The second press of a double one comes to the same place, or for the keys to the same number.
+    #[test]
+    fn a_double_press_on_merge_does_not_merge() {
+        let mut person = Person::at(pull_page("corner/shop#1", "aaa"));
+        let place = |person: &Person, says: &str| {
+            let all = person.buttons();
+            all.iter().position(|(own, _)| own == says)
+        };
+        let first = place(&person, "Squash and merge").unwrap();
+        assert!(person.presses("Squash and merge").is_empty());
+        assert_eq!(place(&person, "Cancel"), Some(first));
+        // What takes no press stands where the button was, before both.
+        let says = words(&person.parts);
+        assert!(
+            says.contains("Squash and merge  [Cancel]  [Confirm squash and merge]"),
+            "{says}"
+        );
+        let sent = person.presses("Confirm squash and merge");
+        assert_eq!((&sent[0].command[..], sent.len()), ("merge", 1));
+    }
+
     #[test]
     fn a_view_draws_its_state_and_hears_presses() {
         let code = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
