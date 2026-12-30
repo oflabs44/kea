@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::client::{Command, Kind, Plugin as Shown, PluginState};
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{FooterWord, Level, PaneId, Project, ProjectId, Ring};
+use kea_protocol::state::{FooterWord, Level, PaneId, PluginPage, Project, ProjectId, Ring};
 use kea_protocol::text::{Environment, Text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -166,6 +166,8 @@ struct Version {
     words: BTreeMap<Option<ProjectId>, FooterWord>,
     /// The code of its view.
     view: Option<Arc<str>>,
+    /// Of that view.
+    page: Option<PluginPage>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -866,7 +868,7 @@ async fn load(
             let why = "its folder is a link now. To run what is there, remove it and add it again";
             return Err(why.to_owned());
         }
-        let (needs, view) = (manifest.needs(), manifest.code.clone());
+        let (needs, view, page) = (manifest.needs(), manifest.code.clone(), manifest.page());
         let (about, help) = (manifest.about.clone(), manifest.help.clone());
         let commands = described(manifest);
         let own = commands.clone();
@@ -917,7 +919,7 @@ async fn load(
             shows(plugin);
             plugin.needs = needs;
         };
-        Ok((process, shows, may, view, notices))
+        Ok((process, shows, may, view, page, notices))
     };
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
@@ -926,7 +928,7 @@ async fn load(
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
-    let (process, shows, may, view, notices) = match started {
+    let (process, shows, may, view, page, notices) = match started {
         Ok(started) => started,
         Err(why) => {
             let mut goes_on = "";
@@ -981,6 +983,7 @@ async fn load(
             by_itself,
             words,
             view,
+            page,
         });
     });
     let name = name.to_owned();

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::parts::pictures;
 use super::picture::{self, Picture};
-use super::{Drawn, Engine, Shows, View, key};
+use super::{Drawn, Engine, Shows, View, Where, key};
 use crate::draw::rgb;
 use crate::link::Wake;
 use crate::machine::HERE;
@@ -80,7 +80,7 @@ fn of(asks: Asks) -> Result<Value, String> {
         .map(|h| within("height", h, HEIGHTS))
         .transpose()?;
 
-    let pane = HERE.on(PaneId(0));
+    let pane = HERE.on(Where::Pane(PaneId(0)));
     let mut view = View::new(pane, String::new());
     let draw =
         Engine::start(&asks.code).and_then(|mut engine| engine.draw(&asks.state, &view.texts));
