@@ -64,7 +64,7 @@ kea pr send corner/shop#12 7 "…" --machine attic    the same, to an agent on a
 
 The list has the pull requests that ask for your review, those that you opened, and those in the repositories of the projects on this computer. A search that names a place or a person finds everything.
 
-On the page: `1` to `3` for Summary, Code, and Activity, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
+On the page: `1` to `3` for Summary, Code, and Conversation, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
 - **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
 - **When a send fails, your comments stay** and the page says why in one line.

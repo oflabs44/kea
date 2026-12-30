@@ -76,7 +76,8 @@ A HEAD, KEYS, AND WHAT OPENS AT A BUTTON. All come from "@kea/view", also 'close
   <TextArea autoFocus>, gets the keys at once.
 - shortcut="r" on what one can press, or on a <Field>, is a key that does the same as a click. <Key name="v"
   onPress={…} /> is one with nothing to see. One character, and not j, k, q, g, G, or Space. The keys of the
-  person go first. No such key works while one types.
+  person go first. No such key works while one types. <Key name="Escape" onPress={…} /> is the way back, for
+  Escape and q, when you draw it yourself and not in a <Head>. Leave it out too where there is no way back.
 
 A FREE DESIGN, for what the person describes. Elements in lower case are Rune's:
 
