@@ -83,7 +83,7 @@ pub fn shown(tab: &Tab) -> impl Iterator<Item = &Pane> {
 }
 
 /// Those in the tabs, and then the hidden ones.
-fn panes(machine: At, project: &Project) -> impl Iterator<Item = Agent<'_>> {
+pub fn panes(machine: At, project: &Project) -> impl Iterator<Item = Agent<'_>> {
     let agent = move |tab, pane| Agent { machine, tab, pane };
     let tabs = project.tabs.iter();
     let tabs = tabs.flat_map(move |tab| shown(tab).map(move |pane| agent(Some(tab), pane)));

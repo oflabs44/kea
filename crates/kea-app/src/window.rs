@@ -33,6 +33,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::about::{self, About};
 use crate::agent::{self, DOT, Files, Sign};
+use crate::bottom::Bottom;
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::closing::{self, Closes, Closing};
@@ -66,7 +67,7 @@ use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Waiting};
+use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Standing, Waiting};
 use crate::tasks::Tasks;
 use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
@@ -178,6 +179,7 @@ const POINTS: WakeKey = WakeKey::new(4);
 const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
+const BOTTOM: WakeKey = WakeKey::new(8);
 
 pub struct Window {
     /// This one first.
@@ -187,8 +189,9 @@ pub struct Window {
     kept_of: Vec<MachineId>,
     pub theme: Theme,
     shown: Shown,
-    /// The project at the bottom of the sidebar that is open: only while the person is there.
-    open: Option<On<ProjectId>>,
+    bottom: Bottom,
+    /// The mouse is over the sidebar, and the person did not type since it moved there.
+    is_at_sidebar: bool,
     /// Of the project that the person drags in the sidebar, while it would move.
     pub landing: Option<(ProjectKey, Landing)>,
     /// The same, of a drag that ended because the keys went, and when.
@@ -765,6 +768,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     let was_slow = std::mem::replace(&mut s.is_slow, connects && now >= SLOW);
     is_new |= s.look_at_done();
+    is_new |= s.look_at_bottom(now, tx);
     let (came, next) = s.needs.look(&s.machines, now);
     is_new |= came;
     if let Some(next) = next {
@@ -894,7 +898,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let has_sidebar = area.x > 0.0;
     let mut card = None;
     let sidebar = has_sidebar.then(|| {
-        let listed = sidebar::listed(&s.machines, s.focus(), s.open, &s.seen, s.is_slow, s.time);
+        let listed = sidebar::listed(
+            &s.machines,
+            s.focus(),
+            &s.bottom,
+            &s.seen,
+            s.is_slow,
+            s.time,
+        );
         let about = about::Card {
             machines: &s.machines,
             rows: &listed.rows,
@@ -929,6 +940,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         });
         let edge = ground::edged(edge, [false, true, false, false], &own);
         let ground = at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own));
+        let ground = ground
+            .on_hover_change(|s: &mut Window, is_there, _: &mut Tx| s.is_at_sidebar = is_there);
         [ground, edge]
     });
     let shows = Shows {
@@ -1305,7 +1318,8 @@ impl Window {
             theme: Theme::new(&settings.now, colours.now.clone()),
             colours,
             shown,
-            open: None,
+            bottom: Bottom::default(),
+            is_at_sidebar: false,
             landing: None,
             cut: None,
             glides: false,
@@ -2236,11 +2250,7 @@ impl Window {
         let focus = self.focus();
         let mut order = self.project_places();
         let before = std::mem::replace(&mut self.machines[at.0].server, server);
-        // One that left the bottom comes back there as one row.
-        let open = self.open.and_then(|open| self.block_of(open));
-        if !open.is_some_and(|block| block.section == Section::Bottom) {
-            self.open = None;
-        }
+        self.shut_bottom();
         // One that comes or goes changes no order.
         let mut after = self.project_places();
         after.retain(|(_, key)| order.iter().any(|(_, one)| one == key));
@@ -2338,8 +2348,8 @@ impl Window {
     fn went(&mut self, now: f64) {
         // Another one at the bottom is one row again.
         let block = self.block_in_front();
-        let block = block.filter(|block| block.section == Section::Bottom);
-        self.open = block.map(|block| block.head());
+        let block = block.filter(|block| block.stands == Standing::Bottom);
+        self.bottom.open = block.map(|block| block.head());
         if let Some(empty) = &mut self.empty {
             empty.does.went(now);
         }
@@ -3653,6 +3663,7 @@ impl Window {
     /// The mouse or the keys came to a row of the sidebar, or left it.
     pub fn peek(&mut self, row: About, is_there: bool, tx: &mut Tx) {
         let now = tx.clock();
+        self.is_at_sidebar |= is_there;
         match is_there {
             true => self
                 .peek
@@ -4028,12 +4039,12 @@ impl Window {
             Action::ProjectDown => self.shift_project(1),
             Action::ProjectBottom => {
                 let block = self.block_in_front();
-                if let Some((section, key)) =
-                    block.and_then(|block| Some((block.section, block.key()?)))
+                if let Some((stands, key)) =
+                    block.and_then(|block| Some((block.stands, block.key()?)))
                 {
-                    let other = match section {
-                        Section::List => Section::Bottom,
-                        Section::Bottom => Section::List,
+                    let other = match stands {
+                        Standing::List | Standing::Up => Section::Bottom,
+                        Standing::Bottom => Section::List,
                     };
                     self.move_project(&key, Landing::Into(other));
                 }
@@ -4064,17 +4075,48 @@ impl Window {
     }
 
     /// The projects of the sidebar, in its order.
-    fn project_places(&self) -> Vec<(Section, ProjectKey)> {
-        let blocks = sidebar::blocks(&self.machines).into_iter();
-        let places = blocks.filter_map(|block| Some((block.section, block.key()?)));
+    fn project_places(&self) -> Vec<(Standing, ProjectKey)> {
+        let blocks = sidebar::standing(&self.machines, &self.bottom).into_iter();
+        let places = blocks.filter_map(|block| Some((block.stands, block.key()?)));
         places.collect()
     }
 
-    /// Those of one section.
-    fn keys_in(&self, section: Section) -> Vec<ProjectKey> {
+    /// Those that stand there.
+    fn keys_in(&self, stands: Standing) -> Vec<ProjectKey> {
         let places = self.project_places().into_iter();
-        let own = places.filter(|(one, _)| *one == section);
+        let own = places.filter(|(one, _)| *one == stands);
         own.map(|(_, key)| key).collect()
+    }
+
+    fn standing_of(&self, project: &ProjectKey) -> Option<Standing> {
+        let mut places = self.project_places().into_iter();
+        places.find_map(|(stands, key)| (key == *project).then_some(stands))
+    }
+
+    /// Those at the bottom come up and go back: see [`Bottom`]. Gives whether one did.
+    fn look_at_bottom(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let front = self.block_in_front().and_then(|block| block.key());
+        let is_held = self.is_at_sidebar && self.has_sidebar
+            || tx.active_app_drag().is_some()
+            || matches!(self.hears, Hears::Name(_));
+        let (moved, next) = (self.bottom).look(&self.machines, front.as_ref(), is_held, now);
+        if let Some(next) = next {
+            tx.wake_at_key(BOTTOM, next);
+        }
+        if moved {
+            self.shut_bottom();
+            self.glides = true;
+            tx.animated();
+        }
+        moved
+    }
+
+    /// One that left the bottom comes back there as one row.
+    fn shut_bottom(&mut self) {
+        let open = self.bottom.open.and_then(|open| self.block_of(open));
+        if !open.is_some_and(|block| block.stands == Standing::Bottom) {
+            self.bottom.open = None;
+        }
     }
 
     /// The project of the shown tab, as the sidebar has it.
@@ -4084,7 +4126,7 @@ impl Window {
     }
 
     fn block_of(&self, project: On<ProjectId>) -> Option<Block<'_>> {
-        let mut blocks = sidebar::blocks(&self.machines).into_iter();
+        let mut blocks = sidebar::standing(&self.machines, &self.bottom).into_iter();
         blocks.find(|block| block.has(project))
     }
 
@@ -4093,10 +4135,10 @@ impl Window {
         let Some(block) = self.block_of(project) else {
             return;
         };
-        let (key, is_folded) = (block.key(), block.is_folded(self.open));
-        match (block.section, key) {
+        let (key, is_folded) = (block.key(), block.is_folded(self.bottom.open));
+        match (block.stands.section(), key) {
             (Section::Bottom, key) => {
-                self.open = is_folded.then_some(project);
+                self.bottom.open = is_folded.then_some(project);
                 // The bottom can be too low for all that opens there.
                 if let Some(key) = key {
                     tx.scroll_into_view(sidebar::place_of(&key));
@@ -4128,26 +4170,35 @@ impl Window {
         drop(self.want(command.into(), HERE, args, failed));
     }
 
-    /// Where a project lands that somebody holds there. `is_below`: over the lower half of another one.
+    /// Where a project lands that somebody holds there. `is_below`: over the lower half of another one. One that is up
+    /// has no place of its own in the list, so what is held over it lands at the end of the others.
     pub fn lands(&self, project: &ProjectKey, over: &HeldOver, is_below: bool) -> Option<Landing> {
-        let (section, all, to) = match over {
-            HeldOver::End(section) => {
-                let all = self.keys_in(*section);
-                let end = all.len();
-                (*section, all, end)
-            }
-            HeldOver::Project(other) => {
-                let mut places = self.project_places().into_iter();
-                let (section, _) = places.find(|(_, key)| key == other)?;
-                let all = self.keys_in(section);
-                let at = all.iter().position(|key| key == other)?;
-                (section, all, at + usize::from(is_below))
-            }
+        let (stands, other) = match over {
+            HeldOver::End(Section::List) => (Standing::List, None),
+            HeldOver::End(Section::Bottom) => (Standing::Bottom, None),
+            HeldOver::Project(other) => match self.standing_of(other)? {
+                Standing::Up => (Standing::List, None),
+                stands => (stands, Some(other)),
+            },
         };
-        Landing::new((section, &all), project, to)
+        let all = self.keys_in(stands);
+        let at = other.and_then(|other| all.iter().position(|key| key == other));
+        let to = at.map_or(all.len(), |at| at + usize::from(is_below));
+        // It is there already.
+        let stays = stands == Standing::List && to == all.len();
+        if stays && self.standing_of(project) == Some(Standing::Up) {
+            return None;
+        }
+        Landing::new((stands.section(), &all), project, to)
     }
 
-    pub fn move_project(&self, project: &ProjectKey, landing: Landing) {
+    pub fn move_project(&mut self, project: &ProjectKey, landing: Landing) {
+        let is_back = match &landing {
+            Landing::Into(section) => *section == Section::Bottom,
+            Landing::Before(other) | Landing::After(other) => {
+                self.standing_of(other) == Some(Standing::Bottom)
+            }
+        };
         let (to, value) = match landing {
             Landing::Before(next) => ("before", json!(next)),
             Landing::After(last) => ("after", json!(last)),
@@ -4156,6 +4207,9 @@ impl Window {
         };
         let args = Map::from_iter([(to.to_owned(), value)]);
         self.change_project("project.move", project, args);
+        if is_back {
+            self.bottom.put(project);
+        }
     }
 
     /// Drops the project also where the desktop takes the keys for a moment when somebody lets go, as Sway does: Rune
@@ -4170,19 +4224,18 @@ impl Window {
         }
     }
 
-    /// Moves the project of the shown tab by one place in its section.
-    fn shift_project(&self, by: isize) {
+    /// Moves the project of the shown tab by one place among those that stand there.
+    fn shift_project(&mut self, by: isize) {
         let block = self.block_in_front();
-        let Some((section, key)) = block.and_then(|block| Some((block.section, block.key()?)))
-        else {
+        let Some((stands, key)) = block.and_then(|block| Some((block.stands, block.key()?))) else {
             return;
         };
-        let all = self.keys_in(section);
+        let all = self.keys_in(stands);
         let at = all.iter().position(|one| *one == key);
         // The place after the next one is two further on.
         let to = at.and_then(|at| at.checked_add_signed(if by < 0 { by } else { by + 1 }));
         let to = to.filter(|to| *to <= all.len());
-        if let Some(landing) = to.and_then(|to| Landing::new((section, &all), &key, to)) {
+        if let Some(landing) = to.and_then(|to| Landing::new((stands.section(), &all), &key, to)) {
             self.move_project(&key, landing);
         }
     }
@@ -4380,6 +4433,7 @@ impl Window {
             }
             tx.hold_frame(ANSWER);
             self.typed_at = now;
+            self.is_at_sidebar = false;
         }
     }
 
@@ -8699,6 +8753,134 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-0-1", empty);
         release(&mut fake, empty);
         let args = json!({ "project": shop, "top": true, "among": [shop, site, bar] });
+        assert_eq!(moves(&mut fake), [args]);
+    }
+
+    /// The agent in the first pane of each of these projects does this.
+    fn does(fake: &mut Fake, all: &[(u64, &str)]) {
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let state = |(id, state): &(u64, &str)| {
+            crate::sidebar::tests::status(id * 10 + 1, json!({ "state": state }))
+        };
+        let work = Work {
+            statuses: all.iter().map(state).collect(),
+            ..Work::clone(work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.waits_for(1.0);
+    }
+
+    fn rests(fake: &mut Fake, seconds: f64) {
+        fake.now += seconds;
+        fake.waits_for(1.0);
+    }
+
+    #[test]
+    fn a_project_at_the_bottom_is_up_while_an_agent_of_it_works() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let stands = |fake: &Fake| fake.window.state.project_places();
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        bottom_is(&mut fake, vec![shop.clone(), site.clone()]);
+        let down = [
+            (Standing::List, bar.clone()),
+            (Standing::Bottom, shop.clone()),
+            (Standing::Bottom, site.clone()),
+        ];
+        // Nothing else brings it up.
+        for state in ["idle", "done", "blocked"] {
+            does(&mut fake, &[(2, state)]);
+            assert_eq!(stands(&fake), down);
+        }
+
+        // It comes below all others, with its tabs, and they stay where they are.
+        let before = middle(&fake, "project-1-1");
+        does(&mut fake, &[(2, "working")]);
+        let up = [
+            (Standing::List, bar.clone()),
+            (Standing::Up, site.clone()),
+            (Standing::Bottom, shop.clone()),
+        ];
+        assert_eq!(stands(&fake), up);
+        assert_eq!(middle(&fake, "project-1-1"), before);
+        assert!(middle(&fake, "tab-0-20").1 < 300.0);
+
+        // Between two turns it stays, and a new one starts the wait again.
+        let wait = crate::bottom::REST;
+        for _ in 0..2 {
+            does(&mut fake, &[(2, "idle")]);
+            rests(&mut fake, wait / 2.0);
+            assert_eq!(stands(&fake), up);
+            does(&mut fake, &[(2, "working")]);
+        }
+        does(&mut fake, &[(2, "blocked")]);
+        rests(&mut fake, wait);
+        assert_eq!(stands(&fake), down);
+
+        // The one in front stays until the person goes elsewhere.
+        does(&mut fake, &[(2, "working")]);
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(20)), None, tx));
+        does(&mut fake, &[(2, "idle")]);
+        rests(&mut fake, 2.0 * wait);
+        assert_eq!(stands(&fake), up);
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        rests(&mut fake, 0.0);
+        assert_eq!(stands(&fake), up);
+        rests(&mut fake, wait);
+        assert_eq!(stands(&fake), down);
+
+        // A new window has one that works up at once.
+        does(&mut fake, &[(2, "working")]);
+        fake.window.state.bottom = Bottom::default();
+        fake.frame();
+        assert_eq!(stands(&fake), up);
+    }
+
+    #[test]
+    fn no_project_moves_under_the_mouse_and_one_that_the_person_puts_back_stays() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let is_up = |fake: &Fake, key: &ProjectKey| {
+            fake.window.state.standing_of(key) == Some(Standing::Up)
+        };
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        // One that works while the person puts it there stays, until its agent starts again.
+        does(&mut fake, &[(1, "working")]);
+        bottom_is(&mut fake, vec![shop.clone(), site.clone()]);
+        assert!(!is_up(&fake, &shop));
+        let (x, y) = middle(&fake, "project-1-1");
+        fake.window.pointer_move(x, y);
+        fake.frame();
+        does(&mut fake, &[(1, "idle"), (2, "working")]);
+        does(&mut fake, &[(1, "working"), (2, "working")]);
+        assert!(!is_up(&fake, &shop) && !is_up(&fake, &site));
+        fake.window.pointer_move(SIDE + 200.0, 300.0);
+        fake.waits_for(1.0);
+        assert!(is_up(&fake, &shop) && is_up(&fake, &site));
+
+        // The list has its end above those that are up, and there it is their own place.
+        fake.called();
+        let all = json!([bar, shop, site]);
+        let at = middle(&fake, "project-0-2");
+        for project in ["project-0-1", "project-1-1"] {
+            drag(&mut fake, project, at);
+            release(&mut fake, at);
+        }
+        assert_eq!(moves(&mut fake), [] as [Value; 0]);
+        // Beside another one of the list it stays for good.
+        let (x, y) = middle(&fake, "project-1-1");
+        drag(&mut fake, "project-0-1", (x, y - 6.0));
+        release(&mut fake, (x, y - 6.0));
+        let args = json!({ "project": shop, "before": bar, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+        // On the foot it goes back at once, whatever it does.
+        let foot = (100.0, 640.0);
+        drag(&mut fake, "project-0-1", foot);
+        release(&mut fake, foot);
+        fake.waits_for(1.0);
+        assert!(!is_up(&fake, &shop) && is_up(&fake, &site));
+        let args = json!({ "project": shop, "bottom": true, "among": all });
         assert_eq!(moves(&mut fake), [args]);
     }
 

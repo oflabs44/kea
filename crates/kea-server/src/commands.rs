@@ -93,7 +93,7 @@ pub fn all() -> Registry {
     all.add(
         "project.move",
         "Give a project another place in the sidebar: before or after another one, or fixed to the bottom, where it is \
-         one row. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
+         one row, and comes up while an agent of it works. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
          window of this computer, and `project list` has the same order",
         project_move,
     );
