@@ -483,6 +483,7 @@ The client says hello first. The server answers with the [hello](#hello) that it
 | `role` | `app`, `command_line`, or `server` |
 | `machine` | Only for the role `server`: which one it is. An app and a command line belong to no machine. |
 | `build` | Version of the program, only to show it |
+| `here` | Optional. `true` from a program that opened the socket of the server of its own machine. Over SSH, or through another server, it is never there. Without it, the client does not get what must stay on this machine, such as the `memory` of a plugin. |
 
 A server that does not know the `role` says hello all the same, so that the client finds out who is too old.
 
@@ -1441,7 +1442,7 @@ Something for the person that needs no answer, from anybody: one list on the ser
 - **`plugin.add`** and **`plugin.load`** give it what its `plugin.json` asks for, and answer with `may`.
 - **`plugin.off`** and **`plugin.on`** take a `name` and a `project`. The server knows the project of a caller by its process, as for messages. A call from no pane is never refused.
 - **`plugin.help`** gives the `text` that a plugin has about itself.
-- They are in `plugins.json`, beside `state.json`, and what each keeps is in `plugin-state/<name>.json`. `plugin.remove` deletes that. What a plugin keeps with `memory` is only in the server. `plugin.view` gives it with `memory: true`, which a window asks only of the server of its own computer, and never to a caller of another machine.
+- They are in `plugins.json`, beside `state.json`, and what each keeps is in `plugin-state/<name>.json`. `plugin.remove` deletes that. What a plugin keeps with `memory` is only in the server. `plugin.view` gives it with `memory: true`, which a window asks only of the server of its own computer, and only to a client that said `here`. `pane.capture` goes by the same rule, and with `state` its picture has no memory at all.
 
 ### Events
 

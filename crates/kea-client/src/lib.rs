@@ -213,7 +213,7 @@ impl Connection {
                 _ => e.into(),
             })?;
         let mut buffer = Vec::new();
-        let greeted = greet(&mut stream, &mut buffer, role, Expects::Hello);
+        let greeted = greet(&mut stream, &mut buffer, role, Expects::Hello, true);
         match tokio::time::timeout(HELLO, greeted).await {
             Ok(Ok(hello)) => {
                 let machine = hello.machine;
@@ -425,17 +425,19 @@ enum Expects {
 }
 
 /// The two hellos. When the connection ended before that of the server, it is [`Error::Ended`], and
-/// `buffer` has what came in its place.
+/// `buffer` has what came in its place. `here`: the server is certainly that of this machine.
 async fn greet(
     stream: &mut UnixStream,
     buffer: &mut Vec<u8>,
     role: Role,
     expects: Expects,
+    here: bool,
 ) -> Result<hello::Hello, Error> {
     let hello = Hello {
         versions: VERSIONS,
         role,
         build: env!("CARGO_PKG_VERSION").to_owned(),
+        here,
     };
     let hello = hello.encode().map_err(|e| Error::Lost(e.to_string()))?;
     // A server without a place for us says so and closes, maybe before this is written. So what it

@@ -459,6 +459,7 @@ impl Client {
             versions,
             role,
             build,
+            here: true,
         };
         self.send(&hello.encode().unwrap());
         match self.next() {
@@ -562,6 +563,7 @@ pub fn calls(command: &str, args: Map<String, Value>) -> [Vec<u8>; 2] {
         versions: VERSIONS,
         role: Role::CommandLine,
         build: "test".to_owned(),
+        here: true,
     };
     let command = command.to_owned();
     let ask = Ask::CallCommand { command, args };
