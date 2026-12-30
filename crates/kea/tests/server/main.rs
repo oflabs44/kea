@@ -41,6 +41,7 @@ mod pulls;
 mod questions;
 mod remote;
 mod remote_control;
+mod removal;
 mod restart;
 mod resume;
 #[path = "../common/room.rs"]
@@ -178,7 +179,7 @@ fn a_person_makes_a_project_and_arranges_its_panes() {
         "a tab goes with its last pane"
     );
     home.call(&["project", "rename", "1", "site"]);
-    home.call(&["project", "remove", "site"]);
+    home.call(&["project", "remove", "site", "--delete-all-data"]);
     assert!(client.state().projects.is_empty());
 }
 
@@ -338,12 +339,12 @@ fn a_command_that_breaks_a_rule_changes_nothing() {
         ),
         (
             "project.remove",
-            json!({"project": "shop"}),
+            json!({"delete_all_data": true, "project": "shop"}),
             Reason::NotEmpty,
         ),
         (
             "project.remove",
-            json!({"project": 99}),
+            json!({"delete_all_data": true, "project": 99}),
             Reason::NoSuchProject,
         ),
         ("tab.new", json!({"project": "nope"}), Reason::NoSuchProject),
@@ -1234,7 +1235,10 @@ fn a_client_that_was_away_gets_what_changed() {
     drop(away);
 
     agent
-        .call("project.remove", json!({"project": "a"}))
+        .call(
+            "project.remove",
+            json!({"delete_all_data": true, "project": "a"}),
+        )
         .unwrap();
     agent.call("tab.new", json!({"project": "c"})).unwrap();
     agent

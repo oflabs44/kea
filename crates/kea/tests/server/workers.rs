@@ -432,7 +432,14 @@ fn a_worker_of_another_kea_is_left_alone(way: Way) {
     );
     // Nothing of it can end, so its project stays, with its tasks.
     home.run(&["task", "create", "Prices", "--project", "shop"]);
-    let (_, reason, _) = home.fails(&["project", "remove", "shop", "--open", "end"]);
+    let (_, reason, _) = home.fails(&[
+        "project",
+        "remove",
+        "shop",
+        "--delete-all-data",
+        "--open",
+        "end",
+    ]);
     assert_eq!(reason, "no_worker");
     let tasks = home.run(&["task", "list"])["tasks"].take();
     assert_eq!(tasks.as_array().unwrap().len(), 1);
@@ -1395,7 +1402,7 @@ fn a_program_without_a_pane_gets_a_hidden_one() {
     home.run(&["pane", "end", &pane]);
     assert!(all(&server.client().state()).is_empty());
     assert_eq!(processes(&home, "sh -c"), 0);
-    home.run(&["project", "remove", "1"]);
+    home.run(&["project", "remove", "1", "--delete-all-data"]);
 }
 
 #[test]

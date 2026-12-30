@@ -1,7 +1,7 @@
 //! Projects that are not local. Two servers here are the two computers, and a stand-in is the Cloudflare
 //! account: it speaks as `crates/kea/src/cloud/worker.js` does, with real repositories of Git.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
@@ -37,7 +37,7 @@ struct Account {
     computers: BTreeSet<String>,
     /// The first one gets no new connection.
     is_first_away: bool,
-    /// The Worker is from before an update: it knows no threads, and no project that is archived.
+    /// The Worker is from before an update: it knows no threads, and no project that is archived or removed for good.
     is_old: bool,
     /// So often it closed every connection.
     cuts: u32,
@@ -47,6 +47,10 @@ struct Account {
     projects: Vec<(String, String, Option<String>, String)>,
     /// Their IDs.
     archived: BTreeSet<String>,
+    /// Those that went for good, and why the repository of each is still there.
+    removed: BTreeMap<String, Option<String>>,
+    /// Why no repository can be deleted now.
+    keeps: Option<String>,
     sockets: Vec<mpsc::Sender<String>>,
     /// In the order in which they came first.
     machines: Vec<(String, String)>,
@@ -75,11 +79,16 @@ impl Account {
         });
         let machines = self.machines.iter();
         let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
-        json!({
+        let mut list = json!({
             "t": "projects", "version": if self.is_old { 3 } else { 5 }, "account": "a", "all": all.collect::<Vec<_>>(),
             "computers": computers.collect::<Vec<_>>(),
-        })
-        .to_string()
+        });
+        if !self.is_old {
+            let removed = self.removed.iter();
+            let removed = removed.map(|(id, why)| json!({ "id": id, "repository": why }));
+            list["removed"] = removed.collect();
+        }
+        list.to_string()
     }
 
     fn says(&mut self, list: &str) {
@@ -191,6 +200,10 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
         let field = |name: &str| said[name].as_str().unwrap_or_default().to_owned();
         let id = field("id");
         let mut account = account.lock().unwrap();
+        let is_removed = ["id", "project"].map(field);
+        let is_removed = (is_removed.iter()).any(|id| account.removed.contains_key(id));
+        let has_task = (account.tasks.iter()).any(|row| row["id"] == *field("task"));
+        let is_old = account.is_old;
         let all = &mut account.projects;
         let own = all.iter().position(|(own, ..)| *own == id);
         match (&*field("t"), own) {
@@ -201,7 +214,8 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                 continue;
             }
             ("git", _) => {
-                if let Some(why) = account.fails.take() {
+                let is_removed = is_removed.then(|| "the project was removed".to_owned());
+                if let Some(why) = is_removed.or_else(|| account.fails.take()) {
                     let failed = json!({ "t": "failed", "id": id, "why": why });
                     to.send(failed.to_string()).unwrap();
                     continue;
@@ -237,6 +251,10 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                 }
                 to.send(json!({ "t": "synced" }).to_string()).unwrap();
                 account.greeted.push((field("machine"), to.clone()));
+            }
+            ("task", _) if is_removed => continue,
+            ("entry", _) if !has_task => {
+                continue;
             }
             ("task", _) => {
                 let old = account.tasks.iter().position(|row| row["id"] == *id);
@@ -294,15 +312,36 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
                     .retain(|(_, letter)| letter["seq"] != said["seq"]);
                 continue;
             }
+            ("add", _) if is_removed => {}
             ("add", None) => all.push((id, field("name"), None, field("origin"))),
             ("rename", Some(at)) => all[at].1 = field("name"),
             ("pushed", Some(at)) => all[at].2 = Some(field("head")),
             ("take", Some(at)) => drop(all.remove(at)),
-            ("archive", Some(_)) if !account.is_old => {
+            ("archive", Some(_)) if !is_old => {
                 match said["archived"].as_bool().unwrap() {
                     true => account.archived.insert(id),
                     false => account.archived.remove(&id),
                 };
+            }
+            ("remove", _) if !is_old => {
+                if let Some(at) = own {
+                    all.remove(at);
+                }
+                let tasks = std::mem::take(&mut account.tasks);
+                let (gone, tasks): (Vec<_>, Vec<_>) =
+                    (tasks.into_iter()).partition(|row| row["project"] == *id);
+                account.tasks = tasks;
+                let is_other = |entry: &Value| gone.iter().all(|row| row["id"] != entry["task"]);
+                account.entries.retain(is_other);
+                account.removed.insert(id.clone(), Some(String::new()));
+                let list = account.list();
+                account.says(&list);
+                let why = account.keeps.clone();
+                let place = repositories.join(&id);
+                if why.is_none() && place.exists() {
+                    fs::remove_dir_all(place).unwrap();
+                }
+                account.removed.insert(id, why);
             }
             _ => {}
         }
@@ -558,7 +597,7 @@ fn a_project_that_comes_back_has_its_conversations() {
     // Another project of that name is another one.
     two.call(&["project", "new", "shop", "--local"]);
     assert!(!has(&two));
-    two.call(&["project", "remove", "shop"]);
+    two.call(&["project", "remove", "shop", "--delete-all-data"]);
     one.call(&["project", "local", "shop", "--off"]);
     eventually("it is back", || named(&two, "shop").is_some());
     assert_ne!(named(&two, "shop").unwrap()["id"], number);
@@ -614,7 +653,8 @@ fn a_project_gets_another_name_or_becomes_local() {
 
     // In use there, it stays there, for itself.
     two.run(&["tab", "new", "store", "--", "sleep", "100"]);
-    one.call(&["project", "remove", "store"]);
+    one.call(&["project", "local", "store"]);
+    one.call(&["project", "remove", "store", "--delete-all-data"]);
     eventually("it is only there", || {
         cloud.names().is_empty() && named(&two, "store").unwrap().get("local").is_none()
     });
@@ -837,6 +877,214 @@ fn an_old_worker_refuses_to_archive_and_a_new_one_does_it() {
     };
     eventually("the new one takes it", archive);
     assert_eq!(cloud.account.lock().unwrap().archived.len(), 1);
+}
+
+/// What the account still has of the project with this ID.
+fn left_of(cloud: &Cloud, id: &str) -> Vec<String> {
+    let account = cloud.account.lock().unwrap();
+    let mut left = Vec::new();
+    if account.projects.iter().any(|(own, ..)| own == id) {
+        left.push("the project".to_owned());
+    }
+    let tasks = account.tasks.iter().filter(|row| row["project"] == *id);
+    left.extend(tasks.map(Value::to_string));
+    if cloud.repositories.join(id).exists() {
+        left.push("the repository".to_owned());
+    }
+    left
+}
+
+fn conversations_of(home: &Home, project: &Value) -> PathBuf {
+    let all = home.folder().join("conversations");
+    all.join(project["id"].to_string())
+}
+
+const ALL: [&str; 6] = [
+    "project",
+    "remove",
+    "shop",
+    "--open",
+    "end",
+    "--delete-all-data",
+];
+
+#[test]
+fn all_of_a_removed_project_goes_on_each_computer_and_in_the_account() {
+    let (one, two) = (Home::new(), Home::new());
+    let says = [&one, &two].map(says_one_turn);
+    let (_first, _second) = (one.serve(), two.serve());
+    let cloud = with_shop(&one);
+    joins(&one, &two);
+    one.call(&["project", "new", "last"]);
+    let folders = [&one, &two].map(|home| ["shop", "last"].map(|name| folder(home, name)));
+    for name in 0..2 {
+        fs::write(folders[0][name].join("notes.md"), "Red socks").unwrap();
+    }
+    eventually("both have the notes", || {
+        let mut all = folders.iter().flatten();
+        all.all(|folder| has(folder, "notes.md", "Red socks"))
+    });
+    let prices = new_task(&one, "Prices");
+    one.call(&["task", "reply", &prices.to_string(), "Half of them"]);
+    let other = one.call(&["task", "create", "Other", "--project", "last"])["task"].take();
+    let other = other.as_u64().unwrap();
+    one.call(&["task", "reply", &other.to_string(), "All of them"]);
+    eventually("the other one has both tasks", || {
+        !task(&two, prices).is_null() && !task(&two, other).is_null()
+    });
+    // Each computer has code of it, runs something of it, and saved a conversation of each project.
+    for (home, (claude, _)) in [&one, &two].into_iter().zip(&says) {
+        let code = home.path.join("code");
+        fs::create_dir(&code).unwrap();
+        fs::write(code.join("main.rs"), "mine").unwrap();
+        home.call(&["folder", "add", "shop", code.to_str().unwrap()]);
+        for name in ["shop", "last"] {
+            home.run(&["tab", "new", name, "--", claude]);
+            eventually("the conversation is saved", || {
+                let list = home.run(&["conversation", "list", name]);
+                list["conversations"].as_array().unwrap().len() == 1
+            });
+        }
+        home.run(&["tab", "new", "shop", "--", "sleep", "100"]);
+    }
+    let saved = [&one, &two].map(|home| {
+        ["shop", "last"].map(|name| conversations_of(home, &named(home, name).unwrap()))
+    });
+    assert!(saved.iter().flatten().all(|folder| folder.exists()));
+    let id = named(&one, "shop").unwrap()["cloud"].take();
+    let id = id.as_str().unwrap();
+    assert!(left_of(&cloud, id).len() >= 3);
+
+    let said = one.kea(&ALL);
+    assert!(said.status.success() && said.stderr.is_empty(), "{said:?}");
+    assert_eq!(left_of(&cloud, id), [] as [&str; 0]);
+    assert!(named(&one, "shop").is_none());
+    eventually("the other one has it no more", || {
+        named(&two, "shop").is_none()
+    });
+    for (at, home) in [&one, &two].into_iter().enumerate() {
+        assert!(!folders[at][0].exists() && !saved[at][0].exists());
+        assert!(task(home, prices).is_null());
+        let words = fs::read_to_string(home.folder().join("work.json")).unwrap();
+        assert!(!words.contains("Half of them") && words.contains("All of them"));
+        assert_eq!(home.call(&["cloud", "show"])["waits"], json!([]));
+        // The code, the own files of the agents, and the other project have all.
+        assert!(has(&home.path.join("code"), "main.rs", "mine") && says[at].1.exists());
+        assert!(has(&folders[at][1], "notes.md", "Red socks") && saved[at][1].exists());
+        assert_eq!(task(home, other)["title"], "Other");
+    }
+    assert_eq!(cloud.names(), ["last"]);
+    let account = cloud.account.lock().unwrap();
+    assert_eq!(account.tasks.len(), 1);
+    assert_eq!(account.tasks[0]["body"]["title"], "Other");
+    assert_eq!(account.entries.len(), 1);
+    assert_eq!(account.entries[0]["body"]["text"], "All of them");
+}
+
+/// The other computer was off, and has more than anybody else knows of.
+#[test]
+fn a_computer_that_was_off_removes_its_part_and_brings_nothing_back() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = with_shop(&one);
+    joins(&one, &two);
+    let there = folder(&two, "shop");
+    eventually("its file is there", || there.join("README.md").exists());
+    let id = named(&one, "shop").unwrap()["cloud"].take();
+    // Without a network it goes on with the project.
+    {
+        let mut account = cloud.account.lock().unwrap();
+        account.computers.clear();
+        account.cuts += 1;
+    }
+    eventually("it is away", || {
+        two.call(&["cloud", "show"])["connection"] == "refused"
+    });
+    fs::write(there.join("late.md"), "late").unwrap();
+    two.call(&["project", "rename", "shop", "late"]);
+    let late = two.call(&["task", "create", "Late", "--project", "late"])["task"].take();
+    two.run(&["tab", "new", "late", "--", "sleep", "100"]);
+    second.kill();
+    eventually("the first one is back", || {
+        one.call(&["cloud", "show"])["connection"] == "connected"
+    });
+    one.run(&ALL);
+
+    let _second = two.serve();
+    joins(&one, &two);
+    eventually("it goes there", || projects(&two).is_empty());
+    assert!(!there.exists() && task(&two, late.as_u64().unwrap()).is_null());
+    assert_eq!(left_of(&cloud, id.as_str().unwrap()), [] as [&str; 0]);
+    assert!(cloud.names().is_empty() && projects(&one).is_empty());
+}
+
+#[test]
+fn a_project_that_is_removed_without_a_network_goes_everywhere_later() {
+    let (one, two) = (Home::new(), Home::new());
+    let (first, _second) = (one.serve(), two.serve());
+    let cloud = with_shop(&one);
+    joins(&one, &two);
+    let (here, there) = (folder(&one, "shop"), folder(&two, "shop"));
+    let id = named(&one, "shop").unwrap()["cloud"].take();
+    cloud.account.lock().unwrap().is_first_away = true;
+    let away = is_away(&cloud, &one, first);
+    let said = one.kea(&ALL);
+    let notice = String::from_utf8(said.stderr).unwrap();
+    assert!(said.status.success(), "{notice}");
+    assert!(notice.contains("Kea goes on by itself"), "{notice}");
+    assert!(!here.exists() && there.exists());
+    let waits = || one.call(&["cloud", "show"])["waits"].to_string();
+    assert!(waits().contains("shop: it is removed here"), "{}", waits());
+
+    cloud.account.lock().unwrap().is_first_away = false;
+    let _first = is_back(&cloud, &one, away);
+    eventually("it goes everywhere", || {
+        projects(&two).is_empty() && projects(&one).is_empty() && !there.exists()
+    });
+    assert_eq!(left_of(&cloud, id.as_str().unwrap()), [] as [&str; 0]);
+    assert_eq!(waits(), "[]");
+}
+
+#[test]
+fn a_repository_that_cannot_be_deleted_is_named_and_the_same_command_goes_on() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = with_shop(&home);
+    let id = named(&home, "shop").unwrap()["cloud"].take();
+    let id = id.as_str().unwrap();
+    eventually("the repository is there", || left_of(&cloud, id).len() == 2);
+    cloud.account.lock().unwrap().keeps = Some("INTERNAL_ERROR: later".to_owned());
+    let said = home.kea(&ALL);
+    let notice = String::from_utf8(said.stderr).unwrap();
+    assert!(notice.contains("INTERNAL_ERROR: later"), "{notice}");
+    assert_eq!(left_of(&cloud, id), ["the repository"]);
+    assert_eq!(named(&home, "shop").unwrap()["stage"], "removed");
+
+    cloud.account.lock().unwrap().keeps = None;
+    let said = home.kea(&ALL);
+    assert!(said.status.success() && said.stderr.is_empty(), "{said:?}");
+    assert_eq!(left_of(&cloud, id), [] as [&str; 0]);
+    assert!(projects(&home).is_empty());
+}
+
+#[test]
+fn an_old_worker_refuses_to_remove_before_anything_ends() {
+    let home = Home::new();
+    let _server = home.serve();
+    let cloud = Cloud::start(&home);
+    cloud.account.lock().unwrap().is_old = true;
+    cloud.first_joins(&home);
+    home.call(&["project", "new", "shop"]);
+    let folder = folder(&home, "shop");
+    let pane = home.run(&["tab", "new", "shop", "--", "sleep", "100"])["pane"].to_string();
+    let (_, _, why) = home.fails(&ALL);
+    assert!(why.contains("kea cloud login"), "{why}");
+    home.run(&["capture", &pane]);
+    assert!(folder.exists() && cloud.names() == ["shop"]);
+    // A local one needs no account.
+    home.call(&["project", "new", "bar", "--local"]);
+    home.call(&["project", "remove", "bar", "--delete-all-data"]);
+    assert_eq!(projects(&home).len(), 1);
 }
 
 /// Three write the same file at once. Two are joins, so one that loses is always one that says so.
@@ -2597,7 +2845,7 @@ fn a_local_project_never_shows_in_the_copy_of_it_in_an_account() {
     };
     eventually("Kea wrote down which project it is", is_named);
     assert_eq!(count("shop 2"), 0);
-    one.call(&["project", "remove", "shop"]);
+    one.call(&["project", "remove", "shop", "--delete-all-data"]);
     assert_eq!(count("shop 2"), 0);
     let shown = ["conversation", "show", "--id", "own"];
     let of_copy = [&shown[..], &["--project", "shop 2"]].concat();

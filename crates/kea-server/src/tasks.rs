@@ -1911,43 +1911,40 @@ fn delays(core: &Core, id: u64) -> Vec<String> {
     saved.delays(|message| message.task == Some(id))
 }
 
-/// The open tasks of a project, when all of them can be cancelled.
-fn open_of(
-    saved: &mut Saved,
-    project: ProjectId,
-    caller: Option<PaneId>,
-) -> Result<Vec<Task>, Refusal> {
+fn open_of(saved: &Saved, project: ProjectId) -> Vec<Task> {
     let open = saved.tasks.iter();
     let open = open.filter(|task| task.project == project && !is_done(task));
-    let open: Vec<_> = open.cloned().collect();
-    for task in &open {
-        own(saved, task.id, caller)?;
-    }
-    let is_ours = |id| open.iter().any(|task| task.id == id);
-    let mut others = (saved.tasks.iter()).filter(|task| task.project != project);
-    if let Some(other) = others.find(|task| waits_for(task).is_some_and(is_ours)) {
-        let why = format!(
-            "task {} of another project waits for a task of this one. First end or cancel it",
-            other.id
-        );
-        return refuse(Reason::TaskState, why);
-    }
-    Ok(open)
+    open.cloned().collect()
 }
 
-/// Whether [`cancel_all`] would do it. Changes nothing.
+/// Whether the caller may do [`cancel_all`], and no other project needs one of these tasks. Changes nothing.
 pub async fn can_cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
     change_by(core, move |saved, _, caller| {
-        open_of(saved, project, caller).map(drop)
+        let open = open_of(saved, project);
+        for task in &open {
+            own(saved, task.id, caller)?;
+        }
+        let is_ours = |id| open.iter().any(|task| task.id == id);
+        let mut others = (saved.tasks.iter()).filter(|task| task.project != project);
+        if let Some(other) = others.find(|task| waits_for(task).is_some_and(is_ours)) {
+            let why = format!(
+                "task {} of another project waits for a task of this one. First end or cancel it",
+                other.id
+            );
+            return refuse(Reason::TaskState, why);
+        }
+        Ok(())
     })
     .await
 }
 
-/// Cancels all open tasks of a project that goes. Only an agent in another project hears it: the others end with it.
+/// Cancels all open tasks of a project that goes, also when nobody waits for it any more. Only an agent in another project
+/// hears it: the others end with it. Nobody asks the account, which forgets all tasks of the project.
 pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
-    // Nobody waits for the account: it forgets all tasks of the project.
-    change_by(core, move |saved, model, caller| {
-        let open = open_of(saved, project, caller)?;
+    let chain = Caller::chain();
+    change(core, move |saved, model| {
+        let caller = caller(&chain, model);
+        let open = open_of(saved, project);
         let is_ours = |id| open.iter().any(|task| task.id == id);
         Arc::make_mut(&mut saved.tasks).retain(|task| !is_ours(task.id));
         for task in &open {

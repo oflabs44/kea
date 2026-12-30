@@ -3191,13 +3191,10 @@ async fn project_remove(
         goes: None,
         stays: None,
     };
-    let (project, panes, is_in_use) = core.look(|model| {
+    let (project, panes, is_open) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
-        let mut tasks = model.tasks.iter();
-        let has_task = tasks.any(|task| task.project == project.id && !tasks::is_done(task));
         let panes = archive::panes_of(model, project.id)?;
-        let is_in_use = has_task || model.is_in_use(project);
-        Ok::<_, Refusal>((project.clone(), panes, is_in_use))
+        Ok::<_, Refusal>((project.clone(), panes, what_is_open(model, project)))
     })?;
     let (id, stage) = (project.id, project.stage);
     // An older window, or a script from before, must not delete by accident.
@@ -3208,9 +3205,8 @@ async fn project_remove(
     let named = args.buffers.unwrap_or_default();
     if args.open == Some(StillOpen::Ask) || stage != Stage::Removed {
         let known = (&named[..], args.panes, args.seen);
-        if args.open.is_none() && is_in_use {
-            let why = "something is open in the project: panes, programs, or tasks. To see what: --open ask. To end it: \
-                       --open end";
+        if let (None, Some(why)) = (args.open, is_open) {
+            let why = format!("{why}. To see all of it: --open ask. To end it: --open end");
             return refuse(Reason::NotEmpty, why);
         }
         if let Some(way) = archive::stops(&core, &panes, args.open, known).await? {
@@ -3266,6 +3262,24 @@ async fn project_remove(
         result,
         notices: stays.chain(waits).collect(),
     })
+}
+
+/// Why a project cannot go before somebody says that all in it may end.
+fn what_is_open(model: &Model, project: &Project) -> Option<String> {
+    if !project.tabs.is_empty() || !project.hidden.is_empty() {
+        return Some("the project still has panes, in tabs or hidden".to_owned());
+    }
+    if model.is_in_use(project) {
+        let why =
+            "the project has no panes, but its worker still has programs, see 'kea worker list'";
+        return Some(why.to_owned());
+    }
+    let mut tasks = model.tasks.iter();
+    let task = tasks.find(|task| task.project == project.id && !tasks::is_done(task))?;
+    Some(format!(
+        "the project has tasks that are not done, such as {}, see 'kea task list --project {}'",
+        task.id, project.id.0
+    ))
 }
 
 fn folder_add(draft: &mut Draft, args: FolderAdd) -> Result<Nothing, Refusal> {

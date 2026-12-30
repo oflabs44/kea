@@ -141,7 +141,11 @@ fn events_say_what_another_client_changes() {
             json!({"project": 2, "folder": "/a\u{1b}b"}),
             "shop: folder /a\\u{1b}b removed",
         ),
-        ("project.remove", json!({"project": "old"}), "old: removed"),
+        (
+            "project.remove",
+            json!({"delete_all_data": true, "project": "old"}),
+            "old: removed",
+        ),
         (
             "project.new",
             json!({"local": true, "name": "bare"}),
@@ -424,7 +428,10 @@ fn changes_during_calls_wait_as_one() {
             ("project.new", json!({"local": true, "name": "site"})),
             ("task.new", json!({"title": "Prices", "project": "shop"})),
             ("project.rename", json!({"project": "shop", "name": "web"})),
-            ("project.remove", json!({"project": "old"})),
+            (
+                "project.remove",
+                json!({"delete_all_data": true, "project": "old"}),
+            ),
         ];
         for (command, args) in calls {
             let Value::Object(args) = args else {
