@@ -994,11 +994,25 @@ pub enum Stage {
     Archiving,
     /// Nothing runs in it, and no list shows it. All else that it has stays.
     Archived,
+    /// All of it goes for good: nothing starts in it any more, and its panes end.
+    Removing,
+    /// Nothing runs in it, and what Kea keeps for it goes. It leaves the state with the last part.
+    Removed,
 }
 
 impl Stage {
     pub fn is_active(&self) -> bool {
         *self == Stage::Active
+    }
+
+    /// The person has it no more, or did not want to see it for now. No list for them has it.
+    pub fn is_away(&self) -> bool {
+        matches!(self, Stage::Archived | Stage::Removed)
+    }
+
+    /// Nothing brings it back.
+    pub fn goes(&self) -> bool {
+        matches!(self, Stage::Removing | Stage::Removed)
     }
 }
 

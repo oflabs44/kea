@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_protocol::state::{Owner, Project, ProjectId, Stage};
+use kea_protocol::state::{Project, ProjectId, Stage};
 use kea_protocol::text::Text;
 use tokio::task::spawn_blocking;
 use tokio::time::{MissedTickBehavior, interval};
@@ -25,14 +25,14 @@ use crate::core::{Core, Phase};
 use crate::editor::on_path;
 use crate::model::{Model, ProjectRef};
 use crate::notes::{self, Beside, Fate};
-use crate::{cloud, notify};
+use crate::{cloud, notify, tasks};
 
 /// The next try of what could not go.
 const AGAIN: Duration = Duration::from_secs(30);
 
 /// Whoever deletes the parts of a project has it, so that two never do it at the same time.
 #[derive(Default)]
-pub struct Removals(tokio::sync::Mutex<()>);
+pub struct Removals(pub tokio::sync::Mutex<()>);
 
 /// What one try did not delete.
 #[derive(Default)]
@@ -49,6 +49,26 @@ pub struct Rest {
 pub struct Goes {
     pub goes: Vec<String>,
     pub stays: Vec<String>,
+}
+
+impl Goes {
+    /// For who did not say that all of it may go.
+    pub fn asks(&self, name: &str) -> String {
+        let lines = |all: &[String]| {
+            all.iter()
+                .map(|one| format!("\n- {one}"))
+                .collect::<String>()
+        };
+        let mut says = "nothing changed. This would be deleted for good:".to_owned();
+        says += &match self.goes.is_empty() {
+            true => "\n- the project itself, which has nothing else".to_owned(),
+            false => lines(&self.goes),
+        };
+        says += "\nThis stays:\n- all folders with code, their repositories, and the own files of the agents";
+        says += &lines(&self.stays);
+        says += &format!("\nTo delete it: kea project remove {name:?} --delete-all-data");
+        says + &format!("\nTo only put it away, with all it has: kea project archive {name:?}")
+    }
 }
 
 fn path(folder: &Text) -> PathBuf {
@@ -98,7 +118,10 @@ pub async fn goes(core: &Arc<Core>, project: ProjectId) -> Goes {
         return Goes { goes, stays };
     };
     if tasks > 0 {
-        goes.push(format!("{} with all that was said in them", counted(tasks, "task")));
+        goes.push(format!(
+            "{} with all that was said in them",
+            counted(tasks, "task")
+        ));
     }
     let git = git(core).await;
     let store = core.saves.store.clone();
@@ -132,9 +155,8 @@ async fn git(core: &Core) -> Option<PathBuf> {
 }
 
 /// Deletes each part of a project in which nothing runs any more, and then the project itself. What cannot go stays in
-/// the state, so that the next try knows of it.
+/// the state, so that the next try knows of it. Only for who has `core.removals`.
 pub async fn clear(core: &Arc<Core>, id: ProjectId) -> Rest {
-    let _alone = core.removals.0.lock().await;
     let mut rest = Rest::default();
     let found = core.look(|model| {
         let at = model.position(&ProjectRef::Id(id)).ok()?;
@@ -161,6 +183,9 @@ pub async fn clear(core: &Arc<Core>, id: ProjectId) -> Rest {
             }
             Err(why) => rest.left.push(format!("{}: {why}", folder.display())),
         }
+    }
+    if let Err(refusal) = tasks::delete_all(core, id).await {
+        rest.left.push(format!("its tasks: {}", refusal.why));
     }
     if let Err(why) = clear_conversations(core, named).await {
         rest.left.push(format!("its saved conversations: {why}"));
@@ -227,14 +252,19 @@ pub async fn run(core: Arc<Core>) {
             if tried.get(&id) == Some(&project) {
                 continue;
             }
+            let alone = core.removals.0.lock().await;
             let rest = clear(&core, id).await;
+            drop(alone);
             if let Some((_, now)) = removed().into_iter().find(|(one, _)| *one == id) {
                 tried.insert(id, now);
             }
             let says = [rest.stays, rest.left].concat();
             if !says.is_empty() && !told.contains(&id) {
                 told.push(id);
-                let title = format!("{} is removed, but something of it is still here", project.name);
+                let title = format!(
+                    "{} is removed, but something of it is still here",
+                    project.name
+                );
                 notify::of_kea(&core, &title, says.join("\n")).await;
             }
         }
@@ -242,6 +272,7 @@ pub async fn run(core: Arc<Core>) {
             // The sender is in `core`.
             _ = revisions.changed() => {}
             _ = again.tick() => tried.clear(),
+            () = core.cloud.listed.notified() => tried.clear(),
             () = core.reaches(Phase::Stopping) => return,
         }
     }

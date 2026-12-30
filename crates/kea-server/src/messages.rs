@@ -362,6 +362,12 @@ impl Saved {
         });
     }
 
+    /// No message about one of these tasks stays, also none that somebody read.
+    pub fn delete_about(&mut self, tasks: &[u64]) {
+        let is_other = |task: Option<u64>| task.is_none_or(|task| !tasks.contains(&task));
+        self.messages.retain(|kept| is_other(kept.message.task));
+    }
+
     /// A thread goes with its task, and so does what waits of it.
     fn drop_threads(&mut self) {
         let tasks = self.tasks.clone();

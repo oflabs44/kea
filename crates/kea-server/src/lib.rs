@@ -49,6 +49,7 @@ mod plugin;
 mod questions;
 mod registry;
 mod remote_control;
+mod removal;
 mod restart;
 mod resume;
 mod servers;
@@ -304,6 +305,7 @@ pub fn run(config: Config) -> io::Result<()> {
         far::connect(&core);
         tokio::spawn(cloud::run(core.clone()));
         tokio::spawn(archive::run(core.clone()));
+        tokio::spawn(removal::run(core.clone()));
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
         tokio::spawn(dropped::tidy(core.clone()));

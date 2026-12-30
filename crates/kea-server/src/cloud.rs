@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{self, Owner, Place, ProjectId, Stage};
+use kea_protocol::state::{self, Owner, Place, Project, ProjectId, Stage};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,6 +44,8 @@ pub const VERSION: u64 = 5;
 const HAS_THREADS: u64 = 4;
 /// The first one that knows of projects that are archived.
 const HAS_ARCHIVE: u64 = 5;
+/// The first one that deletes all that it has of a project.
+const HAS_REMOVAL: u64 = 5;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
@@ -51,6 +53,8 @@ const PING: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(30);
 /// A new Worker is not everywhere at once, and until then the account says that it does not know this computer.
 const SPREADS: Duration = Duration::from_secs(10);
+/// A push over a slow network takes longer, and then the small folder of a removed project waits for the next try.
+const GIT_ENDS: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -116,6 +120,8 @@ pub struct Cloud {
     joined: Notify,
     /// Whoever changes the account in `cloud.json`, or makes a project local, has it meanwhile.
     agrees: tokio::sync::Mutex<()>,
+    /// The first list of a connection is here.
+    pub listed: Notify,
 }
 
 #[derive(Default)]
@@ -126,6 +132,8 @@ struct Inner {
     worker: Option<u64>,
     /// The newest commit of each project in the account.
     heads: BTreeMap<String, Option<String>>,
+    /// The projects that somebody removed for good, as the account said it last.
+    removed: BTreeMap<String, Option<String>>,
     /// The keeper of the files of each project here.
     keepers: BTreeMap<String, Keeper>,
     /// The messages and the entries of threads that went over this connection.
@@ -155,6 +163,13 @@ struct Listed {
     archived: bool,
 }
 
+#[derive(Deserialize)]
+struct Removed {
+    id: String,
+    /// Why its repository is still there. Empty: it is being deleted. Not there: nothing of the project is.
+    repository: Option<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Computer {
     machine: MachineId,
@@ -169,6 +184,8 @@ enum FromAccount {
         #[serde(default)]
         version: u64,
         all: Vec<Listed>,
+        #[serde(default)]
+        removed: Vec<Removed>,
         /// Of a Worker that knows tasks.
         #[serde(default)]
         account: String,
@@ -407,7 +424,7 @@ async fn talk(core: &Arc<Core>, mut socket: Socket, secret: &str) -> String {
                     continue;
                 };
                 match message {
-                    FromAccount::Projects { version, all, account, computers } => {
+                    FromAccount::Projects { version, all, removed, account, computers } => {
                         if list.is_none() && let Err(why) = work::hello(core, account).await {
                             return why;
                         }
@@ -419,8 +436,13 @@ async fn talk(core: &Arc<Core>, mut socket: Socket, secret: &str) -> String {
                         }
                         core.cloud.lock().worker = Some(version);
                         learn_heads(&core.cloud, &all);
+                        let removed = removed.into_iter().map(|one| (one.id, one.repository));
+                        core.cloud.lock().removed = removed.collect();
                         news = match list.replace(all) {
-                            None => News::First,
+                            None => {
+                                core.cloud.listed.notify_one();
+                                News::First
+                            }
                             Some(_) => News::Later,
                         };
                     }
@@ -560,13 +582,29 @@ async fn agree(
     };
     let is_member = account.known.is_some();
     let mut known = account.known.clone().unwrap_or_default();
-    let mine: BTreeMap<String, (ProjectId, String, Stage)> = core.look(|model| {
+    let mut mine: BTreeMap<String, (ProjectId, String, Stage)> = core.look(|model| {
         let mine = model.projects.iter().filter_map(|project| {
             let id = project.place.id()?.to_owned();
             Some((id, (project.id, project.name.clone(), project.stage)))
         });
         mine.collect()
     });
+    // They go on each side for itself, and nothing brings them back: `removal` tells the account.
+    let removed: Vec<_> = {
+        let inner = core.cloud.lock();
+        let is_removed = |id: &String, (_, _, stage): &mut (_, _, Stage)| {
+            *stage == Stage::Removed || inner.removed.contains_key(id)
+        };
+        mine.extract_if(.., is_removed).collect()
+    };
+    for (id, (project, _, stage)) in removed {
+        if !stage.goes() {
+            let done = core.act(|draft| draft.model.removes(&ProjectRef::Id(project)));
+            done.map_err(|refusal| refusal.why)?;
+        }
+        list.retain(|one| one.id != id);
+        known.remove(&id);
+    }
     if news != News::Here {
         let is_there = |id: &String| list.iter().any(|one| one.id == *id);
         known.retain(|id, one| match one {
@@ -612,13 +650,14 @@ async fn agree(
         }
         if let Some((id, _, stage)) = mine.get(&one.id)
             && knows_archive
+            && !stage.goes()
         {
             let before = account.archived.contains(&one.id);
             let is_archived = match stage {
                 Stage::Active => false,
                 Stage::Archived => true,
                 // What this computer began is told when it is done, because it can still fail.
-                Stage::Archiving => before,
+                Stage::Archiving | Stage::Removing | Stage::Removed => before,
             };
             if is_archived != one.archived {
                 if news == News::Here || is_archived != before {
@@ -765,6 +804,9 @@ fn leave(core: &Arc<Core>, id: ProjectId) -> Result<(), String> {
         let it = ProjectRef::Id(id);
         (draft.model).keep_in(&it, Place::Local, &draft.machine)?;
         let project = draft.model.project(&it)?;
+        if project.stage.goes() {
+            return Ok(());
+        }
         let is_empty = project.tabs.is_empty() && project.hidden.is_empty();
         let model = &mut draft.model;
         let mut tasks = model.tasks.iter();
@@ -921,6 +963,59 @@ pub fn can_archive(core: &Core, project: ProjectId) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// As [`can_archive`], for one that goes for good.
+pub fn can_remove(core: &Core, project: &Project) -> Result<(), Refusal> {
+    let worker = core.cloud.lock().worker;
+    if !project.place.is_local() && worker.is_some_and(|version| version < HAS_REMOVAL) {
+        let why = "the Worker in your Cloudflare account is older than this Kea, and cannot delete a project. Update it \
+                   with 'kea cloud login'";
+        return refuse(Reason::System, why);
+    }
+    Ok(())
+}
+
+/// Tells the account to delete all that it has of a project, also when it did that before.
+pub fn remove(core: &Core, project: &Project) {
+    let Some(id) = project.place.id() else {
+        return;
+    };
+    // What it said of an earlier try does not count.
+    core.cloud.lock().removed.remove(id);
+    core.cloud.tell(&json!({ "t": "remove", "id": id }));
+}
+
+/// Waits until the account has nothing of a project any more, or says why it still has something.
+pub async fn is_removed(core: &Core, project: &Project) -> Result<(), String> {
+    let Some(id) = project.place.id() else {
+        return Ok(());
+    };
+    let says = || core.cloud.lock().removed.get(id).cloned();
+    let has_said = || says().is_some_and(|why| why.is_none_or(|why| !why.is_empty()));
+    account_agrees(core, has_said).await;
+    match says() {
+        Some(None) => Ok(()),
+        Some(Some(why)) if !why.is_empty() => Err(format!(
+            "its repository is still in your Cloudflare account: {why}"
+        )),
+        Some(Some(_)) | None => {
+            Err("your Cloudflare account did not say yet that it is gone there".to_owned())
+        }
+    }
+}
+
+/// Waits a while until no Git of Kea works in the small folder of a project that goes.
+pub async fn keeps_no_files(core: &Core, project: &Project) -> bool {
+    let Some(id) = project.place.id() else {
+        return true;
+    };
+    let is_free = || !core.cloud.lock().keepers.contains_key(id);
+    let begin = Instant::now();
+    while !is_free() && begin.elapsed() < GIT_ENDS {
+        sleep(Duration::from_millis(50)).await;
+    }
+    is_free()
+}
+
 /// Waits until the account knows that a project was archived or came back, and gives what a person must know when it
 /// does not.
 pub async fn hears_of_archive(core: &Core, project: ProjectId) -> Vec<String> {
@@ -955,6 +1050,7 @@ fn unsaid(core: &Core) -> BTreeMap<String, String> {
                 (Stage::Archived, false) => "is archived",
                 (Stage::Active, true) => "is back",
                 (Stage::Archived | Stage::Archiving, _) | (Stage::Active, false) => return None,
+                (Stage::Removing | Stage::Removed, _) => return None,
             };
             let name = &project.name;
             let says = format!("{name}: your Cloudflare account does not know yet that it {what}");
@@ -1036,6 +1132,17 @@ fn shown(core: &Core) -> Shown {
     let leaving = leaving(core).into_values();
     let leaving = leaving.map(|name| format!("{name}: it is still in your Cloudflare account"));
     let unsaid = unsaid(core).into_values();
+    let removed: Vec<_> = core.look(|model| {
+        let all = model.projects.iter();
+        let all = all.filter(|one| one.stage == Stage::Removed && !one.place.is_local());
+        all.map(|one| {
+            format!(
+                "{}: it is removed here, and not yet in your Cloudflare account",
+                one.name
+            )
+        })
+        .collect()
+    });
     let inner = core.cloud.lock();
     let (connection, why) = match &inner.link {
         Link::None => (Connection::None, None),
@@ -1055,7 +1162,7 @@ fn shown(core: &Core) -> Shown {
         connection,
         why,
         update: is_old.then(|| update.to_owned()),
-        waits: waits.chain(leaving).chain(unsaid).collect(),
+        waits: waits.chain(leaving).chain(unsaid).chain(removed).collect(),
     }
 }
 

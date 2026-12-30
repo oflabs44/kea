@@ -63,8 +63,8 @@ use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
-    messages, notify, opening, orchestrator, plugin, questions, remote_control, servers, setup,
-    shell, tasks,
+    messages, notify, opening, orchestrator, plugin, questions, remote_control, removal, servers,
+    setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -111,8 +111,10 @@ pub fn all() -> Registry {
     );
     all.add_work(
         "project.remove",
-        "Remove a project that has no panes and no open tasks, also from your other computers when it is not local. Its \
-         folders stay on the disk. With `open end`, all in it ends first",
+        "Delete a project with all that Kea keeps for it, on all your computers and in your Cloudflare account: tasks, \
+         README, notes, and saved conversations. Nothing brings it back. Folders with code, their repositories, and the \
+         own files of the agents stay. Without `--delete-all-data`, it changes nothing and says what would go. To only \
+         put a project away: `kea project archive`",
         project_remove,
     );
     archive::add(&mut all);
@@ -665,7 +667,9 @@ fields! {
     struct ProjectRemove {
         /// The project
         project: ProjectRef,
-        /// What becomes of what is open in it. `end`: all its panes end, also the hidden ones, its open tasks are cancelled, and it goes. `ask`: nothing changes, and the result says what is in the way. Without it, such a project is refused
+        /// Delete it: its tasks with all that was said in them, its README and notes, its saved conversations, and all of it in your Cloudflare account and on your other computers. Nothing brings it back. Folders with code stay. Without it, nothing changes
+        delete_all_data: Option<bool>,
+        /// What becomes of what is open in it. `end`: all its panes end, also the hidden ones, its open tasks are cancelled, and it goes. `ask`: nothing changes, and the result says what is in the way, and what would go. Without it, such a project is refused
         open: Option<StillOpen>,
         /// With `end`: the buffers with text that is not saved and that goes too, from the result of `ask`. When there are more, nothing changes, and the result has them all
         buffers: Option<Vec<u64>>,
@@ -686,6 +690,10 @@ fields! {
         files: Option<Vec<String>>,
         /// Their buffers
         buffers: Option<Vec<u64>>,
+        /// With `ask`: what would be deleted, one line for each
+        goes: Option<Vec<String>>,
+        /// With `ask`: what looks like a part of it and would stay, with the reason
+        stays: Option<Vec<String>>,
     }
 
     struct FolderAdd {
@@ -2907,6 +2915,9 @@ pub async fn notes_of(core: &Arc<Core>, project: &ProjectRef) -> Result<Text, Re
             let why = "this is a place for a project of another machine, and the README is there";
             return refuse(Reason::InvalidParams, why);
         }
+        if project.stage.goes() {
+            model.is_active(project.id)?;
+        }
         let has = project.notes_folder.clone();
         Ok::<_, Refusal>((project.id, project.name.clone(), has))
     })?;
@@ -3060,6 +3071,7 @@ fn path_of(folder: &Text) -> PathBuf {
 fn project_list(draft: &mut Draft, args: ProjectList) -> Result<Projects, Refusal> {
     let is_archived = args.archived == Some(true);
     let all = draft.model.projects.iter();
+    // One that is removed is here for as long as something of it is left.
     let all = all.filter(|project| (project.stage == Stage::Archived) == is_archived);
     let mut projects: Vec<_> = all.filter(|project| Hears::caller_of(project)).collect();
     projects.sort_by_key(|project| {
@@ -3170,106 +3182,90 @@ async fn project_remove(
     core: Arc<Core>,
     args: ProjectRemove,
 ) -> Result<Answer<RemovedProject>, Refusal> {
-    let gone = RemovedProject {
+    let mut result = RemovedProject {
         panes: None,
         busy: None,
         why: None,
         files: None,
         buffers: None,
+        goes: None,
+        stays: None,
     };
-    let Some(open) = args.open else {
-        core.act(|draft| remove_project(draft, &args.project))?;
-        return Ok(gone.into());
-    };
-    let (id, panes) = core.look(|model| {
+    let (project, panes, is_in_use) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
-        let mut panes = Vec::new();
-        for tab in &project.tabs {
-            panes.extend(model.panes_of(tab.id)?);
-        }
-        panes.extend(project.hidden.iter().map(|hidden| hidden.pane.id));
-        Ok::<_, Refusal>((project.id, panes))
+        let mut tasks = model.tasks.iter();
+        let has_task = tasks.any(|task| task.project == project.id && !tasks::is_done(task));
+        let panes = archive::panes_of(model, project.id)?;
+        let is_in_use = has_task || model.is_in_use(project);
+        Ok::<_, Refusal>((project.clone(), panes, is_in_use))
     })?;
-    let way = in_the_way(&core, &panes).await?;
+    let (id, stage) = (project.id, project.stage);
+    // An older window, or a script from before, must not delete by accident.
+    if args.delete_all_data != Some(true) && args.open != Some(StillOpen::Ask) {
+        let goes = removal::goes(&core, id).await;
+        return refuse(Reason::InvalidParams, goes.asks(&project.name));
+    }
     let named = args.buffers.unwrap_or_default();
-    let is_new = |known: Option<Vec<PaneId>>, now: &[PaneId]| {
-        known.is_some_and(|known| now.iter().any(|pane| !known.contains(pane)))
-    };
-    let has_more =
-        way.has_more_than(&named) || is_new(args.panes, &panes) || is_new(args.seen, &way.busy);
-    if open == StillOpen::Ask || has_more {
-        let (files, buffers) = way.texts();
-        return Ok(RemovedProject {
-            panes: Some(panes),
-            busy: Some(way.busy),
-            why: Some(way.why),
-            files,
-            buffers,
+    if args.open == Some(StillOpen::Ask) || stage != Stage::Removed {
+        let known = (&named[..], args.panes, args.seen);
+        if args.open.is_none() && is_in_use {
+            let why = "something is open in the project: panes, programs, or tasks. To see what: --open ask. To end it: \
+                       --open end";
+            return refuse(Reason::NotEmpty, why);
         }
-        .into());
+        if let Some(way) = archive::stops(&core, &panes, args.open, known).await? {
+            (result.files, result.buffers) = way.texts();
+            (result.panes, result.busy, result.why) = (Some(panes), Some(way.busy), Some(way.why));
+            let removal::Goes { goes, stays } = removal::goes(&core, id).await;
+            (result.goes, result.stays) = (Some(goes), Some(stays));
+            return Ok(result.into());
+        }
+        cloud::can_remove(&core, &project)?;
+        tasks::can_cancel_all(&core, id).await?;
     }
-    tasks::can_cancel_all(&core, id).await?;
-    let unsaved = Unsaved::Drop(About::Named(named));
-    // Only an editor can refuse to end, so the tasks wait for them.
-    let (editors, others) = core.look(|model| {
-        // One can have ended by itself.
-        let there = panes
-            .iter()
-            .filter_map(|pane| Some((*pane, model.look(*pane).ok()?.0)));
-        let (editors, others): (Vec<_>, Vec<_>) =
-            there.partition(|(_, pane)| matches!(pane.content, Content::Editor(_)));
-        let ids = |all: Vec<(PaneId, &Pane)>| all.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        (ids(editors), ids(others))
-    });
-    have_started(&core, &others).await?;
-    answer(&core, &others).await?;
-    let closed = close(&core, editors, unsaved.clone(), Busy::End).await?;
-    if let Some((pane, _)) = closed.iter().find(|(_, how)| *how == Closed::Hidden) {
-        let why = format!("pane {} did not end, so the project is still there", pane.0);
-        return refuse(Reason::NotEmpty, why);
+    // Before the last pane ends, so that what is left is for the person who waits here.
+    let _clears = core.removals.0.lock().await;
+    let ends = core.archives.0.lock().await;
+    core.act(|draft| draft.model.removes(&ProjectRef::Id(id)))?;
+    if !core.settled().await {
+        archive::back(&core, id, stage);
+        return refuse(Reason::System, "the state cannot be written to the disk");
     }
-    // Before the agents end, so that nobody hears that the one of a task did.
-    tasks::cancel_all(&core, id).await?;
-    let there = core.look(|model| {
-        let others = others.into_iter();
-        others.filter(|pane| model.look(*pane).is_ok()).collect()
-    });
-    close(&core, there, unsaved, Busy::End).await?;
-    // A place for guests goes with its last pane.
-    if core.look(|model| model.position(&ProjectRef::Id(id)).is_ok()) {
-        core.act(|draft| remove_project(draft, &ProjectRef::Id(id)))?;
+    if stage != Stage::Removed
+        && let Err(stays) = archive::end_all(&core, id, named).await
+    {
+        return match stays {
+            archive::Stays::All(refusal) => {
+                archive::back(&core, id, stage);
+                Err(refusal)
+            }
+            archive::Stays::Some(mut refusal) => {
+                refusal.why +=
+                    ". Kea tries it again, and the project goes when all its panes ended";
+                Err(refusal)
+            }
+        };
     }
-    Ok(gone.into())
-}
-
-fn remove_project(draft: &mut Draft, project: &ProjectRef) -> Result<(), Refusal> {
-    let at = draft.model.position(project)?;
-    let project = &draft.model.projects[at];
-    if !project.tabs.is_empty() || !project.hidden.is_empty() {
-        return refuse(
-            Reason::NotEmpty,
-            "the project still has panes, in tabs or hidden",
-        );
-    }
-    let mut workers = draft.model.workers.iter();
-    if workers.any(|worker| worker.project == Some(project.id) && worker.has_others()) {
-        return refuse(
-            Reason::NotEmpty,
-            "the project has no panes, but its worker still has programs. To see them: \
-             kea worker list",
-        );
-    }
-    let mut tasks = draft.model.tasks.iter();
-    if let Some(task) = tasks.find(|task| task.project == project.id && !tasks::is_done(task)) {
+    drop(ends);
+    let rest = removal::clear(&core, id).await;
+    if !rest.left.is_empty() {
         let why = format!(
-            "the project has tasks that are not done, such as {}. To see them: kea task list --project {}",
-            task.id, project.id.0
+            "not all of the project is gone. Still there:\n{}\nThe same command tries it again, and so does Kea",
+            rest.left.join("\n")
         );
-        return refuse(Reason::NotEmpty, why);
+        return refuse(Reason::System, why);
     }
-    let gone = draft.model.projects.remove(at).key(&draft.machine);
-    draft.model.forget_in_sidebar(&gone);
-    Ok(())
+    let stays = rest
+        .stays
+        .into_iter()
+        .map(|one| format!("this stays: {one}"));
+    let waits = rest.waits.map(|why| {
+        format!("the project is gone here. {why}. Kea goes on by itself: see 'kea cloud show'")
+    });
+    Ok(Answer {
+        result,
+        notices: stays.chain(waits).collect(),
+    })
 }
 
 fn folder_add(draft: &mut Draft, args: FolderAdd) -> Result<Nothing, Refusal> {

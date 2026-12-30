@@ -71,7 +71,7 @@ export class Kea extends DurableObject {
     // The place of a computer in this list never changes, so none is ever taken out.
     const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
     const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
-    // `repository`: why it is still there. Without it, nothing of the project is.
+    // `repository`: why it is still there, empty while it is being deleted. Without it, nothing of the project is.
     const removed = this.sql.exec("SELECT id, repository FROM removed ORDER BY rowid").toArray();
     return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, removed, order: sidebar && JSON.parse(sidebar) });
   }
@@ -222,7 +222,7 @@ export class Kea extends DurableObject {
         break;
       // All of it goes, for good.
       case "remove":
-        this.sql.exec("INSERT OR IGNORE INTO removed VALUES (?, 'it is being deleted')", message.id);
+        this.sql.exec("INSERT INTO removed VALUES (?, '') ON CONFLICT (id) DO UPDATE SET repository = ''", message.id);
         this.forget(message.id);
         // The other computers need not wait for Artifacts.
         this.sendAll();

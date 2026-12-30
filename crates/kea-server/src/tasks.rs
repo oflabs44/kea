@@ -1555,7 +1555,7 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
                 let project = model.projects[model.position(project)?].id;
                 tasks.retain(|task| task.project == project);
             }
-            None => tasks.retain(|task| !model.is_archived(task.project)),
+            None => tasks.retain(|task| !model.is_away(task.project)),
         }
         if args.mine == Some(true) {
             let Some(own) = caller(&chain, model) else {
@@ -1945,27 +1945,34 @@ pub async fn can_cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), 
 
 /// Cancels all open tasks of a project that goes. Only an agent in another project hears it: the others end with it.
 pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
-    let wishes = change_by(core, move |saved, model, caller| {
+    // Nobody waits for the account: it forgets all tasks of the project.
+    change_by(core, move |saved, model, caller| {
         let open = open_of(saved, project, caller)?;
         let is_ours = |id| open.iter().any(|task| task.id == id);
         Arc::make_mut(&mut saved.tasks).retain(|task| !is_ours(task.id));
-        let mut wishes = Vec::new();
         for task in &open {
             saved.forget(task.id, &[task.giver.pane(), task.pane()]);
             let does = task.pane().and_then(|pane| model.project_with(pane).ok());
             if does.is_some_and(|at| model.projects[at].id != project) {
                 stop(saved, model, task, "is cancelled", caller);
             }
-            wishes.extend(work::wish(saved, task.id));
         }
-        Ok(wishes)
+        Ok(())
     })
-    .await?;
-    for wish in wishes {
-        // When another computer was first, the task goes there with the project.
-        let _ = work::counts(core, wish).await;
-    }
-    Ok(())
+    .await
+}
+
+/// All tasks of a project go, with what was said in them.
+pub async fn delete_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
+    change(core, move |saved, _| {
+        let own = saved.tasks.iter().filter(|task| task.project == project);
+        let own: Vec<_> = own.map(|task| task.id).collect();
+        Arc::make_mut(&mut saved.tasks).retain(|task| !own.contains(&task.id));
+        saved.delete_about(&own);
+        own.iter().for_each(|task| saved.cloud.forget(*task));
+        Ok(())
+    })
+    .await
 }
 
 /// The tasks of a project that is put away stay as they are. Before its panes end, so that nobody hears of the end of

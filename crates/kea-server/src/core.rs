@@ -38,6 +38,7 @@ use crate::notify::{self, Notifications};
 use crate::pick;
 use crate::plugin::{self, Plugins};
 use crate::registry::{Answer, Handler, Object, Registry};
+use crate::removal::Removals;
 use crate::resume::Resumes;
 use crate::start::Starter;
 use crate::streams::Streams;
@@ -105,6 +106,7 @@ pub struct Core {
     pub far: crate::far::Far,
     pub cloud: Cloud,
     pub archives: Archives,
+    pub removals: Removals,
     claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
@@ -199,6 +201,7 @@ impl Core {
             far: Default::default(),
             cloud,
             archives: Archives::default(),
+            removals: Removals::default(),
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),

@@ -50,6 +50,7 @@ pub async fn keep_all(core: Arc<Core>) {
         revisions.borrow_and_update();
         let all: Vec<_> = core.look(|model| {
             let all = model.projects.iter();
+            let all = all.filter(|project| !project.stage.goes());
             all.filter_map(|p| Some((p.place.id()?.to_owned(), path(p.notes_folder.as_ref()?))))
                 .collect()
         });
@@ -70,7 +71,7 @@ fn path(folder: &kea_protocol::text::Text) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from(folder.clone()))
 }
 
-/// Until the project is local, or gone.
+/// Until the project is local, or goes.
 async fn keep(core: Arc<Core>, id: String, folder: PathBuf, wake: Arc<Notify>) {
     let mut keeper = Keeper {
         core: core.clone(),
@@ -79,8 +80,12 @@ async fn keep(core: Arc<Core>, id: String, folder: PathBuf, wake: Arc<Notify>) {
         access: None,
     };
     let mut watcher = None;
-    let is_kept =
-        |core: &Core| core.look(|model| (model.projects.iter()).any(|p| p.place.id() == Some(&id)));
+    let is_kept = |core: &Core| {
+        core.look(|model| {
+            let mut all = model.projects.iter();
+            all.any(|p| p.place.id() == Some(&id) && !p.stage.goes())
+        })
+    };
     while is_kept(&core) {
         if watcher.is_none() {
             watcher = watch(&keeper.folder, wake.clone()).await;
