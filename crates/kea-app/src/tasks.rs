@@ -628,7 +628,7 @@ impl Window {
         } else {
             let title = text(NAME).font(theme.medium).color(rgb(theme.ink));
             let find = tools::lens("Find a task", theme);
-            head.child(sidebar::sign_of_page(Which::Tasks, theme.ink))
+            head.child(sidebar::sign_of_page(&SIGN, theme.ink))
                 .child(title.ml(STEP - OVER))
                 .child(self.whose(page).ml(STEP))
                 .children(self.wrong(at.w / 2.0))

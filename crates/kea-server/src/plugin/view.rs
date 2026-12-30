@@ -72,7 +72,9 @@ pub enum Checked {
 fields! {
     struct Which {
         /// The pane with the view
-        pane: PaneRef,
+        pane: Option<PaneRef>,
+        /// In place of a pane: the plugin whose view is a page
+        plugin: Option<String>,
         /// The number of the load whose code you have. Then the code comes only when it is another one
         has: Option<u64>,
     }
@@ -90,7 +92,9 @@ fields! {
     }
     struct WhichPicture {
         /// The pane with the view
-        pane: PaneRef,
+        pane: Option<PaneRef>,
+        /// In place of a pane: the plugin whose view is a page
+        plugin: Option<String>,
         /// The file, from the folder of the plugin
         name: String,
     }
@@ -100,7 +104,9 @@ fields! {
     }
     struct Press {
         /// The pane with the view
-        pane: PaneRef,
+        pane: Option<PaneRef>,
+        /// In place of a pane: the plugin whose view is a page
+        plugin: Option<String>,
         /// The command of its plugin, without the name of the plugin
         command: String,
         /// The arguments, as a JSON object
@@ -112,7 +118,9 @@ fields! {
     }
     struct Showed {
         /// The pane with the view
-        pane: PaneRef,
+        pane: Option<PaneRef>,
+        /// In place of a pane: the plugin whose view is a page
+        plugin: Option<String>,
         /// The number of the load that it shows
         load: u64,
         /// The number of what the plugin kept, as the view has it
@@ -160,6 +168,19 @@ fn plugin_of(core: &Core, pane: &PaneRef) -> Result<(PaneId, String), Refusal> {
     })
 }
 
+/// The same for a pane or a page. A page belongs to no project, so its plugin is off nowhere.
+fn shown_in(
+    core: &Core,
+    pane: Option<PaneRef>,
+    plugin: Option<String>,
+) -> Result<(Option<PaneId>, String), Refusal> {
+    match (pane, plugin) {
+        (Some(pane), None) => plugin_of(core, &pane).map(|(pane, plugin)| (Some(pane), plugin)),
+        (None, Some(plugin)) => Ok((None, plugin)),
+        _ => refuse(Reason::InvalidParams, "either `pane` or `plugin`"),
+    }
+}
+
 /// The view of the version that answers, or why there is none, for the person who looks at the pane.
 fn found(core: &Core, name: &str) -> Result<(u64, u64, Arc<str>), Refusal> {
     let all = core.plugins.all.borrow();
@@ -197,8 +218,9 @@ async fn until_decided(core: &Core, name: &str) {
     let _ = all.wait_for(decided).await;
 }
 
-async fn view(core: Arc<Core>, Which { pane, has }: Which) -> Result<Answer<View>, Refusal> {
-    let (_, plugin) = plugin_of(&core, &pane)?;
+async fn view(core: Arc<Core>, asks: Which) -> Result<Answer<View>, Refusal> {
+    let Which { pane, plugin, has } = asks;
+    let (_, plugin) = shown_in(&core, pane, plugin)?;
     until_decided(&core, &plugin).await;
     // The number first: a state that is newer than it only comes twice.
     let (load, count, code) = found(&core, &plugin)?;
@@ -218,7 +240,7 @@ async fn now(core: &Core, plugin: &str) -> Result<String, String> {
 }
 
 async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>, Refusal> {
-    let (_, plugin) = plugin_of(&core, &asks.pane)?;
+    let (_, plugin) = shown_in(&core, asks.pane, asks.plugin)?;
     let folder = (core.plugins.all.borrow().get(&plugin)).map(|plugin| plugin.folder.clone());
     let Some(folder) = folder else {
         return refuse(Reason::Plugin, format!("The plugin {plugin} is not here"));
@@ -230,9 +252,9 @@ async fn picture(core: Arc<Core>, asks: WhichPicture) -> Result<Answer<Picture>,
     Ok(Picture { picture }.into())
 }
 
-/// The pane says whose command it is, so a view reaches those of its own plugin only.
+/// The pane or the page says whose command it is, so a view reaches those of its own plugin only.
 async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
-    let (pane, plugin) = plugin_of(&core, &args.pane)?;
+    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
     let name = format!("{plugin}.{}", args.command);
     let Some(command) = core.plugins.describe(&name) else {
         let why = format!("{plugin} has no command '{}'", args.command);
@@ -241,7 +263,7 @@ async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
     let Ok(args) = serde_json::from_str::<Object>(&args.args) else {
         return refuse(Reason::InvalidParams, "`args` is not a JSON object");
     };
-    let mut answer = core.plugins.call(command, args, Some(pane)).await?.result;
+    let mut answer = core.plugins.call(command, args, pane).await?.result;
     let text = match answer.remove("text") {
         Some(Value::String(text)) => text,
         _ => String::new(),
@@ -250,7 +272,7 @@ async fn press(core: Arc<Core>, args: Press) -> Result<Answer<Did>, Refusal> {
 }
 
 async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal> {
-    let (pane, plugin) = plugin_of(&core, &args.pane)?;
+    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
     let says = match (args.words, args.wrong) {
         (Some(words), None) if words.len() <= MOST_WORDS => Says::Words(words),
         (None, Some(why)) if why.len() <= MOST_WORDS => Says::Wrong(why),
@@ -267,6 +289,10 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
             }
         });
     }
+    // Only panes are captured.
+    let Some(pane) = pane else {
+        return Ok(Nothing {}.into());
+    };
     let (load, kept) = (args.load, args.kept);
     let mut shown = (core.plugins.shown.lock()).unwrap_or_else(PoisonError::into_inner);
     shown.retain(|pane, _| core.look(|model| model.view_in(*pane).is_ok()));
@@ -421,6 +447,7 @@ pub(super) async fn tell(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<Str
                     load: version.turn,
                     kept: plugin.kept,
                     off: plugin.off.clone(),
+                    page: version.page.clone(),
                 })
             })
             .collect();

@@ -11,12 +11,14 @@ use rune::{
 };
 
 use crate::agent::DOT;
+use crate::call::Call;
 use crate::command::Action;
 use crate::draw::rgb;
 use crate::ground;
 use crate::layout::{self, round};
 use crate::order::Did;
 use crate::panel::Choice;
+use crate::plugin_page::{self, PageId, PluginPage};
 use crate::theme::Theme;
 use crate::window::Window;
 use crate::{page, tasks};
@@ -48,49 +50,52 @@ static MORE: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="currentColor" d="M4.75 8a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0m4.5 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0m4.5 0a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0"/></svg>"#,
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub enum Which {
     Find,
     Notices,
     Tasks,
+    Plugin(PageId, PluginPage),
     Settings,
 }
 
 impl Which {
-    pub const ALL: [Which; 4] = [Self::Find, Self::Notices, Self::Tasks, Self::Settings];
-
-    pub fn action(self) -> Action {
+    pub fn calls(&self) -> Call {
         match self {
-            Self::Find => Action::Find,
-            Self::Notices => Action::Notices,
-            Self::Tasks => Action::Tasks,
-            Self::Settings => Action::Settings,
+            Self::Find => Call::Act(Action::Find),
+            Self::Notices => Call::Act(Action::Notices),
+            Self::Tasks => Call::Act(Action::Tasks),
+            Self::Plugin(_, page) => plugin_page::call(page),
+            Self::Settings => Call::Act(Action::Settings),
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Find => "Find",
             Self::Notices => "Notifications",
             Self::Tasks => tasks::NAME,
+            Self::Plugin(_, page) => &page.title,
             Self::Settings => page::NAME,
         }
     }
 
-    fn key(self) -> &'static str {
+    fn key(&self) -> String {
         match self {
-            Self::Find => "find",
-            Self::Notices => "bell",
-            Self::Tasks => "page-Tasks",
-            Self::Settings => "page-Settings",
+            Self::Find => "find".to_owned(),
+            Self::Notices => "bell".to_owned(),
+            Self::Tasks => "page-Tasks".to_owned(),
+            Self::Plugin(_, page) => format!("page-of-{}", page.plugin),
+            Self::Settings => "page-Settings".to_owned(),
         }
     }
 
-    fn sign(self) -> &'static Icon {
+    fn sign(&self) -> &'static Icon {
         match self {
             Self::Find => &LENS,
             Self::Notices => &BELL,
             Self::Tasks => &tasks::SIGN,
+            Self::Plugin(_, page) => plugin_page::sign(&page.icon),
             Self::Settings => &page::SIGN,
         }
     }
@@ -127,13 +132,13 @@ pub fn fitting(room: f32) -> usize {
 /// They stand from `left` on in a part of the window that is so `wide`, and no name goes over its edges.
 pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> El {
     let each = all.iter().enumerate().map(|(nth, one)| {
-        let which = one.which;
+        let which = &one.which;
         let x = left + nth as f32 * (SIZE + BETWEEN);
         let says = match &one.keys[..] {
             "" => which.name().to_owned(),
             keys => format!("{}  {keys}", which.name()),
         };
-        let name = card(&says, theme.font, which.key(), x, wide, names, theme);
+        let name = card(&says, theme.font, &which.key(), x, wide, names, theme);
         let mark = one.waits.as_ref().map(|_| {
             let dot = el().size(DOT, DOT).radius(DOT / 2.0);
             dot.fill(rgb(theme.needs_you)).absolute(20.0, 4.0)
@@ -156,7 +161,7 @@ pub fn view(all: &[Tool], left: f32, wide: f32, names: Names, theme: &Theme) -> 
             false => (button.hover_fill(ground::hover(theme)), theme.quiet),
         };
         let sign = icon(which.sign(), layout::icon::FULL).color(rgb(color));
-        acts(button, which.action())
+        acts(button, which.calls())
             .child(sign.group_color(rgb(theme.ink)))
             .children(mark)
             .child(name)
@@ -258,14 +263,14 @@ pub fn rings(all: &[FooterWord], buttons: usize, wide: f32, room: f32, theme: &T
     [spacer(), rings]
 }
 
-fn acts(button: El, action: Action) -> El {
+fn acts(button: El, call: Call) -> El {
     button
         .role("button")
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut Window, tx: &mut Tx| {
             // Else it keeps the focus, and the next key that the person presses shows its ring and its name.
             tx.blur();
-            s.does(Did::Chose(Choice::Act(action)), tx);
+            s.does(Did::Chose(Choice::of(call.clone())), tx);
         })
 }
 
@@ -281,7 +286,7 @@ pub fn toggle(theme: &Theme) -> El {
         .hover_group()
         .hover_fill(ground::hover(theme));
     let sign = icon(&SIDEBAR, layout::icon::FULL).color(rgb(theme.quiet));
-    acts(toggle, Action::Sidebar).child(sign.group_color(rgb(theme.ink)))
+    acts(toggle, Call::Act(Action::Sidebar)).child(sign.group_color(rgb(theme.ink)))
 }
 
 /// The button in the header of a pane for all that one can do with it. It shows under the mouse, or when the pane is the

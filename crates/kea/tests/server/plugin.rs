@@ -194,7 +194,7 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
     let cases = [
         (
             format!("{{\n\"name\":\"tool\",\"files\":[],{command}}}"),
-            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `commands` at line 2 column 21",
+            "unknown field `files`, expected one of `name`, `about`, `help`, `network`, `run`, `claude`, `view`, `page`, `commands` at line 2 column 21",
         ),
         (
             format!(r#"{{"name":"pane",{command}}}"#),
@@ -228,6 +228,20 @@ fn a_folder_that_is_no_good_plugin_is_refused() {
         (
             format!(r#"{{"name":"tool","view":"view.tsx",{command}}}"#),
             "view.tsx: No such file",
+        ),
+        (
+            format!(r#"{{"name":"tool","page":{{"title":"Tool"}},{command}}}"#),
+            "a 'page' shows the view",
+        ),
+        (
+            format!(
+                r#"{{"name":"tool","view":"view.tsx","page":{{"title":"Tool","icon":"cat"}},{command}}}"#
+            ),
+            "there is no icon \"cat\" for a page. There are: pull-request, branch,",
+        ),
+        (
+            format!(r#"{{"name":"tool","view":"view.tsx","page":{{"title":" "}},{command}}}"#),
+            "one line of 1 to 30 characters",
         ),
     ];
     for (text, named) in cases {
@@ -1780,7 +1794,7 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     assert_eq!(screen, json!(["Sum 5", "\u{fffd}[2J"]));
     // An agent is not the person who presses.
     let id = pane.to_string();
-    let agent = home.fails(&["plugin", "press", &id, "add", "{}"]);
+    let agent = home.fails(&["plugin", "press", "add", "{}", "--pane", &id]);
     assert_eq!(agent.1, "invalid_params");
 
     // The pane stays when the plugin does not, and says what helps.
@@ -1793,6 +1807,41 @@ fn a_pane_has_the_view_of_a_plugin_and_reaches_only_that_plugin() {
     drop(server);
     let _server = home.serve();
     assert!(words().contains("kea plugin add"), "{}", words());
+}
+
+/// A page belongs to no project, so the window names the plugin and no pane.
+#[test]
+fn the_page_of_a_plugin_needs_no_project() {
+    let home = home_with_node();
+    let server = home.serve();
+    let folder = with_view(&home, "sums");
+    let path = folder.join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["page"] = json!({"title": "All sums"});
+    fs::write(&path, manifest.to_string()).unwrap();
+    let added = home.kea(&["plugin", "add", folder.to_str().unwrap()]);
+    assert!(added.status.success(), "{added:?}");
+
+    let mut window = server.client();
+    eventually("the state has the page", || {
+        let views = window.state().views;
+        let page = views.first().and_then(|view| view.page.as_ref());
+        page.is_some_and(|page| (&page.title[..], &page.icon[..]) == ("All sums", "plugin"))
+    });
+    let shown = window.call("plugin.view", json!({"plugin": "sums"}));
+    let shown = shown.unwrap().result;
+    assert!(shown["code"].as_str().unwrap().contains("Sum {sum"));
+    let press = json!({"plugin": "sums", "command": "add", "args": "{\"number\": 5}"});
+    let pressed = window.call("plugin.press", press).unwrap();
+    assert_eq!(pressed.result["text"], "5");
+    let says = json!({"plugin": "sums", "load": shown["load"], "kept": 1, "wrong": "a fault"});
+    window.call("plugin.shows", says).unwrap();
+    assert_eq!(state(&home, "sums")["state"], "faulty");
+    // One or the other.
+    for asks in [json!({}), json!({"plugin": "sums", "pane": 1})] {
+        let refused = window.call("plugin.view", asks).err();
+        assert_eq!(refused, Some(Reason::InvalidParams));
+    }
 }
 
 /// A view shows pictures from its own folder, and nothing else that is on the machine.
@@ -1836,7 +1885,7 @@ fn a_view_gets_only_the_pictures_of_its_plugin() {
         ),
         ("none.png", "No such file"),
     ] {
-        let why = home.fails(&["plugin", "picture", &pane, name]).2;
+        let why = home.fails(&["plugin", "picture", name, "--pane", &pane]).2;
         assert!(why.contains(says), "{name}: {why}");
     }
 }

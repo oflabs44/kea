@@ -273,6 +273,22 @@ A design of your own:
 - **A view that does not answer is ended,** after 5 seconds, for example in a regular expression that takes very long. The pane says why and keeps what it showed, and the rest of Kea goes on. The next state or load starts it again, and after 3 in a row only a load. What it remembered by itself is lost.
 - **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
 
+## A page of its own
+
+What belongs to no project, such as all your pull requests, gets a page in the place of the Board. `plugin.json` says so, beside the view:
+
+```json
+"view": "view.tsx",
+"page": { "title": "Pull requests", "icon": "pull-request" }
+```
+
+- **An icon stands beside that of the Board,** in the foot of the sidebar, with the title over it. A click opens the page, and one more closes it. So does its title in the command panel, and a key: `"R" = "plugin.page name=pulls"` in `keys.toml`. Escape, `q`, and the cross close it too.
+- **The title** has 30 characters at most. **The icon** is one of Kea's: `pull-request`, `branch`, `list`, `chart`, `clock`, `inbox`, `star`, `globe`, `box`, or `plugin`, which it has when you name none. The foot has room for two such icons. The command panel has all pages.
+- **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
+- **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
+- **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
+- **The window shows the page of its own computer.** When the plugin is not there, it shows that of the first computer in your settings that has it, and never two. A computer that is only in your account shows none: its window hears only of the projects of the account.
+
 ## A new version
 
 `kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself: the programs of its `start` end at the swap, and Kea takes no program, state, notification, or text for the footer from its timers any more. A call that still runs in it can read the state, but its `set` and `change` fail, so that they do not write over the new version. Also without a new version, `run`, `state`, `notify`, and `footer` end with the call that got them: a timer belongs in `start`. With `"network": true`, its timers can still reach the network until its last call ends.

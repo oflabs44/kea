@@ -17,6 +17,7 @@ asked anything. Call Kea as "$KEA_BIN". Where that variable is not set, use kea.
 | a few words that are always there, such as "38% left", or a small ring that fills | `footer()` in background.ts |
 | something that is looked up again and again, or to be told | `start` with a timer, and `notify()` |
 | to see a list, numbers, a chart, a page | a view in a pane |
+| the same for all projects, always one click away, as the Board is | a view with a `"page"` in plugin.json |
 
 ## 2. Make it
 
@@ -59,4 +60,5 @@ When you cannot see pictures, say so, and do not say how it looks.
 ## 5. Mend it
 
 Change, load, and take the pictures again, until they show what the person wished. Then say what you
-made, and that it opens with `"$KEA_BIN" split --view NAME`.
+made, and that it opens with `"$KEA_BIN" split --view NAME`. One with a page has its icon in the foot of the
+sidebar.

@@ -64,6 +64,7 @@ use crate::order::{Did, End, Order, Taken, To};
 use crate::page::{self, Page};
 use crate::pane::{Contact, INPUT_DROPPED, Pane};
 use crate::panel::{self, Choice, Edit, Home, Lists, Panel, Reply};
+use crate::plugin_page::{PageId, PluginPage};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
@@ -73,7 +74,7 @@ use crate::team::{self, LEAD};
 use crate::terminal::{Mouse, Shows, Terminal};
 use crate::theme::{FONTS, Theme, look};
 use crate::tools::{self, Names, Tool};
-use crate::view::View;
+use crate::view::{View, Where, in_pane};
 
 /// What is with a terminal pane whose program ended.
 enum Over {
@@ -149,7 +150,7 @@ const ANSWER: Duration = Duration::from_millis(8);
 const SLOW: f64 = 0.3;
 const NEEDS_PANE: &str = "This command needs a pane, and no pane has the keys.";
 /// Above and below what stands at the bottom of a pane.
-const NOTICE: f32 = 9.0;
+pub const NOTICE: f32 = 9.0;
 /// The smallest window. A desktop that tiles its windows can make it narrower, and then the panes get all
 /// of it, without the sidebar.
 const LEAST: (f32, f32) = (480.0, 320.0);
@@ -252,6 +253,8 @@ pub struct Window {
     running: Vec<Running>,
     /// Those that this window showed, also in other tabs.
     pub views: Vec<View>,
+    /// Those that a server has, or had.
+    pub plugin_pages: Vec<PluginPage>,
     pub view_numbers: u64,
     /// The size of the window, and the pixels of a point. `None` until the first layout.
     size: Option<((f32, f32), f32)>,
@@ -322,6 +325,8 @@ enum Shown {
 pub enum Which {
     Settings,
     Tasks,
+    /// The view of a plugin.
+    Plugin(PageId),
 }
 
 /// Where the person was before the page.
@@ -452,7 +457,7 @@ pub enum Hears {
     /// The card for a comment on lines of an editor.
     Comment(Box<Writing>),
     /// A field in the view of a plugin, by its name.
-    Field(On<PaneId>, String),
+    Field(On<Where>, String),
     /// The box for a new project, over the window.
     NewProject(Box<NewProject>),
     /// The question before something closes for good, over the window too.
@@ -730,6 +735,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     is_new |= s.take_notices(tx);
     is_new |= s.take_tasks();
+    is_new |= s.take_pages();
     is_new |= s.take_views(tx);
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
@@ -1075,6 +1081,9 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let is_24 = cx.uses_24_hour_time();
             Some(s.tasks_view(page, area, taken(&area), is_24))
         }
+        (Shown::Page(Which::Plugin(page), _), ..) => {
+            Some(s.plugin_page_view(page, area, taken(&area)))
+        }
         _ => None,
     };
     if let Some(page) = page {
@@ -1229,11 +1238,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         // The system still gets its own, such as Cmd+Q.
         Then::Nothing => return !event.mods.logo,
         Then::Does(call) => {
-            let choice = match call {
-                Call::Act(action) => Choice::Act(action),
-                call => Choice::Call(call),
-            };
-            s.does(Did::Chose(choice), tx);
+            s.does(Did::Chose(Choice::of(call)), tx);
             return true;
         }
     }
@@ -1340,6 +1345,7 @@ impl Window {
             renamed: Renamed::No,
             running: Vec::new(),
             views: Vec::new(),
+            plugin_pages: Vec::new(),
             view_numbers: 0,
             clicked: Clicked::No,
             size: None,
@@ -1426,7 +1432,7 @@ impl Window {
     /// The buttons of the window.
     fn tools(&self) -> Vec<Tool> {
         let one = |which: tools::Which| {
-            let keys = self.shortcuts.now.ways(which.action());
+            let keys = self.shortcuts.now.ways_to(&which.calls());
             let mut ways = keys.split(", ");
             // The first one of a Mac, and the last one of the others.
             let way = match cfg!(target_os = "macos") {
@@ -1439,20 +1445,31 @@ impl Window {
                     let has_missed = all.any(|(at, one)| self.is_missed(at, one));
                     has_missed.then(|| "some that you did not see".to_owned())
                 }
-                tools::Which::Find | tools::Which::Tasks | tools::Which::Settings => None,
+                tools::Which::Find
+                | tools::Which::Tasks
+                | tools::Which::Plugin(..)
+                | tools::Which::Settings => None,
+            };
+            let is_shown = match (&which, self.shown_page()) {
+                (tools::Which::Tasks, Some(Which::Tasks))
+                | (tools::Which::Settings, Some(Which::Settings)) => true,
+                (tools::Which::Plugin(own, _), Some(Which::Plugin(page))) => *own == page,
+                _ => false,
             };
             Tool {
                 which,
                 keys: way.unwrap_or_default().to_owned(),
                 waits,
-                is_shown: match self.shown {
-                    Shown::Page(Which::Tasks, _) => which == tools::Which::Tasks,
-                    Shown::Page(Which::Settings, _) => which == tools::Which::Settings,
-                    _ => false,
-                },
+                is_shown,
             }
         };
-        tools::Which::ALL.map(one).into()
+        let first = [
+            tools::Which::Find,
+            tools::Which::Notices,
+            tools::Which::Tasks,
+        ];
+        let all = first.into_iter().chain(self.page_tools());
+        all.chain([tools::Which::Settings]).map(one).collect()
     }
 
     /// What is wrong with a file of the person, for a header with so much room. The sidebar says it where it shows: it
@@ -2079,6 +2096,8 @@ impl Window {
         match page {
             Which::Settings => self.page = None,
             Which::Tasks => self.tasks = None,
+            // Its view goes on as it is.
+            Which::Plugin(_) => {}
         }
     }
 
@@ -2746,6 +2765,7 @@ impl Window {
                     let does = key.and_then(|key| keys.in_card(key));
                     self.tasks_hear(&did, does, tx)
                 }
+                Which::Plugin(page) => self.plugin_page_hears(page, &did, tx),
             };
         }
         if let (Did::Key(kea_term::Key::ENTER), Some(machine)) = (&did, self.has_nothing()) {
@@ -3100,12 +3120,11 @@ impl Window {
         }
         match &self.empty {
             Some(empty) => empty.does.takes_text(now),
-            None if matches!(self.shown, Shown::Page(..)) => false,
             // Its fields hear the keys by themselves.
-            None if self.focus().is_some_and(|pane| self.has_view(pane)) => {
-                let view = self.focus().and_then(|pane| self.view_in(pane));
-                view.is_some_and(View::is_lost)
+            None if let Some(view) = self.focused_view() => {
+                self.view_in(view).is_some_and(View::is_lost)
             }
+            None if matches!(self.shown, Shown::Page(..)) => false,
             None => self.tab().is_some() || self.server().now().is_none(),
         }
     }
@@ -3791,6 +3810,7 @@ impl Window {
         let focus = self.focus();
         match call {
             Call::Act(action) => self.act(action, tx),
+            Call::Page(plugin) => self.turn_page(&plugin, tx),
             Call::Program(program, side) => {
                 if let Some(pane) = focus {
                     let mut args = about(pane.id);
@@ -4393,8 +4413,8 @@ impl Window {
     /// Sends what somebody typed.
     fn send(&mut self, mut did: Did, tx: &mut Tx) {
         self.stop();
-        if let Some(pane) = self.focus().filter(|pane| self.has_view(*pane)) {
-            return self.view_hears(pane, &did, tx);
+        if let Some(view) = self.focused_view() {
+            return self.view_hears(view, &did, tx);
         }
         let does = match &did {
             Did::Key(key) => self.shortcuts.now.in_list(key),
@@ -5018,11 +5038,11 @@ impl Window {
                 }
             }
         });
-        let view = self.view_in(id).filter(|_| self.has_view(id));
+        let view = self.view_in(in_pane(id)).filter(|_| self.has_view(id));
         let body = body.or_else(|| {
             let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
             let typing = match &self.hears {
-                Hears::Field(pane, name) if *pane == id => Some(&name[..]),
+                Hears::Field(of, name) if *of == in_pane(id) => Some(&name[..]),
                 _ => None,
             };
             Some(body.child(view?.view(is_active, typing, theme)))
@@ -5836,6 +5856,7 @@ pub mod tests {
                 load,
                 kept,
                 off,
+                page: None,
             }],
             ..Work::default()
         };
@@ -6179,6 +6200,133 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
         let all = fake.window.elements().into_iter();
         let own = all.filter(|one| one.label.as_deref() == Some(label));
         own.map(|one| (one.rect, one.opacity)).collect()
+    }
+
+    /// A server whose plugin has a page.
+    fn with_page(work: Work, title: &str, load: u64) -> Server {
+        let page = kea_client::PluginPage {
+            title: title.to_owned(),
+            icon: "pull-request".to_owned(),
+        };
+        let view = kea_client::PluginView {
+            plugin: "pulls".to_owned(),
+            load,
+            kept: 0,
+            off: Vec::new(),
+            page: Some(page),
+        };
+        Server::Known(Arc::new(Work {
+            views: vec![view],
+            ..work
+        }))
+    }
+
+    fn work_of(server: &watch::Sender<Server>) -> Work {
+        Work::clone(server.borrow().now().unwrap())
+    }
+
+    /// The names over the icons in the foot of the sidebar, without those of Kea itself.
+    fn page_icons(fake: &Fake) -> Vec<String> {
+        let all = fake.window.elements().into_iter();
+        let own =
+            all.filter(|one| (one.key.as_deref()).is_some_and(|key| key.starts_with("page-of-")));
+        own.filter_map(|one| one.label).collect()
+    }
+
+    fn turns_page(fake: &mut Fake) {
+        let called = kea_client::Calls::Command("plugin.page name=pulls".to_owned());
+        let call = Call::read(&called).unwrap();
+        fake.window
+            .update(|s, tx| s.does(Did::Chose(Choice::of(call)), tx));
+        fake.frame();
+    }
+
+    #[test]
+    fn the_page_of_a_plugin_goes_on_while_it_is_closed_and_has_its_fields_and_presses() {
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        fake.frame();
+        assert_eq!(page_icons(&fake), ["Pull requests"]);
+        // Nothing runs before somebody opens it.
+        let asks = |fake: &mut Fake| {
+            let called = fake.called().into_iter();
+            called.filter(|(name, _)| *name == "plugin.view").count()
+        };
+        assert_eq!(asks(&mut fake), 0);
+        turns_page(&mut fake);
+        let code = r#"import { Button, call, Field, field } from "@kea/view";
+let n = 0;
+export const render = () => <><Button onPress={() => { n++; call("add", { n }); }}>Add {n}</Button><Field name="find" /></>;"#;
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        let says = told_words(&mut fake).unwrap();
+        assert_eq!((&says["plugin"], says.get("pane")), (&json!("pulls"), None));
+
+        let enter = rune::Key::Enter;
+        fake.gets(enter.clone(), false);
+        fake.gets(enter.clone(), false);
+        fake.frame();
+        let called = fake.called();
+        let press = called.iter().find(|(name, _)| *name == "plugin.press");
+        let expected = json!({"plugin": "pulls", "command": "add", "args": "{\"n\":1}"});
+        assert_eq!(press.unwrap().1, expected);
+
+        // In a field, 'q' is a letter, and Escape only leaves the field.
+        fake.presses("j");
+        fake.gets(enter, false);
+        fake.writes("q");
+        fake.frame();
+        assert_eq!(words_of(&mut fake), "[Add 1]\nfind: [q]");
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+
+        // It is as it was, with no new question to the server.
+        fake.called();
+        turns_page(&mut fake);
+        assert_eq!(asks(&mut fake), 0);
+        assert!(fake.has_text("Add 1"));
+        turns_page(&mut fake);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
+    #[test]
+    fn a_plugin_on_two_computers_has_one_page_and_that_of_the_own_one_goes_first() {
+        let mut fake = Fake::two();
+        let there = work_of(&fake.other);
+        fake.other_is(with_page(there, "There", 7));
+        assert_eq!(page_icons(&fake), ["There"]);
+        let page = |fake: &Fake| fake.window.state.focused_view().unwrap().machine;
+        turns_page(&mut fake);
+        assert_eq!(page(&fake), At(1));
+
+        let here = work_of(&fake.server);
+        fake.server.send_replace(with_page(here.clone(), "Here", 8));
+        fake.frame();
+        assert_eq!(page_icons(&fake), ["Here"]);
+        assert_eq!(page(&fake), HERE);
+
+        // Without any, the page stays and can be closed, and there is no way back to it.
+        let there = work_of(&fake.other);
+        fake.other_is(Server::Known(Arc::new(Work {
+            views: Vec::new(),
+            ..there
+        })));
+        let none = Work {
+            views: Vec::new(),
+            ..here
+        };
+        fake.server.send_replace(Server::Known(Arc::new(none)));
+        fake.frame();
+        assert_eq!(page_icons(&fake), Vec::<String>::new());
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+        turns_page(&mut fake);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
     }
 
     /// Also for a state that comes from the server, where no person did anything.

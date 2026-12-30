@@ -35,6 +35,7 @@ use crate::machine::{At, HERE, Machine, On, works};
 use crate::new_project::NewProject;
 use crate::notices;
 use crate::page;
+use crate::plugin_page;
 use crate::search::Search;
 use crate::shortcuts::{InList, Keys};
 use crate::sidebar::Waiting;
@@ -156,6 +157,16 @@ pub struct Edit {
     pub row: Option<u64>,
     /// In a new pane, also when the tab has an editor.
     pub is_split: bool,
+}
+
+impl Choice {
+    /// Of a key or a button.
+    pub fn of(call: Call) -> Choice {
+        match call {
+            Call::Act(action) => Choice::Act(action),
+            call => Choice::Call(call),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -282,6 +293,17 @@ fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
         finds,
         does,
     };
+    lines.extend(plugin_page::pages(machines).iter().map(|page| {
+        let call = plugin_page::call(page);
+        Line {
+            sign: None,
+            name: page.title.clone(),
+            status: None,
+            place: keys.ways_to(&call),
+            finds: page.title.clone(),
+            does: Choice::Call(call),
+        }
+    }));
     for command in COMMANDS {
         let does: Option<fn(At) -> Choice> = match command.action {
             Action::OpenFolder => Some(Choice::Folders),
