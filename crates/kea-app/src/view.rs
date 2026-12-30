@@ -36,9 +36,10 @@ use crate::link::{Answer, Ended, Wake, about, clean};
 use crate::machine::On;
 use crate::order::Did;
 use crate::panel::step;
+use crate::plugin_page::PageId;
 use crate::shortcuts::InList;
 use crate::theme::Theme;
-use crate::window::{Hears, Window};
+use crate::window::{Hears, Which, Window};
 
 /// The server keeps no more words of a view, in bytes.
 const MOST_WORDS: usize = 256 << 10;
@@ -51,8 +52,21 @@ const MOST_FIELDS: usize = 200;
 /// So many programs of one load can end with no draw between. Then only a new load starts one.
 const MOST_ENDS: u8 = 3;
 
+/// Where a view stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Where {
+    Pane(PaneId),
+    /// In the place of the Board.
+    Page(PageId),
+}
+
+/// The view of this pane.
+pub fn in_pane(pane: On<PaneId>) -> On<Where> {
+    pane.machine.on(Where::Pane(pane.id))
+}
+
 pub struct View {
-    pub id: On<PaneId>,
+    pub id: On<Where>,
     plugin: String,
     asks: Asks,
     /// The newest code, and the load that it is from.
@@ -161,7 +175,7 @@ struct Drawn {
 }
 
 impl View {
-    pub fn new(id: On<PaneId>, plugin: String) -> View {
+    pub fn new(id: On<Where>, plugin: String) -> View {
         View {
             id,
             plugin,
@@ -207,6 +221,14 @@ impl View {
         }
     }
 
+    /// What tells the server which view it is.
+    fn named(&self) -> Map<String, Value> {
+        match self.id.id {
+            Where::Pane(pane) => about(pane),
+            Where::Page(_) => Map::from_iter([("plugin".to_owned(), json!(self.plugin))]),
+        }
+    }
+
     /// `known`: what the server has now. What to ask it, if anything.
     fn wants(&self, known: Option<&PluginView>) -> Option<Map<String, Value>> {
         let is_known = match &self.asks {
@@ -217,7 +239,7 @@ impl View {
         if is_known {
             return None;
         }
-        let mut args = about(self.id.id);
+        let mut args = self.named();
         if let Some((load, _)) = &self.code {
             args.insert("has".to_owned(), json!(load));
         }
@@ -540,7 +562,7 @@ impl View {
             return None;
         }
         let (load, _) = self.code.as_ref()?;
-        let mut args = about(self.id.id);
+        let mut args = self.named();
         args.insert("load".to_owned(), json!(load));
         args.insert("kept".to_owned(), json!(self.state.0));
         let (name, mut says) = match &self.shows {
@@ -638,8 +660,11 @@ impl View {
 }
 
 /// What scrolls.
-fn key(pane: On<PaneId>) -> String {
-    format!("view-{}-{}", pane.machine.0, pane.id.0)
+fn key(of: On<Where>) -> String {
+    match of.id {
+        Where::Pane(pane) => format!("view-{}-{}", of.machine.0, pane.0),
+        Where::Page(page) => format!("view-{}-{page:?}", of.machine.0),
+    }
 }
 
 /// A long one, with its lines, and nothing in it that a program could obey.
@@ -655,8 +680,8 @@ fn safe(text: &str) -> String {
 }
 
 impl Window {
-    /// The view in this pane of the shown tab.
-    pub fn view_in(&self, pane: On<PaneId>) -> Option<&View> {
+    /// The view in this pane of the shown tab, or on this page.
+    pub fn view_in(&self, pane: On<Where>) -> Option<&View> {
         self.views.iter().find(|view| view.id == pane)
     }
 
@@ -665,7 +690,19 @@ impl Window {
         pane.is_some_and(|pane| matches!(pane.content, Content::View(_)))
     }
 
-    /// Keeps the views of the shown tab up to date. One of another tab stays as it is, and asks when it shows again.
+    /// The view that has the keys.
+    pub fn focused_view(&self) -> Option<On<Where>> {
+        match self.shown_page() {
+            Some(Which::Plugin(page)) => Some(self.on_page(page)),
+            _ => self
+                .focus()
+                .filter(|pane| self.has_view(*pane))
+                .map(in_pane),
+        }
+    }
+
+    /// Keeps the views of the shown tab up to date, or that of the shown page. Another one stays as it is, and asks when
+    /// it shows again.
     pub fn take_views(&mut self, tx: &mut Tx) -> bool {
         let shown = self.shown_views();
         let mut views = std::mem::take(&mut self.views);
@@ -676,7 +713,7 @@ impl Window {
             }
         }
         let mut is_new = false;
-        let focus = self.focus();
+        let focus = self.focused_view();
         for nth in 0..views.len() {
             let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
             let view = &mut views[nth];
@@ -689,7 +726,7 @@ impl Window {
                 &mut calls,
             );
             for Call { command, args } in calls {
-                let mut asks = about(view.id.id);
+                let mut asks = view.named();
                 asks.insert("command".to_owned(), json!(command));
                 asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
                 match self.call("plugin.press", view.id.machine, None, asks) {
@@ -708,7 +745,12 @@ impl Window {
             if changed && let Some(says) = view.says() {
                 self.call("plugin.shows", view.id.machine, None, says);
             }
-            if !shown.iter().any(|(id, _)| *id == view.id) {
+            // One whose plugin went asks once more, and its program ends with the answer.
+            let is_gone = match view.id.id {
+                Where::Pane(_) => false,
+                Where::Page(page) => !self.plugin_page(page).is_there,
+            };
+            if !is_gone && !shown.iter().any(|(id, _)| *id == view.id) {
                 continue;
             }
             // One that is away gives no answer. Its state comes again with the connection.
@@ -722,10 +764,10 @@ impl Window {
                 let of = known.cloned();
                 view.asks = Asks::Waits { of, answer };
             }
-            let (machine, pane) = (view.id.machine, view.id.id);
+            let machine = view.id.machine;
             if let Some(name) = picture::next(&view.pictures, &parts::pictures(view.parts())) {
                 let name = name.to_owned();
-                let mut args = about(pane);
+                let mut args = view.named();
                 args.insert("name".to_owned(), json!(name));
                 if let Some(answer) = self.call("plugin.picture", machine, None, args) {
                     view.pictures.insert(name, Picture::Waits(answer));
@@ -740,7 +782,7 @@ impl Window {
 
     /// Never from somebody who writes, and not to a pane without the keys.
     fn give_keys(&mut self) {
-        let focus = self.focus();
+        let focus = self.focused_view();
         let free = matches!(self.hears, Hears::Leader(_));
         let wants = self.views.iter_mut().find_map(|view| {
             let name = view.wants_keys.take()?;
@@ -756,38 +798,46 @@ impl Window {
         }
     }
 
-    fn shown_views(&self) -> Vec<(On<PaneId>, String)> {
+    fn shown_views(&self) -> Vec<(On<Where>, String)> {
+        if let Some(Which::Plugin(page)) = self.shown_page() {
+            return vec![(self.on_page(page), self.plugin_page(page).plugin.clone())];
+        }
         let places = self
             .tab()
             .map(|tab| place(&tab.layout, layout::Rect::default()));
         let panes = places.into_iter().flat_map(|places| places.panes);
         let views = panes.filter_map(|(pane, _)| match &pane.content {
-            Content::View(view) => Some((self.on(pane), view.plugin.clone())),
+            Content::View(view) => Some((in_pane(self.on(pane)), view.plugin.clone())),
             _ => None,
         });
         views.collect()
     }
 
-    /// What it remembers stays while a person looks at another tab.
+    /// What it remembers stays while a person looks at another tab, or closed the page.
     fn still_has(&self, view: &View) -> bool {
-        fn has(layout: &Layout, view: &View) -> bool {
+        fn has(layout: &Layout, id: PaneId, view: &View) -> bool {
             match layout {
                 Layout::Pane(pane) => {
                     let is_it = |of: &kea_client::View| of.plugin == view.plugin;
-                    pane.id == view.id.id && matches!(&pane.content, Content::View(of) if is_it(of))
+                    pane.id == id && matches!(&pane.content, Content::View(of) if is_it(of))
                 }
-                Layout::Split { parts, .. } => parts.iter().any(|part| has(&part.layout, view)),
+                Layout::Split { parts, .. } => parts.iter().any(|part| has(&part.layout, id, view)),
             }
         }
+        let id = match view.id.id {
+            Where::Pane(id) => id,
+            // The same plugin can come to a computer that goes before the one that had it.
+            Where::Page(page) => return self.on_page(page) == view.id,
+        };
         let Some(work) = self.machines[view.id.machine.0].server.last() else {
             return true;
         };
         let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
-        tabs.any(|tab| has(&tab.layout, view))
+        tabs.any(|tab| has(&tab.layout, id, view))
     }
 
     /// A key while such a pane has the keys.
-    pub fn view_hears(&mut self, pane: On<PaneId>, did: &Did, tx: &mut Tx) {
+    pub fn view_hears(&mut self, pane: On<Where>, did: &Did, tx: &mut Tx) {
         let does = match did {
             Did::Key(key) => self.shortcuts.now.in_card(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
@@ -854,7 +904,7 @@ impl Window {
     }
 
     /// The mouse did it.
-    pub fn click_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+    pub fn click_view(&mut self, pane: On<Where>, nth: usize, tx: &mut Tx) {
         if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
             view.mark = Mark::Hidden;
         }
@@ -862,7 +912,7 @@ impl Window {
     }
 
     /// `nth`: the spot.
-    fn press_view(&mut self, pane: On<PaneId>, nth: usize, tx: &mut Tx) {
+    fn press_view(&mut self, pane: On<Where>, nth: usize, tx: &mut Tx) {
         let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
             return;
         };
@@ -872,7 +922,7 @@ impl Window {
             Some(Does::Types { name, lines }) => (None, Some((name.to_owned(), lines))),
             Some(Does::Nothing) | None => (None, None),
         };
-        self.click_pane(pane, tx);
+        self.click_place(pane, tx);
         if let Some(at) = press {
             self.view_event(pane, at, Value::Null, true, tx);
         }
@@ -888,7 +938,15 @@ impl Window {
         }
     }
 
-    pub fn field_of_view(&mut self, pane: On<PaneId>, name: &str) -> Option<&mut TextEdit> {
+    /// The keys go there.
+    pub fn click_place(&mut self, place: On<Where>, tx: &mut Tx) {
+        match place.id {
+            Where::Pane(pane) => self.click_pane(place.machine.on(pane), tx),
+            Where::Page(_) => self.hear(Hears::Leader(Leader::Off)),
+        }
+    }
+
+    pub fn field_of_view(&mut self, pane: On<Where>, name: &str) -> Option<&mut TextEdit> {
         let view = self.views.iter_mut().find(|view| view.id == pane)?;
         view.fields.get_mut(name)
     }
@@ -898,7 +956,7 @@ impl Window {
         let Hears::Field(pane, name) = &self.hears else {
             return;
         };
-        let is_active = self.focus() == Some(*pane);
+        let is_active = self.focused_view() == Some(*pane);
         let view = self.views.iter_mut().find(|view| view.id == *pane);
         let has_field = |view: &View| {
             let spots = spots(view.parts());
@@ -917,7 +975,7 @@ impl Window {
         self.hear(Hears::Leader(Leader::Ended));
     }
 
-    pub fn hover_view(&mut self, pane: On<PaneId>, over: Over, tx: &mut Tx) {
+    pub fn hover_view(&mut self, pane: On<Where>, over: Over, tx: &mut Tx) {
         let view = self.views.iter_mut().find(|view| view.id == pane);
         match view.and_then(|view| view.hovers.hear(over)) {
             Some(over) => self.view_event(pane, over.at, json!(over.is_on), false, tx),
@@ -926,7 +984,7 @@ impl Window {
     }
 
     /// The mouse moved in the pane, or out of it.
-    fn moved_over_view(&mut self, pane: On<PaneId>, tx: &mut Tx) {
+    fn moved_over_view(&mut self, pane: On<Where>, tx: &mut Tx) {
         let view = self.views.iter_mut().find(|view| view.id == pane);
         let waits = view.map(|view| view.hovers.moved()).unwrap_or_default();
         if waits.is_empty() {
@@ -942,7 +1000,7 @@ impl Window {
     }
 
     /// `at`: the number of the function in the view. `may`: a person pressed something, so it can run commands.
-    pub fn view_event(&mut self, pane: On<PaneId>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
+    pub fn view_event(&mut self, pane: On<Where>, at: u64, arg: Value, may: bool, tx: &mut Tx) {
         if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
             view.queue(Job::Event { at, arg, may }, &self.changes.wake);
         }

@@ -2,6 +2,7 @@
 
 mod about;
 mod agent;
+mod bottom;
 mod button;
 mod call;
 mod choice;
@@ -35,6 +36,7 @@ mod order;
 mod page;
 mod pane;
 mod panel;
+mod plugin_page;
 mod running;
 mod scrollbar;
 mod search;

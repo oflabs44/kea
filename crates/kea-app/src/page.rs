@@ -355,7 +355,7 @@ impl Window {
         let wrong = wrong.filter(|_| self.settings.fault().is_none());
         let bar = bar(buttons)
             .window_drag()
-            .child(sidebar::sign_of_page(Which::Settings, theme.ink))
+            .child(sidebar::sign_of_page(&SIGN, theme.ink))
             .child(title.ml(STEP - OVER))
             .children(wrong)
             .child(spacer())
