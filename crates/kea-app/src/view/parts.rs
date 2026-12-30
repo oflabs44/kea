@@ -58,12 +58,18 @@ pub enum Part {
     },
     Item {
         id: Option<String>,
-        press: Option<u64>,
+        press: Option<Press>,
+        shortcut: Option<char>,
+        /// The name of an icon of Kea before its words.
+        sign: Option<String>,
+        /// Whether it has a tick. `None`: also no room for one.
+        ticked: Option<bool>,
         children: Vec<Part>,
     },
     Button {
         id: Option<String>,
-        press: u64,
+        press: Press,
+        shortcut: Option<char>,
         /// What one mostly wants here.
         main: bool,
         children: Vec<Part>,
@@ -75,10 +81,55 @@ pub enum Part {
         placeholder: String,
         /// Without its own frame, for one that the view draws.
         plain: bool,
+        shortcut: Option<char>,
         enter: Option<u64>,
         text: String,
     },
+    /// A key with nothing to see.
+    Key {
+        key: char,
+        press: u64,
+    },
+    Head(Head),
+    Float(Float),
     Own(Own),
+}
+
+/// What a press on a part does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Press {
+    /// The number of a function in the view.
+    Calls(u64),
+    /// The menu or the card with this name.
+    Opens(String),
+}
+
+/// What stands above a view and does not scroll: in the bar of a page, or in the first row of a pane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Head {
+    /// It takes the place of the other one while the view is scrolled.
+    pub scrolled: bool,
+    pub back: Option<u64>,
+    pub children: Vec<Part>,
+}
+
+/// What stands at a part that opens it, over all others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Float {
+    pub name: String,
+    pub is: Is,
+    pub children: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Is {
+    Card,
+    Menu {
+        /// What its field says while it is empty. `None`: it has no field.
+        filter: Option<String>,
+        /// It stays open when one chose something.
+        many: bool,
+    },
 }
 
 /// One of Rune's, or a shape or a picture.
@@ -89,6 +140,9 @@ pub struct Own {
     /// `look.rs` read them once without a fault.
     pub props: Map<String, Value>,
     pub events: Vec<(Event, u64)>,
+    /// In place of [`Event::Press`].
+    pub opens: Option<String>,
+    pub shortcut: Option<char>,
     pub children: Vec<Part>,
 }
 
@@ -151,12 +205,40 @@ const MOST_LETTERS: usize = 20_000;
 const TOO_LONG: &str = "one text has at most 20,000 letters. Show a part of it";
 /// Of all texts of a view.
 const MOST_ALL_LETTERS: usize = 200_000;
+/// They move the keys in each view, or close it, so nobody would reach a part with them.
+const KEPT: &str = "jkqgG ";
 /// What only the window itself could say of a place, such as words with no element around them.
 const NOWHERE: u64 = u64::MAX;
 
 /// Reads what a view drew.
 pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
-    children(all, "", NOWHERE, with)
+    let parts = children(all, "", NOWHERE, with)?;
+    let mut heads = parts.iter().filter_map(|part| match part {
+        Part::Head(head) => Some(head.scrolled),
+        _ => None,
+    });
+    let twice = match (heads.next(), heads.next()) {
+        (Some(first), Some(second)) => first == second || heads.next().is_some(),
+        _ => false,
+    };
+    if twice {
+        let why = "a view has one <Head>, and one <Head scrolled>";
+        return Err(Wrong {
+            nth: NOWHERE,
+            why: why.to_owned(),
+        });
+    }
+    let opens = with.seen.opens.take();
+    match opens
+        .into_iter()
+        .find(|(name, _)| float(&parts, name).is_none())
+    {
+        None => Ok(parts),
+        Some((name, nth)) => Err(Wrong {
+            nth,
+            why: format!("'opens' is '{name}', and no <Menu> or <Card> here has this 'name'"),
+        }),
+    }
 }
 
 pub struct With<'a> {
@@ -172,6 +254,10 @@ pub struct Seen {
     letters: Cell<usize>,
     /// The names of the fields.
     fields: RefCell<BTreeSet<String>>,
+    /// Those of the menus and cards.
+    floats: RefCell<BTreeSet<String>>,
+    /// Which of them a part opens, and the number of that part.
+    opens: RefCell<Vec<(String, u64)>>,
 }
 
 impl Seen {
@@ -228,7 +314,16 @@ fn children(all: Vec<Child>, within: &str, around: u64, with: &With) -> Result<V
             .clone()
             .unwrap_or_else(|| name(&|hasher| at.hash(hasher)));
         let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
-        parts.push(part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?);
+        let own = part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?;
+        if let Some(name) = own.opens() {
+            with.seen.opens.borrow_mut().push((name.to_owned(), nth));
+        }
+        // It has its place at the edge of the view.
+        if around != NOWHERE && matches!(own, Part::Head(_)) {
+            let why = "<Head> is in no other element. Put it into <>…</>".to_owned();
+            return Err(Wrong { nth, why });
+        }
+        parts.push(own);
     }
     Ok(parts)
 }
@@ -255,9 +350,26 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         Some(Value::Bool(is)) => Ok(is),
         Some(_) => Err(format!("'{name}' of <{tag}> is true or false")),
     };
-    let press = |value: Option<Value>| {
-        let press = value.map(|value| handler(&value).ok_or(()));
-        (press.transpose()).map_err(|()| format!("'onPress' of <{tag}> is a function"))
+    let does = |name: &str, value: Option<Value>| {
+        let does = value.map(|value| handler(&value).ok_or(()));
+        (does.transpose()).map_err(|()| format!("'{name}' of <{tag}> is a function"))
+    };
+    let press = |value: Option<Value>, opens: Option<Value>| {
+        Ok::<_, String>(match (does("onPress", value)?, opening(&tag, opens)?) {
+            (Some(_), Some(_)) => {
+                return Err(format!("<{tag}> has 'onPress' or 'opens', not both"));
+            }
+            (Some(at), None) => Some(Press::Calls(at)),
+            (None, Some(name)) => Some(Press::Opens(name)),
+            (None, None) => None,
+        })
+    };
+    let words = |name: &str, value: Option<Value>| match value {
+        None => Ok(None),
+        Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(own)),
+        Some(_) => Err(format!(
+            "'{name}' of <{tag}> is a text of at most 200 bytes"
+        )),
     };
     let (part, has) = match &tag[..] {
         "Text" => {
@@ -288,40 +400,100 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         },
         "List" => (Part::List { children }, "key"),
         "Item" => {
-            let press = press(takes("onPress"))?;
-            (
-                Part::Item {
-                    id,
-                    press,
-                    children,
-                },
-                "onPress, key",
-            )
+            let press = press(takes("onPress"), takes("opens"))?;
+            let shortcut = shortcut(&tag, takes("shortcut"))?;
+            let ticked = takes("ticked").map(|own| flag("ticked", Some(own)));
+            let ticked = ticked.transpose()?;
+            let sign = words("sign", takes("sign"))?;
+            if let Some(sign) = &sign
+                && super::float::sign(sign).is_none()
+            {
+                let all = super::float::signs().join(", ");
+                return Err(format!("there is no sign '{sign}'. There are: {all}"));
+            }
+            if shortcut.is_some() && press.is_none() {
+                return Err(format!(
+                    "'shortcut' of <{tag}> needs 'onPress' or 'opens' beside it"
+                ));
+            }
+            let part = Part::Item {
+                id,
+                press,
+                shortcut,
+                sign,
+                ticked,
+                children,
+            };
+            (part, "onPress, opens, shortcut, ticked, sign, key")
         }
         "Button" => {
-            let Some(press) = press(takes("onPress"))? else {
-                return Err(format!("<{tag}> needs 'onPress'"));
+            let Some(press) = press(takes("onPress"), takes("opens"))? else {
+                return Err(format!("<{tag}> needs 'onPress' or 'opens'"));
             };
+            let shortcut = shortcut(&tag, takes("shortcut"))?;
             let main = flag("main", takes("main"))?;
             only_words(&tag, &children)?;
             let part = Part::Button {
                 id,
                 press,
+                shortcut,
                 main,
                 children,
             };
-            (part, "onPress, main, key")
+            (part, "onPress, opens, main, shortcut, key")
+        }
+        "Key" => {
+            let press = does("onPress", takes("onPress"))?;
+            let (Some(key), Some(press)) = (shortcut(&tag, takes("name"))?, press) else {
+                return Err(format!(
+                    "<{tag}> needs 'name', one character, and 'onPress'"
+                ));
+            };
+            (Part::Key { key, press }, "name, onPress, key")
+        }
+        "Head" => {
+            let back = does("onBack", takes("onBack"))?;
+            let head = Head {
+                scrolled: flag("scrolled", takes("scrolled"))?,
+                back,
+                children,
+            };
+            (Part::Head(head), "scrolled, onBack, key")
+        }
+        "Menu" | "Card" => {
+            let name = words("name", takes("name"))?.filter(|name| !name.is_empty());
+            let Some(name) = name else {
+                return Err(format!(
+                    "<{tag}> needs 'name', a text. A part with opens=\"…\" opens it"
+                ));
+            };
+            if !with.seen.floats.borrow_mut().insert(name.clone()) {
+                return Err(format!("two menus or cards have the name '{name}'"));
+            }
+            let (is, has) = match &tag[..] {
+                "Menu" => {
+                    let filter = words("filter", takes("filter"))?;
+                    let filter = filter.map(|filter| super::safe(&filter));
+                    let many = flag("many", takes("many"))?;
+                    (Is::Menu { filter, many }, "name, filter, many, key")
+                }
+                _ => (Is::Card, "name, key"),
+            };
+            if opens_more(&children) {
+                return Err(format!("what stands in a <{tag}> cannot open another one"));
+            }
+            if !only_items(&children) && is != Is::Card {
+                return Err(format!(
+                    "<{tag}> takes <Item>, and <Section> and <List> with them. For all else there is <Card>"
+                ));
+            }
+            (Part::Float(Float { name, is, children }), has)
         }
         "Field" => {
-            let mut words = |name: &str| match takes(name) {
-                None => Ok(None),
-                Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(own)),
-                Some(_) => Err(format!(
-                    "'{name}' of <{tag}> is a text of at most 200 bytes"
-                )),
-            };
-            let name = words("name")?.filter(|name| !name.is_empty());
-            let placeholder = super::safe(&words("placeholder")?.unwrap_or_default());
+            let name = words("name", takes("name"))?.filter(|name| !name.is_empty());
+            let placeholder = words("placeholder", takes("placeholder"))?;
+            let placeholder = super::safe(&placeholder.unwrap_or_default());
+            let shortcut = shortcut(&tag, takes("shortcut"))?;
             let Some(name) = name else {
                 return Err(format!(
                     "<{tag}> needs 'name', a text. field(name) gives what is in it"
@@ -354,10 +526,11 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
                 name,
                 placeholder,
                 plain,
+                shortcut,
                 enter,
                 text,
             };
-            (part, "name, placeholder, onEnter, plain, key")
+            (part, "name, placeholder, onEnter, plain, shortcut, key")
         }
         _ => return Err(format!("Kea has no <{tag}>")),
     };
@@ -387,8 +560,20 @@ fn own(
             events.push((event, at));
         }
     }
+    let mut opens = opening(tag, props.remove("opens"))?;
+    let mut shortcut = shortcut(tag, props.remove("shortcut"))?;
+    let has_press = events.iter().any(|(event, _)| *event == Event::Press);
+    if has_press && opens.is_some() {
+        return Err(format!("<{tag}> has 'onPress' or 'opens', not both"));
+    }
+    if shortcut.is_some() && !has_press && opens.is_none() {
+        return Err(format!(
+            "'shortcut' of <{tag}> needs 'onPress' or 'opens' beside it"
+        ));
+    }
     if props.get("disabled") == Some(&Value::Bool(true)) {
         events.retain(|(event, _)| *event == Event::Hover);
+        (opens, shortcut) = (None, None);
     }
     match kind {
         Kind::Text | Kind::Rich => only_words(tag, &children)?,
@@ -402,6 +587,8 @@ fn own(
         id,
         props,
         events,
+        opens,
+        shortcut,
         children,
     };
     // `kea.js` gives the same words as its children, but only these are drawn.
@@ -421,6 +608,46 @@ fn only_words(tag: &str, children: &[Part]) -> Result<(), String> {
     match children.iter().all(|child| matches!(child, Part::Words(_))) {
         true => Ok(()),
         false => Err(format!("<{tag}> takes only words and numbers")),
+    }
+}
+
+fn opens_more(children: &[Part]) -> bool {
+    children
+        .iter()
+        .any(|child| child.opens().is_some() || opens_more(child.inside(true)))
+}
+
+fn only_items(children: &[Part]) -> bool {
+    children.iter().all(|child| match child {
+        Part::Item { .. } | Part::Key { .. } => true,
+        Part::Section { children, .. } | Part::List { children } => only_items(children),
+        _ => false,
+    })
+}
+
+/// The name of a menu or a card.
+fn opening(tag: &str, value: Option<Value>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(format!(
+            "'opens' of <{tag}> is the 'name' of a <Menu> or a <Card>"
+        )),
+    }
+}
+
+/// One character, and none that Kea needs in each view.
+fn shortcut(tag: &str, value: Option<Value>) -> Result<Option<char>, String> {
+    let Some(value) = value else { return Ok(None) };
+    let mut all = value.as_str().unwrap_or_default().chars();
+    match (all.next(), all.next()) {
+        (Some(key), None) if KEPT.contains(key) => Err(format!(
+            "the key '{key}' of <{tag}> is one that Kea needs in each view. These are j, k, q, g, G, and Space"
+        )),
+        (Some(key), None) if !key.is_control() => Ok(Some(key)),
+        _ => Err(format!(
+            "a key of <{tag}> is one character, such as \"r\" or \"/\""
+        )),
     }
 }
 
@@ -460,7 +687,22 @@ fn write(part: &Part, lines: &mut Vec<String>) {
             inside(children, lines);
         }
         Part::List { children } => inside(children, lines),
-        Part::Row { children } | Part::Item { children, .. } => beside(children, lines),
+        Part::Item {
+            ticked: Some(true),
+            children,
+            ..
+        } => {
+            let mut all = Vec::new();
+            beside(children, &mut all);
+            lines.push(format!("✓ {}", all.join("  ")));
+        }
+        // The other one only takes its place.
+        Part::Head(head) if head.scrolled => {}
+        Part::Row { children }
+        | Part::Item { children, .. }
+        | Part::Head(Head { children, .. }) => {
+            beside(children, lines);
+        }
         Part::Own(own) if own.kind.is_text() => lines.push(line(part)),
         Part::Own(own) => {
             let mut all = Vec::new();
@@ -469,7 +711,7 @@ fn write(part: &Part, lines: &mut Vec<String>) {
                 _ => inside(&own.children, &mut all),
             }
             // Something that one can press, and that is no more than a line, reads as a button.
-            if let ([says], Some(_)) = (&mut all[..], own.press()) {
+            if let ([says], true) = (&mut all[..], own.is_pressed()) {
                 *says = format!("[{says}]");
             }
             if all.is_empty() {
@@ -477,7 +719,8 @@ fn write(part: &Part, lines: &mut Vec<String>) {
             }
             lines.extend(all);
         }
-        Part::Space => {}
+        // Those who read it hear of the one that is open (`View::says`).
+        Part::Space | Part::Key { .. } | Part::Float(_) => {}
         Part::Words(_) | Part::Text { .. } | Part::Button { .. } | Part::Field { .. } => {
             lines.push(line(part));
         }
@@ -523,9 +766,50 @@ pub fn said(children: &[Part]) -> String {
     children.iter().map(line).collect()
 }
 
+impl Part {
+    fn opens(&self) -> Option<&str> {
+        match self {
+            Part::Item {
+                press: Some(Press::Opens(name)),
+                ..
+            }
+            | Part::Button {
+                press: Press::Opens(name),
+                ..
+            } => Some(name),
+            Part::Own(own) => own.opens.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// What stands in it. A menu, a card, and a head have a place of their own, and only `with_all` gives theirs.
+    fn inside(&self, with_all: bool) -> &[Part] {
+        match self {
+            Part::Own(Own { children, .. })
+            | Part::Item { children, .. }
+            | Part::Section { children, .. }
+            | Part::List { children }
+            | Part::Row { children } => children,
+            Part::Head(Head { children, .. }) | Part::Float(Float { children, .. }) if with_all => {
+                children
+            }
+            _ => &[],
+        }
+    }
+}
+
+impl Press {
+    fn does(&self) -> Does<'_> {
+        match self {
+            Press::Calls(at) => Does::Press(*at),
+            Press::Opens(name) => Does::Opens(name),
+        }
+    }
+}
+
 impl Own {
-    pub fn press(&self) -> Option<u64> {
-        self.hears(Event::Press)
+    pub fn is_pressed(&self) -> bool {
+        self.hears(Event::Press).is_some() || self.opens.is_some()
     }
 
     pub fn hears(&self, event: Event) -> Option<u64> {
@@ -557,6 +841,8 @@ pub fn count(all: &[Child]) -> usize {
 pub struct Spot<'a> {
     pub id: Option<&'a str>,
     pub does: Does<'a>,
+    /// This key does the same.
+    pub shortcut: Option<char>,
 }
 
 /// What Enter does there, and a click.
@@ -565,6 +851,8 @@ pub enum Does<'a> {
     Nothing,
     /// The number of a function in the view.
     Press(u64),
+    /// The menu or the card with this name.
+    Opens(&'a str),
     /// Somebody writes in the field with this name.
     Types(&'a str),
 }
@@ -577,51 +865,147 @@ pub fn spots(parts: &[Part]) -> Vec<Spot<'_>> {
 
 fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
     for part in parts {
-        match part {
+        let (id, does, shortcut) = match part {
             Part::Item {
                 id,
                 press,
-                children,
+                shortcut,
+                ..
             } => {
-                let does = press.map_or(Does::Nothing, Does::Press);
-                let id = id.as_deref();
-                spots.push(Spot { id, does });
-                find(children, spots);
+                let does = press.as_ref().map_or(Does::Nothing, Press::does);
+                (id, Some(does), shortcut)
             }
-            Part::Button { id, press, .. } => spots.push(Spot {
-                id: id.as_deref(),
-                does: Does::Press(*press),
-            }),
-            Part::Field { id, name, .. } => spots.push(Spot {
-                id: id.as_deref(),
-                does: Does::Types(name),
-            }),
+            Part::Button {
+                id,
+                press,
+                shortcut,
+                ..
+            } => (id, Some(press.does()), shortcut),
+            Part::Field {
+                id, name, shortcut, ..
+            } => (id, Some(Does::Types(name)), shortcut),
             Part::Own(own) => {
-                if let Some(press) = own.press() {
-                    spots.push(Spot {
-                        id: own.id.as_deref(),
-                        does: Does::Press(press),
-                    });
-                }
-                find(&own.children, spots);
+                let does = own.hears(Event::Press).map(Does::Press);
+                let does = does.or_else(|| own.opens.as_deref().map(Does::Opens));
+                (&own.id, does, &own.shortcut)
             }
-            Part::Section { children, .. } | Part::List { children } | Part::Row { children } => {
-                find(children, spots);
+            _ => (&None, None, &None),
+        };
+        spots.extend(does.map(|does| Spot {
+            id: id.as_deref(),
+            does,
+            shortcut: *shortcut,
+        }));
+        find(part.inside(false), spots);
+    }
+}
+
+/// What a key does that no spot has.
+pub fn key_alone(parts: &[Part], typed: char) -> Option<u64> {
+    parts.iter().find_map(|part| match part {
+        Part::Key { key, press } if *key == typed => Some(*press),
+        _ => key_alone(part.inside(false), typed),
+    })
+}
+
+/// All fields, also in what is closed: their texts stay.
+pub fn fields(parts: &[Part]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for part in parts {
+        if let Part::Field { name, .. } = part {
+            all.push(&name[..]);
+        }
+        all.extend(fields(part.inside(true)));
+    }
+    all
+}
+
+pub fn head(parts: &[Part], is_scrolled: bool) -> Option<&Head> {
+    let heads = || {
+        parts.iter().filter_map(|part| match part {
+            Part::Head(head) => Some(head),
+            _ => None,
+        })
+    };
+    let other = heads().find(|head| head.scrolled && is_scrolled);
+    other.or_else(|| heads().find(|head| !head.scrolled))
+}
+
+/// The menu or the card with this name.
+pub fn float<'a>(parts: &'a [Part], name: &str) -> Option<&'a Float> {
+    parts.iter().find_map(|part| match part {
+        Part::Float(float) if float.name == name => Some(float),
+        _ => float(part.inside(true), name),
+    })
+}
+
+/// The names of all menus.
+pub fn menus(parts: &[Part]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for part in parts {
+        if let Part::Float(Float {
+            name,
+            is: Is::Menu { .. },
+            ..
+        }) = part
+        {
+            all.push(&name[..]);
+        }
+        all.extend(menus(part.inside(true)));
+    }
+    all
+}
+
+/// Where a menu begins: at the first item with a tick.
+pub fn first_ticked(parts: &[Part]) -> usize {
+    fn ticks(parts: &[Part], all: &mut Vec<bool>) {
+        for part in parts {
+            if let Part::Item { ticked, .. } = part {
+                all.push(*ticked == Some(true));
             }
-            Part::Words(_) | Part::Text { .. } | Part::Space => {}
+            ticks(part.inside(false), all);
         }
     }
+    let mut all = Vec::new();
+    ticks(parts, &mut all);
+    all.iter().position(|is| *is).unwrap_or(0)
+}
+
+/// The items whose words fit, and what they stand in.
+pub fn matching(parts: &[Part], fits: &dyn Fn(&str) -> bool) -> Vec<Part> {
+    let mut all = Vec::new();
+    for part in parts {
+        match part {
+            Part::Item { children, .. } => {
+                let cells: Vec<_> = children.iter().map(line).collect();
+                if fits(&cells.join(" ")) {
+                    all.push(part.clone());
+                }
+            }
+            Part::Section { title, children } => {
+                let children = matching(children, fits);
+                if !children.is_empty() {
+                    let title = title.clone();
+                    all.push(Part::Section { title, children });
+                }
+            }
+            Part::List { children } => {
+                let children = matching(children, fits);
+                if !children.is_empty() {
+                    all.push(Part::List { children });
+                }
+            }
+            _ => {}
+        }
+    }
+    all
 }
 
 /// Whether one of Rune's elements in it is so.
 pub fn any(parts: &[Part], is: &dyn Fn(&Own) -> bool) -> bool {
-    parts.iter().any(|part| match part {
-        Part::Own(own) => is(own) || any(&own.children, is),
-        Part::Item { children, .. }
-        | Part::Section { children, .. }
-        | Part::List { children }
-        | Part::Row { children } => any(children, is),
-        _ => false,
+    parts.iter().any(|part| {
+        let own = matches!(part, Part::Own(own) if is(own));
+        own || any(part.inside(true), is)
     })
 }
 
@@ -629,18 +1013,11 @@ pub fn any(parts: &[Part], is: &dyn Fn(&Own) -> bool) -> bool {
 pub fn pictures(parts: &[Part]) -> Vec<&str> {
     let mut all = Vec::new();
     for part in parts {
-        match part {
-            Part::Own(own) => {
-                let src = own.props.get("src").and_then(Value::as_str);
-                all.extend(src.filter(|_| own.kind == Kind::Picture));
-                all.extend(pictures(&own.children));
-            }
-            Part::Item { children, .. }
-            | Part::Section { children, .. }
-            | Part::List { children }
-            | Part::Row { children } => all.extend(pictures(children)),
-            _ => {}
+        if let Part::Own(own) = part {
+            let src = own.props.get("src").and_then(Value::as_str);
+            all.extend(src.filter(|_| own.kind == Kind::Picture));
         }
+        all.extend(pictures(part.inside(true)));
     }
     all
 }

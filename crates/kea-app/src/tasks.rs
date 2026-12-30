@@ -37,7 +37,7 @@ pub static SIGN: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m1.5 4 1.5 1.5L5.5 3M8 4.25h6.5M1.5 11 3 12.5 5.5 10M8 11.25h6.5"/></svg>"#,
 );
 
-static BACK: Icon = Icon::svg(
+pub static BACK: Icon = Icon::svg(
     "back",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M10 3.5 5.5 8l4.5 4.5"/></svg>"#,
 );
@@ -47,7 +47,7 @@ const LIST_KEY: &str = "tasks-list";
 const WHOSE: &str = "tasks-whose";
 
 /// At the project that the page shows.
-static CHECK: Icon = Icon::svg(
+pub static CHECK: Icon = Icon::svg(
     "check",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="2" d="m3 8 3.5 3.5L13 5"/></svg>"#,
 );

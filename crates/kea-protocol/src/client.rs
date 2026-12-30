@@ -687,6 +687,10 @@ pub enum Event {
     /// The window of this client goes to this tab. The state with the tab can come later.
     #[serde(rename = "window.shows")]
     Shows { tab: TabId },
+    /// The window of this client goes to this page: `board`, `settings`, or the name of a plugin. Without one, it goes
+    /// back from the page that it shows. An older window skips it.
+    #[serde(rename = "window.page")]
+    Page { page: Option<String> },
     /// Only for a client that subscribed. It is a moment, so one that is not there then does not hear it later.
     #[serde(rename = "agent.turn")]
     Turn(Turn),

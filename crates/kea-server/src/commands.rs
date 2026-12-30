@@ -21,8 +21,8 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
-    Owner, Pane, PaneId, Place, Project, ProjectId, RemoteControl, ScreenState, Selection, Status,
-    TabId, Terminal, Worker, WorkerId, WorkerState,
+    Owner, Pane, PaneId, Place, PluginView, Project, ProjectId, RemoteControl, ScreenState,
+    Selection, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -126,6 +126,17 @@ pub fn all() -> Registry {
         "tab.focus",
         "Show a tab in the window where the person typed last. Without a tab or a word, the one of the pane",
         tab_focus,
+    );
+    all.add_wait(
+        "page.show",
+        "Show a page in the window where the person typed last: `board`, `settings`, or the page of a plugin, by the name \
+         of the plugin. 'kea plugin list' has the plugins",
+        page_show,
+    );
+    all.add_wait(
+        "page.close",
+        "Close the page that this window shows, whichever it is. Its tab comes back",
+        page_close,
     );
     all.add_work("pane.split", "Open a pane beside another one", pane_split);
     all.short("pane.split", "split");
@@ -714,6 +725,11 @@ fields! {
         count: Option<u64>,
         /// A pane of the tab where `to` begins. In a pane of Kea, it is that one
         from: Option<PaneRef>,
+    }
+
+    struct PageShow {
+        /// `board`, `settings`, or the name of a plugin with a page
+        page: String,
     }
 
     struct ClosedTab {
@@ -4844,6 +4860,26 @@ async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>,
     })?;
     core.shows_tab(tab);
     Ok(ShownPane { tab }.into())
+}
+
+async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, Refusal> {
+    let page = args.page;
+    let has_page = |view: &PluginView| view.plugin == page && view.page.is_some();
+    let is_there = matches!(&page[..], "board" | "settings")
+        || core.look(|model| model.views.iter().any(has_page));
+    if !is_there {
+        let why = format!(
+            "no plugin '{page}' with a page is here. The others are 'board' and 'settings'"
+        );
+        return refuse(Reason::InvalidParams, why);
+    }
+    core.shows_page(Some(page));
+    Ok(Nothing {}.into())
+}
+
+async fn page_close(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    core.shows_page(None);
+    Ok(Nothing {}.into())
 }
 
 fn pane_show(draft: &mut Draft, args: PaneShow) -> Result<ShownPane, Refusal> {

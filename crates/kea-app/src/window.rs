@@ -15,8 +15,8 @@ use kea_client::look::{Setting, word};
 use kea_client::theme::{self, Colours};
 use kea_client::words::{self, Caller};
 use kea_client::{
-    After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Harness, Label, Layout, Life,
-    Look, MachineId, Notification, NotificationState, PaneId, PickSource, Profile, ProgramId,
+    After, Cells, Content, Direction, EditorRoom, Exit, FooterWord, Goes, Harness, Label, Layout,
+    Life, Look, MachineId, Notification, NotificationState, PaneId, PickSource, Profile, ProgramId,
     ProgramStatus, Project, ProjectId, ProjectKey, Question, QuestionId, Reason, Register,
     Reported, Section, Sender, Settings, Size, Tab, TabId, Text, look::ReduceMotion,
 };
@@ -253,6 +253,8 @@ pub struct Window {
     /// Those that a server has, or had.
     pub plugin_pages: Vec<PluginPage>,
     pub view_numbers: u64,
+    /// A key of a plugin brought the person here, and is still held. A field does not get its repeats.
+    pub is_by_key: bool,
     /// The size of the window, and the pixels of a point. `None` until the first layout.
     size: Option<((f32, f32), f32)>,
     /// The window has the focus of the system.
@@ -455,6 +457,8 @@ pub enum Hears {
     Comment(Box<Writing>),
     /// A field in the view of a plugin, by its name.
     Field(On<Where>, String),
+    /// The field of a menu that is open there.
+    Filter(On<Where>),
     /// The box for a new project, over the window.
     NewProject(Box<NewProject>),
     /// The question before something closes for good, over the window too.
@@ -958,7 +962,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             let hints = s.editor_hints();
             (!hints.is_empty()).then(|| leader::hints(&hints, (w, h), theme))
         }
-        Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) => None,
+        Hears::Name(_) | Hears::Comment(_) | Hears::Field(..) | Hears::Filter(_) => None,
         Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
         Hears::Closing(asks) => Some(asks.view((w, h), theme)),
@@ -1080,6 +1084,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .children(card)
             .children(needs)
             .children(said)
+            .children(s.view_float().into_iter().flatten())
             .children(over);
     }
     let Some(layout) = layout else {
@@ -1154,6 +1159,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(card)
         .children(needs)
         .children(said)
+        .children(s.view_float().into_iter().flatten())
         .children(over)
 }
 
@@ -1169,6 +1175,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "timing")]
     crate::timing::pressed(tx);
     s.peek.close();
+    s.is_by_key &= tx.key_repeat();
     if matches!(s.hears, Hears::NewProject(_)) {
         // A field gets what this gives back, and nothing else under the box does.
         return s.key_in_new(event, tx.key_repeat(), tx);
@@ -1198,11 +1205,16 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         Hears::Panel(panel) if press.is_repeat && panel.is_held(&event.key, does) => return true,
         Hears::Comment(writing) if press.is_repeat && writing.is_held(&event.key) => return true,
         Hears::Name(naming) if press.is_repeat && naming.is_held(&event.key) => return true,
-        Hears::Field(..) if press.is_repeat && event.key == rune::Key::Enter => return true,
+        Hears::Field(..) | Hears::Filter(_)
+            if press.is_repeat && (s.is_by_key || event.key == rune::Key::Enter) =>
+        {
+            return true;
+        }
         Hears::Panel(_)
         | Hears::Name(_)
         | Hears::Comment(_)
         | Hears::Field(..)
+        | Hears::Filter(_)
         | Hears::NewProject(_)
         | Hears::Closing(_) => Leader::Off,
     };
@@ -1214,6 +1226,7 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
     ) && then == Then::Program
     {
@@ -1333,6 +1346,7 @@ impl Window {
             views: Vec::new(),
             plugin_pages: Vec::new(),
             view_numbers: 0,
+            is_by_key: false,
             clicked: Clicked::No,
             size: None,
             is_in_front: true,
@@ -2026,6 +2040,7 @@ impl Window {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
             | Hears::Closing(_) => None,
         };
@@ -2091,6 +2106,16 @@ impl Window {
         match self.shown {
             Shown::Page(page, _) => Some(page),
             _ => None,
+        }
+    }
+
+    /// By its name in the command. `None`: back from the one that shows.
+    fn go_to_page(&mut self, name: Option<&str>, tx: &mut Tx) {
+        match name {
+            None => self.close_page(tx),
+            Some("board") => self.open_tasks(tx),
+            Some("settings") => self.open_page(tx),
+            Some(plugin) => self.open_plugin_page(plugin, tx),
         }
     }
 
@@ -2166,6 +2191,7 @@ impl Window {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
             | Hears::Closing(_) => {}
         }
@@ -3100,6 +3126,7 @@ impl Window {
                 | Hears::Name(_)
                 | Hears::Comment(_)
                 | Hears::Field(..)
+                | Hears::Filter(_)
                 | Hears::NewProject(_)
                 | Hears::Closing(_)
         ) {
@@ -3238,6 +3265,7 @@ impl Window {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
             | Hears::Closing(_) => None,
         }
@@ -3308,6 +3336,7 @@ impl Window {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
             | Hears::Closing(_) => None,
         }
@@ -3458,6 +3487,7 @@ impl Window {
             | Hears::Name(_)
             | Hears::Comment(_)
             | Hears::Field(..)
+            | Hears::Filter(_)
             | Hears::NewProject(_)
             | Hears::Closing(_) => None,
         }
@@ -4266,23 +4296,29 @@ impl Window {
         }
     }
 
-    /// Goes to the tab that a command wants to be shown, such as `:tabnew` in an editor, when it is there. Only the
-    /// machine of the shown tab may ask for it: another one would take the keys away from what the person does.
+    /// Goes where a command wants it to: to a tab, such as after `:tabnew` in an editor, when it is there, or to a page. Only
+    /// the machine of the shown tab may ask for it: another one would take the keys away from what the person does.
     fn goes(&mut self, tx: &mut Tx) -> bool {
         for at in (0..self.machines.len()).map(At) {
-            let is_own = matches!(self.shown, Shown::Tab(tab) if tab.machine == at);
+            let is_own = self.shown.machine() == at;
+            let has_tab = matches!(self.shown, Shown::Tab(_));
             let Machine { link, server, .. } = &mut self.machines[at.0];
             if !link.shows.has_changed().unwrap_or(false) {
                 continue;
             }
-            let wanted = *link.shows.borrow();
+            let wanted = link.shows.borrow().clone();
             let is_there = |tab| server.last().is_some_and(|w| tabs(w).any(|t| t.id == tab));
             match wanted {
                 // The state with it comes later.
-                Some(tab) if is_own && !is_there(tab) => {}
-                Some(tab) if is_own => {
+                Some(Goes::Tab(tab)) if is_own && has_tab && !is_there(tab) => {}
+                Some(Goes::Tab(tab)) if is_own && has_tab => {
                     link.shows.mark_unchanged();
                     self.go(at.on(tab), None, tx);
+                    return true;
+                }
+                Some(Goes::Page(page)) if is_own => {
+                    link.shows.mark_unchanged();
+                    self.go_to_page(page.as_deref(), tx);
                     return true;
                 }
                 _ => link.shows.mark_unchanged(),
@@ -6239,6 +6275,111 @@ export const render = () => <><Button onPress={() => { n++; call("add", { n }); 
         assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
     }
 
+    const FLOATS: &str = r#"import { Button, call, Card, close, Field, field, Head, Item, Key, Menu, Text } from "@kea/view";
+const on = new Set(["shop"]);
+let did = "";
+const turn = (name) => { if (!on.delete(name)) on.add(name); };
+export const render = () => <>
+<Head onBack={() => { did += "<"; }}><Text>Top</Text><Button shortcut="r" opens="review">Review</Button></Head>
+<Head scrolled><Text>Further down</Text></Head>
+<Button key="open" shortcut="o" opens="repos">Repositories</Button>
+<Item key="row" shortcut="n" onPress={() => { did += "n"; }}><Text>Row</Text></Item>
+<Key name="v" onPress={() => { did += "v"; }} />
+<box w={50} h={3000} />
+<Item key="end"><Text>did {did}</Text></Item>
+<Menu name="repos" filter="Find" many>{["shop", "blog", "books"].map((name) => <Item key={name} ticked={on.has(name)} onPress={() => turn(name)}><Text>{name}</Text></Item>)}</Menu>
+<Card name="review"><Field name="words" /><Button onPress={() => { call("review", { text: field("words") }); close(); }}>Submit</Button></Card></>;"#;
+
+    #[test]
+    fn a_menu_and_a_card_of_a_view_take_the_keys_and_give_them_back() {
+        let mut fake = shows_view(FLOATS, "1");
+        let closed = "Top  [Review]\n[Repositories]\nRow\ndid ";
+        assert_eq!(words_of(&mut fake), closed);
+        let is_free = |fake: &Fake| matches!(fake.window.state.hears, Hears::Leader(_));
+
+        // The letters go to the filter, also one that is a key of the view, but not what is still held.
+        fake.presses("o");
+        fake.gets(rune::Key::Text("o".to_owned()), true);
+        fake.writes("bo");
+        fake.frame();
+        let open = |rows: &str| format!("{closed}\nOpen: repos, with 'bo'\n{rows}");
+        assert_eq!(words_of(&mut fake), open("books"));
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), open("✓ books"));
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), closed);
+        assert!(is_free(&fake));
+
+        // A click beside it closes it too, and does nothing else.
+        fake.press("view-0-1/open");
+        assert!(!is_free(&fake));
+        fake.press("view-0-1/row");
+        fake.frame();
+        assert_eq!(words_of(&mut fake), closed);
+        assert!(is_free(&fake));
+
+        // One writes in the card at once, and what one wrote stays when it closes.
+        fake.presses("r");
+        fake.gets(rune::Key::Text("r".to_owned()), true);
+        fake.writes("fi");
+        fake.system_key(rune::Key::Escape);
+        assert!(is_free(&fake));
+        fake.presses("r");
+        fake.writes("ne");
+        fake.frame();
+        fake.called();
+        // There are two parts, so this comes back to the first, and goes on again.
+        for nth in [1, 0, 1] {
+            fake.system_key(rune::Key::Tab);
+            assert_eq!(fake.window.state.views[0].spot(), nth);
+        }
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        let called = fake.called();
+        let press = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(press.unwrap().1["args"], "{\"text\":\"fine\"}");
+        let says = called.iter().rfind(|(name, _)| *name == "plugin.shows");
+        assert_eq!(says.unwrap().1["words"], closed);
+        assert!(is_free(&fake));
+
+        // Its own keys, and then the way back of the head.
+        fake.presses("nv");
+        fake.gets(rune::Key::Escape, false);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), format!("{closed}nv<"));
+    }
+
+    #[test]
+    fn the_head_of_a_view_stands_in_the_bar_of_its_page_and_a_command_opens_and_closes_it() {
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        let (tell, shows) = watch::channel(None);
+        fake.window.state.machines[0].link.shows = shows;
+        fake.frame();
+        let goes = |fake: &mut Fake, page: Option<&str>| {
+            tell.send_replace(Some(Goes::Page(page.map(str::to_owned))));
+            fake.frame();
+        };
+        goes(&mut fake, Some("board"));
+        assert_eq!(fake.window.state.shown_page(), Some(Which::Tasks));
+        goes(&mut fake, Some("pulls"));
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": FLOATS}));
+        fake.frame();
+        assert!(fake.has_text("Top") && !fake.has_text("Further down"));
+        fake.presses("G");
+        fake.waits_for(0.5);
+        assert!(!fake.has_text("Top") && fake.has_text("Further down"));
+        // A menu needs the part that it stands at.
+        fake.presses("r");
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+        goes(&mut fake, None);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
     #[test]
     fn a_plugin_on_two_computers_has_one_page_and_that_of_the_own_one_goes_first() {
         let mut fake = Fake::two();
@@ -8107,6 +8248,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 | Hears::Name(_)
                 | Hears::Comment(_)
                 | Hears::Field(..)
+                | Hears::Filter(_)
                 | Hears::NewProject(_)
                 | Hears::Closing(_) => None,
             }
@@ -9382,11 +9524,11 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let (tell, shows) = watch::channel(None);
         fake.window.state.machines[1].link.shows = shows;
         // A machine cannot take the window away from another one, also not later.
-        tell.send_replace(Some(TabId(10)));
+        tell.send_replace(Some(Goes::Tab(TabId(10))));
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(HERE.on(TabId(10))));
         fake.window.update(|s, tx| s.click(PC, None, tx));
-        tell.send_replace(Some(TabId(77)));
+        tell.send_replace(Some(Goes::Tab(TabId(77))));
         fake.frame();
         assert_eq!(fake.window.state.shown, Shown::Tab(PC));
         fake.other_is(Server::Known(Arc::new(Work {
@@ -9400,7 +9542,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(fake.window.state.shown, Shown::Tab(there));
         // The page with the settings stays: no server knows it, and none takes the person away from it.
         fake.window.update(|s, tx| s.open_page(tx));
-        tell.send_replace(Some(TabId(10)));
+        tell.send_replace(Some(Goes::Tab(TabId(10))));
         fake.frame();
         assert!(matches!(fake.window.state.shown, Shown::Page(..)));
         fake.window.update(|s, tx| s.leave_page(tx));

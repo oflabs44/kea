@@ -21,7 +21,7 @@ use crate::theme::Theme;
 
 /// Kea's own signs. An agent has the first one, unless we may show its
 /// own logo (see `NOTICE.md`), or the person has a file with one.
-static AGENT: Icon = Icon::svg(
+pub static AGENT: Icon = Icon::svg(
     "agent",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m8 2 6 6-6 6-6-6zM6 8h4"/></svg>"#,
 );

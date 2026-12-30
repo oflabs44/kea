@@ -21,6 +21,9 @@ use crate::window::{Hears, NOTICE, Which, Window, bar, cross};
 /// More have no room in the foot of the sidebar. The panel has them all.
 const MOST_ICONS: usize = 2;
 
+/// What a menu or a card of the page stays inside.
+pub const KEY: &str = "plugin-page";
+
 /// By its place in [`Window::plugin_pages`], which only grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageId(usize);
@@ -156,17 +159,24 @@ impl Window {
 
     /// Opens the page of this plugin, or closes it when it shows.
     pub fn turn_page(&mut self, plugin: &str, tx: &mut Tx) {
+        let shown = match self.shown_page() {
+            Some(Which::Plugin(page)) => Some(&self.plugin_page(page).plugin[..]),
+            _ => None,
+        };
+        match shown == Some(plugin) {
+            true => self.close_page(tx),
+            false => self.open_plugin_page(plugin, tx),
+        }
+    }
+
+    pub fn open_plugin_page(&mut self, plugin: &str, tx: &mut Tx) {
         self.take_pages();
         let mut all = self.plugin_pages.iter();
         let Some(at) = all.position(|page| page.plugin == plugin && page.is_there) else {
             let why = format!("No plugin '{plugin}' with a page is here.");
             return self.complain(&why, tx.clock());
         };
-        let page = Which::Plugin(PageId(at));
-        match self.shown_page() == Some(page) {
-            true => self.close_page(tx),
-            false => self.show_page(page, tx.clock()),
-        }
+        self.show_page(Which::Plugin(PageId(at)), tx.clock());
     }
 
     /// A key while the page shows.
@@ -182,6 +192,7 @@ impl Window {
             && (!is_lost || matches!(did, Did::Key(Key::ESCAPE)))
             && !tx.key_repeat();
         match closes {
+            true if self.view_closes(place, tx) => {}
             true => self.close_page(tx),
             false => self.view_hears(place, did, tx),
         }
@@ -193,24 +204,29 @@ impl Window {
         let PluginPage { title, icon, .. } = self.plugin_page(page);
         let close = cross(format!("Close {title}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
-        let name = text(title.clone()).font(theme.medium).color(rgb(theme.ink));
-        let bar = bar(buttons)
-            .window_drag()
-            .child(sidebar::sign_of_page(sign(icon), theme.ink))
-            .child(name.ml(STEP - OVER).min_w(0.0).truncate())
-            .children(self.wrong(at.w / 2.0))
-            .child(spacer())
-            .child(close);
         let place = self.on_page(page);
         let view = self.view_in(place);
         let typing = match &self.hears {
             Hears::Field(of, name) if *of == place => Some(&name[..]),
             _ => None,
         };
+        let bar = bar(buttons).window_drag();
+        let bar = match view.and_then(|view| view.head_view(true, typing, theme)) {
+            Some(head) => bar.child(head).children(self.wrong(at.w / 2.0)),
+            None => {
+                let name = text(title.clone()).font(theme.medium).color(rgb(theme.ink));
+                bar.child(sidebar::sign_of_page(sign(icon), theme.ink))
+                    .child(name.ml(STEP - OVER).min_w(0.0).truncate())
+                    .children(self.wrong(at.w / 2.0))
+                    .child(spacer())
+            }
+        };
+        let bar = bar.child(close);
         let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
         let body = body.children(view.map(|view| view.view(true, typing, theme)));
         let notice = view.and_then(View::notice);
         col()
+            .key(KEY)
             .w_full()
             .h_full()
             .label(title.clone())

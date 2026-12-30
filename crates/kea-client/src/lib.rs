@@ -66,6 +66,14 @@ pub use settings::{Allows, Settings, Variables, name_of};
 pub use stream::{Before, Clipboard, EditorStream, Input, News, Output, Stream, Wish};
 use task::{Carrier, Job, Listener, Shared};
 
+/// Where a command wants the window to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Goes {
+    Tab(TabId),
+    /// `board`, `settings`, or the name of a plugin. `None`: back from the page that shows.
+    Page(Option<String>),
+}
+
 /// A command that the server did not do.
 pub type Refused = rpc::Refused<RequestId>;
 
@@ -261,8 +269,8 @@ impl Connection {
         self.shared.silent.subscribe()
     }
 
-    /// The tab that a command wants the window to show.
-    pub fn shows(&self) -> watch::Receiver<Option<TabId>> {
+    /// Where a command wants the window to go. Only the last one counts.
+    pub fn shows(&self) -> watch::Receiver<Option<Goes>> {
         self.shared.shows.subscribe()
     }
 

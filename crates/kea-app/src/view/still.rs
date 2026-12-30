@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_client::theme::{self, Colours};
 use kea_client::{PaneId, Profile, Settings};
-use rune::{App, AppSpec, Cx, El, el};
+use rune::{App, AppSpec, Cx, El, col, el};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -101,8 +101,8 @@ fn of(asks: Asks) -> Result<Value, String> {
         return Ok(json!({ "need": need }));
     }
     decode(&mut view, &asks.pictures)?;
-    let rows = format!("{}-rows", key(pane));
-    let png = paint(view, theme, width, height, rows)?;
+    let whole = format!("{}-whole", key(pane));
+    let png = paint(view, theme, width, height, whole)?;
     // Nothing else: the server takes only one of these.
     Ok(json!({ "png": BASE64_STANDARD.encode(png) }))
 }
@@ -155,23 +155,31 @@ fn decode(view: &mut View, given: &BTreeMap<String, Value>) -> Result<(), String
 struct Still {
     view: View,
     theme: Theme,
+    /// Else it ends with the picture.
+    is_whole: bool,
 }
 
 fn draw(still: &Still, _: &mut Cx<Still>) -> El {
-    let pane = still.view.view(false, None, &still.theme);
+    let pane = match still.is_whole {
+        true => col()
+            .w_full()
+            .h_full()
+            .child(still.view.whole(&still.theme)),
+        false => still.view.view(false, None, &still.theme),
+    };
     el().w_full()
         .h_full()
         .fill(rgb(still.theme.surface))
         .child(pane)
 }
 
-/// `rows`: the key of what a page without a given height is cut to.
+/// `whole`: the key of what a page without a given height is cut to.
 fn paint(
     view: View,
     theme: Theme,
     width: u32,
     height: Option<u32>,
-    rows: String,
+    whole: String,
 ) -> Result<Vec<u8>, String> {
     // Rune writes a picture to a file only. The folder is a new one, so nobody else can put a link there.
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -192,13 +200,17 @@ fn paint(
         if theme.is_light() { "light" } else { "dark" }.to_owned(),
     ];
     if height.is_none() {
-        args.extend(["--crop".to_owned(), rows]);
+        args.extend(["--crop".to_owned(), whole]);
     }
     let mut spec = AppSpec::without_init("Kea", (width as f32, 600.0), draw);
     spec.fonts = FONTS;
     let ran = App::new(spec)
         .args(args)
-        .with_state(Still { view, theme })
+        .with_state(Still {
+            view,
+            theme,
+            is_whole: height.is_none(),
+        })
         .try_run();
     let png = ran.and_then(|()| std::fs::read(&file).map_err(|e| e.to_string()));
     let _ = std::fs::remove_file(&file);

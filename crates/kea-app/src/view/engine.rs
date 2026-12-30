@@ -52,6 +52,8 @@ pub struct Did {
     pub calls: Vec<Call>,
     /// The fields that have another text now.
     pub set: Texts,
+    /// The menu or the card that is open closes.
+    pub closes: bool,
 }
 
 /// A command of its plugin that a press wants to run.
@@ -533,7 +535,7 @@ export const render = () => <>
     fn an_error_says_the_place_and_what_helps() {
         let of = |body: &str| {
             let code = format!(
-                "import {{ call, Row, List, Text, Button }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
+                "import {{ call, Row, List, Text, Button, Head, Key, Menu, Card }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
             );
             drawn(&code, "null").unwrap_err()
         };
@@ -555,6 +557,39 @@ export const render = () => <>
                 "'color' of <Text> is one of quiet, active",
             ),
             ("<Button>x</Button>", "<Button> needs 'onPress'"),
+            (
+                "<Button opens=\"no\">x</Button>",
+                "no <Menu> or <Card> here has this 'name'",
+            ),
+            (
+                "<><Button opens=\"a\" onPress={() => {}}>x</Button><Card name=\"a\" /></>",
+                "'onPress' or 'opens', not both",
+            ),
+            (
+                "<><Card name=\"a\"><Button opens=\"a\">x</Button></Card></>",
+                "cannot open another one",
+            ),
+            (
+                "<><Card name=\"a\" /><Menu name=\"a\" /></>",
+                "have the name 'a'",
+            ),
+            (
+                "<Menu name=\"a\"><Text>x</Text></Menu>",
+                "<Menu> takes <Item>",
+            ),
+            (
+                "<Button shortcut=\"j\" onPress={() => {}}>x</Button>",
+                "Kea needs in each view",
+            ),
+            (
+                "<Key name=\"tab\" onPress={() => {}} />",
+                "is one character",
+            ),
+            ("<Row><Head>x</Head></Row>", "<Head> is in no other element"),
+            (
+                "<><Head>x</Head><Head>y</Head></>",
+                "one <Head>, and one <Head scrolled>",
+            ),
             ("<text><row /></text>", "<text> takes only words"),
             ("<text>{{}}</text>", "<text> has an object in it"),
             ("<text>{state.title}</text>", "view.tsx:3:"),

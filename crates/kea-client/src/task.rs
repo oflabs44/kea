@@ -13,7 +13,6 @@ use kea_protocol::client::{
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
 use kea_protocol::rpc::Refused;
-use kea_protocol::state::TabId;
 use kea_protocol::worker::Size;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +23,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use crate::machine::AtHome;
 use crate::ssh::Ssh;
 use crate::stream::{News, Open, Wish};
-use crate::{Error, copy};
+use crate::{Error, Goes, copy};
 
 pub type Answer<T> = oneshot::Sender<Result<T, Error>>;
 
@@ -103,8 +102,8 @@ pub struct Shared {
     pub turns: Turns,
     /// Nothing has come from the other machine for [`SILENT`] seconds, and it is not given up yet.
     pub silent: watch::Sender<bool>,
-    /// The tab that the server wants to be shown.
-    pub shows: watch::Sender<Option<TabId>>,
+    /// Where the server wants the window to go.
+    pub shows: watch::Sender<Option<Goes>>,
     /// Why the connection ended.
     end: OnceLock<End>,
 }
@@ -522,7 +521,8 @@ impl Task {
             Event::OpensLink { stream, url } => self.wish(stream, Wish::Link(url)),
             // An error: nobody follows them.
             Event::Turn(turn) => drop(self.shared.turns.0.send(turn)),
-            Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(tab))),
+            Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(Goes::Tab(tab)))),
+            Event::Page { page } => drop(self.shared.shows.send_replace(Some(Goes::Page(page)))),
             Event::Over {
                 stream,
                 reason,

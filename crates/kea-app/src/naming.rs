@@ -78,6 +78,7 @@ impl Naming {
                 | Hears::Panel(_)
                 | Hears::Comment(_)
                 | Hears::Field(..)
+                | Hears::Filter(_)
                 | Hears::NewProject(_)
                 | Hears::Closing(_) => None,
             })
@@ -112,6 +113,12 @@ impl Window {
             Hears::Field(pane, name) => {
                 if let Some(typed) = self.field_of_view(pane, &name) {
                     typed.focused = false;
+                }
+            }
+            // A menu with a filter is there as long as one can type in it.
+            Hears::Filter(pane) => {
+                if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
+                    view.close();
                 }
             }
             Hears::NewProject(dialog) => self.keep_project(*dialog),

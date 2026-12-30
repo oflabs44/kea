@@ -244,9 +244,13 @@ Kea's parts:
 | `<Space>` | | nothing. What comes after it is at the right end |
 | `<Section>` | `title` | all but another `<Section>` |
 | `<List>` | | `<Item>` |
-| `<Item>` | `onPress`, which Enter does too | words, `<Text>`, `<Space>` |
+| `<Item>` | `onPress`, which Enter does too. `ticked` for a tick or its empty room, `sign` for an icon before the words | words, `<Text>`, `<Space>` |
 | `<Button>` | `onPress`, `main` for the one that one mostly wants | words |
 | `<Field>` | `name`, `placeholder`, `onEnter`, `plain` for one without a frame | nothing |
+| `<Head>` | `onBack`, `scrolled`: see [below](#a-head-keys-and-what-opens-at-a-button) | words, `<Text>`, `<Space>`, `<Button>` |
+| `<Menu>` | `name`, `filter`, `many` | `<Item>`, also in a `<Section>` or a `<List>` |
+| `<Card>` | `name` | all parts |
+| `<Key>` | `name`, `onPress` | nothing. It is not seen |
 
 A design of your own:
 
@@ -267,11 +271,37 @@ A design of your own:
 - **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, or `"part"`, and with no number. One that does not exist is an error with its line.
 - **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
-- **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
+- **A view stays in its pane,** also with a menu or a card. It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
 - **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
 - **A view that does not answer is ended,** after 5 seconds, for example in a regular expression that takes very long. The pane says why and keeps what it showed, and the rest of Kea goes on. The next state or load starts it again, and after 3 in a row only a load. What it remembered by itself is lost.
 - **When the plugin is removed, or off in the project,** the pane stays and says what helps. A pane with a view needs this Kea or a newer one: an older `kea` server does not start while its saved state has such a pane, so end those panes before you go back to one.
+
+### A head, keys, and what opens at a button
+
+```tsx
+<Head onBack={() => { shown = null; }}><Text strong>#{pull.number}</Text></Head>
+<Head scrolled onBack={() => { shown = null; }}>
+	<Text color="done">Open</Text><Text strong>{pull.title}</Text><Space />
+	<Button shortcut="r" opens="review">Review changes</Button>
+</Head>
+
+<Button opens="repos">Repository</Button>
+<Menu name="repos" filter="Find a repository" many>
+	{repos.map((repo) => <Item key={repo} ticked={chosen.has(repo)} onPress={() => turn(repo)}><Text>{repo}</Text></Item>)}
+</Menu>
+
+<Card name="review">
+	<Field name="words" placeholder="Your review" />
+	<Button main onPress={() => { call("review", { text: field("words") }); close(); }}>Submit review</Button>
+</Card>
+```
+
+- **`<Head>` stays while the view scrolls.** It is in the bar of a page, in the place of its icon and title, and in the first row of a pane. `<Head scrolled>` takes its place as soon as one scrolls. With `onBack` it begins with `‹`, and Escape and `q` go back too, before they close the page. So give it only where there is a way back.
+- **`shortcut="r"`** on anything that one can press, or on a field, is a key that does what a click there does. `<Key name="v" onPress={…} />` is one for what has no part. It is one character. `j`, `k`, `q`, `g`, `G`, and Space are refused, because each view needs them. What the person set in `keys.toml` goes first, and while one types in a field, no such key works.
+- **`opens="repos"`** in the place of `onPress` opens the `<Menu>` or the `<Card>` with this name at that part. It turns over at the edge of the window, and stays inside its pane. Escape or a click beside it closes it, and the keys go back to where they were. Kea keeps what is open, so your view needs no variable for it.
+- **A `<Menu>`** closes with a choice, but not with `many`. With `filter`, one types and only the rows that match stay.
+- **A `<Card>`** stays until `close()`, from `@kea/view`, in an `onPress`. A field that stands first in it gets the keys at once, and Tab goes on to the next part. What one typed stays when it closes.
 
 ## A page of its own
 
@@ -282,9 +312,9 @@ What belongs to no project, such as all your pull requests, gets a page in the p
 "page": { "title": "Pull requests", "icon": "pull-request" }
 ```
 
-- **An icon stands beside that of the Board,** in the foot of the sidebar, with the title over it. A click opens the page, and one more closes it. So does its title in the command panel, and a key: `"R" = "plugin.page name=pulls"` in `keys.toml`. Escape, `q`, and the cross close it too.
+- **An icon stands beside that of the Board,** in the foot of the sidebar, with the title over it. A click opens the page, and one more closes it. So does its title in the command panel, and a key: `"R" = "plugin.page name=pulls"` in `keys.toml`. Escape, `q`, and the cross close it too. `kea page show pulls` and `kea page close` do it from a shell, in the window where you typed last, and `board` and `settings` are the names of Kea's own.
 - **The title** has 30 characters at most. **The icon** is one of Kea's: `pull-request`, `branch`, `list`, `chart`, `clock`, `inbox`, `star`, `globe`, `box`, or `plugin`, which it has when you name none. The foot has room for two such icons. The command panel has all pages.
-- **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
+- **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross, and a `<Head>` of yours takes the place of the first two. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
 - **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
 - **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
 - **The window shows the page of its own computer.** When the plugin is not there, it shows that of the first computer in your settings that has it, and never two. A computer that is only in your account shows none: its window hears only of the projects of the account.
