@@ -7,7 +7,7 @@ use std::os::fd::AsFd;
 
 use kea_client::{
     Changed, Connection, Content, Error, Layout, Notification, NotificationState, Pane, PaneId,
-    PaneStatus, Position, Project, Seen, StateCopy, TabId, Task, Text, Turn, TurnEnd, Worker,
+    PaneStatus, Position, Project, Seen, Stage, StateCopy, TabId, Task, Text, Turn, TurnEnd, Worker,
     WorkerState,
 };
 use serde_json::json;
@@ -346,6 +346,8 @@ fn lines(revision: u64, before: &[Project], now: &[Project]) -> String {
             Some(old) => {
                 let what = differences(old, new);
                 match what.is_empty() {
+                    // Its parts go one by one.
+                    true if new.stage.goes() => line(new, stage(new.stage)),
                     true => line(new, "layout changed"),
                     false => line(new, &what.join(", ")),
                 }
@@ -383,6 +385,9 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
             true => "local now".to_owned(),
             false => "not local any more".to_owned(),
         });
+    }
+    if stage(old.stage) != stage(new.stage) {
+        found.push(stage(new.stage).to_owned());
     }
     let missing = |from: &[Text], other: &[Text]| -> Vec<String> {
         let missing = from.iter().filter(|path| !other.contains(path));
@@ -462,6 +467,15 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
         found.push(format!("tab {} closed", id.0));
     }
     found
+}
+
+fn stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Active => "active again",
+        Stage::Archiving => "is being archived",
+        Stage::Archived => "archived",
+        Stage::Removing | Stage::Removed => "is being removed",
+    }
 }
 
 /// Each pane, and its tab. `None`: it is hidden.

@@ -45,10 +45,8 @@ export class Kea extends DurableObject {
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY NOT NULL, repository TEXT);
+      CREATE TABLE IF NOT EXISTS archived (project TEXT PRIMARY KEY NOT NULL);
     `);
-    // Those from before this column are active.
-    const columns = this.sql.exec("SELECT name FROM pragma_table_info('projects')").toArray();
-    if (!columns.some(({ name }) => name === "archived")) this.sql.exec("ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
     this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
     this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -66,7 +64,7 @@ export class Kea extends DurableObject {
 
   /** The whole list, each time: a computer that missed something needs nothing else. */
   projects() {
-    const rows = this.sql.exec("SELECT id, name, head, origin, archived FROM projects ORDER BY rowid").toArray();
+    const rows = this.sql.exec("SELECT *, id IN (SELECT project FROM archived) AS archived FROM projects ORDER BY rowid").toArray();
     const all = rows.map((one) => ({ ...one, archived: one.archived === 1 }));
     // The place of a computer in this list never changes, so none is ever taken out.
     const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
@@ -87,6 +85,7 @@ export class Kea extends DurableObject {
   /** Takes a project out of the list, with its tasks and what was written in them. */
   forget(id) {
     this.sql.exec("DELETE FROM projects WHERE id = ?", id);
+    this.sql.exec("DELETE FROM archived WHERE project = ?", id);
     this.sql.exec("DELETE FROM entries WHERE task IN (SELECT id FROM tasks WHERE project = ?)", id);
     this.sql.exec("DELETE FROM tasks WHERE project = ?", id);
   }
@@ -204,14 +203,15 @@ export class Kea extends DurableObject {
         // A computer that was off can still have it.
         if (this.isRemoved(message.id)) break;
         // `origin`: which project of which computer it was before.
-        this.sql.exec("INSERT OR IGNORE INTO projects (id, name, origin) VALUES (?, ?, ?)", message.id, message.name, message.origin ?? null);
+        this.sql.exec("INSERT OR IGNORE INTO projects VALUES (?, ?, NULL, ?)", message.id, message.name, message.origin ?? null);
         break;
       case "rename":
         this.sql.exec("UPDATE projects SET name = ? WHERE id = ?", message.name, message.id);
         break;
       // Nothing of it goes: its rows, its repository, and what the computers send of it stay as they are.
       case "archive":
-        this.sql.exec("UPDATE projects SET archived = ? WHERE id = ?", message.archived ? 1 : 0, message.id);
+        if (this.isRemoved(message.id)) break;
+        this.sql.exec(message.archived ? "INSERT OR IGNORE INTO archived VALUES (?)" : "DELETE FROM archived WHERE project = ?", message.id);
         break;
       case "pushed":
         this.sql.exec("UPDATE projects SET head = ? WHERE id = ?", message.head, message.id);

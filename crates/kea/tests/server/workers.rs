@@ -1402,7 +1402,9 @@ fn a_program_without_a_pane_gets_a_hidden_one() {
     home.run(&["pane", "end", &pane]);
     assert!(all(&server.client().state()).is_empty());
     assert_eq!(processes(&home, "sh -c"), 0);
-    home.run(&["project", "remove", "1", "--delete-all-data"]);
+    // Its notes stay, because another project has the folder around them.
+    let gone = home.kea(&["project", "remove", "1", "--delete-all-data"]);
+    assert!(gone.status.success(), "{gone:?}");
 }
 
 #[test]

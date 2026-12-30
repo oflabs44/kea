@@ -154,7 +154,13 @@ fn events_say_what_another_client_changes() {
     ];
     for (command, args, what) in steps {
         let revision = agent.call(command, args).unwrap().revision;
-        assert_eq!(line(&mut lines), format!("{revision}  {what}\n"));
+        let mut said = line(&mut lines);
+        // Its parts go one by one.
+        while said.ends_with("old: is being removed\n") {
+            follow(&mut copy);
+            said = line(&mut lines);
+        }
+        assert_eq!(said, format!("{revision}  {what}\n"));
         follow(&mut copy);
         let state = agent.state();
         assert_eq!(copy.position(), Some(&state.position));
