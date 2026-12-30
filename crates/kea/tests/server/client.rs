@@ -1,12 +1,13 @@
 //! A real `kea serve` in a folder of its own, the real command line, and a small raw client.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -216,15 +217,27 @@ impl Home {
     /// A shell that Kea takes for Claude Code, by the name of its process. A link would not do: macOS
     /// names a process after the file that the link leads to.
     pub fn shell_named_claude(&self) -> PathBuf {
+        // Signed once for all tests: many `codesign` at once have failed here by chance. Each test
+        // writes only the bytes, as `fs::copy` would take the attributes and flags along.
+        static SHELL: OnceLock<Vec<u8>> = OnceLock::new();
         let claude = self.path.join("claude");
-        fs::copy("/bin/bash", &claude).unwrap();
-        // macOS ends a copy of a system program, unless it is signed again.
-        if cfg!(target_os = "macos") {
+        let write = |bytes: &[u8]| {
+            fs::write(&claude, bytes).unwrap();
+            fs::set_permissions(&claude, Permissions::from_mode(0o755)).unwrap();
+        };
+        write(SHELL.get_or_init(|| {
+            let bytes = fs::read("/bin/bash").unwrap();
+            // macOS ends a copy of a system program, unless it is signed again.
+            if !cfg!(target_os = "macos") {
+                return bytes;
+            }
+            write(&bytes);
             let signed = (Command::new("codesign").args(["-s", "-", "-f"]))
                 .arg(&claude)
                 .status();
             assert!(signed.unwrap().success());
-        }
+            fs::read(&claude).unwrap()
+        }));
         claude
     }
 
