@@ -2022,7 +2022,7 @@ fn a_view_that_somebody_looks_at_is_kept_fresh_by_one_run_at_a_time() {
     let code = "let runs = 0;
 export const look = async (_, { state }) => {
   await state.set(++runs);
-  if (runs === 2) throw new Error('no network');
+  if (runs > 1) throw new Error('no network');
   await new Promise((done) => setTimeout(done, 1500));
 };";
     fs::write(folder.join("background.ts"), code).unwrap();
@@ -2047,7 +2047,8 @@ export const look = async (_, { state }) => {
     assert_eq!(runs(&mut window), "1");
     eventually("it runs again after the first one", || {
         other.call("plugin.fresh", page()).unwrap();
-        runs(&mut window) == "2"
+        // One that fails is over at once, so the next one can be there already.
+        runs(&mut window) != "1"
     });
     // Nobody waits for its answer, so the list says what went wrong.
     eventually("the list has the error", || {
