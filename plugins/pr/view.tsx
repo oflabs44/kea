@@ -2,7 +2,7 @@
 // The rest is one press away, or at GitHub. The memory of the plugin has what stands here (`page.ts`), its state has the
 // comments that wait, and each press runs a command that an agent can run too.
 
-import { Button, call, Card, close, copy, Diff, Field, field, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
+import { Accounts, Button, call, Card, close, copy, Diff, Field, field, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
 
 type When = { day: string; time: string };
 type Label = { name: string; color: string };
@@ -274,6 +274,7 @@ const List = ({ list }: { list: Memory["list"] }) => {
 							<Sign is="down" size={14} />
 						</row>
 					))}
+					<Accounts />
 				</row>
 			</col>
 			<Line />
@@ -550,6 +551,9 @@ const Place = ({ open }: { open: Open }) => {
 			<box w={24} h={24} ml={-8} center radius="part" hover="hover" shrink={false} onPress={leave}><Sign is="back" /></box>
 			<rich noWrap items={[{ text: `${place} #${number}${href ? " ↗" : ""}`, color: "quiet", ...(href && { href }) }]} />
 			{open.load.is === "loading" && <Runs />}
+			{/* Later it stands by the button that acts. */}
+			{!open.about && <spacer />}
+			{!open.about && <Accounts />}
 			<Key name="Escape" onPress={leave} />
 		</row>
 	);
@@ -573,6 +577,7 @@ const Top = ({ open, about, waiting }: { open: Open; about: About; waiting: numb
 					<row align="center" gap={8} h={30} shrink={false}>
 						{main}
 						<box w={24} h={24} center radius="part" hover="hover" shrink={false} opens="more"><Sign is="more" color="ink" /></box>
+						<Accounts />
 					</row>
 				</row>
 				<row align="center" px={SIDE} pt={2} wrap>

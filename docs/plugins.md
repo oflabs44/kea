@@ -68,7 +68,7 @@ The list has the pull requests that ask for your review, those that you opened, 
 
 On the page: `1` to `3` for Summary, Code, and Conversation, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
-- **The page is for one login,** and its name stands at the right end of the head, also where you review and merge. A click on it switches to another one, of this computer or of a connected one. A new window [begins with your own](#a-page-with-several-accounts).
+- **The page is for one login,** and its name stands beside the buttons that review and merge, and at the end of the filters of the list. A click on it switches to another one, of this computer or of a connected one. A new window [begins with your own](#a-page-with-several-accounts).
 - **The computer that has the login does the work.** The token stays there: `gh` gives it to one call of `gh`, never in an argument or a file. Your active login in the terminal stays as it is, and a command never takes another login than the one that it names.
 - **"Send to an agent" has the agents on the computer of the login,** and no others. So code of one computer does not go to an agent on another.
 - **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
