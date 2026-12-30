@@ -241,10 +241,11 @@ fn seen(target: &str) -> String {
     let Some(end) = cut(target) else {
         return target.to_owned();
     };
-    let begin = target.find("://").map_or(0, |at| at + 3);
+    let web = ADDRESSES[..2].iter().find(|start| starts(target, start));
+    let begin = web.map_or(0, |start| start.len());
     let host = target[begin..].find(['/', '?', '#', '\\']);
     let host = &target[..host.map_or(target.len(), |len| begin + len)];
-    if is_address(target) && begin > 0 && cut(host).is_some() {
+    if web.is_some() && cut(host).is_some() {
         let start = host.char_indices().rev().nth(SEEN - 1);
         return format!("…{}…", &host[start.map_or(0, |(at, _)| at)..]);
     }
@@ -965,7 +966,8 @@ mod tests {
             let says = seen(&format!("https://{before}real.test/bank.test/{long}"));
             assert!(says.ends_with("real.test…"), "{says}");
         }
-        assert_eq!(seen(&format!("mailto:{long}")).chars().count(), SEEN + 1);
+        let mail = format!("mailto:me@real.test?body={long}://bank.test");
+        assert!(seen(&mail).starts_with("mailto:me@real.test?"));
     }
 
     #[test]
