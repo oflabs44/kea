@@ -41,7 +41,7 @@ use crate::panel::step;
 use crate::plugin_page::PageId;
 use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
-use crate::window::{Hears, Which, Window};
+use crate::window::{FRESH, Hears, Which, Window};
 
 /// The server keeps no more words of a view, in bytes.
 const MOST_WORDS: usize = 256 << 10;
@@ -102,6 +102,8 @@ pub struct View {
     wants_keys: Option<String>,
     /// What the server knows of it.
     told: Map<String, Value>,
+    /// When it asked for fresh data, on the clock of the window.
+    refreshed: Option<f64>,
 }
 
 /// The width that each Markdown got. Its text is laid out for one, which only the layout knows.
@@ -205,6 +207,7 @@ impl View {
             widths: Rc::default(),
             wants_keys: None,
             told: Map::new(),
+            refreshed: None,
         }
     }
 
@@ -245,6 +248,16 @@ impl View {
             args.insert("has".to_owned(), json!(load));
         }
         Some(args)
+    }
+
+    /// Whether to ask for fresh data now, and when to do it next.
+    fn refresh(&mut self, every: u64, now: f64) -> (bool, f64) {
+        let next = |asked: f64| asked + every as f64;
+        let is_old = self.refreshed.is_none_or(|asked| now >= next(asked));
+        if is_old {
+            self.refreshed = Some(now);
+        }
+        (is_old, next(self.refreshed.unwrap_or(now)))
     }
 
     /// Takes what came. Whether there is something to draw, and what to tell the server.
@@ -745,7 +758,7 @@ impl Window {
 
     /// Keeps the views of the shown tab up to date, or that of the shown page. Another one stays as it is, and asks when
     /// it shows again.
-    pub fn take_views(&mut self, tx: &mut Tx) -> bool {
+    pub fn take_views(&mut self, now: f64, tx: &mut Tx) -> bool {
         let shown = self.shown_views();
         let mut views = std::mem::take(&mut self.views);
         views.retain(|view| self.still_has(view));
@@ -755,6 +768,7 @@ impl Window {
             }
         }
         let mut is_new = false;
+        let mut wakes: Option<f64> = None;
         let focus = self.focused_view();
         for nth in 0..views.len() {
             let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
@@ -807,6 +821,13 @@ impl Window {
                 let of = known.cloned();
                 view.asks = Asks::Waits { of, answer };
             }
+            if let Some(every) = known.and_then(|known| known.every) {
+                let (is_old, next) = view.refresh(every, now);
+                if is_old {
+                    self.call("plugin.fresh", view.id.machine, None, view.named());
+                }
+                wakes = Some(wakes.map_or(next, |first| first.min(next)));
+            }
             let machine = view.id.machine;
             let named = view.named();
             if let Some(shown) = &mut view.diff
@@ -825,6 +846,9 @@ impl Window {
             }
         }
         self.views = views;
+        if let Some(next) = wakes {
+            tx.wake_at_key(FRESH, next);
+        }
         self.keep_typing();
         // First, because it knows better where: below the lines that somebody pressed.
         self.open_field(tx);

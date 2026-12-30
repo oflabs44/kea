@@ -337,6 +337,22 @@ What belongs to no project, such as all your pull requests, gets a page in the p
 - **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
 - **The window shows the page of its own computer.** When the plugin is not there, it shows that of the first computer in your settings that has it, and never two. A computer that is only in your account shows none: its window hears only of the projects of the account.
 
+## A view that stays fresh
+
+A view has no timer. When it shows something from outside, such as a list from GitHub, `plugin.json` names the command that reads it again:
+
+```json
+"view": "view.tsx",
+"fresh": { "command": "look", "every": 60 }
+```
+
+**While somebody looks at the view, what it shows is never older than `every` seconds:** Kea runs the command when the view opens, and again each time that so much time went by. `every` is 10 to 86400. When nobody looks at it, nothing runs.
+
+- **The command takes no argument that it needs, and has no `"changes"`,** because nobody presses anything for it. It puts what it read into the `state`, as each other command does.
+- **It never runs twice at once,** also with two windows or a slow network.
+- **An error of it stands in `kea plugin list`.** When the person must know it, such as that the network is gone, put it into the `state` and show it.
+- **`kea pane capture --picture` does not run it.**
+
 ## A new version
 
 `kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself: the programs of its `start` end at the swap, and Kea takes no program, state, notification, or text for the footer from its timers any more. A call that still runs in it can read the state, but its `set` and `change` fail, so that they do not write over the new version. Also without a new version, `run`, `state`, `notify`, and `footer` end with the call that got them: a timer belongs in `start`. With `"network": true`, its timers can still reach the network until its last call ends.

@@ -25,7 +25,7 @@ mod still;
 pub use still::{Looks, still};
 
 use super::manifest::read_picture;
-use super::{ByItself, Plugin, State, Version, aside, is_on, kept};
+use super::{Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -37,8 +37,9 @@ const PRESS: &str = "plugin.press";
 const SHOWS: &str = "plugin.shows";
 const PICTURE: &str = "plugin.picture";
 const ANSWER: &str = "plugin.answer";
+const FRESH: &str = "plugin.fresh";
 /// What only the window does, as with [`crate::comments::SEND`].
-pub const OF_THE_WINDOW: [&str; 2] = [PRESS, SHOWS];
+pub const OF_THE_WINDOW: [&str; 3] = [PRESS, SHOWS, FRESH];
 
 /// It is in the same folder as `kea`.
 const APP: &str = "kea-app";
@@ -123,6 +124,12 @@ fields! {
         /// The arguments, as a JSON object
         args: String,
     }
+    struct Shows {
+        /// The pane with the view
+        pane: Option<PaneRef>,
+        /// In place of a pane: the plugin whose view is a page
+        plugin: Option<String>,
+    }
     struct Did {
         /// What the plugin answered
         text: String,
@@ -169,6 +176,11 @@ pub fn add_to(all: &mut Registry) {
         SHOWS,
         "Say what a view shows now, for 'kea pane capture'. Only the window does this",
         shows,
+    );
+    all.add_wait(
+        FRESH,
+        "Run the command that keeps a view up to date, when it does not run already. Only the window does this",
+        fresh,
     );
 }
 
@@ -319,6 +331,34 @@ async fn run(
     })
 }
 
+/// The window does not wait for it: what is new comes with the state.
+async fn fresh(core: Arc<Core>, args: Shows) -> Result<Answer<Nothing>, Refusal> {
+    let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
+    let asks = {
+        let all = core.plugins.all.borrow();
+        let version = all.get(&plugin).and_then(|plugin| plugin.state.answers());
+        version.and_then(|version| {
+            // Another window asked for it just before.
+            let runs = version.refreshes.clone().try_lock_owned().ok()?;
+            Some((version.turn, version.fresh.clone()?.command, runs))
+        })
+    };
+    if let Some((turn, command, runs)) = asks {
+        tokio::spawn(async move {
+            let ran = run(&core, pane, &plugin, &command, "{}").await;
+            drop(runs);
+            if let Err(Refusal { why, .. }) = ran {
+                (core.plugins).fails_by_itself(
+                    &plugin,
+                    turn,
+                    harmless(&format!("{command}: {why}")),
+                );
+            }
+        });
+    }
+    Ok(Nothing {}.into())
+}
+
 async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal> {
     let (pane, plugin) = shown_in(&core, args.pane, args.plugin)?;
     let says = match (args.words, args.wrong) {
@@ -330,12 +370,8 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
         }
     };
     if let Says::Wrong(why) = &says {
-        core.plugins.all.send_modify(|all| {
-            let version = (all.get_mut(&plugin)).and_then(|own| own.state.version(args.load));
-            if let Some(version) = version {
-                version.by_itself = ByItself::Failed(harmless(why));
-            }
-        });
+        core.plugins
+            .fails_by_itself(&plugin, args.load, harmless(why));
     }
     // Only panes are captured.
     let Some(pane) = pane else {
@@ -496,6 +532,7 @@ pub(super) async fn tell(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<Str
                     kept: plugin.kept,
                     off: plugin.off.clone(),
                     page: version.page.clone(),
+                    every: version.fresh.as_ref().map(|fresh| fresh.every),
                 })
             })
             .collect();

@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +25,9 @@ const MOST_ARGUMENTS: usize = 64 << 10;
 const MOST_MANIFEST: u64 = 64 << 10;
 
 const MOST_HELP: usize = 4 << 10;
+
+/// How often a view can be fresh, in seconds.
+const EVERY: RangeInclusive<u64> = 10..=86_400;
 
 /// Of a page, in characters. It stands over its icon and in its head.
 const LONGEST_TITLE: usize = 30;
@@ -53,6 +57,8 @@ pub struct Manifest {
     view: Option<String>,
     /// The view is a page of the window too.
     page: Option<Page>,
+    /// What keeps the view up to date while somebody looks at it.
+    pub fresh: Option<Fresh>,
     /// What is in that file.
     #[serde(skip)]
     pub code: Option<Arc<str>>,
@@ -83,6 +89,14 @@ impl Manifest {
 struct Page {
     title: String,
     icon: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fresh {
+    pub command: String,
+    /// In seconds.
+    pub every: u64,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +248,33 @@ fn check(manifest: &Manifest) -> Result<(), String> {
             let all = PAGE_ICONS.join(", ");
             return Err(format!(
                 "there is no icon {icon:?} for a page. There are: {all}"
+            ));
+        }
+    }
+    if let Some(Fresh { command, every }) = &manifest.fresh {
+        if manifest.view.is_none() {
+            return Err(format!(
+                "'fresh' is for a view, so it needs \"view\": \"{VIEW}\""
+            ));
+        }
+        if !EVERY.contains(every) {
+            let (least, most) = EVERY.into_inner();
+            return Err(format!(
+                "the 'every' of 'fresh' is {least} to {most} seconds"
+            ));
+        }
+        // Nobody presses anything for it.
+        let runs_alone = |does: &Does| {
+            !does.changes
+                && does
+                    .args
+                    .iter()
+                    .all(|arg| arg.optional || arg.kind == Kind::Flag)
+        };
+        let mut commands = manifest.commands.iter();
+        if !commands.any(|does| does.name == *command && runs_alone(does)) {
+            return Err(format!(
+                "'fresh' needs a command of this plugin that takes no argument and has no \"changes\", and {command:?} is none"
             ));
         }
     }
