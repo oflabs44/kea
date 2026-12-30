@@ -235,12 +235,20 @@ impl Shown {
     }
 }
 
-/// The start of it, which says where it goes, when all of it is wider than a window.
+/// Not all of a long one. The end of the name of the computer is always in it, because that is where an address goes.
 fn seen(target: &str) -> String {
-    match target.char_indices().nth(SEEN) {
-        Some((end, _)) => format!("{}…", &target[..end]),
-        None => target.to_owned(),
+    let cut = |text: &str| text.char_indices().nth(SEEN).map(|(end, _)| end);
+    let Some(end) = cut(target) else {
+        return target.to_owned();
+    };
+    let begin = target.find("://").map_or(0, |at| at + 3);
+    let host = target[begin..].find(['/', '?', '#', '\\']);
+    let host = &target[..host.map_or(target.len(), |len| begin + len)];
+    if is_address(target) && begin > 0 && cut(host).is_some() {
+        let start = host.char_indices().rev().nth(SEEN - 1);
+        return format!("…{}…", &host[start.map_or(0, |(at, _)| at)..]);
     }
+    format!("{}…", &target[..end])
 }
 
 /// The link that the button went down on.
@@ -946,6 +954,18 @@ mod tests {
         let link = folder.join("photo.png");
         let _ = symlink(&script, &link);
         assert_eq!(does(&link), Opens::Around(script));
+    }
+
+    #[test]
+    fn a_long_address_still_says_where_it_goes() {
+        let long = "a".repeat(300);
+        assert_eq!(seen("https://a.b/c"), "https://a.b/c");
+        assert!(seen(&format!("https://a.b/{long}")).starts_with("https://a.b/aaa"));
+        for before in [format!("bank.test:{long}@"), format!("bank.test.{long}.")] {
+            let says = seen(&format!("https://{before}real.test/bank.test/{long}"));
+            assert!(says.ends_with("real.test…"), "{says}");
+        }
+        assert_eq!(seen(&format!("mailto:{long}")).chars().count(), SEEN + 1);
     }
 
     #[test]
