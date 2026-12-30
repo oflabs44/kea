@@ -19,7 +19,7 @@ use crate::running::What;
 use crate::team;
 use crate::theme::Theme;
 use crate::view::Where;
-use crate::window::Window;
+use crate::window::{LINKS, Window};
 
 /// What opens in the browser and in the mail program. The rest of what looks like one can start a program.
 const ADDRESSES: [&str; 3] = ["https://", "http://", "mailto:"];
@@ -41,6 +41,12 @@ const WORDS: usize = 10;
 /// A press that moves less than this, in points, is a click.
 const CLICK: f32 = 4.0;
 
+/// More than a frame, in seconds.
+const SOON: f64 = 0.03;
+
+/// So many characters of a target show beside the mouse.
+const SEEN: usize = 100;
+
 /// A longer text is no text that somebody reads.
 const LONG: usize = 32 << 10;
 
@@ -53,6 +59,7 @@ const PROGRAMS: &[&str] = &[
     "flatpak",
     "flatpakref",
     "flatpakrepo",
+    "kdelnk",
     "rpm",
     "run",
     "snap",
@@ -135,6 +142,17 @@ pub fn is_key(held: Mods) -> bool {
     held.cmd && !held.shift && !held.alt
 }
 
+/// The key of a link, over the whole window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Held {
+    #[default]
+    No,
+    /// Until then, the texts have their links but no line for the one under the mouse. Rune knows which one that is only
+    /// after it drew them, and draws a text again only when it changed.
+    New(f64),
+    Yes,
+}
+
 /// The key and the mouse over one pane.
 #[derive(Default)]
 pub struct Hand {
@@ -209,11 +227,19 @@ impl Shown {
             let place = place.size(width, h).cursor(Cursor::Pointer);
             let place = place.child(line.fill(rgb(theme.active)));
             match self.is_other {
-                true => place.help(self.target.clone()),
+                true => place.help(seen(&self.target)),
                 false => place,
             }
         });
         rows.collect()
+    }
+}
+
+/// The start of it, which says where it goes, when all of it is wider than a window.
+fn seen(target: &str) -> String {
+    match target.char_indices().nth(SEEN) {
+        Some((end, _)) => format!("{}…", &target[..end]),
+        None => target.to_owned(),
     }
 }
 
@@ -243,6 +269,8 @@ pub struct Base {
     pub folders: Vec<PathBuf>,
     pub home: Option<PathBuf>,
     pub words: Words,
+    /// Of the link under the mouse, in a text: see [`Held::New`].
+    pub has_line: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -536,7 +564,7 @@ fn is_program(path: &Path) -> bool {
         return true;
     }
     let mut start = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(16).read_to_end(&mut start));
+    let read = File::open(path).and_then(|file| file.take(64).read_to_end(&mut start));
     let is_binary = [
         &b"\x7fELF"[..],
         b"\xcf\xfa\xed\xfe",
@@ -544,10 +572,12 @@ fn is_program(path: &Path) -> bool {
         b"\xca\xfe\xba\xbe",
         b"MZ",
         b"#!",
-        // Linux knows one also without the end of its name.
-        b"[Desktop Entry]",
     ];
-    read.is_err() || is_binary.iter().any(|with| start.starts_with(with))
+    // Linux knows one also without the end of its name, and behind a few blanks or a comment.
+    let entry = b"Desktop Entry]";
+    read.is_err()
+        || is_binary.iter().any(|with| start.starts_with(with))
+        || start.windows(entry.len()).any(|part| part == entry)
 }
 
 /// The portal of Linux, which Rune asks, lets the person choose when a file has more than one app, also with a default.
@@ -578,12 +608,15 @@ pub fn mark<'a>(
     base: &Base,
     theme: &Theme,
 ) -> El {
-    let paint = LinkPaint::new().underline(rgb(theme.active));
+    let mut paint = LinkPaint::new();
+    if base.has_line {
+        paint = paint.underline(rgb(theme.active));
+    }
     let mut taken: Vec<_> = own.iter().map(|(at, _)| at.clone()).collect();
     for (at, url) in quiet {
         if let Some(target) = base.named(url) {
             let link = Link::new(at.clone(), target.clone());
-            says = says.link(link.help(target).hover(paint));
+            says = says.link(link.help(seen(&target)).hover(paint));
             taken.push(at.clone());
         }
     }
@@ -607,10 +640,32 @@ impl Window {
     /// The keys that are held changed.
     pub fn holds(&mut self, held: Mods, tx: &mut Tx) {
         let is_held = is_key(held);
-        if is_held == self.holds_link {
+        if is_held == (self.holds_link != Held::No) {
             return tx.live_only();
         }
-        self.holds_link = is_held;
+        self.holds_link = match is_held {
+            true => {
+                let until = tx.clock() + SOON;
+                tx.wake_at_key(LINKS, until);
+                Held::New(until)
+            }
+            false => Held::No,
+        };
+        self.give_bases();
+    }
+
+    /// Whether the links get their line now.
+    pub fn draws_links(&mut self, now: f64) -> bool {
+        let is_time = matches!(self.holds_link, Held::New(until) if now >= until);
+        if is_time {
+            self.holds_link = Held::Yes;
+            self.give_bases();
+        }
+        is_time
+    }
+
+    fn give_bases(&mut self) {
+        let is_held = self.holds_link != Held::No;
         let bases = self.running.iter().map(|one| self.links_of(one.id));
         let bases: Vec<_> = bases.map(|base| base.filter(|_| is_held)).collect();
         for (running, base) in self.running.iter_mut().zip(bases) {
@@ -633,6 +688,7 @@ impl Window {
             folders,
             home: self.home_of(machine),
             words: Words::Paths,
+            has_line: self.holds_link == Held::Yes,
         }
     }
 
@@ -662,7 +718,7 @@ impl Window {
 
     /// Of what somebody wrote about a task, while the key is held. A path there is mostly from the folder of who does it.
     pub fn links_of_task(&self, id: On<u64>, task: &Task) -> Option<Base> {
-        if !self.holds_link {
+        if self.holds_link == Held::No {
             return None;
         }
         let doer = team::doer(&self.machines, id.machine, task);
@@ -760,6 +816,7 @@ mod tests {
             folders: vec![folder.to_owned()],
             home: Some(folder.to_owned()),
             words: Words::Paths,
+            has_line: true,
         }
     }
 
@@ -877,7 +934,7 @@ mod tests {
         for path in [
             file("b.txt", "x", 0o755),
             file("b.desktop", "x", 0o644),
-            file("entry", "[Desktop Entry]\nExec=x", 0o644),
+            file("entry", "\n# x\n[Desktop Entry]\nExec=x", 0o644),
             file("b.COMMAND", "x", 0o644),
             file("binary", "\x7fELF", 0o644),
             app,

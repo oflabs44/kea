@@ -15,7 +15,7 @@ use crate::editor::page;
 use crate::ground;
 use crate::layout::{self, EDGE, LINE, ROW, SMALL_BUTTON, STEP, round};
 use crate::leader::Leader;
-use crate::links::Base;
+use crate::links::{self, Base};
 use crate::machine::On;
 use crate::sidebar;
 use crate::tasks;
@@ -576,7 +576,12 @@ impl Drawing<'_> {
             Color::Failed => theme.failed,
         };
         let font = if strong { theme.medium } else { theme.font };
-        text(line(part)).font(font).color(rgb(color))
+        let words = line(part);
+        let says = text(words.clone()).font(font).color(rgb(color));
+        match self.links {
+            Some(base) => links::mark(says, &words, &[], std::iter::empty(), base, theme),
+            None => says,
+        }
     }
 }
 

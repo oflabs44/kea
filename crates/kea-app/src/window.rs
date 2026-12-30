@@ -56,6 +56,7 @@ use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{Answer, Copies, Ended, Server, Wake, Want, Work, about, clean};
+use crate::links::{Held, Pressed};
 use crate::logos;
 use crate::machine::{self, At, HERE, Machine, On, Others, Whence, works};
 use crate::naming::{self, Naming, Renamed};
@@ -184,6 +185,8 @@ const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
 const BOTTOM: WakeKey = WakeKey::new(8);
 pub const FRESH: WakeKey = WakeKey::new(9);
+/// See [`Held::New`].
+pub const LINKS: WakeKey = WakeKey::new(10);
 
 pub struct Window {
     /// This one first.
@@ -291,9 +294,9 @@ pub struct Window {
     /// A machine that still connects has done so for [`SLOW`].
     is_slow: bool,
     /// The key of a link is held.
-    pub holds_link: bool,
+    pub holds_link: Held,
     /// The button went down on this link.
-    pub on_link: Option<crate::links::Pressed>,
+    pub on_link: Option<Pressed>,
 }
 
 /// The files of the person, each time that one changed.
@@ -732,6 +735,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new |= s.goes(tx);
     is_new |= s.look_at_gallery(now, tx);
     s.open_asked(tx);
+    is_new |= s.draws_links(now);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
@@ -1405,7 +1409,7 @@ impl Window {
             turned: 0.0,
             is_lit: true,
             is_slow: false,
-            holds_link: false,
+            holds_link: Held::No,
             on_link: None,
         }
     }
@@ -3698,7 +3702,7 @@ impl Window {
             next.into_iter()
                 .for_each(|next| tx.wake_at_key(POINTS, next));
         }
-        if !self.holds_link {
+        if self.holds_link == Held::No {
             tx.live_only();
         }
     }
@@ -4753,7 +4757,7 @@ impl Window {
         {
             terminal.hover((event.x, event.y), tx.mods(), cell);
         }
-        if !self.holds_link {
+        if self.holds_link == Held::No {
             tx.live_only();
         }
     }
