@@ -99,6 +99,7 @@ fn started(home: &Home) -> Vec<String> {
 }
 
 /// So many programs said how they go on, and the server has it on disk.
+#[track_caller]
 fn have_said(home: &Home, count: usize) {
     let file = home.folder().join("resume.json");
     eventually("they said how they go on", || {

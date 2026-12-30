@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 use std::{io, thread};
 
@@ -35,9 +35,9 @@ pub struct Saves {
     /// Each project as it was last, also one that is gone: a place for guests goes with its last pane, and what was said
     /// there is saved only after that.
     known: Mutex<BTreeMap<ProjectId, Named>>,
-    /// The projects that somebody removed. Nothing of them is saved any more. Whoever saves or names has it, so that none
-    /// of it comes after the deletion.
-    removed: Mutex<BTreeSet<ProjectId>>,
+    /// The projects that somebody removed. Nothing of them is saved any more. Whoever saves or names reads it meanwhile, so
+    /// that none of it comes after the deletion, and neither waits for the other.
+    removed: RwLock<BTreeSet<ProjectId>>,
     wanted: Mutex<Vec<Wanted>>,
     came: Condvar,
 }
@@ -54,7 +54,7 @@ impl Saves {
         Saves {
             store: Store::new(profile),
             known: Mutex::default(),
-            removed: Mutex::default(),
+            removed: RwLock::default(),
             wanted: Mutex::default(),
             came: Condvar::new(),
         }
@@ -72,7 +72,7 @@ impl Saves {
 
     /// From now on, nothing of this project is saved. It waits for a save that goes on.
     pub fn forget(&self, project: ProjectId) {
-        let mut removed = self.removed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removed = self.removed.write().unwrap_or_else(PoisonError::into_inner);
         removed.insert(project);
     }
 
@@ -187,7 +187,7 @@ pub async fn name(core: &Arc<Core>, all: Vec<Named>, makes: bool) {
     let named = tokio::task::spawn_blocking(move || {
         let store = &core.saves.store;
         let removed = &core.saves.removed;
-        let removed = removed.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = removed.read().unwrap_or_else(PoisonError::into_inner);
         for project in all.iter().filter(|project| !removed.contains(&project.id)) {
             if makes || store.has_folder(project.id) {
                 let _ = store.name(project);
@@ -290,7 +290,7 @@ fn run(core: &Arc<Core>, runtime: &Handle) {
 fn save(core: &Core, one: &Wanted) -> Result<Done, String> {
     let Wanted { which, file } = one;
     let removed = &core.saves.removed;
-    let removed = removed.lock().unwrap_or_else(PoisonError::into_inner);
+    let removed = removed.read().unwrap_or_else(PoisonError::into_inner);
     if removed.contains(&which.project) {
         return Ok(Done::default());
     }

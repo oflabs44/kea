@@ -562,6 +562,7 @@ pub fn copy_program(from: impl AsRef<Path>, to: &Path) {
 }
 
 /// Asks until it is so. Only for what nothing tells.
+#[track_caller]
 pub fn eventually(what: &str, mut so: impl FnMut() -> bool) {
     let until = Instant::now() + LIMIT;
     while !so() {
