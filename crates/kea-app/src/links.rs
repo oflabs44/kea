@@ -58,17 +58,22 @@ const PROGRAMS: &[&str] = &[
     "snap",
     // Mac.
     "action",
+    "afploc",
     "app",
+    "appex",
     "applescript",
+    "bundle",
     "command",
     "dmg",
     "fileloc",
+    "ftploc",
     "inetloc",
     "kext",
     "mobileconfig",
     "mpkg",
     "osax",
     "pkg",
+    "plugin",
     "prefpane",
     "qlgenerator",
     "saver",
@@ -78,11 +83,23 @@ const PROGRAMS: &[&str] = &[
     "shortcut",
     "terminal",
     "tool",
+    "vncloc",
     "webloc",
+    "wflow",
     "workflow",
+    "xip",
     "xpc",
+    // The image of a disk, and what a browser or an editor installs.
+    "crx",
+    "img",
+    "iso",
+    "sparsebundle",
+    "sparseimage",
+    "vsix",
+    "xpi",
     // Windows, where Wine runs them, and Java.
     "bat",
+    "chm",
     "cmd",
     "com",
     "exe",
@@ -91,10 +108,16 @@ const PROGRAMS: &[&str] = &[
     "jnlp",
     "lnk",
     "msi",
+    "msp",
+    "pif",
     "ps1",
+    "reg",
     "scr",
     "url",
+    "vbe",
     "vbs",
+    "wsf",
+    "wsh",
     // Shells.
     "bash",
     "csh",
@@ -194,6 +217,13 @@ impl Shown {
     }
 }
 
+/// The link that the button went down on.
+#[derive(Debug, Clone)]
+pub struct Pressed {
+    target: String,
+    away: Option<String>,
+}
+
 /// What words count as a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Words {
@@ -207,8 +237,8 @@ pub enum Words {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Base {
     pub machine: At,
-    /// Another computer than that of the pane, where its shell went over SSH.
-    pub is_away: bool,
+    /// The name of the computer where the shell of the pane went, over SSH.
+    pub away: Option<String>,
     /// A path can be from each of these.
     pub folders: Vec<PathBuf>,
     pub home: Option<PathBuf>,
@@ -225,7 +255,7 @@ pub struct Found {
 
 impl Base {
     fn is_here(&self) -> bool {
-        self.machine == HERE && !self.is_away
+        self.machine == HERE && self.away.is_none()
     }
 
     /// Where a link of a page goes: an address, or a file with a part of it.
@@ -453,6 +483,12 @@ pub enum Opens {
     There(String),
 }
 
+/// The computer in `file://<host>/<path>`.
+fn host_of(reported: &str) -> &str {
+    let own = reported.strip_prefix(FILE).unwrap_or_default();
+    footer::short(own.split('/').next().unwrap_or_default())
+}
+
 /// What a click on this target does. `hosts`: the names of this computer.
 pub fn opens(target: &str, hosts: &[String]) -> Result<Opens, String> {
     if target.contains(char::is_control) {
@@ -469,10 +505,7 @@ pub fn opens(target: &str, hosts: &[String]) -> Result<Opens, String> {
             match footer::here(&own, hosts) {
                 Reports::Here(path) => path,
                 Reports::Nothing => return Err("This link is not whole.".to_owned()),
-                Reports::Elsewhere => {
-                    let host = own[FILE.len()..].split('/').next().unwrap_or_default();
-                    return Ok(Opens::There(host.to_owned()));
-                }
+                Reports::Elsewhere => return Ok(Opens::There(host_of(&own).to_owned())),
             }
         }
     };
@@ -503,7 +536,7 @@ fn is_program(path: &Path) -> bool {
         return true;
     }
     let mut start = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
+    let read = File::open(path).and_then(|file| file.take(16).read_to_end(&mut start));
     let is_binary = [
         &b"\x7fELF"[..],
         b"\xcf\xfa\xed\xfe",
@@ -511,8 +544,28 @@ fn is_program(path: &Path) -> bool {
         b"\xca\xfe\xba\xbe",
         b"MZ",
         b"#!",
+        // Linux knows one also without the end of its name.
+        b"[Desktop Entry]",
     ];
     read.is_err() || is_binary.iter().any(|with| start.starts_with(with))
+}
+
+/// The portal of Linux, which Rune asks, lets the person choose when a file has more than one app, also with a default.
+#[cfg(target_os = "linux")]
+fn open_path(path: PathBuf, _: &mut Tx) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("xdg-open");
+    command.arg(path).stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut opens = command.spawn().map_err(|e| format!("xdg-open: {e}"))?;
+    // It can last as long as the app.
+    std::thread::spawn(move || opens.wait());
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_path(path: PathBuf, tx: &mut Tx) -> Result<(), String> {
+    tx.open_path(path).map_err(|why| why.to_string())
 }
 
 /// The links in a text of the window, while the key is held. `own`: those that it has already. `quiet`: those that work
@@ -540,8 +593,10 @@ pub fn mark<'a>(
             says = says.link(Link::new(at, target).hover(paint));
         }
     }
-    let machine = base.machine;
-    says.on_link(move |s: &mut Window, target, tx: &mut Tx| s.open_target(machine, target, tx))
+    let (machine, away) = (base.machine, base.away.clone());
+    says.on_link(move |s: &mut Window, target, tx: &mut Tx| {
+        s.open_target(machine, away.as_deref(), target, tx)
+    })
 }
 
 fn path_of(own: &Text) -> PathBuf {
@@ -574,7 +629,7 @@ impl Window {
     fn base(&self, machine: At, folders: Vec<PathBuf>) -> Base {
         Base {
             machine,
-            is_away: false,
+            away: None,
             folders,
             home: self.home_of(machine),
             words: Words::Paths,
@@ -596,7 +651,7 @@ impl Window {
             match footer::here(terminal.folder(), &self.machines[id.machine.0].hosts) {
                 Reports::Here(folder) => base.folders = vec![folder.into()],
                 Reports::Nothing => {}
-                Reports::Elsewhere => base.is_away = true,
+                Reports::Elsewhere => base.away = Some(host_of(terminal.folder()).to_owned()),
             }
             if !terminal.gives_mouse(false) {
                 base.words = Words::All;
@@ -636,25 +691,26 @@ impl Window {
             let running = self.running.iter_mut().find(|running| running.id == pane);
             let link = running.and_then(|running| {
                 running.links().at = Some((drag.x, drag.y));
-                match &running.what {
+                let link = match &running.what {
                     What::Terminal(terminal) => terminal.link(),
                     What::Editor(editor) => editor.link(),
-                }
+                };
+                Some((link?.target, running.links().base.as_ref()?.away.clone()))
             });
-            let Some(link) = link else {
+            let Some((target, away)) = link else {
                 return false;
             };
             self.click_pane(pane, tx);
-            self.on_link = Some(link.target);
+            self.on_link = Some(Pressed { target, away });
             return true;
         }
-        let Some(target) = self.on_link.clone() else {
+        let Some(Pressed { target, away }) = self.on_link.clone() else {
             return false;
         };
         if drag.phase == Phase::Up {
             self.on_link = None;
             if drag.dx.hypot(drag.dy) < CLICK && !drag.cancelled() {
-                self.open_target(pane.machine, &target, tx);
+                self.open_target(pane.machine, away.as_deref(), &target, tx);
             }
         }
         true
@@ -664,22 +720,23 @@ impl Window {
     pub fn open_asked(&mut self, tx: &mut Tx) {
         for at in (0..self.machines.len()).map(At) {
             while let Ok(target) = self.machines[at.0].link.links.try_recv() {
-                self.open_target(at, &target, tx);
+                self.open_target(at, None, &target, tx);
             }
         }
     }
 
-    /// Opens an address or a file with the default app of the system. `machine`: where the text with it is.
-    pub fn open_target(&mut self, machine: At, target: &str, tx: &mut Tx) {
-        let opens = match machine {
-            At(at) if machine != HERE && !is_address(target) => {
-                Ok(Opens::There(self.machines[at].name.clone()))
-            }
+    /// Opens an address or a file with the default app of the system. `machine`: where the text with it is. `away`: the
+    /// computer where the shell went from there.
+    pub fn open_target(&mut self, machine: At, away: Option<&str>, target: &str, tx: &mut Tx) {
+        let far = (machine != HERE).then(|| &self.machines[machine.0].name[..]);
+        let opens = match away.or(far) {
+            // A file with the same path can be here too, and it is another one.
+            Some(name) if !is_address(target) => Ok(Opens::There(name.to_owned())),
             _ => opens(target, &self.machines[HERE.0].hosts),
         };
         let failed = match opens {
             Ok(Opens::Address(url)) => tx.open_url(&url).err().map(|why| why.to_string()),
-            Ok(Opens::Path(path)) => tx.open_path(path).err().map(|why| why.to_string()),
+            Ok(Opens::Path(path)) => open_path(path, tx).err(),
             Ok(Opens::Around(path)) => tx.reveal_path(path).err().map(|why| why.to_string()),
             Ok(Opens::There(name)) => {
                 Some(format!("This file is on {name}, and not on this computer."))
@@ -699,7 +756,7 @@ mod tests {
     fn base(folder: &Path) -> Base {
         Base {
             machine: HERE,
-            is_away: false,
+            away: None,
             folders: vec![folder.to_owned()],
             home: Some(folder.to_owned()),
             words: Words::Paths,
@@ -820,6 +877,7 @@ mod tests {
         for path in [
             file("b.txt", "x", 0o755),
             file("b.desktop", "x", 0o644),
+            file("entry", "[Desktop Entry]\nExec=x", 0o644),
             file("b.COMMAND", "x", 0o644),
             file("binary", "\x7fELF", 0o644),
             app,

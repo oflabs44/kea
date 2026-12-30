@@ -293,7 +293,7 @@ pub struct Window {
     /// The key of a link is held.
     pub holds_link: bool,
     /// The button went down on this link.
-    pub on_link: Option<String>,
+    pub on_link: Option<crate::links::Pressed>,
 }
 
 /// The files of the person, each time that one changed.
@@ -5879,9 +5879,19 @@ pub mod tests {
         }
         fake.mouse(at(3.0), at(3.0));
         assert_eq!(fake.window.take_url_requests(), [""; 0]);
+        // The shell went to another computer: a file there does not open here, though there is one with this path.
         holds(&mut fake, rune::Mods::NONE);
+        let Some(What::Terminal(terminal)) = fake.window.state.what(HERE.on(PaneId(1))) else {
+            panic!("no terminal");
+        };
+        terminal.writes(
+            "\x1b]7;file://far.test/\x1b\\\x1b[H\x1b[2J\x1b]8;;file:///\x1b\\files\x1b]8;;\x1b\\",
+        );
+        fake.frame();
+        holds(&mut fake, key);
         fake.mouse(at(0.0), at(0.0));
-        assert_eq!(fake.window.take_url_requests(), [""; 0]);
+        fake.frame();
+        assert!(fake.has_text("This file is on far, and not on this computer."));
     }
 
     #[test]
