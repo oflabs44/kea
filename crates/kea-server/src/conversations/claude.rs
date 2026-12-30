@@ -15,7 +15,7 @@
 //! on, and then only the lines of the branch are read, one at a time.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -66,7 +66,7 @@ impl From<Unreadable> for Fault {
 }
 
 /// A long output that was saved, by the name of its file.
-pub type SavedOutput = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
+pub type SavedOutput = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Where the lines are that count.
 pub struct Index {
@@ -736,14 +736,14 @@ impl Index {
             .unwrap_or(self.steps.len())
     }
 
-    /// The pictures of a step, by the names that the form has for them.
+    /// The pictures of a step, in their order, by the names that the form has for them.
     pub fn pictures(&self, step: usize) -> Result<Vec<(String, Vec<u8>)>, Unreadable> {
         let Some(Step::Line(line)) = self.steps.get(step) else {
             return Ok(Vec::new());
         };
         let mut found = Vec::new();
-        let mut lines = vec![*line];
-        while let Some(line) = lines.pop() {
+        let mut lines = VecDeque::from([*line]);
+        while let Some(line) = lines.pop_front() {
             let bytes = self.read(line)?;
             let whole: Whole = match parse(&bytes) {
                 Ok(whole) => whole,
@@ -752,12 +752,16 @@ impl Index {
             };
             let queued = whole.attachment.and_then(|queued| queued.prompt);
             let content = whole.message.map(|message| message.content).or(queued);
-            let mut inner: Vec<_> = content.and_then(blocks).unwrap_or_default();
-            while let Some(block) = inner.pop() {
+            let mut inner = VecDeque::from(content.and_then(blocks).unwrap_or_default());
+            while let Some(block) = inner.pop_front() {
                 match (&*block.kind, &block.source) {
                     ("image", Some(picture)) => found.extend(picture.read()),
                     ("tool_result", _) => {
-                        inner.extend(block.content.and_then(blocks).unwrap_or_default());
+                        let within = block.content.and_then(blocks).unwrap_or_default();
+                        within
+                            .into_iter()
+                            .rev()
+                            .for_each(|block| inner.push_front(block));
                     }
                     ("tool_use", _) => {
                         let id = block.id.as_deref();

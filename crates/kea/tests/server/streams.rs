@@ -55,7 +55,7 @@ pub async fn open(home: &Home) -> Connection {
 pub struct View {
     screen: Screen,
     size: Size,
-    output: Output,
+    pub output: Output,
     pub input: Input,
     /// How many times it began again.
     begins: usize,

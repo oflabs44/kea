@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use kea_client::{Before, Error as Failed};
 use kea_term::{Error, Image, ImageHas, Layer, Name, Piece, Screen};
-use rune::{El, Pixels, PixelsWrap, el};
+use rune::{El, ImageLimits, Pixels, PixelsWrap, el, raster_rgba_contain};
 use tokio::sync::Notify;
+use tokio::task::spawn_blocking;
 
 /// The most memory for them, in bytes. Those that nobody drew for the longest time go first. Rune keeps 96 MB for the
 /// window, and what is over that would come and go.
@@ -20,8 +21,13 @@ const MOST: usize = 64 << 20;
 /// One that did not come, or had to go at once, is asked for again after this at the earliest.
 const AGAIN: Duration = Duration::from_secs(10);
 
+/// How far a small image and its original are from each other at most, in the middle of all parts of their [`Sight`], of
+/// 255. Two pages of the same program can be nearer, so the nearest one is the original, and not each one within this.
+const ALIKE: f32 = 4.0;
+
 struct Kept {
     pixels: Pixels,
+    sight: Sight,
     bytes: usize,
     /// The higher, the later it was drawn.
     used: u64,
@@ -41,13 +47,15 @@ fn images() -> MutexGuard<'static, Images> {
 }
 
 impl Images {
-    fn put(&mut self, name: Name, image: Image) {
+    /// `sight`: of the image. It takes a while, so it is made before anybody waits for these.
+    fn put(&mut self, name: Name, image: Image, sight: Sight) {
         let bytes = image.rgba.len();
         self.uses += 1;
         let used = self.uses;
         let pixels = Pixels::from_rgba(image.width, image.height, image.rgba);
         let kept = Kept {
             pixels,
+            sight,
             bytes,
             used,
         };
@@ -81,8 +89,8 @@ pub fn look(screen: &Screen) -> Result<(), Error> {
             None => continue,
             Some(ImageHas::Name(name)) => name,
             Some(ImageHas::Pixels(image)) => {
-                let name = image.name();
-                images().put(name, image);
+                let (name, sight) = (image.name(), Sight::of(&image));
+                images().put(name, image, sight);
                 name
             }
         };
@@ -105,6 +113,27 @@ struct Names {
     /// For the large view over the window. They come first.
     large: Vec<Name>,
     asked: HashMap<Name, Instant>,
+    finds: Finds,
+}
+
+/// The larger one of an image that a pane shows.
+#[derive(Default)]
+enum Finds {
+    #[default]
+    Nothing,
+    /// It is the one of these that looks most like it.
+    Asked {
+        small: Name,
+        among: Vec<Name>,
+    },
+    Looks,
+    /// `None`: it is none of them.
+    Found(Option<Name>),
+}
+
+enum Next {
+    Image(Name),
+    Find { small: Name, among: Vec<Name> },
 }
 
 impl Wants {
@@ -130,40 +159,196 @@ impl Wants {
         }
     }
 
-    fn next(&self) -> Option<Name> {
+    /// Looks which of these is the larger one of an image that the window has. [`Wants::found`] has the answer.
+    pub fn find(&self, small: Name, among: Vec<Name>) {
+        self.names().finds = Finds::Asked { small, among };
+        self.news.notify_one();
+    }
+
+    /// Nobody wants to know it any more.
+    pub fn stop_finding(&self) {
+        self.names().finds = Finds::Nothing;
+    }
+
+    /// `None`: nobody knows it yet.
+    pub fn found(&self) -> Option<Option<Name>> {
+        match self.names().finds {
+            Finds::Found(larger) => Some(larger),
+            Finds::Nothing | Finds::Asked { .. } | Finds::Looks => None,
+        }
+    }
+
+    fn next(&self) -> Option<Next> {
         let names = &mut *self.names();
+        if let Finds::Asked { small, among } = &mut names.finds {
+            let (small, among) = (*small, std::mem::take(among));
+            names.finds = Finds::Looks;
+            return Some(Next::Find { small, among });
+        }
         names.asked.retain(|_, at| at.elapsed() < AGAIN);
         let is_new = |name: &&Name| !names.asked.contains_key(name);
         let next = (names.large.iter().chain(&names.missing))
             .find(is_new)
             .copied()?;
         names.asked.insert(next, Instant::now());
-        Some(next)
+        Some(Next::Image(next))
     }
 
     /// Gets them, one after the other, until the connection ends. `came`: there is something new to draw.
     pub async fn get(&self, before: &Before, came: impl Fn()) -> Failed {
         loop {
-            let Some(name) = self.next() else {
+            let Some(next) = self.next() else {
                 self.news.notified().await;
                 continue;
             };
-            // Another pane can have it by now.
-            if !images().kept.contains_key(&name) {
-                match before.image(name.to_string()).await {
-                    Ok(png) => {
-                        let image = png.and_then(|png| Image::from_png(&png).ok());
-                        if let Some(image) = image.filter(|image| image.name() == name) {
-                            images().put(name, image);
-                        }
+            let done = match next {
+                Next::Image(name) => fetch(before, name).await,
+                Next::Find { small, among } => {
+                    let found = self.nearest(before, small, among).await;
+                    // Also when the connection ended: then the small one stays.
+                    let larger = *found.as_ref().unwrap_or(&None);
+                    let names = &mut *self.names();
+                    if let Finds::Looks = names.finds {
+                        names.finds = Finds::Found(larger);
                     }
-                    // The program showed others since.
-                    Err(Failed::Refused(_)) => {}
-                    Err(e) => return e,
+                    found.map(drop)
                 }
+            };
+            if let Err(e) = done {
+                return e;
             }
             came();
         }
+    }
+
+    /// The one of these that looks most like this one. Of two that look the same, the first.
+    async fn nearest(
+        &self,
+        before: &Before,
+        small: Name,
+        among: Vec<Name>,
+    ) -> Result<Option<Name>, Failed> {
+        let wanted = images().kept.get(&small).map(|one| one.sight.clone());
+        let Some(wanted) = wanted else {
+            return Ok(None);
+        };
+        let mut best: Option<(f32, Name, Image, Sight)> = None;
+        for name in among {
+            // It closed, or somebody wants another one by now.
+            if !matches!(self.names().finds, Finds::Looks) {
+                return Ok(None);
+            }
+            if let Some((image, sight)) = read(before, name).await?
+                && let Some(distance) = sight.distance(&wanted)
+                && best.as_ref().is_none_or(|(least, ..)| distance < *least)
+            {
+                best = Some((distance, name, image, sight));
+            }
+        }
+        Ok(best.map(|(_, name, image, sight)| {
+            images().put(name, image, sight);
+            name
+        }))
+    }
+}
+
+/// Gets this image, when no other pane has it by now.
+async fn fetch(before: &Before, name: Name) -> Result<(), Failed> {
+    if !images().kept.contains_key(&name)
+        && let Some((image, sight)) = read(before, name).await?
+    {
+        images().put(name, image, sight);
+    }
+    Ok(())
+}
+
+/// `None`: the program showed others since, or it is broken.
+async fn read(before: &Before, name: Name) -> Result<Option<(Image, Sight)>, Failed> {
+    let file = match before.image(name.to_string()).await {
+        Ok(file) => file.unwrap_or_default(),
+        Err(Failed::Refused(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // A large one takes a while, and other panes have the same thread.
+    let reads = spawn_blocking(move || {
+        let is_it = |image: &Image| Name::of_file(&file) == name || image.name() == name;
+        let image = decoded(&file).filter(is_it)?;
+        let sight = Sight::of(&image);
+        Some((image, sight))
+    });
+    Ok(reads.await.ok().flatten())
+}
+
+/// A terminal has PNG. The conversation of an agent has JPEG too, which Rune reads.
+fn decoded(file: &[u8]) -> Option<Image> {
+    if let Ok(image) = Image::from_png(file) {
+        return Some(image);
+    }
+    let limits = ImageLimits::new().with_max_alloc(MOST as u64);
+    let (width, height, rgba) = raster_rgba_contain(file, u32::MAX, u32::MAX, limits).ok()?;
+    Some(Image {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// What an image shows, whatever its size: the middle colour of each part of it, in so many rows and columns.
+#[derive(Clone)]
+struct Sight(Vec<[f32; 3]>);
+
+impl Sight {
+    /// With 16 or 32, two pages where only a word differs are the same.
+    const PARTS: usize = 96;
+
+    fn of(image: &Image) -> Sight {
+        let (width, height) = (image.width as usize, image.height as usize);
+        let (across, down) = (Sight::parts(width), Sight::parts(height));
+        let mut parts = vec![[0.0; 3]; Sight::PARTS * Sight::PARTS];
+        for (row, pixels) in image.rgba.chunks_exact((width * 4).max(1)).enumerate() {
+            let mut middles = [[0.0; 3]; Sight::PARTS];
+            for (middle, part) in middles.iter_mut().zip(&across) {
+                for (x, share) in part {
+                    let pixel = &pixels[x * 4..x * 4 + 4];
+                    let share = share * f32::from(pixel[3]) / 255.0;
+                    for (sum, colour) in middle.iter_mut().zip(pixel) {
+                        *sum += share * f32::from(*colour);
+                    }
+                }
+            }
+            let (rows, _) = parts.as_chunks_mut::<{ Sight::PARTS }>();
+            for (part, parts) in down.iter().zip(rows) {
+                // The rows of a part follow each other.
+                let first = part.first().map_or(0, |(y, _)| *y);
+                let Some((_, share)) = row.checked_sub(first).and_then(|at| part.get(at)) else {
+                    continue;
+                };
+                for (sum, middle) in parts.iter_mut().zip(&middles) {
+                    (sum.iter_mut().zip(middle)).for_each(|(sum, one)| *sum += share * one);
+                }
+            }
+        }
+        Sight(parts)
+    }
+
+    /// The pixels of each part on a side of this length, with their share in it.
+    fn parts(len: usize) -> Vec<Vec<(usize, f32)>> {
+        let size = len as f32 / Sight::PARTS as f32;
+        let part = |n: usize| {
+            let (from, to) = (n as f32 * size, (n + 1) as f32 * size);
+            let pixels = from as usize..(to.ceil() as usize).min(len);
+            let share = |x: usize| (to.min(x as f32 + 1.0) - from.max(x as f32)).max(0.0) / size;
+            pixels.map(|x| (x, share(x))).collect()
+        };
+        (0..Sight::PARTS).map(part).collect()
+    }
+
+    /// The higher, the less they are alike. `None`: they show something else.
+    fn distance(&self, other: &Sight) -> Option<f32> {
+        let each = || (self.0.iter().flatten()).zip(other.0.iter().flatten());
+        let sum: f32 = each().map(|(one, two)| (one - two).abs()).sum();
+        let is_like = sum <= ALIKE * (self.0.len() * 3) as f32;
+        is_like.then(|| each().map(|(one, two)| (one - two).powi(2)).sum())
     }
 }
 
@@ -323,15 +508,67 @@ mod tests {
         };
         let names: Vec<_> = (0..5).map(|n| image(n).name()).collect();
         for n in 0..4 {
-            images.put(names[usize::from(n)], image(n));
+            images.put(names[usize::from(n)], image(n), Sight(Vec::new()));
         }
         images.uses += 1;
         images.kept.get_mut(&names[0]).unwrap().used = images.uses;
-        images.put(names[4], image(4));
+        images.put(names[4], image(4), Sight(Vec::new()));
         let has: Vec<_> = names
             .iter()
             .map(|name| images.kept.contains_key(name))
             .collect();
         assert_eq!(has, [true, false, true, true, true]);
+    }
+
+    #[test]
+    fn a_small_image_is_nearest_to_its_original_also_when_one_word_differs() {
+        // Stripes as of text. A word more is a small box between them.
+        let page = |has_more: bool| {
+            let (width, height) = (1280, 720);
+            let is_ink = |x: usize, y: usize| {
+                let is_word = (600..640).contains(&x) && (366..376).contains(&y);
+                (y % 20 < 8 && x % 7 < 3 && x % 300 < 210) || (has_more && is_word)
+            };
+            let pixels = (0..width * height).flat_map(|n| match is_ink(n % width, n / width) {
+                true => [220, 220, 220, 255],
+                false => [30, 32, 36, 255],
+            });
+            let rgba = pixels.collect();
+            let (width, height) = (width as u32, height as u32);
+            Image {
+                width,
+                height,
+                rgba,
+            }
+        };
+        let small = |image: &Image| {
+            let (width, height) = (320, 180);
+            let middle = |n: usize| {
+                let (x, y) = (n / 4 % 320 * 4, n / 4 / 320 * 4);
+                let at = |i: usize| ((y + i / 4) * 1280 + x + i % 4) * 4 + n % 4;
+                let sum: u32 = (0..16).map(|i| u32::from(image.rgba[at(i)])).sum();
+                (sum / 16) as u8
+            };
+            let rgba = (0..320 * 180 * 4).map(middle).collect();
+            Image {
+                width,
+                height,
+                rgba,
+            }
+        };
+        let (one, other) = (page(false), page(true));
+        let far = |a: &Image, b: &Image| Sight::of(a).distance(&Sight::of(b));
+        for (own, another) in [(&one, &other), (&other, &one)] {
+            let small = small(own);
+            assert!(far(&small, own).unwrap() < far(&small, another).unwrap());
+        }
+        // Fewer pixels than parts.
+        let plain = |red: u8, side: usize| Image {
+            width: side as u32,
+            height: side as u32,
+            rgba: [red, 0, 0, 255].repeat(side * side),
+        };
+        assert!(far(&plain(255, 3), &plain(255, 400)).unwrap() < 1.0);
+        assert_eq!(far(&plain(255, 3), &plain(200, 400)), None);
     }
 }

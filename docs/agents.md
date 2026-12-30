@@ -22,7 +22,7 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 A program can show images with the graphics protocol of Kitty, and hears yes when it asks for them. Claude Code does not ask when a hook is active, so it has a variable. One that ran before the update must start again in a new pane. The [protocol](protocol.md#images) has the limits.
 
-A click on an image opens it large over the window, also in a full-screen program. The arrow keys go through the images of the pane, `+` and `-` zoom, and Esc closes it. An agent does the same with `kea image list 7`, `kea image open 7 --number 2`, and `kea image close`.
+A click on an image opens it large over the window, also in a full-screen program. Of an agent whose conversation Kea can read, it is the one from there, which is larger than the one in the terminal. The arrow keys go through the images of the conversation, or else of the pane, `+` and `-` zoom, and Esc closes it. An agent does the same with `kea image list 7`, `kea image open 7 --number 2`, and `kea image close`.
 
 ## When an agent ends
 
