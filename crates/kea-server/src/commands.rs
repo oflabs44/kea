@@ -1114,6 +1114,8 @@ fields! {
     struct Images {
         /// Each image: its `number`, `image` (its name, made of its pixels), `width`, and `height` in pixels, as the program sent it
         images: Vec<PaneImage>,
+        /// Those of the conversation in the pane, as large as its agent has them, also of those that the terminal lost. Empty without a conversation that Kea can read
+        larger: Vec<PaneImage>,
     }
 
     struct ImageOpen {
@@ -1619,7 +1621,8 @@ async fn images_of(core: &Core, pane: &PaneRef) -> Result<Vec<PaneImage>, Refusa
 
 async fn image_list(core: Arc<Core>, args: ImageList) -> Result<Answer<Images>, Refusal> {
     let images = images_of(&core, &args.pane).await?;
-    Ok(Images { images }.into())
+    let larger = conversations::images::list(&core, &args.pane).await;
+    Ok(Images { images, larger }.into())
 }
 
 async fn image_open(core: Arc<Core>, args: ImageOpen) -> Result<Answer<Nothing>, Refusal> {
@@ -2579,11 +2582,17 @@ pub async fn image(
     let Source::Terminal(terminal) = &stream.source else {
         return Err(gone());
     };
-    let name = name.parse().map_err(|()| gone())?;
-    let png = core.engine.image(terminal.clone(), name).await;
-    let png = png.or_else(|why| refuse(Reason::System, why))?;
-    let png = png.ok_or_else(gone)?;
-    let rest = usize::try_from(from).ok().and_then(|from| png.get(from..));
+    let wanted = name.parse().map_err(|()| gone())?;
+    let png = core.engine.image(terminal.clone(), wanted).await;
+    let file = match png.or_else(|why| refuse(Reason::System, why))? {
+        Some(png) => png,
+        None => {
+            let pane = named(&stream.pane)?;
+            let larger = conversations::images::one(core, &pane, name).await;
+            Arc::new(larger.ok_or_else(gone)?)
+        }
+    };
+    let rest = usize::try_from(from).ok().and_then(|from| file.get(from..));
     let rest = rest.ok_or_else(gone)?;
     let piece = &rest[..rest.len().min(IMAGE_PIECE)];
     Ok(ImagePiece {

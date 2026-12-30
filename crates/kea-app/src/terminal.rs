@@ -364,6 +364,21 @@ impl Terminal {
         self.pane.ask_large(names);
     }
 
+    /// Looks which of these is the larger one of an image here.
+    pub fn find_larger(&self, small: Name, among: Vec<Name>) {
+        self.pane.find_larger(small, among);
+    }
+
+    /// Nobody wants to know it any more.
+    pub fn stop_finding(&self) {
+        self.pane.stop_finding();
+    }
+
+    /// Which one it is. `None`: nobody knows it yet.
+    pub fn found_larger(&self) -> Option<Option<Name>> {
+        self.pane.found_larger()
+    }
+
     /// Takes what the program copied since the last time.
     pub fn copied(&self) -> Copied {
         self.pane.shown().screen.copied()

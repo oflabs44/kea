@@ -185,7 +185,7 @@ Only this file counts. No file of a project can give a key something to do.
 | `half-page-down`, `half-page-up` | Four rows | None |
 | `first`, `last` | The first or the last row | None |
 | `close` | Closes the list, or leaves the question | `ctrl+c`, `ctrl+[` |
-| `next-change`, `previous-change` | Only in a diff that a plugin shows, as all below | `n`, `N` |
+| `next-change`, `previous-change` | Goes to the start of a block of changes, with the lines around it. Only in a diff that a plugin shows, as all below | `n`, `N` |
 | `next-file`, `previous-file` | The head of a file | `]`, `[` |
 | `more-down`, `more-up` | Chooses one more line | `J`, `K` |
 | `fold` | Folds the file, or opens it | `z` |
