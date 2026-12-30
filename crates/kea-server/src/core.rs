@@ -21,6 +21,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::Begun;
 use crate::Others;
+use crate::archive::Archives;
 use crate::claude::Claude;
 use crate::cloud::Cloud;
 use crate::commands;
@@ -103,6 +104,7 @@ pub struct Core {
     pub others: Others,
     pub far: crate::far::Far,
     pub cloud: Cloud,
+    pub archives: Archives,
     claude: OnceLock<Claude>,
     run: String,
     /// Never held over an `.await`.
@@ -196,6 +198,7 @@ impl Core {
             others,
             far: Default::default(),
             cloud,
+            archives: Archives::default(),
             claude: OnceLock::new(),
             messages,
             watches: Watches::default(),
@@ -435,14 +438,19 @@ impl Core {
             && same_computers
             && model.next_id == current.model.next_id
             && model.person.is_saved_as(&current.model.person);
-        let mut is_handed_over = false;
+        // What waited for a pane that is gone waits for another one now, or what waits in a project stops or goes on.
+        let mut wakes = false;
         if !same_projects {
             model.forget_statuses();
             model.forget_panes();
             model.forget_orchestrators();
             let before = model.tasks.clone();
             crate::tasks::hand_over_from_gone(&mut model.tasks, &model.projects);
-            is_handed_over = !Arc::ptr_eq(&before, &model.tasks);
+            let stages = |model: &Model| {
+                let all = model.projects.iter();
+                all.map(|one| (one.id, one.stage)).collect::<Vec<_>>()
+            };
+            wakes = !Arc::ptr_eq(&before, &model.tasks) || stages(&model) != stages(&current.model);
             model.forget_questions();
             model.forget_words();
         }
@@ -505,8 +513,7 @@ impl Core {
         }
         current.revision = revision;
         current.model = model;
-        if is_handed_over {
-            // What waited for the pane that is gone waits for another one now.
+        if wakes {
             self.messages.wake();
         }
         self.link_workers(&mut current, revision);

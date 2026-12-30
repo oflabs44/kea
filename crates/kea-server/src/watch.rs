@@ -127,8 +127,13 @@ pub async fn run(core: Arc<Core>) {
     }
     loop {
         changes.borrow_and_update();
-        let tasks = core.look(|model| core.messages.read(model)).tasks;
-        let now: Vec<_> = tasks.iter().filter_map(Waiting::of).collect();
+        let now: Vec<_> = core.look(|model| {
+            let tasks = core.messages.read(model).tasks;
+            // Of a project that is put away, they wait on when it is back.
+            let active = tasks.iter();
+            let active = active.filter(|task| model.is_active(task.project).is_ok());
+            active.filter_map(Waiting::of).collect()
+        });
         all.retain(|(old, _)| now.contains(old));
         (core.watches.all()).retain(|id, _| all.iter().any(|(own, _)| own.task == *id));
         for new in now {

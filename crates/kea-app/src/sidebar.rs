@@ -1503,7 +1503,9 @@ impl Row<'_> {
         let (does, key) = match closes {
             Closes::Row(tab) | Closes::Tab(tab) => ("Close", tab_key(tab)),
             Closes::Agent(pane) => ("Close", agent_key(pane)),
-            Closes::Project(id) => ("Remove", format!("project-{}-{}", id.machine.0, id.id.0)),
+            Closes::Project(id) | Closes::Archive(id) => {
+                ("Remove", format!("project-{}-{}", id.machine.0, id.id.0))
+            }
         };
         let key = format!("close-{key}");
         cross(format!("{does} {}", self.name), false, theme)

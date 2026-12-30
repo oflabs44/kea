@@ -37,7 +37,7 @@ struct Account {
     computers: BTreeSet<String>,
     /// The first one gets no new connection.
     is_first_away: bool,
-    /// The Worker is from before an update: it knows no threads.
+    /// The Worker is from before an update: it knows no threads, and no project that is archived.
     is_old: bool,
     /// So often it closed every connection.
     cuts: u32,
@@ -45,6 +45,8 @@ struct Account {
     fails: Option<String>,
     /// The ID, the name, the newest commit, and the origin.
     projects: Vec<(String, String, Option<String>, String)>,
+    /// Their IDs.
+    archived: BTreeSet<String>,
     sockets: Vec<mpsc::Sender<String>>,
     /// In the order in which they came first.
     machines: Vec<(String, String)>,
@@ -65,12 +67,16 @@ impl Account {
     fn list(&self) -> String {
         let all = self.projects.iter();
         let all = all.map(|(id, name, head, origin)| {
-            json!({ "id": id, "name": name, "head": head, "origin": origin })
+            let mut one = json!({ "id": id, "name": name, "head": head, "origin": origin });
+            if !self.is_old {
+                one["archived"] = json!(self.archived.contains(id));
+            }
+            one
         });
         let machines = self.machines.iter();
         let computers = machines.map(|(machine, host)| json!({ "machine": machine, "host": host }));
         json!({
-            "t": "projects", "version": 4 - u64::from(self.is_old), "account": "a", "all": all.collect::<Vec<_>>(),
+            "t": "projects", "version": if self.is_old { 3 } else { 5 }, "account": "a", "all": all.collect::<Vec<_>>(),
             "computers": computers.collect::<Vec<_>>(),
         })
         .to_string()
@@ -292,6 +298,12 @@ fn serve(stream: TcpStream, account: &Mutex<Account>, repositories: &Path) {
             ("rename", Some(at)) => all[at].1 = field("name"),
             ("pushed", Some(at)) => all[at].2 = Some(field("head")),
             ("take", Some(at)) => drop(all.remove(at)),
+            ("archive", Some(_)) if !account.is_old => {
+                match said["archived"].as_bool().unwrap() {
+                    true => account.archived.insert(id),
+                    false => account.archived.remove(&id),
+                };
+            }
             _ => {}
         }
         let list = account.list();
@@ -682,6 +694,154 @@ fn a_project_that_becomes_local_without_a_network_says_that_the_account_still_ha
     eventually("it left the account", || cloud.names().is_empty());
     eventually("nothing waits", || waits() == "[]");
     assert_eq!(projects(&home).len(), 1);
+}
+
+fn is_archived(home: &Home, name: &str) -> bool {
+    let all = home.call(&["project", "list", "--archived"])["projects"].take();
+    let mut all = all.as_array().unwrap().iter();
+    all.any(|one| one["name"] == name)
+}
+
+#[test]
+fn a_project_is_archived_on_each_computer_and_comes_back_with_all_it_had() {
+    let (one, two) = (Home::new(), Home::new());
+    let (claude, _) = says_one_turn(&two);
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    cloud.first_joins(&one);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    let (here, there) = (folder(&one, "shop"), folder(&two, "shop"));
+    fs::write(here.join("notes.md"), "Red socks").unwrap();
+    let has_notes = || has(&here, "notes.md", "Red socks") && has(&there, "notes.md", "Red socks");
+    eventually("both have the notes", has_notes);
+    two.call(&["project", "new", "last"]);
+    folder(&one, "last");
+    for home in [&one, &two] {
+        home.call(&["project", "move", "shop", "--after", "last"]);
+    }
+    let prices = new_task(&one, "Prices");
+    one.call(&["task", "reply", &prices.to_string(), "Half of them"]);
+    let read = |home: &Home| home.run(&["task", "read", &prices.to_string()]);
+    let is_there = || !task(&two, prices).is_null() && !read(&two)["thread"].is_null();
+    eventually("the other one has the task", is_there);
+    two.run(&["tab", "new", "shop", "--", &claude]);
+    let has_talk = || {
+        let list = two.run(&["conversation", "list", "shop"]);
+        list["conversations"].as_array().unwrap().len() == 1
+    };
+    eventually("the conversation is saved", has_talk);
+    // Each computer runs something of it.
+    one.run(&["tab", "new", "shop", "--", "sleep", "100"]);
+    let own = [
+        "tab",
+        "new",
+        "shop",
+        "--task",
+        &prices.to_string(),
+        "--",
+        "sleep",
+        "100",
+    ];
+    two.run(&own);
+    eventually("both have it", || task(&one, prices)["state"] == "working");
+    let numbers = [&one, &two].map(|home| named(home, "shop").unwrap()["id"].clone());
+
+    let done = one.run(&["project", "archive", "shop", "--open", "end"]);
+    assert_eq!(done, json!({}));
+    assert!(is_archived(&one, "shop") && named(&one, "shop").is_none());
+    eventually("the other one ended its panes", || {
+        is_archived(&two, "shop")
+    });
+    for home in [&one, &two] {
+        let shown = home.run(&["project", "show", "shop"])["project"].take();
+        assert_eq!((&shown["tabs"], &shown["hidden"]), (&json!([]), &json!([])));
+        assert_eq!(tasks(home).len(), 0);
+        assert_eq!(read(home)["thread"][0]["text"], "Half of them");
+    }
+    assert!(has_talk() && cloud.has("Prices", "working"));
+    assert_eq!(cloud.names(), ["shop", "last"]);
+
+    // The other one is off while it comes back, and while it goes again.
+    second.kill();
+    one.call(&["project", "unarchive", "shop"]);
+    let second = two.serve();
+    eventually("it is back there", || named(&two, "shop").is_some());
+    let own = two.run(&["tab", "new", "shop", "--", "sleep", "100"])["pane"].to_string();
+    second.kill();
+    one.run(&["project", "archive", "shop", "--open", "end"]);
+    let _second = two.serve();
+    eventually("it went there too", || is_archived(&two, "shop"));
+    two.fails(&["capture", &own]);
+
+    // Either one brings it back.
+    two.call(&["project", "unarchive", "shop"]);
+    eventually("it is back", || named(&one, "shop").is_some());
+    for (home, number) in [&one, &two].into_iter().zip(numbers) {
+        assert_eq!(named(home, "shop").unwrap()["id"], number);
+        let names: Vec<_> = projects(home)
+            .iter()
+            .map(|one| one["name"].clone())
+            .collect();
+        assert_eq!(names, ["last", "shop"]);
+        assert_eq!(read(home)["thread"][0]["text"], "Half of them");
+        assert_eq!(home.call(&["cloud", "show"])["waits"], json!([]));
+    }
+    assert!(has_talk());
+    assert!(has_notes());
+}
+
+#[test]
+fn a_project_that_is_archived_without_a_network_is_archived_everywhere_later() {
+    let (one, two) = (Home::new(), Home::new());
+    let (_first, second) = (one.serve(), two.serve());
+    let cloud = Cloud::start(&one);
+    cloud.first_joins(&one);
+    joins(&one, &two);
+    one.call(&["project", "new", "shop"]);
+    folder(&two, "shop");
+    let away = is_away(&cloud, &two, second);
+    let said = two.kea(&["project", "archive", "shop"]);
+    let notice = String::from_utf8(said.stderr).unwrap();
+    assert!(said.status.success(), "{notice}");
+    assert!(
+        notice.contains("your other computers do not know it yet"),
+        "{notice}"
+    );
+    let waits = || two.call(&["cloud", "show"])["waits"].to_string();
+    assert!(waits().contains("shop: "), "{}", waits());
+    assert!(named(&one, "shop").is_some());
+    let _second = is_back(&cloud, &two, away);
+    eventually("the first one has it", || is_archived(&one, "shop"));
+    eventually("nothing waits", || waits() == "[]");
+}
+
+#[test]
+fn an_old_worker_refuses_to_archive_and_a_new_one_does_it() {
+    let one = Home::new();
+    let _server = one.serve();
+    let cloud = Cloud::start(&one);
+    cloud.account.lock().unwrap().is_old = true;
+    cloud.first_joins(&one);
+    one.call(&["project", "new", "shop"]);
+    let pane = one.run(&["tab", "new", "shop", "--", "sleep", "100"])["pane"].to_string();
+    let (_, _, why) = one.fails(&["project", "archive", "shop", "--open", "end"]);
+    assert!(why.contains("kea cloud login"), "{why}");
+    one.run(&["capture", &pane]);
+    // A local one needs no account.
+    one.call(&["project", "new", "bar", "--local"]);
+    one.call(&["project", "archive", "bar"]);
+    {
+        let mut account = cloud.account.lock().unwrap();
+        (account.is_old, account.cuts) = (false, 1);
+    }
+    let archive = || {
+        one.kea(&["project", "archive", "shop", "--open", "end"])
+            .status
+            .success()
+    };
+    eventually("the new one takes it", archive);
+    assert_eq!(cloud.account.lock().unwrap().archived.len(), 1);
 }
 
 /// Three write the same file at once. Two are joins, so one that loses is always one that says so.

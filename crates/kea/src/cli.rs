@@ -17,7 +17,7 @@ use kea_client::{
     Editor, EditorView, Error, Exit, Field, Harness, Helps, Holds, Kind, Layout, Life, Link,
     Machine, Need, Owner, Pane, PaneId, PaneImage, PaneName, PickRow, Places, Plugin, PluginState,
     Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection,
-    Severity, Spot, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
+    Severity, Spot, Stage, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -1928,6 +1928,11 @@ fn count(layout: &Layout) -> usize {
 /// A line for each pane, indented by its splits.
 fn tree(project: Project) -> String {
     let mut text = format!("project {}: {}\n", project.id.0, clean(&project.name));
+    match project.stage {
+        Stage::Active => {}
+        Stage::Archiving => text += "  archived, and its panes end now\n",
+        Stage::Archived => text += "  archived\n",
+    }
     for path in project.folders {
         text += &format!("  folder: {}\n", folder(path));
     }

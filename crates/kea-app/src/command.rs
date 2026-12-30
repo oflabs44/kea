@@ -13,6 +13,10 @@ pub enum Action {
     CloseTab,
     /// The same for the project, with all in it.
     RemoveProject,
+    /// Puts the project away. All that it has stays.
+    ArchiveProject,
+    /// Opens the panel with the projects that are put away.
+    Archived,
     NewTab,
     /// Opens the box for a new project.
     NewProject,
@@ -217,6 +221,12 @@ pub const COMMANDS: &[Command] = &[
         Action::OpenFolder,
     ),
     command("tab.close", "Close this tab", Action::CloseTab),
+    command(
+        "project.archive",
+        "Archive this project",
+        Action::ArchiveProject,
+    ),
+    command("panel.archived", "Archived projects", Action::Archived),
     command(
         "project.remove",
         "Remove this project",

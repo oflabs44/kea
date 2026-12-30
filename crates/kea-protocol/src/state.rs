@@ -979,10 +979,31 @@ pub struct Project {
     /// Whether the person follows the orchestrator from another device. `None`: nobody said it, so Kea leaves it alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<RemoteControl>,
+    #[serde(default, skip_serializing_if = "Stage::is_active")]
+    pub stage: Stage,
     #[serde(flatten)]
     pub owner: Owner,
     #[serde(flatten)]
     pub place: Place,
+}
+
+/// Whether somebody works on a project, or put it away. In a message, an active one has no `stage`, as each project from
+/// before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    #[default]
+    Active,
+    /// It is put away: nothing starts in it any more, and its panes end.
+    Archiving,
+    /// Nothing runs in it, and no list shows it. All else that it has stays.
+    Archived,
+}
+
+impl Stage {
+    pub fn is_active(&self) -> bool {
+        *self == Stage::Active
+    }
 }
 
 /// What the agents that have it call so: the person goes on with a conversation from their phone or a browser.

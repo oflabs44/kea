@@ -9,6 +9,7 @@
 //! - Each open picker has a thread of its own, which lists and searches files ([`pick`]).
 //! - The clients get the output of terminals by [`streams`], where nothing waits.
 
+mod archive;
 mod background;
 mod claude;
 mod cloud;
@@ -302,6 +303,7 @@ pub fn run(config: Config) -> io::Result<()> {
         tokio::spawn(watch::agents(core.clone()));
         far::connect(&core);
         tokio::spawn(cloud::run(core.clone()));
+        tokio::spawn(archive::run(core.clone()));
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));
         tokio::spawn(dropped::tidy(core.clone()));
