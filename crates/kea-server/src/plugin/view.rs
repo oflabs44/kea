@@ -27,6 +27,7 @@ pub use still::{Looks, still};
 use super::manifest::read_picture;
 use super::{Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;
+use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
 use crate::registry::{Answer, Object, Registry, fields};
@@ -79,6 +80,8 @@ fields! {
         plugin: Option<String>,
         /// The number of the load whose code you have. Then the code comes only when it is another one
         has: Option<u64>,
+        /// Also what the plugin keeps in memory only. A window asks for it only on its own computer
+        memory: Option<bool>,
     }
     struct View {
         /// The plugin
@@ -91,6 +94,8 @@ fields! {
         code: Option<String>,
         /// What the plugin keeps, as JSON
         state: String,
+        /// What it keeps in memory only, as JSON
+        memory: Option<String>,
     }
     struct WhichPicture {
         /// The pane with the view
@@ -247,20 +252,53 @@ async fn until_decided(core: &Core, name: &str) {
 }
 
 async fn view(core: Arc<Core>, asks: Which) -> Result<Answer<View>, Refusal> {
-    let Which { pane, plugin, has } = asks;
+    let Which {
+        pane,
+        plugin,
+        has,
+        memory,
+    } = asks;
     let (_, plugin) = shown_in(&core, pane, plugin)?;
     until_decided(&core, &plugin).await;
     // The number first: a state that is newer than it only comes twice.
     let (load, count, code) = found(&core, &plugin)?;
     let state = now(&core, &plugin).await;
+    let memory = (memory == Some(true)).then(|| in_memory(&core, &plugin));
     Ok(View {
         plugin,
         load,
         kept: count,
         code: (has != Some(load)).then(|| code.to_string()),
         state: state.or_else(|why| refuse(Reason::System, why))?,
+        memory: memory.flatten().map(|memory| memory.to_string()),
     }
     .into())
+}
+
+/// What the plugin keeps in memory only, for whoever asks now. It never goes to another computer.
+fn in_memory(core: &Core, plugin: &str) -> Option<Arc<str>> {
+    memory_of(core, plugin).filter(|_| Caller::is_here())
+}
+
+/// Whether the words of a window can have something that the caller must not get.
+fn hides_memory(core: &Core, plugin: &str) -> bool {
+    !Caller::is_here() && memory_of(core, plugin).is_some()
+}
+
+/// Only for the server itself.
+fn memory_of(core: &Core, plugin: &str) -> Option<Arc<str>> {
+    core.plugins.all.borrow().get(plugin)?.memory.clone()
+}
+
+/// What the server says of a view that cannot be drawn with what is in memory. The words of the error can have a part of
+/// that, such as a key that is there twice, and other computers can read them. The pane shows them whole.
+fn only_place(why: &str) -> String {
+    let place = why.split(": ").next();
+    let place = place.filter(|place| place.starts_with("view.tsx:"));
+    let place = place.map_or(String::new(), |place| format!("{}: ", harmless(place)));
+    format!(
+        "{place}the view cannot be drawn with what the plugin has in memory. The words of the error can be private, so only the pane shows them"
+    )
 }
 
 async fn now(core: &Core, plugin: &str) -> Result<String, String> {
@@ -370,11 +408,14 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
         }
     };
     if let Says::Wrong(why) = &says {
-        core.plugins
-            .fails_by_itself(&plugin, args.load, harmless(why));
+        let why = match memory_of(&core, &plugin).is_some() {
+            true => only_place(why),
+            false => harmless(why),
+        };
+        core.plugins.fails_by_itself(&plugin, args.load, why);
     }
-    // Only panes are captured.
-    let Some(pane) = pane else {
+    // Only panes are captured. The words of a window on another computer are without the memory.
+    let Some(pane) = pane.filter(|_| !hides_memory(&core, &plugin)) else {
         return Ok(Nothing {}.into());
     };
     let (load, kept) = (args.load, args.kept);
@@ -398,6 +439,7 @@ pub async fn capture(core: &Core, pane: PaneId) -> Result<(Vec<String>, Vec<Stri
         let shown = (core.plugins.shown.lock()).unwrap_or_else(PoisonError::into_inner);
         let shown = shown.get(&pane);
         let shown = shown.filter(|shown| (shown.load, shown.kept) == (load, count));
+        let shown = shown.filter(|_| !hides_memory(core, &plugin));
         shown.map(|shown| shown.says.clone())
     };
     match shown {
@@ -410,9 +452,15 @@ pub async fn capture(core: &Core, pane: PaneId) -> Result<(Vec<String>, Vec<Stri
     }
     let state = now(core, &plugin).await;
     let state = state.or_else(|why| refuse(Reason::System, why))?;
-    match check(core, &code, vec![state], None).await {
+    let memory = in_memory(core, &plugin);
+    match check(core, &code, vec![state], memory, None).await {
         Checked::Words(words) => {
-            let says = "no window showed this yet, so it is as when somebody opens it";
+            let says = match hides_memory(core, &plugin) {
+                true => {
+                    "this is without what the plugin keeps in memory: that stays on its computer"
+                }
+                false => "no window showed this yet, so it is as when somebody opens it",
+            };
             Ok((rows(&words), vec![says.to_owned()]))
         }
         Checked::Wrong(why) => {
@@ -432,8 +480,15 @@ fn rows(words: &str) -> Vec<String> {
 
 // ---- The check ----
 
-/// Draws a view once with each of these states, in a process of its own. `folder`: its pictures must be there.
-async fn check(core: &Core, code: &str, states: Vec<String>, folder: Option<&Path>) -> Checked {
+/// Draws a view once with each of these states, in a process of its own. `memory`: what the plugin keeps in memory only,
+/// for the last one. `folder`: its pictures must be there.
+async fn check(
+    core: &Core,
+    code: &str,
+    states: Vec<String>,
+    memory: Option<Arc<str>>,
+    folder: Option<&Path>,
+) -> Checked {
     #[derive(Deserialize)]
     struct Ran {
         #[serde(flatten)]
@@ -449,7 +504,8 @@ async fn check(core: &Core, code: &str, states: Vec<String>, folder: Option<&Pat
     command.arg("--check-view").env_clear().kill_on_drop(true);
     (command.stdin(Stdio::piped()).stdout(Stdio::piped())).stderr(Stdio::null());
     sys::leave_no_core(command.as_std_mut());
-    let asks = serde_json::json!({ "code": code, "states": states }).to_string();
+    let asks = serde_json::json!({ "code": code, "states": states, "memory": memory.as_deref() })
+        .to_string();
     let checks = async {
         let mut child = command.spawn()?;
         let mut to = child.stdin.take().expect("it is a pipe");
@@ -505,10 +561,14 @@ pub async fn check_new(
     folder: &Path,
 ) -> Result<Vec<String>, String> {
     let nothing = "null".to_owned();
+    let memory = memory_of(core, name);
     let mut states = vec![nothing.clone()];
-    states.extend(Some(now(core, name).await?).filter(|state| *state != nothing));
-    match check(core, code, states, Some(folder)).await {
+    let state = Some(now(core, name).await?);
+    states.extend(state.filter(|state| *state != nothing || memory.is_some()));
+    let is_private = memory.is_some();
+    match check(core, code, states, memory, Some(folder)).await {
         Checked::Words(_) => Ok(Vec::new()),
+        Checked::Wrong(why) if is_private => Err(only_place(&why)),
         Checked::Wrong(why) => Err(why),
         Checked::Not(why) => Ok(vec![format!("the view is not checked: {why}")]),
     }
@@ -530,6 +590,7 @@ pub(super) async fn tell(core: Weak<Core>, mut all: watch::Receiver<BTreeMap<Str
                     plugin: name.clone(),
                     load: version.turn,
                     kept: plugin.kept,
+                    memory: plugin.memory.is_some(),
                     off: plugin.off.clone(),
                     page: version.page.clone(),
                     every: version.fresh.as_ref().map(|fresh| fresh.every),

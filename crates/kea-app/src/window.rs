@@ -6012,6 +6012,7 @@ pub mod tests {
                 plugin,
                 load,
                 kept,
+                memory: false,
                 off,
                 page: None,
                 every: None,
@@ -6695,6 +6696,45 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
         own.map(|one| (one.rect, one.opacity)).collect()
     }
 
+    /// It can be private there, so of another computer the window does not even ask for it.
+    #[test]
+    fn a_view_gets_what_its_plugin_keeps_in_memory_only_on_its_own_computer() {
+        let mut fake = Fake::two();
+        has_view(&mut fake, 7, 0);
+        let mut work = work_of(&fake.server);
+        (work.views[0].kept, work.views[0].memory) = (1, true);
+        fake.called();
+        fake.server
+            .send_replace(Server::Known(Arc::new(work.clone())));
+        fake.frame();
+        // The first question is still open.
+        let code = "export const render = (state, memory) => <text>{state} {memory}</text>;";
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "1", "code": code}));
+        fake.frame();
+        let called = fake.called();
+        let asks = called.iter().rfind(|(name, _)| *name == "plugin.view");
+        let expected = json!({"pane": 1, "has": 7, "memory": true});
+        assert_eq!(asks.unwrap().1, expected);
+        let given = json!({"plugin": "pulls", "load": 7, "kept": 1, "state": "1", "memory": "2"});
+        fake.did(given);
+        fake.frame();
+        assert_eq!(words_of(&mut fake), "1 2");
+
+        fake.other_is(Server::Known(Arc::new(work)));
+        fake.window
+            .update(|s, tx| s.click(At(1).on(TabId(10)), None, tx));
+        fake.frame();
+        let mut asked = Vec::new();
+        while let Ok(want) = fake.other_wants.try_recv() {
+            if let Want::Call { command, args, .. } = want
+                && command == "plugin.view"
+            {
+                asked.push(Value::from(args));
+            }
+        }
+        assert_eq!(asked, [json!({"pane": 1})]);
+    }
+
     /// A server whose plugin has a page.
     fn with_page(work: Work, title: &str, load: u64) -> Server {
         let page = kea_client::PluginPage {
@@ -6705,6 +6745,7 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
             plugin: "pulls".to_owned(),
             load,
             kept: 0,
+            memory: false,
             off: Vec::new(),
             page: Some(page),
             every: None,

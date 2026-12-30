@@ -150,6 +150,7 @@ type Kea = {
 		set: (value: unknown) => Promise<void>;
 		change: (how: (old: any) => unknown) => Promise<any>;
 	};
+	memory: Kea["state"];
 	notify: (what: { title: string; [field: string]: unknown }) => Promise<void>;
 	footer: (
 		word?: { text: string; level?: "info" | "warning" | "error"; share?: number; about?: string },
@@ -201,6 +202,7 @@ export function start({ notify }: Kea) {
 ```
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time, so change it with `state.change`, which gets the old value, and keeps and returns the new one, with no other change between. Its function is not `async`. A `get` and then a `set` could lose what another command kept. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
+- **`memory` is a second value, for what must never be on the disk,** such as the private code and texts of others. See [below](#what-must-never-be-on-the-disk).
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case. A line `kea notify` with `--on` or `--profile` is refused, because another Kea does not know that a plugin asks. A line that runs `kea` through another program, such as `env` or `setsid`, gets around these checks: it is full trust too.
 - **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words in the header of the pane that has the keys, at its right end, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
 - **`footer({ text: "Week: 38% left", share: 0.62, about: "Claude weekly: 62%\nResets Fri 10:00" })`** shows a small ring at the right end of the foot of the sidebar, and nothing in the header. `share` is how much of it is full, from 0 to 1, clockwise from the top. It is blue, and with a level it has the colour of a warning or an error. `about` shows while the mouse or the keyboard is on the ring: 1 to 4 lines, each with 40 characters at most, the first one strong and the others small and quiet. Use few words. Without it, `text` shows there. A wrong `share`, or an `about` without one, is an error. The rings of several plugins stand beside each other; when there is no room for all, those that warn stay. A window shows the rings of its own machine only, also when a project of another one is in front, and none while the sidebar is hidden.
@@ -209,6 +211,29 @@ export function start({ notify }: Kea) {
 - **Times are those of the person.** `new Date(time).toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })` gives `Monday 14:00`. The zone is that of the machine where the plugin runs, as it was at the last load.
 - **`start` runs when a version takes over:** after a load, and with the server. It can use timers. Each program that it runs has 30 seconds, and the plugin itself decides when it looks again. After an error that nobody catches, also in a timer, the commands go on: `plugin list` says `faulty`, with the last error, until the next load.
 - **`start` belongs to no project.** So `kea plugin off` in one project does not stop it: it only refuses the commands there. `kea plugin remove` ends it.
+
+### What must never be on the disk
+
+`memory` has the same `get`, `set`, and `change` as `state`, and the view gets it as the second argument:
+
+```ts
+export async function look({ number }: { number: number }, { run, state, memory }: Kea) {
+	const { output } = await run("gh pr view {number} --json title,body,comments", { number });
+	await memory.set(JSON.parse(output)); // private, and gone at a new start of the server
+	await state.change((old) => old ?? { drafts: [] }); // on the disk
+}
+```
+
+```tsx
+export const render = (state: Kept | null, memory: Pull | null) => <Text strong>{memory?.title ?? "Loading"}</Text>;
+```
+
+- **The server has it in its own memory, and nowhere else.** It stays over a load and a crash of the plugin. It is gone after a new start of the server, with `kea plugin remove`, and with `memory.set(null)`. So a plugin must be able to read it again, as with [`fresh`](#a-view-that-stays-fresh).
+- **It has about 1 MB,** as one answer of a plugin. The view reads it again only when it changed, so that a long one does not slow down what somebody types. A patch does not belong in it: [`<Diff>`](#a-patch-line-by-line) asks a command for it, and that answer is never on the disk either.
+- **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
+- **Do not change it in the view:** it is the same object at each draw.
+- **An error of the view has only its place** in `kea plugin list` and `kea plugin load` while something is in memory, because its words can have a part of that. The pane shows them.
+- **What you do with it yourself is not guarded.** So put none of it into an error, a notification, the footer, or the `state`. An agent that captures the pane on this computer reads its words.
 
 ## Show something in a pane
 
@@ -219,7 +244,7 @@ kea pane capture 7              its words, as the pane has them now, or why it c
 kea capture 7 --picture p.png   how it looks, as a PNG
 ```
 
-**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
+**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data: `memory` is then `null`, so that nothing private is beside an example. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
 
 `plugin.json` says `"view": "view.tsx"`, which is always the name of the file:
 
@@ -261,7 +286,7 @@ export function render(pulls: Pull[] | null) {
 }
 ```
 
-- **`render` gets the state of the plugin,** the value of `state.get()`, and `null` before the first change. It runs again after each change of the state and after each press. So `background.ts` reads and works, and the view shows.
+- **`render` gets the state of the plugin,** the value of `state.get()`, and `null` before the first change. Its second argument is that of [`memory.get()`](#what-must-never-be-on-the-disk). It runs again after each change of one of them and after each press. So `background.ts` reads and works, and the view shows.
 - **`call("open", { number })`** runs a command of this plugin, and of no other: the server checks that. It works only in an `onPress`, so that nothing happens without the person. It gives nothing back. The command changes the state, or it fails, and then the pane says why.
 - **A variable in the file** is for what only the view needs, such as what is open. `save` gives it to `restore` of the next version, and both can be missing. It stays while you look at another tab, and goes with the window.
 - **You choose who decides about the look.** Names with a capital are Kea's parts, from `@kea/view`: they look like the rest of Kea with no work. Names in lower case are drawn as you say, in any design. Both can be in one view, and a function of yours can be an element. There is no HTML, no CSS, no hook, and no import but `@kea/view`.
@@ -412,7 +437,7 @@ A view has no timer. When it shows something from outside, such as a list from G
 
 ## A new version
 
-`kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself: the programs of its `start` end at the swap, and Kea takes no program, state, notification, or text for the footer from its timers any more. A call that still runs in it can read the state, but its `set` and `change` fail, so that they do not write over the new version. Also without a new version, `run`, `state`, `notify`, and `footer` end with the call that got them: a timer belongs in `start`. With `"network": true`, its timers can still reach the network until its last call ends.
+`kea plugin load` starts the new version beside the old one. The old one answers until the new one has said its commands, so there is no gap. Then the old one ends its last calls, each in its 30 seconds, and does nothing more by itself: the programs of its `start` end at the swap, and Kea takes no program, state, `memory`, notification, or text for the footer from its timers any more. A call that still runs in it can read the state, but its `set` and `change` fail, so that they do not write over the new version. Also without a new version, `run`, `state`, `notify`, and `footer` end with the call that got them: a timer belongs in `start`. With `"network": true`, its timers can still reach the network until its last call ends.
 
 **When the new version does not start, the old one goes on,** with its own commands and rights, also in the list that Kea keeps. `plugin load` gives the error, and `plugin list` says `last_good` and why. Kea has no copy of the old files. So after a new start of the server, a plugin with a broken file is `broken` until you mend it. Its state stays.
 
@@ -432,7 +457,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 
 ## The sandbox
 
-Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables but the time zone (`TZ`). What it has in memory is gone after each load, unlike its `state`.
+Each plugin runs in a process of its own in a sandbox: no network unless it asks, no files but its own folder (which it can only read), no other program, no signal to another process, and none of your variables but the time zone (`TZ`). What its own variables have is gone after each load, unlike its `state` and its `memory`.
 
 - **On Linux** Kea needs `bwrap` (the package `bubblewrap`), on macOS it uses `sandbox-exec`. Without a sandbox, no plugin runs, and the error says why. On macOS, a plugin can still learn the names of the user, the machine, and its network cards. Only Node's own switch hides the names in `/`, and whether a path exists. Not tried there: Mach services, shared memory, and native add-ons.
 - **A socket in the folder of a plugin** is the one weak place on Linux: the sandbox of the system would let the plugin reach it, and only Node's own switch refuses. With `"network": true`, nothing refuses. So add no folder that has sockets, such as `~/.ssh`.
@@ -447,6 +472,7 @@ Each plugin runs in a process of its own in a sandbox: no network unless it asks
 | Calls at once | 100. The next one is refused |
 | Plugins | 32 |
 | State | 64 KB |
+| `memory` | about 1 MB |
 | Memory for JavaScript values | 256 MB |
 
 **Not limited yet:** the processor, and memory outside of JavaScript values, such as a large `Buffer`. A plugin that wants to can make the machine slow until it is removed.

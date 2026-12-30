@@ -1,5 +1,6 @@
 1 {"versions":{"version":1,"oldest":1},"role":"command_line","build":"0.1.0"}
 1 {"versions":{"version":1,"oldest":1},"role":"app","build":"0.1.0"}
+1 {"versions":{"version":1,"oldest":1},"role":"app","build":"0.1.0","here":true}
 1 {"versions":{"version":1,"oldest":1},"role":"server","machine":"0123456789abcdef0123456789abcdef","build":"0.1.0"}
 2 {"jsonrpc":"2.0","id":1,"method":"commands.list","params":{}}
 2 {"jsonrpc":"2.0","id":"a-2","method":"commands.describe","params":{"command":"pane.split"}}

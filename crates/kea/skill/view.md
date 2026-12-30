@@ -20,6 +20,8 @@ It needs "view": "view.tsx" in plugin.json, and that file:
   }
 - 'state' is what state.get() gives in background.ts: null before the first change. 'render' runs
   again after each state.change and each press. So background.ts reads and works, and the view shows.
+  render(state, memory): the second one is memory.get(), for what must never be on the disk. It is null
+  too in a pane on another computer. Do not change it in the view.
 - For all projects at once, plugin.json can make the view a page of the window too, in the place of the Board:
   "page": { "title": "Pull requests", "icon": "pull-request" }. The icon is one of pull-request, branch, list,
   chart, clock, inbox, star, globe, box, plugin. Kea draws the head with the title. Look at it in a pane.
@@ -175,6 +177,6 @@ The view begins at the edge of the pane, as lists do: give a design of yours a p
 A pane is often narrow, 400 points or less. <box minCol={220}> is good for both.
 Look at what you made, in dark, light, and narrow: "$KEA_BIN" guide plugin says how.
 A page that has no data yet hides its errors, because the load draws only what is there: give the picture
---state '{"pulls": [{"number": 1, "title": "A"}]}' to draw it with data.
+--state '{"pulls": [{"number": 1, "title": "A"}]}' to draw it with data. What it keeps in memory is then null.
 There is no absolute place outside the pane, no window over it but <Menu> and <Card>, no timer, no fonts of
 your own, and no video. An error says the line, and what it takes.

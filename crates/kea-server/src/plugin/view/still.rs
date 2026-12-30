@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::{APP, CHECKED_IN, answer_of, found, now, plugin_of, until_decided};
+use super::{APP, CHECKED_IN, answer_of, found, in_memory, now, plugin_of, until_decided};
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
@@ -34,7 +34,7 @@ pub struct Looks {
     pub theme: Option<String>,
     pub width: Option<u64>,
     pub height: Option<u64>,
-    /// In the place of what the plugin keeps, as JSON.
+    /// In the place of all that the plugin keeps, as JSON. The memory is then `null`.
     pub state: Option<String>,
 }
 
@@ -60,10 +60,15 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
     let (_, plugin) = plugin_of(core, &PaneRef::Id(pane))?;
     until_decided(core, &plugin).await;
     let (_, _, code) = found(core, &plugin)?;
-    let state = match looks.state {
-        Some(state) if serde_json::from_str::<Value>(&state).is_ok() => state,
+    let (state, memory) = match looks.state {
+        // An example has nothing real in it.
+        Some(state) if serde_json::from_str::<Value>(&state).is_ok() => (state, None),
         Some(_) => return refuse(Reason::InvalidParams, "`state` is not JSON"),
-        None => (now(core, &plugin).await).or_else(|why| refuse(Reason::System, why))?,
+        None => {
+            let state = now(core, &plugin).await;
+            let state = state.or_else(|why| refuse(Reason::System, why))?;
+            (state, in_memory(core, &plugin))
+        }
     };
     let folder = (core.plugins.all.borrow().get(&plugin)).map(|plugin| plugin.folder.clone());
     let Some(folder) = folder else {
@@ -74,6 +79,7 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
         "profile": core.starter.profile,
         "code": &*code,
         "state": state,
+        "memory": memory.as_deref(),
         "theme": looks.theme,
         "width": looks.width,
         "height": looks.height,

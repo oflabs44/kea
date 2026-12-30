@@ -1485,6 +1485,84 @@ export const dies = () => process.exit(1);"#;
     assert_eq!(add(), "0");
 }
 
+/// It can be the private code of others, and more than the state may have.
+#[test]
+fn what_a_plugin_keeps_in_memory_reaches_only_a_window_here_and_never_the_disk() {
+    let home = home_with_node();
+    let server = home.serve();
+    let code = r#"
+export const read = (_, { state, memory }) => Promise.all([state.set("a draft"), memory.set("SECRET ".repeat(50000))]);
+export const add = (_, { memory }) => memory.change((old) => old + "more").then((all) => String(all.length));
+export const forget = (_, { memory }) => memory.set(null);
+export const much = (_, { memory }) => memory.set("SECRET ".repeat(200000));"#;
+    let folder = write(&home, "keeps", &["read", "add", "forget", "much"], code);
+    let path = Path::new(&folder).join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["view"] = json!("view.tsx");
+    fs::write(&path, manifest.to_string()).unwrap();
+    let view =
+        "export const render = (state, memory) => <text>{state} {memory?.slice(0, 6)}</text>;";
+    fs::write(Path::new(&folder).join("view.tsx"), view).unwrap();
+    let does = |args: &[&str]| {
+        let did = home.kea(args);
+        assert!(did.status.success(), "{did:?}");
+    };
+    does(&["plugin", "add", &folder]);
+    let shows = |client: &mut Client, memory: bool| {
+        let asks = json!({"plugin": "keeps", "memory": memory});
+        let shown = client.call("plugin.view", asks).unwrap().result;
+        (
+            shown["state"].clone(),
+            shown.get("memory").map(|all| all.to_string().len()),
+        )
+    };
+    let (draft, nothing) = (json!("\"a draft\""), json!("null"));
+    let mut window = server.client();
+    does(&["keeps", "read"]);
+    assert_eq!(home.call(&["keeps", "add"])["text"], "350004");
+    // It has two more quotes for each text around it.
+    let all = Some(350_010);
+    assert_eq!(shows(&mut window, true), (draft.clone(), all));
+    assert_eq!(shows(&mut window, false), (draft.clone(), None));
+    let (mut far, _) = crate::machines::far_client(&server);
+    assert_eq!(shows(&mut far, true), (draft.clone(), None));
+    let why = home.fails(&["keeps", "much"]).2;
+    assert!(why.contains("1 MB") && !why.contains("SECRET"), "{why}");
+    // An error of the view can have a part of it.
+    let load = window.call("plugin.view", json!({"plugin": "keeps"}));
+    let load = load.unwrap().result["load"].clone();
+    let wrong = "view.tsx:1:41: the key SECRET is there twice";
+    let says = json!({"plugin": "keeps", "load": load, "kept": 1, "wrong": wrong});
+    window.call("plugin.shows", says).unwrap();
+    let why = state(&home, "keeps").to_string();
+    assert!(
+        why.contains("view.tsx:1:41: ") && !why.contains("SECRET"),
+        "{why}"
+    );
+
+    // A load keeps it, as it does the state.
+    does(&["plugin", "load", "keeps"]);
+    assert_eq!(shows(&mut window, true), (draft.clone(), all));
+    does(&["keeps", "forget"]);
+    assert_eq!(shows(&mut window, true), (draft.clone(), None));
+    does(&["keeps", "read"]);
+    let files = std::process::Command::new("grep")
+        .args(["-rlF", "SECRET SECRET"])
+        .arg(home.folder())
+        .output();
+    assert_eq!(String::from_utf8(files.unwrap().stdout).unwrap(), "");
+
+    drop(window);
+    drop(server);
+    let server = home.serve();
+    let mut window = server.client();
+    assert_eq!(shows(&mut window, true), (draft, None));
+    does(&["keeps", "read"]);
+    does(&["plugin", "remove", "keeps"]);
+    does(&["plugin", "add", &folder]);
+    assert_eq!(shows(&mut window, true), (nothing, None));
+}
+
 #[test]
 fn changes_at_the_same_time_all_count() {
     let home = home_with_node();
@@ -2024,14 +2102,87 @@ fn a_view_gets_only_the_pictures_of_its_plugin() {
 
 /// The program of the window checks a view. Here it is a script, because a test of `kea` has no window: whether the
 /// real one is right, `kea-app` tests.
-#[test]
-fn a_view_that_does_not_draw_changes_nothing() {
-    let home = home_with_node();
+fn serve_beside(home: &Home, script: &str) -> Server {
     let programs = home.path.join("programs");
     fs::create_dir(&programs).unwrap();
     let kea = programs.join("kea");
     copy_program(env!("CARGO_BIN_EXE_kea"), &kea);
     let app = programs.join("kea-app");
+    fs::write(&app, script).unwrap();
+    let runs = Command::new("chmod").arg("700").arg(&app).status();
+    assert!(runs.unwrap().success());
+    let mut serves = home.command(kea.to_str().unwrap());
+    serves.arg("serve");
+    Server::start(serves, home.socket())
+}
+
+/// A pane with the view of a plugin that has `SECRET` in memory. The program that draws it says whether it got that.
+fn with_a_secret(home: &Home) -> (Server, String) {
+    let script = r#"#!/bin/sh
+read -r asks || true
+case "$1 $asks" in
+"--check-view "*SECRET*) echo '{"words":"SECRET"}' ;;
+"--check-view "*) echo '{"words":"nothing"}' ;;
+"--picture-view "*SECRET*) echo '{"wrong":"SECRET"}' ;;
+"--picture-view "*) echo '{"png":"iVBORw0KGgo="}' ;;
+esac
+"#;
+    let server = serve_beside(home, script);
+    home.call(&["project", "new", "--local", "shop"]);
+    let folder = with_view(home, "sums");
+    let code = r#"export const add = (_, { memory }) => memory.set("SECRET");
+export const patch = () => "";"#;
+    fs::write(folder.join("background.ts"), code).unwrap();
+    home.call(&["plugin", "add", folder.to_str().unwrap()]);
+    home.call(&["sums", "add", "1"]);
+    let pane = home.run(&["tab", "new", "shop", "--view", "sums"])["pane"].to_string();
+    (server, pane)
+}
+
+#[test]
+fn a_capture_from_another_machine_never_has_the_memory_of_a_plugin() {
+    let home = home_with_node();
+    let (server, pane) = with_a_secret(&home);
+    let near = Near::new(&home, &["pc"]);
+    let words = ["pane", "capture", &pane];
+    let file = home.path.join("page.png");
+    let picture = [&words[..], &["--picture", file.to_str().unwrap()]].concat();
+    // From no pane, so nothing but the connection says that it is another machine.
+    assert_eq!(near.run(&words)["screen"], json!(["nothing"]));
+    near.run(&picture);
+    assert!(home.fails(&picture).2.contains("SECRET"));
+
+    // A window there shows it without the memory. That is not what the pane has here.
+    let (mut far, _) = crate::machines::far_client(&server);
+    let id: u64 = pane.parse().unwrap();
+    let shown = far.call("plugin.view", json!({"pane": id})).unwrap().result;
+    let says =
+        json!({"pane": id, "load": shown["load"], "kept": shown["kept"], "words": "nothing"});
+    far.call("plugin.shows", says).unwrap();
+    let here = home.kea(&[&words[..], &["--json"]].concat());
+    let here: Value = serde_json::from_slice(&here.stdout).unwrap();
+    assert_eq!(here["screen"], json!(["SECRET"]));
+}
+
+#[test]
+fn a_picture_with_an_example_has_nothing_from_memory() {
+    let home = home_with_node();
+    let (_server, pane) = with_a_secret(&home);
+    let file = home.path.join("page.png");
+    let real = [
+        "pane",
+        "capture",
+        &pane,
+        "--picture",
+        file.to_str().unwrap(),
+    ];
+    assert!(home.fails(&real).2.contains("SECRET"));
+    home.call(&[&real[..], &["--state", "5"]].concat());
+}
+
+#[test]
+fn a_view_that_does_not_draw_changes_nothing() {
+    let home = home_with_node();
     let script = r#"#!/bin/sh
 read -r asks || true
 case "$1 $asks" in
@@ -2046,12 +2197,7 @@ case "$1 $asks" in
 "--picture-view "*) echo '{"need":["sun.png"]}' ;;
 esac
 "#;
-    fs::write(&app, script).unwrap();
-    let runs = Command::new("chmod").arg("700").arg(&app).status();
-    assert!(runs.unwrap().success());
-    let mut serves = home.command(kea.to_str().unwrap());
-    serves.arg("serve");
-    let _server = Server::start(serves, home.socket());
+    let _server = serve_beside(&home, script);
 
     home.call(&["project", "new", "--local", "shop"]);
     let folder = with_view(&home, "sums");
