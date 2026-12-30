@@ -284,11 +284,24 @@ fn in_memory(core: &Core, plugin: &str) -> Option<Arc<str>> {
 
 /// Whether the words of a window can have something that the caller must not get.
 fn hides_memory(core: &Core, plugin: &str) -> bool {
+    Caller::there().is_some() && has_memory(core, plugin)
+}
+
+fn has_memory(core: &Core, plugin: &str) -> bool {
     let all = core.plugins.all.borrow();
-    Caller::there().is_some()
-        && all
-            .get(plugin)
-            .is_some_and(|plugin| plugin.memory.is_some())
+    all.get(plugin)
+        .is_some_and(|plugin| plugin.memory.is_some())
+}
+
+/// What the server says of a view that cannot be drawn with what is in memory. The words of the error can have a part of
+/// that, such as a key that is there twice, and other computers can read them. The pane shows them whole.
+fn only_place(why: &str) -> String {
+    let place = why.split(": ").next();
+    let place = place.filter(|place| place.starts_with("view.tsx:"));
+    let place = place.map_or(String::new(), |place| format!("{}: ", harmless(place)));
+    format!(
+        "{place}the view cannot be drawn with what the plugin has in memory. The words of the error can be private, so only the pane shows them"
+    )
 }
 
 async fn now(core: &Core, plugin: &str) -> Result<String, String> {
@@ -398,8 +411,11 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
         }
     };
     if let Says::Wrong(why) = &says {
-        core.plugins
-            .fails_by_itself(&plugin, args.load, harmless(why));
+        let why = match has_memory(&core, &plugin) {
+            true => only_place(why),
+            false => harmless(why),
+        };
+        core.plugins.fails_by_itself(&plugin, args.load, why);
     }
     // Only panes are captured.
     let Some(pane) = pane else {
@@ -552,8 +568,10 @@ pub async fn check_new(
     let mut states = vec![nothing.clone()];
     let state = Some(now(core, name).await?);
     states.extend(state.filter(|state| *state != nothing || memory.is_some()));
+    let is_private = memory.is_some();
     match check(core, code, states, memory, Some(folder)).await {
         Checked::Words(_) => Ok(Vec::new()),
+        Checked::Wrong(why) if is_private => Err(only_place(&why)),
         Checked::Wrong(why) => Err(why),
         Checked::Not(why) => Ok(vec![format!("the view is not checked: {why}")]),
     }

@@ -1528,6 +1528,17 @@ export const much = (_, { memory }) => memory.set("SECRET ".repeat(200000));"#;
     assert_eq!(shows(&mut far, true), (draft.clone(), None));
     let why = home.fails(&["keeps", "much"]).2;
     assert!(why.contains("1 MB") && !why.contains("SECRET"), "{why}");
+    // An error of the view can have a part of it.
+    let load = window.call("plugin.view", json!({"plugin": "keeps"}));
+    let load = load.unwrap().result["load"].clone();
+    let wrong = "view.tsx:1:41: the key SECRET is there twice";
+    let says = json!({"plugin": "keeps", "load": load, "kept": 1, "wrong": wrong});
+    window.call("plugin.shows", says).unwrap();
+    let why = state(&home, "keeps").to_string();
+    assert!(
+        why.contains("view.tsx:1:41: ") && !why.contains("SECRET"),
+        "{why}"
+    );
 
     // A load keeps it, as it does the state.
     does(&["plugin", "load", "keeps"]);

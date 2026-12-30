@@ -232,6 +232,7 @@ export const render = (state: Kept | null, memory: Pull | null) => <Text strong>
 - **It has about 1 MB,** as one answer of a plugin. The view reads it again only when it changed, so that a long one does not slow down what somebody types. A patch does not belong in it: [`<Diff>`](#a-patch-line-by-line) asks a command for it, and that answer is never on the disk either.
 - **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does `kea capture 7 --on pc` from an agent. So the view must draw something useful without it.
 - **Do not change it in the view:** it is the same object at each draw.
+- **An error of the view has only its place** in `kea plugin list` and `kea plugin load` while something is in memory, because its words can have a part of that. The pane shows them.
 - **What you do with it yourself is not guarded.** So put none of it into an error, a notification, the footer, or the `state`. An agent that captures the pane on this computer reads its words.
 
 ## Show something in a pane
