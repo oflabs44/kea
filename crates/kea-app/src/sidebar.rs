@@ -20,6 +20,7 @@ use rune::{
 
 use crate::about::{self, About};
 use crate::agent::{self, DOT, Files, Sign, word};
+use crate::bottom::Bottom;
 use crate::closing::Closes;
 use crate::command::Action;
 use crate::draw::rgb;
@@ -47,7 +48,7 @@ const ABOVE_BOTTOM: f32 = 16.0;
 /// Between the last row at the bottom and the line above the foot: as much as is above the icons of the foot.
 const ABOVE_FOOT: f32 = (FOOT - tools::SIZE) / 2.0 - BETWEEN;
 
-static FOLDED: Icon = Icon::svg(
+pub static FOLDED: Icon = Icon::svg(
     "folded",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m6 4 4 4-4 4"/></svg>"#,
 );
@@ -428,9 +429,27 @@ pub type Member<'a> = (At, &'a Work, &'a Project);
 pub struct Block<'a> {
     pub members: Vec<Member<'a>>,
     pub owner: Owned<'a>,
-    pub section: Section,
+    pub stands: Standing,
     /// In the list. One at the bottom is open only while the window has it open.
     is_folded: bool,
+}
+
+/// Where a project stands in the sidebar, from the top on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    List,
+    /// Fixed to the bottom, and in the list while an agent of it works: see [`Bottom`].
+    Up,
+    Bottom,
+}
+
+impl Standing {
+    pub fn section(self) -> Section {
+        match self {
+            Standing::List | Standing::Up => Section::List,
+            Standing::Bottom => Section::Bottom,
+        }
+    }
 }
 
 /// Whether the project that a block is of is in it.
@@ -452,9 +471,9 @@ impl Block<'_> {
 
     /// `open`: the one at the bottom that is.
     pub fn is_folded(&self, open: Option<On<ProjectId>>) -> bool {
-        match self.section {
-            Section::List => self.is_folded,
-            Section::Bottom => !open.is_some_and(|open| self.has(open)),
+        match self.stands {
+            Standing::List | Standing::Up => self.is_folded,
+            Standing::Bottom => !open.is_some_and(|open| self.has(open)),
         }
     }
 
@@ -471,7 +490,7 @@ impl Block<'_> {
 
 /// In the order of the sidebar: as the person ordered them on this machine. Then come the others: the projects of this
 /// machine, those of the other ones, and the guests of projects that no connected machine has. Last are those at the
-/// bottom.
+/// bottom, also when they are up now.
 pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
     let all = machines.iter().enumerate().flat_map(|(at, machine)| {
         let work = machine.server.last().into_iter();
@@ -486,7 +505,7 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
         move |one| Block {
             members: vec![one],
             owner,
-            section: Section::List,
+            stands: Standing::List,
             is_folded: false,
         }
     };
@@ -529,7 +548,10 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
             None => (Section::List, usize::MAX),
         };
         for block in &mut blocks {
-            block.section = place(block).0;
+            block.stands = match place(block).0 {
+                Section::List => Standing::List,
+                Section::Bottom => Standing::Bottom,
+            };
             block.is_folded = block.key().is_some_and(|key| own.folded.contains(&key));
         }
         blocks.sort_by_key(place);
@@ -537,19 +559,31 @@ pub fn blocks(machines: &[Machine]) -> Vec<Block<'_>> {
     blocks
 }
 
-/// The rows of all machines. `focus`: the pane that has the keys. `open`: the project at the bottom that is open.
+/// The same, as they stand now: those of the bottom that are up come after the list, so no other one changes its place.
+pub fn standing<'a>(machines: &'a [Machine], bottom: &Bottom) -> Vec<Block<'a>> {
+    let mut blocks = blocks(machines);
+    for block in &mut blocks {
+        if block.stands == Standing::Bottom {
+            block.stands = bottom.stands(block);
+        }
+    }
+    blocks.sort_by_key(|block| block.stands);
+    blocks
+}
+
+/// The rows of all machines. `focus`: the pane that has the keys. `bottom`: where those at the bottom stand now.
 /// `place`: how a row names a machine.
 fn rows<'a>(
     machines: &'a [Machine],
     focus: Option<On<PaneId>>,
-    open: Option<On<ProjectId>>,
+    bottom: &Bottom,
     seen: &HashSet<On<PaneId>>,
     place: impl Fn(At) -> Place<'a>,
 ) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     let is_old = |at: At| machines[at.0].server.now().is_none();
     let teams = Teams::new(machines);
-    for block in blocks(machines) {
+    for block in standing(machines, bottom) {
         let (first, _, project) = block.members[0];
         let id = block.head();
         // Of no machine.
@@ -585,7 +619,7 @@ fn rows<'a>(
         let takes_tab = there.filter(|_| matches!(block.owner, Owned::Here));
         let head = Row {
             key: block.key(),
-            section: block.section,
+            section: block.stands.section(),
             takes_tab: takes_tab.map(|(at, _, project)| at.on(project.id)),
             beside: gone.clone(),
             kept: Some(Kept::of(&project.place)),
@@ -605,7 +639,7 @@ fn rows<'a>(
         };
         let mut below = below(&teams, &block.members, focus, seen, &place);
         for row in &mut below {
-            row.section = block.section;
+            row.section = block.stands.section();
             row.is_old = is_old(row.is.machine());
             row.closes = row.closes.filter(|_| !row.is_old);
         }
@@ -616,7 +650,7 @@ fn rows<'a>(
             });
             continue;
         }
-        if block.is_folded(open) {
+        if block.is_folded(bottom.open) {
             let mut status = Vec::new();
             let mut working = 0;
             let mut all = Vec::new();
@@ -948,12 +982,12 @@ pub struct Listed<'a> {
     pub away: Vec<Place<'a>>,
 }
 
-/// `focus` and `open`: as for [`rows`]. `is_slow`: one that still connects says so. `time`: as
+/// `focus` and `bottom`: as for [`rows`]. `is_slow`: one that still connects says so. `time`: as
 /// [`crate::footer::time`].
 pub fn listed<'a>(
     machines: &'a [Machine],
     focus: Option<On<PaneId>>,
-    open: Option<On<ProjectId>>,
+    bottom: &Bottom,
     seen: &HashSet<On<PaneId>>,
     is_slow: bool,
     time: u64,
@@ -966,7 +1000,7 @@ pub fn listed<'a>(
             trouble: Trouble::of(&machine.server, is_slow, time),
         }
     };
-    let rows = rows(machines, focus, open, seen, place);
+    let rows = rows(machines, focus, bottom, seen, place);
     let is_named = |away: &Place| {
         let mut names = rows.iter().filter_map(|row| row.under.as_ref());
         names.any(|name| name.at == away.at)
@@ -1764,7 +1798,14 @@ pub mod tests {
 
     /// The same for several machines: `@` and where it is, and `~` when it is dimmed.
     fn said_of(machines: &[Machine], focus: On<PaneId>) -> Vec<String> {
-        let listed = listed(machines, Some(focus), None, &HashSet::new(), true, 0);
+        let listed = listed(
+            machines,
+            Some(focus),
+            &Bottom::default(),
+            &HashSet::new(),
+            true,
+            0,
+        );
         let rows = listed.rows.into_iter();
         let said = rows.map(|row| {
             let is = match row.is {
@@ -1885,7 +1926,7 @@ pub mod tests {
         let states = |work: &Work, seen: &[u64]| {
             let machines = [machine("mac", work.clone())];
             let seen = seen.iter().map(|pane| HERE.on(PaneId(*pane))).collect();
-            let listed = listed(&machines, None, None, &seen, true, 0);
+            let listed = listed(&machines, None, &Bottom::default(), &seen, true, 0);
             let rows = listed.rows.into_iter();
             rows.map(|row| row.status).collect::<Vec<_>>()
         };
@@ -2146,7 +2187,14 @@ pub mod tests {
         let machines = [machine("mac", led())];
         let on = |pane| HERE.on(PaneId(pane));
         // The shell beside the orchestrator had the keys.
-        let listed = listed(&machines, Some(on(3)), None, &HashSet::new(), true, 0);
+        let listed = listed(
+            &machines,
+            Some(on(3)),
+            &Bottom::default(),
+            &HashSet::new(),
+            true,
+            0,
+        );
         let closes: Vec<_> = listed.rows[1..]
             .iter()
             .map(|row| row.closes.unwrap())
@@ -2312,7 +2360,8 @@ pub mod tests {
                     machines[0] = machine("mac", own);
                 }
                 let says = |machines: &[Machine]| {
-                    let rows = listed(machines, None, None, &HashSet::new(), true, 0).rows;
+                    let rows =
+                        listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0).rows;
                     let mut rows = rows.iter();
                     rows.any(|row| row.status.is_some() || row.beside.is_some())
                 };
@@ -2336,7 +2385,14 @@ pub mod tests {
         let mut machines = [machine("mac", own), machine("pc", owned('b', work("bar")))];
         let focus = Some(HERE.on(PaneId(1)));
         let said = |machines: &[Machine]| {
-            let listed = listed(machines, focus, None, &HashSet::new(), false, 1130);
+            let listed = listed(
+                machines,
+                focus,
+                &Bottom::default(),
+                &HashSet::new(),
+                false,
+                1130,
+            );
             let rows = listed.rows.iter();
             let rows: Vec<_> = rows
                 .map(|row| {
@@ -2382,7 +2438,14 @@ pub mod tests {
             ..before.clone()
         };
         machines[0] = machine("mac", folded);
-        let open = listed(&machines, focus, None, &HashSet::new(), false, 1130);
+        let open = listed(
+            &machines,
+            focus,
+            &Bottom::default(),
+            &HashSet::new(),
+            false,
+            1130,
+        );
         assert!(open.away.is_empty());
         let help = open.rows[3].under.as_ref().and_then(Place::help);
         let help = help.unwrap();
@@ -2443,7 +2506,7 @@ pub mod tests {
 
         let mut machines = [machine("mac", mac), machine("pc", pc)];
         let rows = |machines: &[Machine]| {
-            let listed = listed(machines, None, None, &HashSet::new(), true, 0);
+            let listed = listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0);
             let rows = listed.rows.iter();
             let rows =
                 rows.map(|row| (row.is, row.tree, row.name.to_string(), row.sign, row.is_old));
@@ -2473,7 +2536,7 @@ pub mod tests {
 
     /// Each row as `name @ machine`, with what stands below the tabs of the project.
     fn places(machines: &[Machine]) -> Vec<String> {
-        let listed = listed(machines, None, None, &HashSet::new(), true, 0);
+        let listed = listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0);
         let rows = listed.rows.into_iter();
         rows.map(|row| match (row.under, row.beside) {
             (Some(under), _) => format!("{} @ {}", row.name, seen(&under)),
@@ -2614,7 +2677,8 @@ pub mod tests {
             assert_eq!(next_waiting(&machines, Some(lead), None), None);
             // The connection to each one goes and comes back: the order is the same all the time.
             let names = |machines: &[Machine]| {
-                let rows = listed(machines, None, None, &HashSet::new(), true, 0).rows;
+                let rows =
+                    listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0).rows;
                 rows.iter()
                     .map(|row| row.name.to_string())
                     .collect::<Vec<_>>()
@@ -2677,7 +2741,15 @@ pub mod tests {
         };
         let kept = |work: &Work| {
             let machines = [machine("mac", work.clone())];
-            let rows = listed(&machines, None, None, &HashSet::new(), true, 0).rows;
+            let rows = listed(
+                &machines,
+                None,
+                &Bottom::default(),
+                &HashSet::new(),
+                true,
+                0,
+            )
+            .rows;
             let kept = rows.into_iter().filter_map(|row| row.kept);
             kept.collect::<Vec<_>>()
         };
@@ -2729,7 +2801,7 @@ pub mod tests {
         let mut own = mac.clone();
         fold(&mut own, 1);
         let says = |machines: &[Machine]| {
-            let listed = listed(machines, None, None, &HashSet::new(), true, 0);
+            let listed = listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0);
             listed.rows[0].beside.clone()
         };
         let mut work = Work::clone(machines[1].server.last().unwrap());
@@ -2757,7 +2829,7 @@ pub mod tests {
         fold_of(&mut own, 'a', 1);
         machines[0] = machine("pc", own.clone());
         let count = |machines: &[Machine]| {
-            let listed = listed(machines, None, None, &HashSet::new(), true, 0);
+            let listed = listed(machines, None, &Bottom::default(), &HashSet::new(), true, 0);
             listed.rows.len()
         };
         assert_eq!(count(&machines), 3);

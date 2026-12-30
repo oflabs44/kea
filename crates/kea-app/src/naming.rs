@@ -80,7 +80,8 @@ impl Naming {
                 | Hears::Field(..)
                 | Hears::Filter(_)
                 | Hears::NewProject(_)
-                | Hears::Closing(_) => None,
+                | Hears::Closing(_)
+                | Hears::Gallery(_) => None,
             })
             .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
                 let is_escape = event.key == Key::Escape;
@@ -128,7 +129,7 @@ impl Window {
                     self.keep_project(dialog);
                 }
             }
-            Hears::Leader(_) | Hears::Closing(_) => {}
+            Hears::Leader(_) | Hears::Closing(_) | Hears::Gallery(_) => {}
         }
     }
 

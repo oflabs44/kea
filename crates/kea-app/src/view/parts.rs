@@ -8,6 +8,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::diff::{self, Diff, Under};
+
 /// As `kea.js` gives it. `nth`: the elements are counted as the code of the view makes them, so that an error finds its
 /// line.
 #[derive(Deserialize)]
@@ -74,7 +76,12 @@ pub enum Part {
         main: bool,
         children: Vec<Part>,
     },
-    /// The text belongs to the app, by its name.
+    /// A long text of somebody, drawn as the Board draws it. `name`: its own, for the width that it got.
+    Markdown {
+        name: String,
+        source: String,
+    },
+    /// The text belongs to the app, by its name. `<Field>` and `<TextArea>`.
     Field {
         id: Option<String>,
         name: String,
@@ -82,6 +89,11 @@ pub enum Part {
         /// Without its own frame, for one that the view draws.
         plain: bool,
         shortcut: Option<char>,
+        /// A `<TextArea>`.
+        lines: bool,
+        /// It takes the keys when it comes.
+        auto_focus: bool,
+        /// `onEnter` of a field, `onSubmit` of a text area.
         enter: Option<u64>,
         text: String,
     },
@@ -92,6 +104,9 @@ pub enum Part {
     },
     Head(Head),
     Float(Float),
+    Diff(Box<Diff>),
+    /// Only in a diff.
+    Under(Under),
     Own(Own),
 }
 
@@ -213,6 +228,13 @@ const NOWHERE: u64 = u64::MAX;
 /// Reads what a view drew.
 pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
     let parts = children(all, "", NOWHERE, with)?;
+    let wrong = |why: &str| {
+        let why = why.to_owned();
+        Err(Wrong { nth: NOWHERE, why })
+    };
+    if let Err(why) = only_in_a_diff(&parts) {
+        return wrong(&why);
+    }
     let mut heads = parts.iter().filter_map(|part| match part {
         Part::Head(head) => Some(head.scrolled),
         _ => None,
@@ -222,11 +244,7 @@ pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
         _ => false,
     };
     if twice {
-        let why = "a view has one <Head>, and one <Head scrolled>";
-        return Err(Wrong {
-            nth: NOWHERE,
-            why: why.to_owned(),
-        });
+        return wrong("a view has one <Head>, and one <Head scrolled>");
     }
     let opens = with.seen.opens.take();
     match opens
@@ -238,6 +256,13 @@ pub fn read(all: Vec<Child>, with: &With) -> Result<Vec<Part>, Wrong> {
             nth,
             why: format!("'opens' is '{name}', and no <Menu> or <Card> here has this 'name'"),
         }),
+    }
+}
+
+fn only_in_a_diff(children: &[Part]) -> Result<(), String> {
+    match children.iter().any(|part| matches!(part, Part::Under(_))) {
+        true => Err("<Under> stands only in a <Diff>".to_owned()),
+        false => Ok(()),
     }
 }
 
@@ -258,6 +283,7 @@ pub struct Seen {
     floats: RefCell<BTreeSet<String>>,
     /// Which of them a part opens, and the number of that part.
     opens: RefCell<Vec<(String, u64)>>,
+    diff: Cell<bool>,
 }
 
 impl Seen {
@@ -313,8 +339,15 @@ fn children(all: Vec<Child>, within: &str, around: u64, with: &With) -> Result<V
         let own = id
             .clone()
             .unwrap_or_else(|| name(&|hasher| at.hash(hasher)));
-        let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
-        let own = part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?;
+        let made = match &raw.tag[..] {
+            // Its line breaks mean something, so its words are not those of other elements.
+            "Markdown" => markdown(raw, own, with),
+            _ => {
+                let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
+                part(raw, id, inside, with)
+            }
+        };
+        let own = made.map_err(|why| Wrong { nth, why })?;
         if let Some(name) = own.opens() {
             with.seen.opens.borrow_mut().push((name.to_owned(), nth));
         }
@@ -328,8 +361,27 @@ fn children(all: Vec<Child>, within: &str, around: u64, with: &With) -> Result<V
     Ok(parts)
 }
 
+fn markdown(raw: Raw, name: String, with: &With) -> Result<Part, String> {
+    if let Some(name) = raw.props.keys().next() {
+        return Err(format!("<Markdown> has no '{name}'. It has key"));
+    }
+    let mut source = String::new();
+    for child in raw.children {
+        match child {
+            Child::Words(words) => source.push_str(&words),
+            Child::Node(_) => return Err("<Markdown> takes only words and numbers".to_owned()),
+        }
+    }
+    with.seen.fits(&source)?;
+    let source = super::safe_lines(&source);
+    Ok(Part::Markdown { name, source })
+}
+
 fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Result<Part, String> {
     let Raw { tag, mut props, .. } = raw;
+    if tag != "Diff" {
+        only_in_a_diff(&children)?;
+    }
     let kind = match &tag[..] {
         "row" => Some(Kind::Row),
         "col" => Some(Kind::Col),
@@ -371,6 +423,10 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
             "'{name}' of <{tag}> is a text of at most 200 bytes"
         )),
     };
+    // It takes the room that is left in the view, and there is none in these.
+    if matches!(&tag[..], "Head" | "Menu" | "Card") && self::diff(&children).is_some() {
+        return Err(format!("<Diff> cannot stand in a <{tag}>"));
+    }
     let (part, has) = match &tag[..] {
         "Text" => {
             let color = match takes("color") {
@@ -489,7 +545,9 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
             }
             (Part::Float(Float { name, is, children }), has)
         }
-        "Field" => {
+        "Field" | "TextArea" => {
+            let lines = tag == "TextArea";
+            let submit = if lines { "onSubmit" } else { "onEnter" };
             let name = words("name", takes("name"))?.filter(|name| !name.is_empty());
             let placeholder = words("placeholder", takes("placeholder"))?;
             let placeholder = super::safe(&placeholder.unwrap_or_default());
@@ -511,10 +569,11 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
                 ));
             }
             let plain = flag("plain", takes("plain"))?;
-            let enter = takes("onEnter")
+            let auto_focus = lines && flag("autoFocus", takes("autoFocus"))?;
+            let enter = takes(submit)
                 .map(|value| handler(&value).ok_or(()))
                 .transpose();
-            let enter = enter.map_err(|()| format!("'onEnter' of <{tag}> is a function"))?;
+            let enter = enter.map_err(|()| format!("'{submit}' of <{tag}> is a function"))?;
             if !children.is_empty() {
                 return Err(format!(
                     "<{tag}> has nothing in it. To change its text: setField(name, text)"
@@ -527,11 +586,23 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
                 placeholder,
                 plain,
                 shortcut,
+                lines,
+                auto_focus,
                 enter,
                 text,
             };
-            (part, "name, placeholder, onEnter, plain, shortcut, key")
+            let has = match lines {
+                true => "name, placeholder, onSubmit, autoFocus, plain, shortcut, key",
+                false => "name, placeholder, onEnter, plain, shortcut, key",
+            };
+            (part, has)
         }
+        // It takes the room that is left, and its keys go by its lines.
+        "Diff" if with.seen.diff.replace(true) => {
+            return Err("a view has one <Diff>, which can have many files".to_owned());
+        }
+        "Diff" => (diff::read(&mut props, children)?, diff::HAS),
+        "Under" => (diff::read_under(&mut props, id, children)?, diff::UNDER_HAS),
         _ => return Err(format!("Kea has no <{tag}>")),
     };
     match props.keys().next() {
@@ -652,7 +723,7 @@ fn shortcut(tag: &str, value: Option<Value>) -> Result<Option<char>, String> {
 }
 
 /// What `kea.js` puts in the place of a function.
-fn handler(value: &Value) -> Option<u64> {
+pub fn handler(value: &Value) -> Option<u64> {
     value.get("handler")?.as_u64()
 }
 
@@ -721,8 +792,19 @@ fn write(part: &Part, lines: &mut Vec<String>) {
         }
         // Those who read it hear of the one that is open (`View::says`).
         Part::Space | Part::Key { .. } | Part::Float(_) => {}
+        Part::Diff(diff) => {
+            lines.push(diff.says());
+            inside(&diff.under, lines);
+        }
+        Part::Under(under) => {
+            lines.push(format!("{}:{}", under.file, under.line));
+            inside(&under.children, lines);
+        }
         Part::Words(_) | Part::Text { .. } | Part::Button { .. } | Part::Field { .. } => {
             lines.push(line(part));
+        }
+        Part::Markdown { source, .. } => {
+            lines.push(source.clone());
         }
     }
 }
@@ -752,6 +834,7 @@ pub fn line(part: &Part) -> String {
         Part::Button { children, .. } => format!("[{}]", said(children)),
         Part::Text { children, .. } => said(children),
         Part::Field { name, text, .. } => format!("{name}: [{text}]"),
+        Part::Markdown { source, .. } => source.clone(),
         Part::Own(own) if own.kind.is_text() => said(&own.children),
         Part::Own(_) => {
             let mut lines = Vec::new();
@@ -789,7 +872,9 @@ impl Part {
             | Part::Item { children, .. }
             | Part::Section { children, .. }
             | Part::List { children }
-            | Part::Row { children } => children,
+            | Part::Row { children }
+            | Part::Under(Under { children, .. }) => children,
+            Part::Diff(diff) => &diff.under,
             Part::Head(Head { children, .. }) | Part::Float(Float { children, .. }) if with_all => {
                 children
             }
@@ -828,6 +913,35 @@ impl Own {
     }
 }
 
+/// The name of the first field that wants the keys when it comes, and that `before` did not have.
+pub fn comes_for_keys(before: &[Part], now: &[Part]) -> Option<String> {
+    let had = spots(before);
+    let wants = fields_for_keys(now).into_iter();
+    let mut new = wants.filter(|name| {
+        !had.iter()
+            .any(|spot| matches!(spot.does, Does::Types { name: own, .. } if own == *name))
+    });
+    new.next().map(str::to_owned)
+}
+
+/// Those that want the keys when they come.
+pub fn fields_for_keys(parts: &[Part]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for part in parts {
+        match part {
+            Part::Field {
+                name,
+                auto_focus: true,
+                ..
+            } => all.push(&name[..]),
+            // Below a line, the press on that line gives them.
+            Part::Diff(_) => {}
+            _ => all.extend(fields_for_keys(part.inside(false))),
+        }
+    }
+    all
+}
+
 /// All elements. Words are none.
 pub fn count(all: &[Child]) -> usize {
     let own = |child: &Child| match child {
@@ -843,6 +957,8 @@ pub struct Spot<'a> {
     pub does: Does<'a>,
     /// This key does the same.
     pub shortcut: Option<char>,
+    /// Which one of a diff it stands in.
+    pub under: Option<usize>,
 }
 
 /// What Enter does there, and a click.
@@ -853,17 +969,20 @@ pub enum Does<'a> {
     Press(u64),
     /// The menu or the card with this name.
     Opens(&'a str),
-    /// Somebody writes in the field with this name.
-    Types(&'a str),
+    /// Somebody writes in the field with this name. `lines`: a text area.
+    Types {
+        name: &'a str,
+        lines: bool,
+    },
 }
 
 pub fn spots(parts: &[Part]) -> Vec<Spot<'_>> {
     let mut spots = Vec::new();
-    find(parts, &mut spots);
+    find(parts, None, &mut spots);
     spots
 }
 
-fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
+fn find<'a>(parts: &'a [Part], under: Option<usize>, spots: &mut Vec<Spot<'a>>) {
     for part in parts {
         let (id, does, shortcut) = match part {
             Part::Item {
@@ -882,8 +1001,15 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
                 ..
             } => (id, Some(press.does()), shortcut),
             Part::Field {
-                id, name, shortcut, ..
-            } => (id, Some(Does::Types(name)), shortcut),
+                id,
+                name,
+                shortcut,
+                lines,
+                ..
+            } => {
+                let lines = *lines;
+                (id, Some(Does::Types { name, lines }), shortcut)
+            }
             Part::Own(own) => {
                 let does = own.hears(Event::Press).map(Does::Press);
                 let does = does.or_else(|| own.opens.as_deref().map(Does::Opens));
@@ -895,8 +1021,16 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
             id: id.as_deref(),
             does,
             shortcut: *shortcut,
+            under,
         }));
-        find(part.inside(false), spots);
+        match part {
+            Part::Diff(diff) => {
+                for (nth, own) in diff.unders().enumerate() {
+                    find(&own.children, Some(nth), spots);
+                }
+            }
+            _ => find(part.inside(false), under, spots),
+        }
     }
 }
 
@@ -908,12 +1042,12 @@ pub fn key_alone(parts: &[Part], typed: char) -> Option<u64> {
     })
 }
 
-/// All fields, also in what is closed: their texts stay.
-pub fn fields(parts: &[Part]) -> Vec<&str> {
+/// All fields, also in what is closed: their texts stay. And whether each is a text area.
+pub fn fields(parts: &[Part]) -> Vec<(&str, bool)> {
     let mut all = Vec::new();
     for part in parts {
-        if let Part::Field { name, .. } = part {
-            all.push(&name[..]);
+        if let Part::Field { name, lines, .. } = part {
+            all.push((&name[..], *lines));
         }
         all.extend(fields(part.inside(true)));
     }
@@ -999,6 +1133,14 @@ pub fn matching(parts: &[Part], fits: &dyn Fn(&str) -> bool) -> Vec<Part> {
         }
     }
     all
+}
+
+/// The diff of the view.
+pub fn diff(parts: &[Part]) -> Option<&Diff> {
+    parts.iter().find_map(|part| match part {
+        Part::Diff(own) => Some(&**own),
+        _ => diff(part.inside(false)),
+    })
 }
 
 /// Whether one of Rune's elements in it is so.

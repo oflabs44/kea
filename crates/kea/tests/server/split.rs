@@ -238,7 +238,7 @@ fn what_a_person_types_acts_on_the_panes_and_tabs_of_kea() {
     }
 }
 
-const LOOK: Look = Look {
+pub const LOOK: Look = Look {
     text: [0; 3],
     background: [255; 3],
     cursor: [0; 3],

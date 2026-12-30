@@ -10,6 +10,9 @@ type Kea = {
 	run: (line: string, values?: Record<string, string | number>) => Promise<Ran>;
 	state: { get: () => Promise<any>; change: (how: (old: any) => unknown) => Promise<any> };
 	notify: (what: { key: string; title: string; text: string; level: "warning" }) => Promise<void>;
+	footer: (word?: { text: string }, of?: { project: number }) => Promise<void>;
+	/** The pane that called. `far`: it is on another computer. */
+	from: { pane?: number; far?: true };
 };
 
 /** Times are in seconds since 1970, and conversations are their IDs. */
@@ -25,17 +28,23 @@ type Refresh =
 	/** `prompts`: as before. Not there on the way back, where the seat may work first. `why`: it could not yet. */
 	| { is: "swaps"; old: string; to: string; since: number; beside?: number; prompts?: number; why?: string };
 
-/** `before`: the conversation that `back` opens. */
-type Seat = { refresh: Refresh; last?: { at: number; how: string }; before?: string };
+/** `before`: the conversation that `back` opens. `byItself`: nobody asked for this refresh. `isDone`: nothing begins by
+ *  itself until the conversation was less full than the settings say. So a new one that is full at once, one that the
+ *  person went back to, and one where it failed do not begin again and again. */
+type Seat = { refresh: Refresh; last?: { at: number; how: string }; before?: string; byItself?: boolean; isDone?: boolean };
 /** By the number of its pane. */
 type Seats = Record<string, Seat>;
 
-type Agent = { pane: number; project: number; state: string; since?: number; role?: any };
+type Agent = { pane: number; project: number; app?: string; state: string; since?: number; role?: any; context?: { percent: number } };
 type Task = { id: number; title: string; state: string; pane?: number; from?: number };
 type Entry = { number: number; kind: string; from?: number; to?: number };
 type Message = { id: number; to: number; state: string; since: number; text: string };
 
 const TICK = 2_000;
+/** How often it looks how full each orchestrator is. */
+const LOOKS = 20_000;
+/** After another conversation opened, so long the pane can still say how full the one before was. */
+const SETTLES = 30;
 const CALM = 20;
 const ANSWERS_IN = 5 * 60;
 const ASKED_AGAIN = 10 * 60;
@@ -72,7 +81,11 @@ async function ask({ run }: Kea, line: string, values = {}): Promise<any> {
 const NEW = "kea tab new --from {pane} --name {name} --pane-name {name} --folder {folder} --json -- sh -c {line}";
 const agents = async (kea: Kea): Promise<Agent[]> => (await ask(kea, "kea agent list --json")).agents;
 const project = (kea: Kea, id: number) => ask(kea, "kea project show {project} --json", { project: id }).then((all) => all.project);
-const readmeOf = async (kea: Kea, id: number) => `${(await project(kea, id)).notes_folder}/README.md`;
+async function readmeOf(kea: Kea, id: number) {
+	const { notes_folder } = await project(kea, id);
+	if (notes_folder === undefined) throw new Error("the project has no README");
+	return `${notes_folder}/README.md`;
+}
 const given = async (kea: Kea, seat: number): Promise<Task[]> => {
 	const tasks: Task[] = (await ask(kea, "kea task list --json")).tasks;
 	return tasks.filter((task) => task.from === seat && task.state !== "done");
@@ -111,7 +124,7 @@ const rests = (agent: Agent) => agent.state === "idle" || agent.state === "done"
 
 const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 
-const writes = (seat: number, readme: string) => `${ASKS} Somebody ran "$KEA_BIN" refresh now ${seat}. It reads the project, and nothing of what was said here. You are the old one now, also when you came here by a refresh yourself. The plugin "refresh" of Kea asks this, and "$KEA_BIN" refresh show says so. Do both steps each time that this comes: a "ready" from before counts no more.
+const writes = (seat: number, readme: string, byItself?: boolean) => `${ASKS} ${byItself ? "It began by itself, because this conversation is as full as the settings of Kea say (orchestrator.refresh_at)" : `Somebody ran "$KEA_BIN" refresh now ${seat}`}. It reads the project, and nothing of what was said here. You are the old one now, also when you came here by a refresh yourself. The plugin "refresh" of Kea asks this, and "$KEA_BIN" refresh show says so. Do both steps each time that this comes: a "ready" from before counts no more.
 1. Bring "Now" in ${readme} up to date, with the time of this handover, and with what only you know: what runs and what is next, what you promised, what the person said that is written nowhere, and which helper still works without an open task. For each open question to the person: what was proposed, what they said to it, and what is still open.
 2. Then run, as the very last thing: "$KEA_BIN" refresh ready ${seat}
 From then on messages wait. When something still comes after it, such as words of the person, answer, and run "$KEA_BIN" refresh later ${seat} "why".
@@ -203,9 +216,12 @@ const gone = (why: Refused) => {
 	if (why.reason !== "no_such_pane") throw why;
 };
 
+const ends = (kea: Kea, pane: number, how: string, seat: Partial<Seat> = {}) =>
+	keep(kea, pane, { ...seat, refresh: { is: "off" }, last: { at: now(), how }, byItself: false, isDone: true });
+
 async function off(kea: Kea, pane: number, refresh: Refresh, how: string, seat: Partial<Seat> = {}) {
 	await clean(kea, pane, refresh);
-	await keep(kea, pane, { ...seat, refresh: { is: "off" }, last: { at: now(), how } });
+	await ends(kea, pane, how, seat);
 }
 
 /** The word that it is back waits already, and now the one that is there reads it. */
@@ -224,7 +240,7 @@ async function fail(kea: Kea, pane: number, refresh: Refresh, why: string) {
 	const isThere = (await agents(kea)).some((agent) => agent.pane === pane);
 	const title = isThere ? `Pane ${pane} keeps its conversation` : `No agent runs in pane ${pane} any more`;
 	await kea.notify({ key: `seat-${pane}`, title, text, level: "warning" });
-	await keep(kea, pane, { refresh: { is: "off" }, last: { at: now(), how: `did not work: ${why}` } });
+	await ends(kea, pane, `did not work: ${why}`);
 }
 
 /** Something was said to the old one, and the new one does not know it. */
@@ -266,6 +282,8 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 		case "waits": {
 			const isCalm = rests(seat) && now() - (seat.since ?? refresh.since) >= CALM;
 			if (isCalm && now() >= (refresh.after ?? 0)) {
+				// Before its agent does the work for nothing.
+				await promptsIn(kea, (await known(kea, pane)).id);
 				const readme = await sumOf(kea, await readmeOf(kea, seat.project));
 				await go(kea, pane, { is: "writes", asked: now(), readme });
 			}
@@ -274,7 +292,8 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 		case "writes": {
 			const message = await sent(kea, pane, ASKS, refresh.asked, refresh.message);
 			if (message === undefined && refresh.message === undefined) {
-				const text = writes(pane, await readmeOf(kea, seat.project));
+				const { byItself } = await seatOf(kea, pane);
+				const text = writes(pane, await readmeOf(kea, seat.project), byItself);
 				const { message } = await ask(kea, "kea send {pane} {text} --json", { pane, text });
 				return go(kea, pane, { ...refresh, message });
 			}
@@ -374,6 +393,41 @@ async function next(kea: Kea, pane: number) {
 	}
 }
 
+/** What the header of the window says of a project, by the pane of its orchestrator. */
+const told = new Map<number, { project: number; text: string }>();
+
+async function tell(kea: Kea, all: Seats) {
+	for (const [name, { refresh }] of Object.entries(all)) {
+		const pane = Number(name);
+		const before = told.get(pane);
+		const text = refresh.is === "off" ? undefined : refresh.is === "waits" ? "Refreshes when it rests" : "Refreshing";
+		if (text === before?.text) continue;
+		const project = before?.project ?? (await agents(kea)).find((agent) => agent.pane === pane)?.project;
+		if (project === undefined) continue;
+		await kea.footer(text === undefined ? undefined : { text }, { project });
+		if (text === undefined) told.delete(pane);
+		else told.set(pane, { project, text });
+	}
+}
+
+/** Begins a refresh where a conversation is as full as the settings say. */
+async function look(kea: Kea) {
+	const level: number | "off" = (await ask(kea, "kea settings get orchestrator.refresh_at --json")).value;
+	for (const { pane, app, role, context } of await agents(kea)) {
+		if (role?.orchestrator === undefined || app !== "claude-code" || context == null) continue;
+		const isFull = level !== "off" && context.percent >= level;
+		const { refresh, last, byItself, isDone } = await seatOf(kea, pane);
+		if (refresh.is === "off" && isFull && !isDone) {
+			await keep(kea, pane, { refresh: { is: "waits", since: now() }, byItself: true });
+		} else if (refresh.is === "off" && !isFull && isDone && now() - (last?.at ?? 0) > SETTLES) {
+			await keep(kea, pane, { isDone: false });
+		} else if (refresh.is === "waits" && !isFull && byItself) {
+			// It compacted by itself, or somebody changed the setting.
+			await keep(kea, pane, { refresh: { is: "off" }, byItself: false });
+		}
+	}
+}
+
 /** Goes on until each seat is off. */
 async function wake() {
 	if (isAwake || own === undefined) return;
@@ -381,7 +435,9 @@ async function wake() {
 	isAwake = true;
 	try {
 		for (;;) {
-			const active = Object.entries(await seats(kea)).filter(([, seat]) => seat.refresh.is !== "off");
+			const all = await seats(kea);
+			await tell(kea, all).catch(() => {});
+			const active = Object.entries(all).filter(([, seat]) => seat.refresh.is !== "off");
 			if (active.length === 0) return;
 			for (const [pane] of active) {
 				await inTurn(() => next(kea, Number(pane))).catch(() => {});
@@ -393,20 +449,35 @@ async function wake() {
 	}
 }
 
-export function start(kea: Kea) {
+export async function start(kea: Kea) {
 	own = kea;
-	return wake();
+	// Of the version before this one.
+	await kea.footer();
+	for (;;) {
+		await inTurn(() => look(kea)).catch(() => {});
+		void wake();
+		await new Promise((done) => setTimeout(done, LOOKS));
+	}
+}
+
+/** Only the seat itself or the person, who is in no pane or in one without an agent. A helper has no say in this. */
+async function onlyFrom(kea: Kea, pane: number, whose = `the agent in pane ${pane} itself`) {
+	const { from } = kea;
+	if (from.pane === undefined || (from.pane === pane && !from.far)) return;
+	if (!from.far && !(await agents(kea)).some((agent) => agent.pane === from.pane)) return;
+	throw new Error(`only ${whose} can do this, or the person, in a pane without an agent`);
 }
 
 export async function now_({ pane }: { pane: number }, kea: Kea) {
 	return inTurn(async () => {
+		await onlyFrom(kea, pane);
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is !== "off") return `Pane ${pane}: ${says(refresh)}`;
 		const seat = (await agents(kea)).find((agent) => agent.pane === pane);
 		if (seat?.role?.orchestrator === undefined) throw new Error(`pane ${pane} has no agent that is an orchestrator`);
-		if ((await project(kea, seat.project)).notes_folder === undefined) throw new Error("the project has no README");
+		await readmeOf(kea, seat.project);
 		await promptsIn(kea, (await known(kea, pane)).id);
-		await go(kea, pane, { is: "waits", since: now() });
+		await keep(kea, pane, { refresh: { is: "waits", since: now() }, byItself: false });
 		void wake();
 		return `Pane ${pane} gets a fresh conversation when it rests. "kea refresh show" says how it goes`;
 	});
@@ -424,6 +495,7 @@ export async function show(_: unknown, kea: Kea) {
 
 export async function stop({ pane }: { pane: number }, kea: Kea) {
 	return inTurn(async () => {
+		await onlyFrom(kea, pane);
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is === "off") return `Pane ${pane}: no refresh`;
 		// It can have changed since the last step.
@@ -439,6 +511,7 @@ export async function stop({ pane }: { pane: number }, kea: Kea) {
 
 export async function back({ pane }: { pane: number }, kea: Kea) {
 	return inTurn(async () => {
+		await onlyFrom(kea, pane);
 		const { refresh, before } = await seatOf(kea, pane);
 		if (refresh.is !== "off") throw new Error(`pane ${pane} ${says(refresh)}. "kea refresh stop ${pane}" ends that`);
 		if (before === undefined) throw new Error(`pane ${pane} had no refresh that worked`);
@@ -451,6 +524,7 @@ export async function back({ pane }: { pane: number }, kea: Kea) {
 
 export async function ready({ pane }: { pane: number }, kea: Kea) {
 	return inTurn(async () => {
+		await onlyFrom(kea, pane);
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is !== "writes") throw new Error(`nothing asked pane ${pane} for this now: ${says(refresh)}`);
 		// The step that keeps `taken` can be a moment later than the agent.
@@ -473,6 +547,7 @@ export async function ready({ pane }: { pane: number }, kea: Kea) {
 
 export async function later({ pane, why }: { pane: number; why: string }, kea: Kea) {
 	return inTurn(async () => {
+		await onlyFrom(kea, pane);
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is !== "writes" && refresh.is !== "reads") throw new Error(`nothing asked pane ${pane} for this now: ${says(refresh)}`);
 		await clean(kea, pane, refresh);
@@ -485,6 +560,7 @@ export async function took({ pane, tasks }: { pane: number; tasks: string }, kea
 	return inTurn(async () => {
 		const { refresh } = await seatOf(kea, pane);
 		if (refresh.is !== "reads") throw new Error(`nobody reads for pane ${pane} now: ${says(refresh)}`);
+		await onlyFrom(kea, refresh.beside ?? (await findBeside(kea, pane)) ?? pane, "the new conversation");
 		const words = tasks.trim() === "none" ? [] : tasks.split(/[\s,]+/).filter((word) => word !== "");
 		if (words.some((word) => !/^\d+$/.test(word))) throw new Error('say only the numbers, such as "28 31", or "none"');
 		const said = words.map(Number);

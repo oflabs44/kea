@@ -608,6 +608,11 @@ impl Pane {
         self.wants.ask(names);
     }
 
+    /// The same for the large view over the window.
+    pub fn ask_large(&self, names: Vec<Name>) {
+        self.wants.ask_large(names);
+    }
+
     pub fn shown(&self) -> MutexGuard<'_, Shown> {
         lock(&self.shown)
     }

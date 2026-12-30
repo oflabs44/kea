@@ -96,8 +96,8 @@ struct Connection {
     stage: Stage,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
-    /// Where windows go, each with its client.
-    windows: broadcast::Receiver<(u64, Event)>,
+    /// What commands want of windows, each with its client.
+    tells: broadcast::Receiver<(u64, Event)>,
     turns: broadcast::Receiver<Turn>,
     slow: Slow,
     /// The commands that only wait. They end with this.
@@ -306,7 +306,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         },
         waits: JoinSet::new(),
         revisions: core.revisions(),
-        windows: core.windows_go(),
+        tells: core.told_windows(),
         turns: core.turns(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
         caller,
@@ -441,7 +441,7 @@ impl Connection {
             let Connection {
                 core,
                 id: own,
-                windows,
+                tells,
                 turns,
                 reader,
                 buffer,
@@ -481,8 +481,8 @@ impl Connection {
                     self.tell_changes()?;
                     continue;
                 }
-                goes = windows.recv() => {
-                    if let Ok((client, event)) = goes && client == *own {
+                told = tells.recv() => {
+                    if let Ok((client, event)) = told && client == *own {
                         self.write(event.encode())?;
                     }
                     continue;

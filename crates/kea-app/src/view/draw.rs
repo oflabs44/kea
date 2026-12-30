@@ -2,14 +2,16 @@
 //! means. Those of Rune look as the view says (`look.rs`).
 
 use rune::{
-    Anim, Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Transition, Tx, col, el, row, spacer,
-    text, text_input,
+    Anim, Cursor, Drag, El, Key, KeyEvent, Phase, ScrollSpec, TextEdit, Transition, Tx, auto_grow,
+    col, el, memo, row, spacer, text, text_input,
 };
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 use crate::button::{Is, Rank, button};
 use crate::draw::rgb;
 use crate::editor::look::Mark;
+use crate::editor::page;
 use crate::ground;
 use crate::layout::{self, EDGE, LINE, ROW, SMALL_BUTTON, STEP, round};
 use crate::leader::Leader;
@@ -17,14 +19,18 @@ use crate::machine::On;
 use crate::sidebar;
 use crate::tasks;
 use crate::theme::Theme;
+use crate::view::Widths;
+use crate::view::diff::Diff;
 use crate::view::float;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
-use crate::view::parts::{Color, Event, Head, Own, Part, Press, line, said};
+use crate::view::parts::{Color, Event, Head, Own, Part, Press, line, said, spots};
 use crate::view::picture::Pictures;
 use crate::view::{Layer, Where};
 use crate::window::{Hears, Window};
 
+/// A text area is so many lines high at least, and at most. Then it scrolls.
+const LINES: (f32, f32) = (3.0, 12.0);
 /// Above and below what is not a row of one line.
 const ABOVE: f32 = 6.0;
 /// Around what the keys are on, where it has a look of its own.
@@ -43,10 +49,13 @@ pub struct Drawing<'a> {
     pub pictures: &'a Pictures,
     /// The field that somebody writes in now, and what is in it.
     pub typing: Option<(&'a str, &'a TextEdit)>,
+    pub widths: &'a Rc<Widths>,
     /// How many spots it drew already.
     pub count: usize,
     /// From the sides to the words of Kea's parts.
     pub sides: f32,
+    /// Draws the diff, whose lines belong to the state of the window. The number: of its first spot.
+    pub diffs: &'a dyn Fn(&Diff, &Drawing, usize) -> El,
 }
 
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
@@ -212,12 +221,22 @@ impl Drawing<'_> {
                 });
                 line.children(cells).children(end)
             }
+            Part::Markdown { .. } => {
+                let says = self.inside(part);
+                col().w_full().px(self.sides).py(ABOVE).child(says)
+            }
             Part::Button { .. } | Part::Field { .. } => {
                 let line = row().w_full().px(self.sides).py(ABOVE);
                 line.children(self.cells(std::slice::from_ref(part)))
             }
             Part::Own(own) => self.own(own),
-            Part::Key { .. } | Part::Head(_) | Part::Float(_) => nothing(),
+            Part::Diff(diff) => {
+                let first = self.count;
+                self.count += spots(std::slice::from_ref(part)).len();
+                (self.diffs)(diff, self, first)
+            }
+            // The diff draws an `<Under>`, and the others have a place of their own.
+            Part::Under(_) | Part::Key { .. } | Part::Head(_) | Part::Float(_) => nothing(),
             Part::Text { .. } | Part::Words(_) | Part::Space => {
                 let says = self.text(part).wrap().w_full();
                 col().w_full().px(self.sides).py(ABOVE).child(says)
@@ -252,6 +271,7 @@ impl Drawing<'_> {
         match part {
             Part::Words(_) | Part::Text { .. } => self.text(part),
             Part::Space => spacer(),
+            Part::Markdown { name, source } => self.markdown(name, source),
             Part::Button {
                 id,
                 press,
@@ -284,8 +304,10 @@ impl Drawing<'_> {
                 placeholder,
                 plain,
                 shortcut: _,
+                lines,
                 enter,
                 text,
+                auto_focus: _,
             } => {
                 let nth = self.count;
                 self.count += 1;
@@ -294,10 +316,10 @@ impl Drawing<'_> {
                 // Also after a click, which shows no mark.
                 let is_chosen = self.at == Some(nth) || typing.is_some();
                 let field = match typing {
-                    Some((_, typed)) => self.typed(name, typed, placeholder, *enter),
-                    None => self.rests(text, placeholder),
+                    Some((_, typed)) => self.typed(name, typed, placeholder, *lines, *enter),
+                    None => self.rests(text, placeholder, *lines),
                 };
-                self.frame(field, *plain, is_chosen, nth)
+                self.frame(field, *plain, *lines, is_chosen, nth)
                     .key(key)
                     .label(name.clone())
             }
@@ -305,7 +327,34 @@ impl Drawing<'_> {
         }
     }
 
-    fn frame(&self, field: El, is_plain: bool, is_chosen: bool, nth: usize) -> El {
+    /// As wide as it gets. The first draw only finds that out, and the next one has the text.
+    fn markdown(&self, name: &str, source: &str) -> El {
+        let key = format!("{}{name}-markdown", super::key(self.pane));
+        let width = self.widths.of.borrow().get(&key).copied();
+        let page = width.map(|width| {
+            let font = (self.theme.font.size.to_bits(), self.theme.font.family);
+            let version = (source, width.to_bits(), font, &self.theme.colours);
+            memo(format!("{key}-page"), version, || {
+                page::part(source, width, self.theme)
+            })
+        });
+        let (widths, own) = (self.widths.clone(), key.clone());
+        col()
+            .key(key)
+            .w_full()
+            .min_w(0.0)
+            .on_layout_any(move |[_, _, width, _], tx: &mut Tx| {
+                let width = width.floor();
+                if width > 0.0 && widths.of.borrow_mut().insert(own.clone(), width) != Some(width) {
+                    widths.changes.set(widths.changes.get() + 1);
+                } else {
+                    tx.live_only();
+                }
+            })
+            .children(page)
+    }
+
+    fn frame(&self, field: El, is_plain: bool, lines: bool, is_chosen: bool, nth: usize) -> El {
         let (pane, layer) = (self.pane, self.layer);
         let line = match is_chosen {
             true => rgb(self.theme.active),
@@ -314,6 +363,12 @@ impl Drawing<'_> {
         let frame = row().items_center().w_full().min_w(0.0).focusable(false);
         let frame = match is_plain {
             true => frame,
+            // Half of what a row of one line has around its words.
+            false if lines => frame
+                .py(STEP)
+                .px(EDGE - LINE)
+                .radius(round::CONTROL)
+                .border(LINE, line),
             false => frame
                 .h(ROW)
                 .px(EDGE - LINE)
@@ -328,7 +383,7 @@ impl Drawing<'_> {
     }
 
     /// Nobody writes in it.
-    fn rests(&self, says: &str, placeholder: &str) -> El {
+    fn rests(&self, says: &str, placeholder: &str, lines: bool) -> El {
         let (says, color) = match says.is_empty() {
             true => (placeholder, self.theme.quiet),
             false => (says, self.theme.ink),
@@ -336,17 +391,40 @@ impl Drawing<'_> {
         let says = text(says.to_owned())
             .font(self.theme.font)
             .color(rgb(color));
-        says.w_full().min_w(0.0).truncate()
+        if !lines {
+            return says.w_full().min_w(0.0).truncate();
+        }
+        // As high as while one writes in it.
+        let line = self.theme.font.line_px();
+        col()
+            .w_full()
+            .min_w(0.0)
+            .min_h(LINES.0 * line)
+            .max_h(LINES.1 * line)
+            .scroll(ScrollSpec::default())
+            .child(says.w_full().wrap_anywhere())
     }
 
-    fn typed(&self, name: &str, typed: &TextEdit, placeholder: &str, enter: Option<u64>) -> El {
+    fn typed(
+        &self,
+        name: &str,
+        typed: &TextEdit,
+        placeholder: &str,
+        lines: bool,
+        enter: Option<u64>,
+    ) -> El {
         let (pane, theme) = (self.pane, self.theme);
         let own = name.to_owned();
-        text_input(typed, theme.font)
+        let field = text_input(typed, theme.font)
             .key(format!("{}-typed", super::key(pane)))
-            .label(name.to_owned())
-            .single_line()
-            .max_len(super::MOST_TYPED)
+            .label(name.to_owned());
+        let field = match lines {
+            true => field
+                .return_inserts_newline(true)
+                .max_len(super::MOST_WRITTEN),
+            false => field.single_line().max_len(super::MOST_TYPED),
+        };
+        let field = field
             .w_full()
             .color(rgb(theme.ink))
             .caret_color(rgb(theme.ink))
@@ -370,7 +448,11 @@ impl Drawing<'_> {
                 // One can write the next one at once.
                 Some(at) => s.view_event(pane, at, Value::Null, true, tx),
                 None => s.hear(Hears::Leader(Leader::Ended)),
-            })
+            });
+        match lines {
+            true => auto_grow(field, LINES.0 as usize, LINES.1 as usize),
+            false => field,
+        }
     }
 
     fn own(&mut self, own: &Own) -> El {

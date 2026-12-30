@@ -1,6 +1,7 @@
 //! A pane with the view of a plugin. The server has the code and what the plugin keeps, and says when there is
 //! something new. The window draws it, and tells the server which words are there, for `kea pane capture`.
 
+pub mod diff;
 mod draw;
 mod engine;
 mod float;
@@ -13,21 +14,26 @@ pub use process::run;
 use process::{Answer as Reply, Ask, Job, Runner, add};
 mod still;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
-use rune::{El, ScrollPos, ScrollSpec, TextEdit, Tx, col, memo, row, text};
+use rune::{El, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, memo, row, text};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
+use diff::{Holds, Keys};
 use draw::{Drawing, key_of};
 pub use engine::check;
 use engine::{Call, Engine};
 use float::{Open, scrolls};
 use hover::{Hovers, Over};
-use parts::{Does, Event, Head, Part, Spot, Texts, any, fields, key_alone, menus, spots, words};
+use parts::{
+    Does, Event, Head, Part, Spot, Texts, any, comes_for_keys, fields, key_alone, menus, spots,
+    words,
+};
 use picture::{Picture, Pictures};
 pub use still::still;
 
@@ -48,6 +54,8 @@ use crate::window::{Hears, Which, Window};
 const MOST_WORDS: usize = 256 << 10;
 /// In one field, in characters.
 const MOST_TYPED: usize = 10_000;
+/// In a text area: as much as one text of a view, so that it can be shown.
+const MOST_WRITTEN: usize = 20_000;
 /// A view that gives new names to its fields again and again keeps only those that show.
 const MOST_FIELDS: usize = 200;
 /// So many programs of one load can end with no draw between. Then only a new load starts one.
@@ -99,6 +107,13 @@ pub struct View {
     /// The texts that the view drew with.
     texts: Texts,
     pictures: Pictures,
+    /// There is one as long as the view has a `<Diff>`.
+    diff: Option<diff::Shown>,
+    /// The room of it, in points.
+    diff_width: f32,
+    widths: Rc<Widths>,
+    /// A field that came with `autoFocus`, until the window looked at it.
+    wants_keys: Option<String>,
     /// What the server knows of it.
     told: Map<String, Value>,
 }
@@ -117,6 +132,14 @@ enum Keyed {
     /// The same as a click on this spot.
     Spot(usize),
     Calls(u64),
+}
+
+/// The width that each Markdown got. Its text is laid out for one, which only the layout knows.
+#[derive(Default)]
+pub struct Widths {
+    of: RefCell<HashMap<String, f32>>,
+    /// Goes up with each new width, so that Rune draws again.
+    changes: Cell<u64>,
 }
 
 /// Whether one sees the spot that the keys are on. The first key only shows it, so that Enter does nothing unseen, and
@@ -211,13 +234,17 @@ impl View {
             fields: BTreeMap::new(),
             texts: Texts::new(),
             pictures: Pictures::new(),
+            diff: None,
+            diff_width: 0.0,
+            widths: Rc::default(),
+            wants_keys: None,
             told: Map::new(),
         }
     }
 
     #[cfg(test)]
     pub fn busy(&self) -> bool {
-        self.runner.busy()
+        self.runner.busy() || self.diff.as_ref().is_some_and(diff::Shown::reads)
     }
 
     #[cfg(test)]
@@ -226,14 +253,7 @@ impl View {
     }
 
     fn parts(&self) -> &[Part] {
-        match &self.shows {
-            Shows::Drawn(drawn)
-            | Shows::Wrong {
-                before: Some(drawn),
-                ..
-            } => &drawn.parts,
-            _ => &[],
-        }
+        drawn(&self.shows)
     }
 
     pub fn head(&self) -> Option<&Head> {
@@ -242,9 +262,7 @@ impl View {
 
     /// Those of the view, and then those of the head that shows.
     fn spots(&self) -> Vec<Spot<'_>> {
-        let mut all = spots(self.parts());
-        all.extend(self.head().iter().flat_map(|head| spots(&head.children)));
-        all
+        all_spots(&self.shows, self.is_scrolled)
     }
 
     /// What the keys can go to now.
@@ -532,6 +550,10 @@ impl View {
                 }
                 self.ends = 0;
                 *numbers += 1;
+                self.wants_keys = comes_for_keys(self.parts(), &parts);
+                if parts::diff(&parts).is_some() {
+                    self.is_scrolled = false;
+                }
                 self.shows = Shows::Drawn(Drawn {
                     parts,
                     number: *numbers,
@@ -563,7 +585,9 @@ impl View {
                             if typed.text != texts.get(&name).map_or("", String::as_str) {
                                 continue;
                             }
-                            let text: String = safe(&text).chars().take(MOST_TYPED).collect();
+                            // A field of one line that shows it takes the line breaks away (`keep_fields`).
+                            let text: String =
+                                safe_lines(&text).chars().take(MOST_WRITTEN).collect();
                             let end = text.len();
                             let focused = typed.focused;
                             *typed = TextEdit::new(&text);
@@ -579,14 +603,22 @@ impl View {
 
     /// Each field has a text, also one in a card that is closed.
     fn keep_fields(&mut self) {
-        let shown = fields(self.parts()).into_iter().map(str::to_owned);
+        let shown = fields(self.parts()).into_iter();
+        let shown = shown.map(|(name, lines)| (name.to_owned(), lines));
         let shown: Vec<_> = shown.collect();
         if self.fields.len() > MOST_FIELDS {
-            self.fields.retain(|name, _| shown.contains(name));
+            self.fields
+                .retain(|name, _| shown.iter().any(|(shown, _)| shown == name));
         }
-        for name in shown {
+        for (name, lines) in shown {
             self.texts.entry(name.clone()).or_default();
-            self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+            let typed = self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+            // `setField` can give a text before the view shows which kind of field it is.
+            if !lines && (typed.text.contains('\n') || typed.text.chars().count() > MOST_TYPED) {
+                let text: String = safe(&typed.text).chars().take(MOST_TYPED).collect();
+                *typed = TextEdit::new(&text);
+                typed.set_selection(text.len(), text.len());
+            }
         }
     }
 
@@ -635,6 +667,9 @@ impl View {
             Shows::Wrong { why, .. } => ("wrong", why.clone()),
             _ => ("words", words(self.parts())),
         };
+        if let Some(why) = self.diff.as_ref().and_then(diff::Shown::wrong) {
+            says = format!("{says}\nThe diff: {}", safe(why));
+        }
         if let Some(open) = self.open.as_ref().filter(|_| name == "words") {
             let filter = open.filter().filter(|typed| !typed.is_empty());
             let filter = filter.map_or(String::new(), |typed| format!(", with '{typed}'"));
@@ -678,14 +713,20 @@ impl View {
 
     /// With its head above it in a pane. A page has it in its bar. `is_active`: the keys go to this pane. `typing`: the
     /// field that somebody writes in.
-    pub fn view(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> El {
+    pub fn view<S: Holds>(
+        &self,
+        s: &S,
+        is_active: bool,
+        typing: Option<&str>,
+        theme: &Theme,
+    ) -> El {
         let head = match self.id.id {
             Where::Pane(_) => self.head_line(is_active, typing, theme),
             Where::Page(_) => None,
         };
         let all = col().w_full().h_full().children(head);
         let body = col().key(key(self.id)).w_full().grow(1.0).min_h(0.0);
-        let Some(rows) = self.rows(is_active, typing, theme) else {
+        let Some(rows) = self.rows(s, is_active, typing, theme) else {
             return all.child(match &self.shows {
                 Shows::Gone(why) => {
                     let says = text(safe(why)).font(theme.font).color(rgb(theme.quiet));
@@ -694,7 +735,12 @@ impl View {
                 _ => body,
             });
         };
-        let body = body.child(rows).scroll(ScrollSpec::default());
+        let body = body.child(rows);
+        // A diff takes the room that is left, and scrolls itself.
+        let body = match self.diff {
+            Some(_) => body,
+            None => body.scroll(ScrollSpec::default()),
+        };
         let pane = self.id;
         let body = match parts::head(self.parts(), true).is_some_and(|head| head.scrolled) {
             true => {
@@ -713,13 +759,19 @@ impl View {
     }
 
     /// As high as all of it, for a picture.
-    fn whole(&self, theme: &Theme) -> El {
+    fn whole<S: Holds>(&self, s: &S, theme: &Theme) -> El {
         let all = col().key(format!("{}-whole", key(self.id))).w_full();
         let all = all.children(self.head_line(false, None, theme));
-        all.children(self.rows(false, None, theme))
+        all.children(self.rows(s, false, None, theme))
     }
 
-    fn rows(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> Option<El> {
+    fn rows<S: Holds>(
+        &self,
+        s: &S,
+        is_active: bool,
+        typing: Option<&str>,
+        theme: &Theme,
+    ) -> Option<El> {
         let (Shows::Drawn(drawn)
         | Shows::Wrong {
             before: Some(drawn),
@@ -730,9 +782,16 @@ impl View {
         };
         let at = self.at_in_view(is_active);
         let rows = || {
-            let mut drawing = self.drawing(Layer::View, at, typing, theme);
+            let mut drawing = Drawing {
+                diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
+                ..self.drawing(Layer::View, at, typing, theme)
+            };
             // What is there when the pane shows does not come: only what changes later moves.
             let rows = col().w_full().mount_whole();
+            let rows = match self.diff {
+                Some(_) => rows.h_full(),
+                None => rows,
+            };
             rows.children(drawing.all(&drawn.parts))
         };
         // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
@@ -766,7 +825,8 @@ impl View {
     }
 
     fn at_in_view(&self, is_active: bool) -> Option<usize> {
-        let shows = is_active && self.mark == Mark::Shown && self.open.is_none();
+        let is_in_lines = (self.diff.as_ref()).is_some_and(|diff| diff.keys() == Keys::Lines);
+        let shows = is_active && self.mark == Mark::Shown && self.open.is_none() && !is_in_lines;
         shows.then_some(self.at.0)
     }
 
@@ -791,7 +851,10 @@ impl View {
             self.writes.set(self.writes.get() + 1);
             self.writes.get()
         });
-        (number, (at, self.opener()), font, &theme.colours, writes)
+        let at = (at, self.opener());
+        let lines = self.diff.as_ref().map(diff::Shown::changes);
+        let widths = self.widths.changes.get();
+        (number, at, font, &theme.colours, writes, lines, widths)
     }
 
     fn drawing<'a>(
@@ -810,8 +873,11 @@ impl View {
             theme,
             pictures: &self.pictures,
             typing: typing.and_then(|name| Some((name, self.fields.get(name)?))),
+            widths: &self.widths,
             count: 0,
             sides: INNER,
+            // Only the view itself has one.
+            diffs: &|_, _, _| el(),
         }
     }
 
@@ -829,12 +895,39 @@ fn hovered(part: El, pane: On<Where>) -> El {
         .on_hover_change(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx))
 }
 
+fn drawn(shows: &Shows) -> &[Part] {
+    match shows {
+        Shows::Drawn(drawn)
+        | Shows::Wrong {
+            before: Some(drawn),
+            ..
+        } => &drawn.parts,
+        _ => &[],
+    }
+}
+
+/// Those of the view, and then those of the head that shows.
+fn all_spots(shows: &Shows, is_scrolled: bool) -> Vec<Spot<'_>> {
+    let parts = drawn(shows);
+    let mut all = spots(parts);
+    let head = parts::head(parts, is_scrolled);
+    all.extend(head.iter().flat_map(|head| spots(&head.children)));
+    all
+}
+
 /// What scrolls.
 fn key(of: On<Where>) -> String {
     match of.id {
         Where::Pane(pane) => format!("view-{}-{}", of.machine.0, pane.0),
         Where::Page(page) => format!("view-{}-{page:?}", of.machine.0),
     }
+}
+
+/// A long one, with its lines, and nothing in it that a program could obey.
+fn safe_lines(text: &str) -> String {
+    let lines = text.split('\n');
+    let lines = lines.map(|line| harmless(&line.replace('\t', "    ")));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// A text of a plugin, on one line, that nothing obeys.
@@ -883,12 +976,13 @@ impl Window {
             let view = &mut views[nth];
             let moved = view.moves();
             let mut calls = Vec::new();
-            let changed = view.take(
+            let mut changed = view.take(
                 &mut self.view_numbers,
                 pictures,
                 &self.changes.wake,
                 &mut calls,
             );
+            changed |= view.follow_diff(&self.changes.wake, tx);
             for Call { command, args } in calls {
                 let mut asks = view.named();
                 asks.insert("command".to_owned(), json!(command));
@@ -932,6 +1026,13 @@ impl Window {
                 view.asks = Asks::Waits { of, answer };
             }
             let machine = view.id.machine;
+            let named = view.named();
+            if let Some(shown) = &mut view.diff
+                && let Some(asks) = shown.wants(named)
+                && let Some(answer) = self.call("plugin.answer", machine, None, asks)
+            {
+                shown.asked(answer);
+            }
             if let Some(name) = picture::next(&view.pictures, &parts::pictures(view.parts())) {
                 let name = name.to_owned();
                 let mut args = view.named();
@@ -947,7 +1048,29 @@ impl Window {
         }
         self.keep_typing();
         self.keep_float();
+        // First, because it knows better where: below the lines that somebody pressed.
+        self.open_field(tx);
+        self.give_keys();
         is_new
+    }
+
+    /// Never from somebody who writes, and not to a pane without the keys.
+    fn give_keys(&mut self) {
+        let focus = self.focused_view();
+        let free = matches!(self.hears, Hears::Leader(_));
+        let wants = self.views.iter_mut().find_map(|view| {
+            let name = view.wants_keys.take()?;
+            let is_free = free && view.open.is_none() && view.mark != Mark::Lost;
+            let is_its = is_free && focus == Some(view.id);
+            is_its.then_some((view.id, name))
+        });
+        let Some((pane, name)) = wants else {
+            return;
+        };
+        self.hear(Hears::Field(pane, name.clone()));
+        if let Some(typed) = self.field_of_view(pane, &name) {
+            typed.focused = true;
+        }
     }
 
     fn shown_views(&self) -> Vec<(On<Where>, String)> {
@@ -999,6 +1122,7 @@ impl Window {
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
         let does = key.and_then(|key| self.shortcuts.now.in_card(key));
+        let is_of_diff = key.is_some_and(|key| self.shortcuts.now.in_diff(key).is_some());
         let types = key.and_then(kea_term::Key::types);
         let line = f64::from(self.theme.font.line_height);
         let is_held = tx.key_repeat();
@@ -1018,8 +1142,21 @@ impl Window {
                 _ => return,
             }
         }
+        let has_diff = view.diff.is_some() && view.open.is_none();
+        let closes = does == Some(InList::Close) && !(has_diff && view.is_in_diff());
+        // What is open closes first, or the way back of the diff goes, or then that of the head.
+        if closes && !is_held && self.view_closes(pane, tx) {
+            return;
+        }
+        if has_diff && self.diff_hears(pane, did, tx) {
+            return;
+        }
+        let Some(view) = self.view_mut(pane) else {
+            return;
+        };
         // The keys of the person and of Kea go first.
         if does.is_none()
+            && !(has_diff && is_of_diff)
             && !is_held
             && let Some(keyed) = types.and_then(|typed| view.keyed(typed))
         {
@@ -1039,13 +1176,7 @@ impl Window {
             return tx.scroll_into_view(view.key_at());
         }
         let lines = match (does, last) {
-            (None, _) => return,
-            (Some(InList::Close), _) => {
-                if !is_held {
-                    self.view_closes(pane, tx);
-                }
-                return;
-            }
+            (None | Some(InList::Close), _) => return,
             (Some(InList::Take | InList::TakeBeside), _) => return self.take_in_view(pane, tx),
             (Some(InList::HalfDown), _) => 10.0,
             (Some(InList::HalfUp), _) => -10.0,
@@ -1098,15 +1229,16 @@ impl Window {
             None => step(view.at.0, by, last),
         };
         view.choose(nth);
+        view.goes_to_spot(nth);
         view.mark = Mark::Shown;
         match nth {
             // What is above the first one has no other way to come back.
-            0 => tx.scroll_to_y(view.scrolls(), 0.0),
+            0 if view.diff.is_none() => tx.scroll_to_y(view.scrolls(), 0.0),
             _ => tx.scroll_into_view(view.key_at()),
         }
         if writes {
             match view.reached().get(nth).map(|spot| spot.does) {
-                Some(Does::Types(_)) => return self.press_spot(pane, nth, tx),
+                Some(Does::Types { .. }) => return self.press_spot(pane, nth, tx),
                 _ => self.hear(Hears::Leader(Leader::Ended)),
             }
         }
@@ -1134,6 +1266,7 @@ impl Window {
             view.mark = Mark::Hidden;
         }
         view.choose(nth);
+        view.goes_to_spot(nth);
         self.press_spot(pane, nth, tx);
     }
 
@@ -1163,15 +1296,19 @@ impl Window {
                 self.click_place(pane, tx);
                 self.open_float(pane, &name, nth, tx);
             }
-            Does::Types(name) => {
+            Does::Types { name, lines } => {
                 let name = name.to_owned();
                 self.click_place(pane, tx);
                 if let Some(view) = self.view_mut(pane) {
                     view.choose(nth);
+                    view.goes_to_spot(nth);
                 }
                 self.hear(Hears::Field(pane, name.clone()));
                 if let Some(typed) = self.field_of_view(pane, &name) {
-                    typed.set_selection(typed.text.len(), typed.text.len());
+                    // In a long text, one goes on where one was.
+                    if !lines {
+                        typed.set_selection(typed.text.len(), typed.text.len());
+                    }
                     typed.focused = true;
                 }
             }
@@ -1185,6 +1322,17 @@ impl Window {
         match self.view_in(pane).is_some_and(|view| view.open.is_some()) {
             true => self.close_float(pane),
             false => self.hear(Hears::Leader(Leader::Ended)),
+        }
+    }
+
+    /// Somebody pressed lines of a diff, and a field came below them.
+    fn open_field(&mut self, tx: &mut Tx) {
+        let Some(pane) = self.focused_view() else {
+            return;
+        };
+        let view = self.views.iter_mut().find(|view| view.id == pane);
+        if let Some(nth) = view.and_then(View::opened_field) {
+            self.press_spot(pane, nth, tx);
         }
     }
 
@@ -1218,7 +1366,8 @@ impl Window {
         let view = self.views.iter_mut().find(|view| view.id == *pane);
         let has_field = |view: &View| {
             let spots = view.reached();
-            spots.iter().any(|spot| spot.does == Does::Types(name))
+            let is_it = |does| matches!(does, Does::Types { name: own, .. } if own == name);
+            spots.iter().any(|spot| is_it(spot.does))
         };
         match view {
             Some(view) if has_field(view) => {

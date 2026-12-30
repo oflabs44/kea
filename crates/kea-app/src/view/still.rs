@@ -14,20 +14,24 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_client::theme::{self, Colours};
 use kea_client::{PaneId, Profile, Settings};
-use rune::{App, AppSpec, Cx, El, col, el};
+use rune::{App, AppSpec, Cx, El, Tx, col, el};
+use rune_kit_core::diff::DiffState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::parts::pictures;
+use super::diff::{self, Did, Holds};
+use super::parts::{self, pictures};
 use super::picture::{self, Picture};
 use super::{Drawn, Engine, Shows, View, Where, key};
 use crate::draw::rgb;
 use crate::link::Wake;
-use crate::machine::HERE;
+use crate::machine::{HERE, On};
 use crate::theme::{FONTS, Theme};
 
 /// The pane of a usual window, in points.
 const WIDTH: u32 = 640;
+/// How high it is with a diff in it.
+const PANE: u32 = 900;
 const WIDTHS: std::ops::RangeInclusive<u32> = 100..=1600;
 /// Also where a page without a given height ends.
 const HEIGHTS: std::ops::RangeInclusive<u32> = 50..=3000;
@@ -46,10 +50,12 @@ struct Asks {
     /// What the server read for the view, by name: `picture` in base64, or `not` and why.
     #[serde(default)]
     pictures: BTreeMap<String, Value>,
+    /// The answer of the command of its diff: `text`, or `not` and why.
+    patch: Option<Value>,
 }
 
 /// Prints one of `png` (base64), `need` (the pictures to give it with the
-/// next run), `wrong` (the view cannot be drawn), or `not` (why there is no picture).
+/// next run), `asks` (the command whose answer to give it), `wrong` (the view cannot be drawn), or `not` (why there is no picture).
 pub fn still() -> String {
     let mut asks = String::new();
     let asks = std::io::stdin()
@@ -101,6 +107,19 @@ fn of(asks: Asks) -> Result<Value, String> {
         return Ok(json!({ "need": need }));
     }
     decode(&mut view, &asks.pictures)?;
+    let mut height = height;
+    if let Some(own) = parts::diff(view.parts()) {
+        let diff::Asks { command, args } = &own.asks;
+        let Some(patch) = &asks.patch else {
+            let args = Value::from(args.clone()).to_string();
+            return Ok(json!({ "asks": { "command": command, "args": args } }));
+        };
+        let said = |name: &str| Some(patch.get(name)?.as_str()?.to_owned());
+        let patch = said("text").ok_or_else(|| said("not").unwrap_or_default());
+        view.diff = Some(diff::Shown::of(own, width as f32, patch));
+        // It has no height of its own.
+        height = height.or(Some(PANE));
+    }
     let whole = format!("{}-whole", key(pane));
     let png = paint(view, theme, width, height, whole)?;
     // Nothing else: the server takes only one of these.
@@ -157,6 +176,32 @@ struct Still {
     theme: Theme,
     /// Else it ends with the picture.
     is_whole: bool,
+    no_diff: DiffState,
+}
+
+impl Holds for Still {
+    fn view(&self, _: On<Where>) -> Option<&View> {
+        Some(&self.view)
+    }
+
+    fn diff(&self, _: On<Where>) -> &DiffState {
+        let shown = self.view.diff.as_ref();
+        shown.map_or(&self.no_diff, diff::Shown::state)
+    }
+
+    fn change_diff(&mut self, _: On<Where>) -> &mut DiffState {
+        let shown = self.view.diff.as_mut();
+        shown.map_or(&mut self.no_diff, diff::Shown::change)
+    }
+
+    fn sized_diff(&mut self, _: On<Where>, width: f32) {
+        self.view.sized_diff(width);
+    }
+
+    // Nobody presses anything.
+    fn did_in_diff(&mut self, _: On<Where>, _: Did, _: &mut Tx) {}
+    fn sees_file(&mut self, _: On<Where>) {}
+    fn pressed_diff(&mut self, _: On<Where>, _: &mut Tx) {}
 }
 
 fn draw(still: &Still, _: &mut Cx<Still>) -> El {
@@ -164,8 +209,8 @@ fn draw(still: &Still, _: &mut Cx<Still>) -> El {
         true => col()
             .w_full()
             .h_full()
-            .child(still.view.whole(&still.theme)),
-        false => still.view.view(false, None, &still.theme),
+            .child(still.view.whole(still, &still.theme)),
+        false => still.view.view(still, false, None, &still.theme),
     };
     el().w_full()
         .h_full()
@@ -192,6 +237,8 @@ fn paint(
     let mut args = vec![
         "--snap".to_owned(),
         file.display().to_string(),
+        // The layout tells a Markdown its width, and only the next draw has its text.
+        "--settle".to_owned(),
         "--size".to_owned(),
         format!("{width}x{}", height.unwrap_or(*HEIGHTS.end())),
         "--scale".to_owned(),
@@ -210,6 +257,7 @@ fn paint(
             view,
             theme,
             is_whole: height.is_none(),
+            no_diff: DiffState::default(),
         })
         .try_run();
     let png = ran.and_then(|()| std::fs::read(&file).map_err(|e| e.to_string()));

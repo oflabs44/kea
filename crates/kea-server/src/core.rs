@@ -78,8 +78,8 @@ pub struct Core {
     pub clients: AtomicU64,
     /// The client whose look the programs have. `None`: it is gone, and its look stays until another one says its own.
     look_of: Mutex<Option<u64>>,
-    /// The client that goes to a tab, and the tab.
-    goes: broadcast::Sender<(u64, Event)>,
+    /// The client, and what a command wants of its window.
+    tells: broadcast::Sender<(u64, Event)>,
     turns: broadcast::Sender<Turn>,
     /// Whether that look is a light one. `None`: no window said it yet.
     is_light: watch::Sender<Option<bool>>,
@@ -207,7 +207,7 @@ impl Core {
             streams: Streams::default(),
             clients: AtomicU64::new(0),
             look_of: Mutex::new(None),
-            goes: broadcast::Sender::new(16),
+            tells: broadcast::Sender::new(16),
             turns: broadcast::Sender::new(256),
             is_light: watch::Sender::new(None),
             windows: AtomicUsize::new(0),
@@ -600,27 +600,27 @@ impl Core {
         }
     }
 
-    /// The window where the person typed last goes there. Without a window, nothing happens.
+    /// The window where the person typed last goes to this tab.
     pub fn shows_tab(&self, tab: TabId) {
-        self.tells_window(Event::Shows { tab });
+        self.tell_window(Event::Shows { tab });
     }
 
     /// Without a page, it goes back from the one that it shows.
     pub fn shows_page(&self, page: Option<String>) {
-        self.tells_window(Event::Page { page });
+        self.tell_window(Event::Page { page });
     }
 
-    fn tells_window(&self, event: Event) {
+    /// For the window where the person typed last. Without a window, nothing happens.
+    pub fn tell_window(&self, event: Event) {
         let of = *(self.look_of.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = of {
             // An error: no client is there.
-            let _ = self.goes.send((client, event));
+            let _ = self.tells.send((client, event));
         }
     }
 
-    /// Where windows go, each with its client.
-    pub fn windows_go(&self) -> broadcast::Receiver<(u64, Event)> {
-        self.goes.subscribe()
+    pub fn told_windows(&self) -> broadcast::Receiver<(u64, Event)> {
+        self.tells.subscribe()
     }
 
     pub fn forgets_look(&self, client: u64) {

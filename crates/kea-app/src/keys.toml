@@ -58,7 +58,8 @@ leader = "space"
 # A key that types a character works only where no field takes it: in a question, and there a letter of an answer wins.
 # The names: next previous page-down page-up half-page-down half-page-up first last take take-beside close look-into
 # take-beside opens a file in a pane of its own. look-into opens the chosen folder in the list of folders, and is
-# next in the other lists.
+# next in the other lists. In a diff that a plugin shows, there are also: next-change previous-change next-file
+# previous-file more-down more-up fold viewed. more-down chooses one more line, and viewed says that you read the file.
 [list_keys]
 "ctrl+n" = "next"
 "ctrl+p" = "previous"
@@ -69,6 +70,14 @@ leader = "space"
 "ctrl+enter" = "take-beside"
 "ctrl+c" = "close"
 "ctrl+[" = "close"
+"n" = "next-change"
+"N" = "previous-change"
+"]" = "next-file"
+"[" = "previous-file"
+"J" = "more-down"
+"K" = "more-up"
+"z" = "fold"
+"v" = "viewed"
 
 # The keys in what one only reads, such as the card of K after a second K. They are those of Neovim, and the keys of the
 # lists work there too. When this table is here, only its lines count: an empty one leaves the keys of the lists.

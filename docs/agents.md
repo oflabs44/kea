@@ -22,6 +22,8 @@ An agent is a program in a terminal pane, and it can do all that a person can. T
 
 A program can show images with the graphics protocol of Kitty, and hears yes when it asks for them. Claude Code does not ask when a hook is active, so it has a variable. One that ran before the update must start again in a new pane. The [protocol](protocol.md#images) has the limits.
 
+A click on an image opens it large over the window, also in a full-screen program. The arrow keys go through the images of the pane, `+` and `-` zoom, and Esc closes it. An agent does the same with `kea image list 7`, `kea image open 7 --number 2`, and `kea image close`.
+
 ## When an agent ends
 
 - **One that you open from the list of a new pane goes on as your shell,** in the same folder and below its last lines. So you can type the `claude --resume …` that it printed. The sign, the name, and the status are then those of a terminal, but a name that you gave stays. Who gave the agent a task hears that it ended. This holds for each entry of `new_pane` with a program.
@@ -134,7 +136,7 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **It is refused** while the agent works or asks you something, after an Esc until somebody types there, for an ID that Claude Code does not find in this folder, and for a conversation that is open in another pane: two agents would go on with it, and none would see the other.
 - **Kea does not see** a conversation that is open outside of its panes, in another profile, or on another machine. And what you open yourself with `/resume` is not checked.
 - It needs `kea guide claude` again after this update, and a new start of the agent. Pi and Codex cannot do it yet.
-- **When the conversation of an orchestrator gets full,** the plugin [`refresh`](plugins.md#a-fresh-conversation-for-the-orchestrator) does all of this: `kea refresh now 7`.
+- **When the conversation of an orchestrator gets full,** the plugin [`refresh`](plugins.md#a-fresh-conversation-for-the-orchestrator) does all of this, by itself at 60% ([a setting](settings.md#all-of-them-with-their-defaults)), or at once with `kea refresh now 7`.
 
 ## Follow the orchestrator from your phone
 

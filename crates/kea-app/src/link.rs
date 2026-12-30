@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use kea_client::dropped::What;
 use kea_client::{
-    Command, Computer, Connection, Error, FooterWord, Goes, Look, Machine, MachineId, Notification,
-    PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey, Question, Reason,
-    Refused, Role, StateCopy, Status, Task, Text,
+    Command, Computer, Connection, Error, FooterWord, Goes, ImageStep, Look, Machine, MachineId,
+    Notification, PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project, ProjectKey,
+    Question, Reason, Refused, Role, StateCopy, Status, Task, Text,
 };
 use serde_json::{Map, Value};
 use tokio::sync::oneshot::error::TryRecvError;
@@ -265,6 +265,8 @@ pub struct Link {
     pub home: watch::Receiver<Option<PathBuf>>,
     /// Where the server wants the window to go. A tab stays unseen until the state has it.
     pub shows: watch::Receiver<Option<Goes>>,
+    /// What commands want of the large image in the window.
+    pub images: mpsc::UnboundedReceiver<ImageStep>,
     want: mpsc::UnboundedSender<Want>,
 }
 
@@ -278,10 +280,12 @@ impl Link {
         let (tell, server) = watch::channel(Server::Connecting(None));
         let (list, commands) = watch::channel(None);
         let (goes, shows) = watch::channel(None);
+        let (step, images) = mpsc::unbounded_channel();
         let (is_home, home) = watch::channel(None);
         let (want, wanted) = mpsc::unbounded_channel();
         let follower = Follower {
             goes,
+            step,
             wanted,
             look,
             tell,
@@ -307,6 +311,7 @@ impl Link {
             commands,
             home,
             shows,
+            images,
             want,
         })
     }
@@ -322,6 +327,7 @@ impl Link {
             commands,
             home: watch::channel(None).1,
             shows: watch::channel(None).1,
+            images: mpsc::unbounded_channel().1,
             want,
         };
         (link, tell, wanted)
@@ -346,6 +352,7 @@ struct Follower {
     commands: watch::Sender<Option<Arc<Vec<Command>>>>,
     home: watch::Sender<Option<PathBuf>>,
     goes: watch::Sender<Option<Goes>>,
+    step: mpsc::UnboundedSender<ImageStep>,
     line: watch::Sender<Line>,
     wake: Wake,
     copy: StateCopy,
@@ -608,6 +615,7 @@ impl Follower {
         });
         let mut silent = connection.silent();
         let mut shows = connection.shows();
+        let mut images = connection.image_steps();
         // The revision that the window has. Of this connection only: after a new start of the server, the
         // numbers mean something else.
         let (has, _) = watch::channel(0);
@@ -647,6 +655,10 @@ impl Follower {
                 }
                 Ok(()) = shows.changed() => {
                     self.goes.send_replace(shows.borrow_and_update().clone());
+                    (self.wake)();
+                }
+                Ok(step) = images.recv() => {
+                    let _ = self.step.send(step);
                     (self.wake)();
                 }
                 Ok(()) = silent.changed() => {

@@ -19,7 +19,8 @@ Each Claude Code that starts in a new pane then tells it how much of the week is
 
 ```text
 kea plugin add plugins/refresh     once on each machine
-kea refresh now 7                  begins, as soon as the orchestrator in pane 7 rests
+kea settings set orchestrator.refresh_at 70     begins by itself when it is so full, in percent. 60 at first, or "off"
+kea refresh now 7                  begins now, as soon as the orchestrator in pane 7 rests
 kea refresh show                   what happens now, and how the last one went
 kea refresh stop 7                 ends it. The old conversation goes on
 kea refresh back 7                 opens the conversation from before the last refresh again
@@ -30,14 +31,16 @@ kea refresh back 7                 opens the conversation from before the last r
 3. **It takes the place of the old one** in pane 7. The role, the tasks, and what is half typed there stay, and the messages arrive.
 
 - **Say in your [rules for an orchestrator](agents.md#who-leads-the-work) that you want it,** such as: `The plugin "refresh" of Kea asks you to write down what is open, and a fresh conversation takes over your pane. Do it each time, without asking me.` The request comes from a plugin and not from you, so a careful agent can refuse it otherwise. Then the old conversation goes on.
+- **By itself,** it begins when the conversation is 60% full, or as full as [the settings](settings.md) of the computer say where the orchestrator runs. It looks every 20 seconds, so a change counts at once. After one that ended, in whatever way, also after `stop` and `back`, no other one begins by itself until the conversation was less full than that. Pi has none yet.
+- **You see it** in the header of the window while its project is in front: "Refreshes when it rests", and then "Refreshing".
 - **Until the third step nothing of the old one changes.** When something fails, it goes on, you get a notification that says why, and the messages arrive there. You get none when it worked.
 - **What you type goes to the old one,** which answers. Then the round begins again when it rests, so that the new one knows of it.
 - **After `back`,** the old conversation first gets a message that another one worked meanwhile, and that it must read the README and the tasks again. Messages that waited already go to the conversation that is there, before the change.
 - **Your phone stays connected.** Claude Code keeps its remote control when another conversation opens. If it ends, and [the project wants it](agents.md#follow-the-orchestrator-from-your-phone), Kea switches it on again, also after `back`, and says in the pane when it could not.
 - **It waits as long as the agent does not rest for 20 seconds.** A command in its background counts as work. After an Esc, Claude Code hears nothing until somebody types to it, and so the refresh waits too.
 - **A new start of the server ends nothing.** After a restart of the computer, the pane has the conversation that it had last.
-- **When the plugin itself is killed,** Kea does not start it again. Then messages wait for 10 minutes at most, and the hidden pane stays, until `kea plugin load refresh`: the refresh goes on from there.
-- **Any agent here can run these commands** for any orchestrator, as it can type into its pane. A plugin does not see who asks. So what it writes to the old conversation says which command somebody ran.
+- **When the plugin itself is killed,** Kea [starts it again](#when-it-is-broken), and the refresh goes on from there.
+- **Only the orchestrator itself and you** can begin, stop, or take back a refresh: you from outside of Kea, or in a pane without an agent. Another agent is refused. It is a guard against mistakes, because an agent can also type into panes.
 - **The plugin reads the file of the old conversation** in the folder of Claude Code, only to count its prompts. So it sees that something came after `ready`.
 
 ## Make one
@@ -96,7 +99,7 @@ export function greet({ who, times = 1, loud }: { who: string; times?: number; l
 `kea guide` has one line for all plugins that are on in the project of the pane: the names of the first 8, and how to see more. `kea plugin list` says what each is for, and `kea hello --help` shows all of one. For that, `plugin.json` can have two more things:
 
 - **`"help"`**, a longer text of at most 4 KiB, beside `"about"`.
-- **`"changes": true`** in a command that changes something, such as one that merges. Help and guide show the word. It is only information, and nothing checks it.
+- **`"changes": true`** in a command that changes something, such as one that merges. Help and guide show the word. A view does not run such a command [for a patch](#a-patch-line-by-line), and nothing else checks it.
 
 A plugin that is off in a project still runs. Only a call from a pane of that project is refused, with the command that turns it on.
 
@@ -125,6 +128,7 @@ type Kea = {
 		word?: { text: string; level?: "info" | "warning" | "error"; share?: number; about?: string },
 		of?: { project: number | string },
 	) => Promise<void>;
+	from: { pane?: number; far?: true };
 };
 
 export async function list({ repo }: { repo: string }, { run }: Kea) {
@@ -134,6 +138,7 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 }
 ```
 
+- **`from` is who called:** the number of the pane, with `far` when it is on another computer. It is `{}` for no pane, such as for you in the window or in a terminal outside of Kea. The system says it, not the caller.
 - **The line is the same text as in `plugin.json`.** When it is not there, the error has the line to paste.
 - **A word in `{ }` is what the plugin fills in:** one argument, not empty, and not with a `-` at its start. It must be a whole word: `--repo {repo}`, and not `--repo={repo}`. There is no shell, so `|` and `$HOME` mean nothing. Quotes keep words together.
 - **It runs outside the sandbox, as you,** with your login and the variables of a new pane. It starts in the folder of the pane that called, or else in your home. The plugin itself sees none of the variables, but all that the program prints. So a line that prints them shows them to it.
@@ -251,6 +256,9 @@ Kea's parts:
 | `<Menu>` | `name`, `filter`, `many` | `<Item>`, also in a `<Section>` or a `<List>` |
 | `<Card>` | `name` | all parts |
 | `<Key>` | `name`, `onPress` | nothing. It is not seen |
+| `<TextArea>` | `name`, `placeholder`, `onSubmit`, `autoFocus`, `plain` | nothing. It grows from 3 to 12 lines, then scrolls |
+| `<Markdown>` | | words: a text in Markdown |
+| `<Diff>` | [a patch, line by line](#a-patch-line-by-line) | `<Under>` |
 
 A design of your own:
 
@@ -271,6 +279,8 @@ A design of your own:
 - **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, or `"part"`, and with no number. One that does not exist is an error with its line.
 - **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
+- **A `<TextArea>` is for a longer text,** such as a review. Its text is kept as that of a `<Field>`. Enter makes a new line, and Ctrl+Enter, or Cmd+Enter on a Mac, is `onSubmit`: `onSubmit={() => call("send", { text: field("review") })}`. With `autoFocus` it takes the keys when it comes, such as after a press, if its pane has them and nobody writes. It takes 20,000 characters. The arguments of one call have 64 KB together.
+- **`<Markdown>{pull.body}</Markdown>`** looks as a text on the [Board](tasks.md): headings, lists, task lists, links, quotes, tables, and code with colours. The text can come from a stranger: no picture is loaded, only its words show, HTML shows as text and never runs, and only `http` and `https` links open, by a press. One has 20,000 letters at most.
 - **A view stays in its pane,** also with a menu or a card. It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
 - **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
@@ -301,7 +311,45 @@ A design of your own:
 - **`shortcut="r"`** on anything that one can press, or on a field, is a key that does what a click there does. `<Key name="v" onPress={…} />` is one for what has no part. It is one character. `j`, `k`, `q`, `g`, `G`, and Space are refused, because each view needs them. What the person set in `keys.toml` goes first, and while one types in a field, no such key works.
 - **`opens="repos"`** in the place of `onPress` opens the `<Menu>` or the `<Card>` with this name at that part. It turns over at the edge of the window, and stays inside its pane. Escape or a click beside it closes it, and the keys go back to where they were. Kea keeps what is open, so your view needs no variable for it.
 - **A `<Menu>`** closes with a choice, but not with `many`. With `filter`, one types and only the rows that match stay.
-- **A `<Card>`** stays until `close()`, from `@kea/view`, in an `onPress`. A field that stands first in it gets the keys at once, and Tab goes on to the next part. What one typed stays when it closes.
+- **A `<Card>`** stays until `close()`, from `@kea/view`, in an `onPress`. A field that stands first in it, or a `<TextArea autoFocus>`, gets the keys at once, and Tab goes on to the next part. What one typed stays when it closes.
+
+### A patch, line by line
+
+`<Diff>` shows a patch, such as that of `git diff` or `gh pr diff`, with the colours of your theme. The text of the patch is the answer of a command of the plugin, so an agent reads the same with `kea review patch 12`:
+
+```tsx
+<Diff
+	from="patch"
+	args={{ number: 12, commit }}
+	at={go}
+	viewed={viewed}
+	onFile={(file) => { shown = file; }}
+	onViewed={({ file, viewed }) => call("viewed", { file, viewed })}
+	onLines={(lines) => { writes = lines; }}
+>
+	{threads.map((thread) => (
+		<Under key={thread.id} file={thread.file} side={thread.side} line={thread.line}>
+			<Row>{thread.text}</Row>
+		</Under>
+	))}
+</Diff>
+```
+
+| Property | Is |
+| --- | --- |
+| `from`, `args` | the command that answers with the patch, and its arguments. Kea asks again only when one of them is another one, or after a load, so put into `args` what makes a patch new, such as the commit |
+| `unified`, `split` | one or two sides. Without them, two from 680 points on |
+| `at` | goes to `{ file, side, line }` when that is another one than before. Only `file` must be there. With another `n` in it, it goes to the same place again |
+| `viewed` | the files that somebody has read. They have a tick, and are folded |
+| `onViewed` | gets `{ file, viewed }` from the box in the head of a file. Without it, there is no box |
+| `onFile` | gets the file in view, for a list beside the diff. It cannot `call()`, because nobody pressed anything |
+| `onLines` | gets `{ file, side, from, to }` when somebody presses the `+` of a line, or Enter on it. They can choose several, by the numbers or with `J` and `K`. `fromSide` is there too when `from` is on the other side |
+
+- **`<Under file side line>`** has what stands in a card below a line: a conversation, or the field for a comment. `side` is `new` without it. One whose line is not in the patch is not shown. When a `<Field>` or a `<TextArea>` comes below lines that somebody just pressed, they can write in it at once.
+- **It takes the room that is left** in the pane, and scrolls by itself, so a `<Head scrolled>` does not come. It cannot stand in a `<Head>`, a `<Menu>`, or a `<Card>`. In a design of yours, what is around it needs `grow={1}` and `minH={0}`, as in `<row grow={1} minH={0}>`. A view has one `<Diff>`.
+- **The answer has at most 1 MB,** about 25,000 lines. The command must not have `"changes": true`, because nobody presses anything for it.
+- **Unchanged lines are folded.** They open when the patch has them (`git diff -U99999`). Else the row only says how many there are.
+- **The keys begin in the diff.** All that a list has works, and the names for the rest are in [`[list_keys]`](settings.md): the next change and file, more lines, fold, and viewed. Left and Right go to the other side. Down goes into the card below a line. Tab goes to what stands around the diff, and Esc back. One more Esc is that of the `<Head>`, or closes the page. A `shortcut` of yours works beside these keys, but not in their place.
 
 ## A page of its own
 
@@ -335,7 +383,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 ```
 
 - **When a command throws,** only that call fails, and the caller gets the message with its place.
-- **When the process ends or hangs,** the plugin is broken until the next `plugin load`. Kea never starts it again by itself.
+- **When the process ends or hangs,** Kea starts the plugin again, if it ran for a minute before. One that ends sooner is broken until the next `plugin load`.
 - **Right after a start of the server,** `kea hello greet` waits until the commands of all plugins are known, for at most 2 seconds. When a disk is slower, the answer is that there is no such command. Windows do not wait.
 - **To look at a value,** return it or throw it. What `console.log` prints goes nowhere.
 

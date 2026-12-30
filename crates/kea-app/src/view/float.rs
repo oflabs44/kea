@@ -7,7 +7,7 @@ use rune::{
 };
 
 use super::draw::{Drawing, key_of};
-use super::parts::{Does, Float, Is, any, first_ticked, float, matching};
+use super::parts::{Does, Float, Is, any, fields_for_keys, first_ticked, float, matching, spots};
 use super::{Event, Layer, Mark, View, Where, hovered, key};
 use crate::agent;
 use crate::draw::{floating, rgb};
@@ -264,9 +264,14 @@ impl Window {
             typed.focused = true;
             return self.hear(Hears::Filter(pane));
         }
-        let first = view.reached().first().map(|spot| spot.does);
-        if matches!(first, Some(Does::Types(_))) {
-            self.press_spot(pane, 0, tx);
+        // The one that asks for the keys, or else the first part when it is a field.
+        let wants = fields_for_keys(&open.float.children).first().copied();
+        let is_it = |does| matches!(does, Does::Types { name, .. } if Some(name) == wants);
+        let spots = spots(&open.float.children);
+        let first = matches!(spots.first(), Some(own) if matches!(own.does, Does::Types { .. }));
+        let nth = spots.iter().position(|spot| is_it(spot.does));
+        if let Some(nth) = nth.or(first.then_some(0)) {
+            self.press_spot(pane, nth, tx);
         }
     }
 

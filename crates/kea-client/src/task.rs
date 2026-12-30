@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kea_protocol::client::{
-    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, Picked, Piece, Query, RequestId,
-    StreamId, Tell, Turn,
+    ALIVE_EVERY, ALIVE_MISSED, Ask, Changed, Event, FromServer, ImageStep, Picked, Piece, Query,
+    RequestId, StreamId, Tell, Turn,
 };
 use kea_protocol::client::{encode_input, read_result};
 use kea_protocol::frame::{self, TooLong};
@@ -94,6 +94,14 @@ impl Default for Turns {
     }
 }
 
+pub struct ImageSteps(pub broadcast::Sender<ImageStep>);
+
+impl Default for ImageSteps {
+    fn default() -> ImageSteps {
+        ImageSteps(broadcast::Sender::new(16))
+    }
+}
+
 /// What the task and the handles share.
 #[derive(Default)]
 pub struct Shared {
@@ -104,6 +112,8 @@ pub struct Shared {
     pub silent: watch::Sender<bool>,
     /// Where the server wants the window to go.
     pub shows: watch::Sender<Option<Goes>>,
+    /// What a command wants of the large image in the window.
+    pub images: ImageSteps,
     /// Why the connection ended.
     end: OnceLock<End>,
 }
@@ -521,6 +531,8 @@ impl Task {
             Event::OpensLink { stream, url } => self.wish(stream, Wish::Link(url)),
             // An error: nobody follows them.
             Event::Turn(turn) => drop(self.shared.turns.0.send(turn)),
+            // An error: no window follows them.
+            Event::ShowsImage(step) => drop(self.shared.images.0.send(step)),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(Goes::Tab(tab)))),
             Event::Page { page } => drop(self.shared.shows.send_replace(Some(Goes::Page(page)))),
             Event::Over {

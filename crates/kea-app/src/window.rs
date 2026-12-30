@@ -28,11 +28,13 @@ use rune::{
     KeyboardDispatch, Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx,
     WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
+use rune_kit_core::diff::DiffState;
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
 use crate::about::{self, About};
 use crate::agent::{self, DOT, Files, Sign};
+use crate::bottom::Bottom;
 use crate::call::{self, Call};
 use crate::choice::{self, Does, Empty};
 use crate::closing::{self, Closes, Closing};
@@ -48,6 +50,7 @@ use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders, PickedFor};
 use crate::follow::{self, Kept};
 use crate::footer::{self, Says};
+use crate::gallery::Gallery;
 use crate::ground;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
@@ -67,10 +70,10 @@ use crate::plugin_page::{PageId, PluginPage};
 use crate::running::{Running, What};
 use crate::search::{self, Search};
 use crate::shortcuts::{self, InList, Keys, Read, Runs};
-use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Waiting};
+use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Standing, Waiting};
 use crate::tasks::Tasks;
 use crate::team::{self, LEAD};
-use crate::terminal::{Mouse, Shows, Terminal};
+use crate::terminal::{Mouse, Shows, Terminal, Took};
 use crate::theme::{FONTS, Theme, look};
 use crate::tools::{self, Names, Tool};
 use crate::view::{View, Where, in_pane};
@@ -179,6 +182,7 @@ const POINTS: WakeKey = WakeKey::new(4);
 const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
+const BOTTOM: WakeKey = WakeKey::new(8);
 
 pub struct Window {
     /// This one first.
@@ -188,8 +192,9 @@ pub struct Window {
     kept_of: Vec<MachineId>,
     pub theme: Theme,
     shown: Shown,
-    /// The project at the bottom of the sidebar that is open: only while the person is there.
-    open: Option<On<ProjectId>>,
+    bottom: Bottom,
+    /// The mouse is over the sidebar, and the person did not type since it moved there.
+    is_at_sidebar: bool,
     /// Of the project that the person drags in the sidebar, while it would move.
     pub landing: Option<(ProjectKey, Landing)>,
     /// The same, of a drag that ended because the keys went, and when.
@@ -247,9 +252,11 @@ pub struct Window {
     moving: Moving,
     pub renamed: Renamed,
     /// The panes of the tab that have a terminal or an editor.
-    running: Vec<Running>,
+    pub running: Vec<Running>,
     /// Those that this window showed, also in other tabs.
     pub views: Vec<View>,
+    /// For a view that has none any more.
+    pub no_diff: DiffState,
     /// Those that a server has, or had.
     pub plugin_pages: Vec<PluginPage>,
     pub view_numbers: u64,
@@ -463,6 +470,8 @@ pub enum Hears {
     NewProject(Box<NewProject>),
     /// The question before something closes for good, over the window too.
     Closing(Box<closing::Asks>),
+    /// An image of a pane, large over the window.
+    Gallery(Box<Gallery>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -715,6 +724,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         }
     }
     is_new |= s.goes(tx);
+    is_new |= s.look_at_gallery(now, tx);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
@@ -775,6 +785,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     }
     let was_slow = std::mem::replace(&mut s.is_slow, connects && now >= SLOW);
     is_new |= s.look_at_done();
+    is_new |= s.look_at_bottom(now, tx);
     let (came, next) = s.needs.look(&s.machines, now);
     is_new |= came;
     if let Some(next) = next {
@@ -895,6 +906,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .radius(round::CONTROL)
             .padding(10.0, 7.0),
     );
+    // When a field goes away, the keys are for the pane, not for what stands beside the field.
+    cx.no_focus_rescue();
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
@@ -904,7 +917,14 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
     let has_sidebar = area.x > 0.0;
     let mut card = None;
     let sidebar = has_sidebar.then(|| {
-        let listed = sidebar::listed(&s.machines, s.focus(), s.open, &s.seen, s.is_slow, s.time);
+        let listed = sidebar::listed(
+            &s.machines,
+            s.focus(),
+            &s.bottom,
+            &s.seen,
+            s.is_slow,
+            s.time,
+        );
         let about = about::Card {
             machines: &s.machines,
             rows: &listed.rows,
@@ -939,6 +959,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         });
         let edge = ground::edged(edge, [false, true, false, false], &own);
         let ground = at(place).fill(rgb(own.sidebar)).child(sidebar.view(&own));
+        let ground = ground
+            .on_hover_change(|s: &mut Window, is_there, _: &mut Tx| s.is_at_sidebar = is_there);
         [ground, edge]
     });
     let shows = Shows {
@@ -966,6 +988,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
         Hears::Closing(asks) => Some(asks.view((w, h), theme)),
+        Hears::Gallery(gallery) => {
+            let (scale, trailing) = (
+                s.size.map_or(1.0, |(_, scale)| scale),
+                cx.chrome_insets().trailing,
+            );
+            Some(gallery.view((w, h), scale, trailing, cx.is_reduced_motion(), theme))
+        }
     };
     let own = &s.said;
     // Not over the cards of the pane in the same corner.
@@ -1185,6 +1214,10 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         // The system still gets its own, such as Cmd+Q.
         return !event.mods.logo;
     }
+    if matches!(s.hears, Hears::Gallery(_)) {
+        s.key_in_gallery(event, tx);
+        return !event.mods.logo;
+    }
     let press = Press {
         event,
         is_repeat: tx.key_repeat(),
@@ -1216,7 +1249,8 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         | Hears::Field(..)
         | Hears::Filter(_)
         | Hears::NewProject(_)
-        | Hears::Closing(_) => Leader::Off,
+        | Hears::Closing(_)
+        | Hears::Gallery(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
@@ -1323,7 +1357,8 @@ impl Window {
             theme: Theme::new(&settings.now, colours.now.clone()),
             colours,
             shown,
-            open: None,
+            bottom: Bottom::default(),
+            is_at_sidebar: false,
             landing: None,
             cut: None,
             glides: false,
@@ -1344,6 +1379,7 @@ impl Window {
             renamed: Renamed::No,
             running: Vec::new(),
             views: Vec::new(),
+            no_diff: DiffState::default(),
             plugin_pages: Vec::new(),
             view_numbers: 0,
             is_by_key: false,
@@ -1376,7 +1412,7 @@ impl Window {
     }
 
     /// The same as its ID.
-    fn at(&self) -> Option<On<TabId>> {
+    pub fn at(&self) -> Option<On<TabId>> {
         self.tab().map(|tab| self.shown.machine().on(tab.id))
     }
 
@@ -2042,7 +2078,8 @@ impl Window {
             | Hears::Field(..)
             | Hears::Filter(_)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -2200,7 +2237,8 @@ impl Window {
             | Hears::Field(..)
             | Hears::Filter(_)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => {}
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => {}
         }
     }
 
@@ -2288,11 +2326,7 @@ impl Window {
         let focus = self.focus();
         let mut order = self.project_places();
         let before = std::mem::replace(&mut self.machines[at.0].server, server);
-        // One that left the bottom comes back there as one row.
-        let open = self.open.and_then(|open| self.block_of(open));
-        if !open.is_some_and(|block| block.section == Section::Bottom) {
-            self.open = None;
-        }
+        self.shut_bottom();
         // One that comes or goes changes no order.
         let mut after = self.project_places();
         after.retain(|(_, key)| order.iter().any(|(_, one)| one == key));
@@ -2390,8 +2424,8 @@ impl Window {
     fn went(&mut self, now: f64) {
         // Another one at the bottom is one row again.
         let block = self.block_in_front();
-        let block = block.filter(|block| block.section == Section::Bottom);
-        self.open = block.map(|block| block.head());
+        let block = block.filter(|block| block.stands == Standing::Bottom);
+        self.bottom.open = block.map(|block| block.head());
         if let Some(empty) = &mut self.empty {
             empty.does.went(now);
         }
@@ -2726,8 +2760,10 @@ impl Window {
             return;
         }
         // What is typed while the box is open is for nobody else.
-        if matches!(self.hears, Hears::NewProject(_) | Hears::Closing(_))
-            && !matches!(did, Did::Chose(_))
+        if matches!(
+            self.hears,
+            Hears::NewProject(_) | Hears::Closing(_) | Hears::Gallery(_)
+        ) && !matches!(did, Did::Chose(_))
         {
             return;
         }
@@ -3136,6 +3172,7 @@ impl Window {
                 | Hears::Filter(_)
                 | Hears::NewProject(_)
                 | Hears::Closing(_)
+                | Hears::Gallery(_)
         ) {
             return true;
         }
@@ -3274,7 +3311,8 @@ impl Window {
             | Hears::Field(..)
             | Hears::Filter(_)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -3345,7 +3383,8 @@ impl Window {
             | Hears::Field(..)
             | Hears::Filter(_)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -3496,7 +3535,8 @@ impl Window {
             | Hears::Field(..)
             | Hears::Filter(_)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -3709,6 +3749,7 @@ impl Window {
     /// The mouse or the keys came to a row of the sidebar, or left it.
     pub fn peek(&mut self, row: About, is_there: bool, tx: &mut Tx) {
         let now = tx.clock();
+        self.is_at_sidebar |= is_there;
         match is_there {
             true => self
                 .peek
@@ -4085,12 +4126,12 @@ impl Window {
             Action::ProjectDown => self.shift_project(1),
             Action::ProjectBottom => {
                 let block = self.block_in_front();
-                if let Some((section, key)) =
-                    block.and_then(|block| Some((block.section, block.key()?)))
+                if let Some((stands, key)) =
+                    block.and_then(|block| Some((block.stands, block.key()?)))
                 {
-                    let other = match section {
-                        Section::List => Section::Bottom,
-                        Section::Bottom => Section::List,
+                    let other = match stands {
+                        Standing::List | Standing::Up => Section::Bottom,
+                        Standing::Bottom => Section::List,
                     };
                     self.move_project(&key, Landing::Into(other));
                 }
@@ -4121,17 +4162,48 @@ impl Window {
     }
 
     /// The projects of the sidebar, in its order.
-    fn project_places(&self) -> Vec<(Section, ProjectKey)> {
-        let blocks = sidebar::blocks(&self.machines).into_iter();
-        let places = blocks.filter_map(|block| Some((block.section, block.key()?)));
+    fn project_places(&self) -> Vec<(Standing, ProjectKey)> {
+        let blocks = sidebar::standing(&self.machines, &self.bottom).into_iter();
+        let places = blocks.filter_map(|block| Some((block.stands, block.key()?)));
         places.collect()
     }
 
-    /// Those of one section.
-    fn keys_in(&self, section: Section) -> Vec<ProjectKey> {
+    /// Those that stand there.
+    fn keys_in(&self, stands: Standing) -> Vec<ProjectKey> {
         let places = self.project_places().into_iter();
-        let own = places.filter(|(one, _)| *one == section);
+        let own = places.filter(|(one, _)| *one == stands);
         own.map(|(_, key)| key).collect()
+    }
+
+    fn standing_of(&self, project: &ProjectKey) -> Option<Standing> {
+        let mut places = self.project_places().into_iter();
+        places.find_map(|(stands, key)| (key == *project).then_some(stands))
+    }
+
+    /// Those at the bottom come up and go back: see [`Bottom`]. Gives whether one did.
+    fn look_at_bottom(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let front = self.block_in_front().and_then(|block| block.key());
+        let is_held = self.is_at_sidebar && self.has_sidebar
+            || tx.active_app_drag().is_some()
+            || matches!(self.hears, Hears::Name(_));
+        let (moved, next) = (self.bottom).look(&self.machines, front.as_ref(), is_held, now);
+        if let Some(next) = next {
+            tx.wake_at_key(BOTTOM, next);
+        }
+        if moved {
+            self.shut_bottom();
+            self.glides = true;
+            tx.animated();
+        }
+        moved
+    }
+
+    /// One that left the bottom comes back there as one row.
+    fn shut_bottom(&mut self) {
+        let open = self.bottom.open.and_then(|open| self.block_of(open));
+        if !open.is_some_and(|block| block.stands == Standing::Bottom) {
+            self.bottom.open = None;
+        }
     }
 
     /// The project of the shown tab, as the sidebar has it.
@@ -4141,7 +4213,7 @@ impl Window {
     }
 
     fn block_of(&self, project: On<ProjectId>) -> Option<Block<'_>> {
-        let mut blocks = sidebar::blocks(&self.machines).into_iter();
+        let mut blocks = sidebar::standing(&self.machines, &self.bottom).into_iter();
         blocks.find(|block| block.has(project))
     }
 
@@ -4150,10 +4222,10 @@ impl Window {
         let Some(block) = self.block_of(project) else {
             return;
         };
-        let (key, is_folded) = (block.key(), block.is_folded(self.open));
-        match (block.section, key) {
+        let (key, is_folded) = (block.key(), block.is_folded(self.bottom.open));
+        match (block.stands.section(), key) {
             (Section::Bottom, key) => {
-                self.open = is_folded.then_some(project);
+                self.bottom.open = is_folded.then_some(project);
                 // The bottom can be too low for all that opens there.
                 if let Some(key) = key {
                     tx.scroll_into_view(sidebar::place_of(&key));
@@ -4185,26 +4257,35 @@ impl Window {
         drop(self.want(command.into(), HERE, args, failed));
     }
 
-    /// Where a project lands that somebody holds there. `is_below`: over the lower half of another one.
+    /// Where a project lands that somebody holds there. `is_below`: over the lower half of another one. One that is up
+    /// has no place of its own in the list, so what is held over it lands at the end of the others.
     pub fn lands(&self, project: &ProjectKey, over: &HeldOver, is_below: bool) -> Option<Landing> {
-        let (section, all, to) = match over {
-            HeldOver::End(section) => {
-                let all = self.keys_in(*section);
-                let end = all.len();
-                (*section, all, end)
-            }
-            HeldOver::Project(other) => {
-                let mut places = self.project_places().into_iter();
-                let (section, _) = places.find(|(_, key)| key == other)?;
-                let all = self.keys_in(section);
-                let at = all.iter().position(|key| key == other)?;
-                (section, all, at + usize::from(is_below))
-            }
+        let (stands, other) = match over {
+            HeldOver::End(Section::List) => (Standing::List, None),
+            HeldOver::End(Section::Bottom) => (Standing::Bottom, None),
+            HeldOver::Project(other) => match self.standing_of(other)? {
+                Standing::Up => (Standing::List, None),
+                stands => (stands, Some(other)),
+            },
         };
-        Landing::new((section, &all), project, to)
+        let all = self.keys_in(stands);
+        let at = other.and_then(|other| all.iter().position(|key| key == other));
+        let to = at.map_or(all.len(), |at| at + usize::from(is_below));
+        // It is there already.
+        let stays = stands == Standing::List && to == all.len();
+        if stays && self.standing_of(project) == Some(Standing::Up) {
+            return None;
+        }
+        Landing::new((stands.section(), &all), project, to)
     }
 
-    pub fn move_project(&self, project: &ProjectKey, landing: Landing) {
+    pub fn move_project(&mut self, project: &ProjectKey, landing: Landing) {
+        let is_back = match &landing {
+            Landing::Into(section) => *section == Section::Bottom,
+            Landing::Before(other) | Landing::After(other) => {
+                self.standing_of(other) == Some(Standing::Bottom)
+            }
+        };
         let (to, value) = match landing {
             Landing::Before(next) => ("before", json!(next)),
             Landing::After(last) => ("after", json!(last)),
@@ -4213,6 +4294,9 @@ impl Window {
         };
         let args = Map::from_iter([(to.to_owned(), value)]);
         self.change_project("project.move", project, args);
+        if is_back {
+            self.bottom.put(project);
+        }
     }
 
     /// Drops the project also where the desktop takes the keys for a moment when somebody lets go, as Sway does: Rune
@@ -4227,19 +4311,18 @@ impl Window {
         }
     }
 
-    /// Moves the project of the shown tab by one place in its section.
-    fn shift_project(&self, by: isize) {
+    /// Moves the project of the shown tab by one place among those that stand there.
+    fn shift_project(&mut self, by: isize) {
         let block = self.block_in_front();
-        let Some((section, key)) = block.and_then(|block| Some((block.section, block.key()?)))
-        else {
+        let Some((stands, key)) = block.and_then(|block| Some((block.stands, block.key()?))) else {
             return;
         };
-        let all = self.keys_in(section);
+        let all = self.keys_in(stands);
         let at = all.iter().position(|one| *one == key);
         // The place after the next one is two further on.
         let to = at.and_then(|at| at.checked_add_signed(if by < 0 { by } else { by + 1 }));
         let to = to.filter(|to| *to <= all.len());
-        if let Some(landing) = to.and_then(|to| Landing::new((section, &all), &key, to)) {
+        if let Some(landing) = to.and_then(|to| Landing::new((stands.section(), &all), &key, to)) {
             self.move_project(&key, landing);
         }
     }
@@ -4443,6 +4526,7 @@ impl Window {
             }
             tx.hold_frame(ANSWER);
             self.typed_at = now;
+            self.is_at_sidebar = false;
         }
     }
 
@@ -4620,11 +4704,15 @@ impl Window {
         let Some(What::Terminal(terminal)) = self.what(pane) else {
             return;
         };
-        let (step, text) = terminal.drag(&mouse, cell, now);
-        if let Some(text) = text {
-            tx.copy(text.clone());
-            // Where the system has such a clipboard, as on Linux. The middle button pastes it.
-            tx.offer_primary_selection(move |_: &Window| text.clone());
+        let (step, took) = terminal.drag(&mouse, cell, now);
+        match took {
+            Some(Took::Text(text)) => {
+                tx.copy(text.clone());
+                // Where the system has such a clipboard, as on Linux. The middle button pastes it.
+                tx.offer_primary_selection(move |_: &Window| text.clone());
+            }
+            Some(Took::Image(name)) if !drag.cancelled() => self.open_image(pane, name, now),
+            Some(Took::Image(_)) | None => {}
         }
         if let Some(next) = step.next {
             tx.wake_at(next);
@@ -5034,7 +5122,7 @@ impl Window {
                 Hears::Field(of, name) if *of == in_pane(id) => Some(&name[..]),
                 _ => None,
             };
-            Some(body.child(view?.view(is_active, typing, theme)))
+            Some(body.child(view?.view(self, is_active, typing, theme)))
         });
         let over = self.over(pane);
         let waits = self.order.says().filter(|_| is_active);
@@ -5246,7 +5334,9 @@ pub mod tests {
     use crate::pane::Half;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
+    use crate::view::diff::Holds;
     use kea_client::{Axis, Cause, Computer, HiddenPane, Level, ProjectId, Reason, Refused};
+    use rune_kit_core::diff::{LineRef, Side};
     use tokio::sync::{mpsc, watch};
 
     fn no() -> Refused {
@@ -5628,6 +5718,8 @@ pub mod tests {
             let Value::Object(result) = result else {
                 panic!("{result}")
             };
+            // The window waits for no answer to what it only tells.
+            self.waits.retain(|wait| !wait.is_closed());
             self.waits.pop().unwrap().send(Ok(result)).unwrap();
             self.frame();
         }
@@ -5710,6 +5802,81 @@ pub mod tests {
         fake.frame();
         fake.frame();
         assert_eq!(kinds(&typed(&mut fake)), [(press, false), (release, true)]);
+    }
+
+    #[test]
+    fn a_click_on_an_image_opens_it_and_a_drag_there_is_for_the_program() {
+        let mut fake = Fake::new(1, pane(1));
+        let one = HERE.on(PaneId(1));
+        let Some(What::Terminal(terminal)) = fake.window.state.what(one) else {
+            panic!("no terminal");
+        };
+        // The program has the mouse, and shows a red pixel over the whole pane.
+        terminal.has_cells();
+        terminal.writes(
+            "\x1b[?1002h\x1b[?1006h\x1b[H\x1b_Ga=T,q=2,f=32,s=1,v=1,c=60,r=20;/wAA/w==\x1b\\",
+        );
+        fake.frame();
+        fake.frame();
+        fake.heard();
+        let red = kea_term::Image {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 0, 0, 255],
+        };
+        let red = red.name().to_string();
+        let says = |fake: &Fake| {
+            let all = fake.window.elements().into_iter();
+            let mut labels = all.filter(|one| !one.exiting).filter_map(|one| one.label);
+            labels.find(|label| label.starts_with("Image"))
+        };
+        let at = (150.0, 150.0);
+        fake.mouse(at, at);
+        assert_eq!(fake.called(), [("image.list", json!({ "pane": 1 }))]);
+        assert_eq!(says(&fake).as_deref(), Some("Image"));
+        let beside =
+            |n: u64, name: &str| json!({ "number": n, "image": name, "width": 1, "height": 1 });
+        let all = [
+            beside(1, &"1".repeat(32)),
+            beside(2, &red),
+            beside(3, &"3".repeat(32)),
+        ];
+        fake.did(json!({ "images": all }));
+        assert_eq!(says(&fake).as_deref(), Some("Image 2 of 3"));
+        // At the end, it stays there.
+        for (key, shown) in [
+            (rune::Key::Right, "Image 3 of 3"),
+            (rune::Key::Right, "Image 3 of 3"),
+            (rune::Key::Left, "Image 2 of 3"),
+        ] {
+            fake.system_key(key);
+            assert_eq!(says(&fake).as_deref(), Some(shown));
+        }
+        fake.press("Previous image");
+        assert_eq!(says(&fake).as_deref(), Some("Image 1 of 3"));
+        fake.writes("ls");
+        fake.types("ls");
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(says(&fake), None);
+        assert_eq!(fake.typed_into(), [0; 0], "the program heard nothing");
+        // Beside the image, a click closes it too. Not the second half of a double click.
+        fake.mouse(at, at);
+        let corner = (10.0, 640.0);
+        fake.mouse(corner, corner);
+        assert!(says(&fake).is_some());
+        fake.waits_for(choice::UNREAD);
+        fake.mouse(corner, corner);
+        assert_eq!(says(&fake), None);
+        fake.types("a");
+        assert_eq!(fake.typed_into(), [1]);
+
+        fake.mouse(at, (300.0, 150.0));
+        assert_eq!(says(&fake), None);
+        let heard = fake.heard().remove(0).2;
+        let events: Vec<_> = heard.split('\x1b').skip(1).collect();
+        assert_eq!(events.len(), 3, "a press, a move, and a release: {heard:?}");
+        assert!(events[0].starts_with("[<0;") && events[0].ends_with('M'));
+        assert!(events[2].ends_with('m'));
     }
 
     #[test]
@@ -5853,6 +6020,217 @@ pub mod tests {
         fake.frame();
     }
 
+    const PATCH: &str = "\
+diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,3 +1,3 @@
+ one
+-two
++2
+ three
+diff --git a/b.ts b/b.ts
+new file mode 100644
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,2 @@
++first
++second
+";
+
+    const REVIEW: &str = r#"import { Button, call, Diff, field, Field, setField, Text, Under } from "@kea/view";
+let writes = null;
+let shown = "";
+let go = undefined;
+export const render = (viewed) => <><Text>{shown}</Text><Button onPress={() => { go = { file: "b.ts", line: 2 }; }}>Go</Button>
+<Diff unified from="patch" args={{ number: 12 }} at={go} viewed={viewed ?? []} onFile={(file) => { shown = file; }}
+  onViewed={(one) => call("viewed", one)} onLines={(lines) => { writes = lines; }}>
+  {writes && <Under file={writes.file} side={writes.side} line={writes.to}>
+    <Field name="say" onEnter={() => { call("comment", { ...writes, say: field("say") }); setField("say", ""); writes = null; }} /></Under>}
+</Diff></>;"#;
+
+    /// What the view told its plugin with the last press.
+    fn pressed(fake: &mut Fake) -> Option<(String, Value)> {
+        let mut called = fake.called().into_iter();
+        let press = called.rfind(|(name, _)| *name == "plugin.press")?;
+        let args = serde_json::from_str(press.1["args"].as_str()?).unwrap();
+        Some((press.1["command"].as_str()?.to_owned(), args))
+    }
+
+    /// The patch is the answer of a command, and all that one does in it reaches the plugin by the keys alone.
+    #[test]
+    fn a_view_shows_a_patch_and_hears_which_lines_somebody_chose() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        let called = fake.called();
+        let asked = called.iter().find(|(name, _)| *name == "plugin.answer");
+        let expected = json!({"pane": 1, "command": "patch", "args": "{\"number\":12}"});
+        assert_eq!(asked.unwrap().1, expected);
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        assert_eq!(
+            words_of(&mut fake),
+            "a.ts\n[Go]\n[diff: the answer of patch {\"number\":12}]"
+        );
+
+        // From "one" down to "2": the line that is gone, and the new one.
+        fake.presses("jjJ");
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        // The field below it has the keys now.
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.writes("Why?");
+        fake.system_key(rune::Key::Enter);
+        let lines = json!({"file": "a.ts", "side": "new", "from": 2, "to": 2, "fromSide": "old", "say": "Why?"});
+        assert_eq!(pressed(&mut fake), Some(("comment".to_owned(), lines)));
+
+        // The field is gone, and the keys move in the lines again.
+        fake.frame();
+        fake.presses("j");
+        let cursor = fake.window.state.diff(in_pane(HERE.on(PaneId(1)))).cursor();
+        assert_eq!(cursor.unwrap().at, LineRef::new(Side::New, 3));
+
+        // Tab goes to what stands around it, and to a line from there.
+        fake.gets(rune::Key::Tab, false);
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.writes("!");
+        fake.system_key(rune::Key::Enter);
+        let lines = json!({"file": "b.ts", "side": "new", "from": 2, "to": 2, "say": "!"});
+        assert_eq!(pressed(&mut fake), Some(("comment".to_owned(), lines)));
+
+        // A file that somebody read is folded.
+        fake.frame();
+        fake.presses("jv");
+        fake.frame();
+        let one = json!({"file": "b.ts", "viewed": true});
+        assert_eq!(pressed(&mut fake), Some(("viewed".to_owned(), one)));
+        assert_eq!(drawn(&fake, "added line 1: first").len(), 1);
+        has_view(&mut fake, 7, 1);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 1, "state": "[\"b.ts\"]"}));
+        fake.frame();
+        fake.frame();
+        assert_eq!(drawn(&fake, "added line 1: first"), []);
+
+        // The same with the mouse: the button comes at the line below it.
+        let [x, y, w, h] = drawn(&fake, "removed line 2: two")[0].0;
+        fake.window.pointer_move(x + w / 2.0, y + h / 2.0);
+        fake.frame();
+        // Each line has one, and one sees only this.
+        let mut all = drawn(&fake, "Comment on this line").into_iter();
+        let ([x, y, w, h], _) = all.find(|(at, _)| (y..y + h).contains(&at[1])).unwrap();
+        let at = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(at, at);
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.system_key(rune::Key::Enter);
+        let (_, says) = pressed(&mut fake).unwrap();
+        assert_eq!(
+            (&says["file"], &says["side"], &says["from"]),
+            (&json!("a.ts"), &json!("old"), &json!(2))
+        );
+    }
+
+    #[test]
+    fn a_page_shows_a_patch_and_escape_first_goes_back_in_it() {
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        fake.frame();
+        turns_page(&mut fake);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        let called = fake.called();
+        let asked = called.iter().find(|(name, _)| *name == "plugin.answer");
+        let expected = json!({"plugin": "pulls", "command": "patch", "args": "{\"number\":12}"});
+        assert_eq!(asked.unwrap().1, expected);
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        assert_eq!(drawn(&fake, "removed line 2: two").len(), 1);
+
+        fake.presses("jJ");
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
+    #[test]
+    fn a_diff_has_its_keys_beside_those_of_a_head_and_a_card() {
+        let code = r#"import { Button, call, Card, Diff, Head, Key, Text, TextArea } from "@kea/view";
+let did = "";
+export const render = () => <>
+<Head onBack={() => { did += "<"; }}><Text>Top</Text><Button shortcut="r" opens="review">Review</Button></Head>
+<Key name="v" onPress={() => { did += "v"; }} /><Key name="w" onPress={() => { did += "w"; }} />
+<Text>did {did}</Text><Button onPress={() => { did += "b"; }}>Beside</Button>
+<Diff unified from="patch" onViewed={(one) => call("viewed", one)} />
+<Card name="review"><Text>Your review</Text><TextArea name="words" autoFocus onSubmit={() => { did += "s"; }} /></Card></>;"#;
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        fake.frame();
+        turns_page(&mut fake);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        let cursor = |fake: &Fake| {
+            let view = fake.window.state.focused_view().unwrap();
+            fake.window.state.diff(view).cursor().map(|line| line.at)
+        };
+        // A key of the diff goes before the same one of the plugin.
+        fake.presses("jv");
+        fake.frame();
+        let one = json!({"file": "a.ts", "viewed": true});
+        assert_eq!(pressed(&mut fake), Some(("viewed".to_owned(), one)));
+        fake.presses("jw");
+        let at = cursor(&fake);
+        assert!(at.is_some());
+
+        // In the card, no key is one of the diff.
+        fake.presses("r");
+        fake.frame();
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.writes("jv");
+        fake.system_key(rune::Key::Enter);
+        fake.writes("]");
+        fake.frame();
+        assert!(words_of(&mut fake).contains("Open: review\nYour review\nwords: [jv\n]]"));
+        assert_eq!(cursor(&fake), at);
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+
+        // Tab goes to what is around the diff. Escape goes back to the lines, and only then to where the head says.
+        fake.gets(rune::Key::Tab, false);
+        fake.gets(rune::Key::Enter, false);
+        fake.system_key(rune::Key::Escape);
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        let says = words_of(&mut fake);
+        assert!(says.contains("did wb<\n"), "{says}");
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+    }
+
+    #[test]
+    fn a_view_says_why_there_is_no_patch() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        fake.refuses();
+        fake.frame();
+        let says = words_of(&mut fake);
+        assert!(says.contains("The diff: "), "{says}");
+    }
+
     /// What the window told the server last of the view.
     fn told_words(fake: &mut Fake) -> Option<Value> {
         let called = fake.called();
@@ -5935,6 +6313,49 @@ export const render = () => <><Field name="find" onEnter={() => { call("add", { 
         fake.presses("j");
         assert_eq!(fake.window.state.views[0].spot(), 1);
         assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+    }
+
+    #[test]
+    fn a_text_area_in_a_view_takes_lines_and_submits_them_all() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r##"import { call, field, Markdown, TextArea } from "@kea/view";
+let open = false;
+export const save = () => ({ open });
+export const restore = (old) => { open = old.open; };
+export const render = () => <><box w={300} h={20} onPress={() => { open = true; }} />
+{open && <TextArea name="review" autoFocus onSubmit={() => call("send", { text: field("review") })} />}
+<Markdown>{"# Head\n\n- [x] done"}</Markdown></>;"##;
+        let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
+        fake.did(gives(7));
+        fake.frame();
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        // The press opened it, and it has the keys by itself.
+        fake.frame();
+        fake.writes("a");
+        fake.system_key(rune::Key::Enter);
+        fake.writes("b");
+        fake.frame();
+        let words = "review: [a\nb]\n# Head\n\n- [x] done";
+        assert_eq!(told_words(&mut fake).unwrap()["words"], words);
+
+        // A new version of the view takes nothing of it away.
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8));
+        fake.frame();
+        fake.writes("c");
+        fake.window.key(KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::NONE
+            },
+        });
+        fake.frame();
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(pressed.unwrap().1["args"], "{\"text\":\"a\\nbc\"}");
     }
 
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
@@ -6289,12 +6710,12 @@ const turn = (name) => { if (!on.delete(name)) on.add(name); };
 export const render = () => <>
 <Head onBack={() => { did += "<"; }}><Text>Top</Text><Button shortcut="r" opens="review">Review</Button></Head>
 <Head scrolled><Text>Further down</Text></Head>
-<Button key="open" shortcut="o" opens="repos">Repositories</Button>
-<Item key="row" shortcut="n" onPress={() => { did += "n"; }}><Text>Row</Text></Item>
+<Button shortcut="o" opens="repos">Repositories</Button>
+<Item shortcut="n" onPress={() => { did += "n"; }}><Text>Row</Text></Item>
 <Key name="v" onPress={() => { did += "v"; }} />
 <box w={50} h={3000} />
 <Item key="end"><Text>did {did}</Text></Item>
-<Menu name="repos" filter="Find" many>{["shop", "blog", "books"].map((name) => <Item key={name} ticked={on.has(name)} onPress={() => turn(name)}><Text>{name}</Text></Item>)}</Menu>
+<Menu name="repos" filter="Find" many>{["shop", "guide", "books"].map((name) => <Item key={name} ticked={on.has(name)} onPress={() => turn(name)}><Text>{name}</Text></Item>)}</Menu>
 <Card name="review"><Field name="words" /><Button onPress={() => { call("review", { text: field("words") }); close(); }}>Submit</Button></Card></>;"#;
 
     #[test]
@@ -6322,9 +6743,9 @@ export const render = () => <>
         assert!(is_free(&fake));
 
         // A click beside it closes it too, and does nothing else.
-        fake.press("view-0-1/open");
+        fake.press("view-0-1-0");
         assert!(!is_free(&fake));
-        fake.press("view-0-1/row");
+        fake.press("view-0-1-1");
         fake.frame();
         assert_eq!(words_of(&mut fake), closed);
         assert!(is_free(&fake));
@@ -6959,7 +7380,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
-    fn a_long_title_of_a_task_goes_on_in_a_new_line_before_the_buttons() {
+    fn a_long_title_of_a_task_goes_on_in_a_new_line_below_the_buttons() {
         let mut fake = Fake::new(1, pane(1));
         let title = "a title of many words ".repeat(12);
         let on = json!({ "for": "outside", "title": "an answer" });
@@ -6969,7 +7390,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         fake.frame();
         let all = fake.window.elements();
         let more = all.iter().find(|one| one.key.as_deref() == Some("more"));
-        let more = more.unwrap().rect[0];
+        let more = more.unwrap().rect;
         // Right of the list.
         let is_it = |one: &&rune::ElementInfo| {
             let says = one.text.as_deref().unwrap_or_default();
@@ -6978,7 +7399,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         let title = all.iter().find(is_it).unwrap().rect;
         // Words that stay in one line go on over the end of their place.
         assert!(title[3] > 30.0, "{title:?}");
-        assert!(title[0] + title[2] < more, "{title:?} of {more}");
+        assert!(title[1] > more[1] + more[3], "{title:?} of {more:?}");
     }
 
     #[test]
@@ -8267,7 +8688,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 | Hears::Field(..)
                 | Hears::Filter(_)
                 | Hears::NewProject(_)
-                | Hears::Closing(_) => None,
+                | Hears::Closing(_)
+                | Hears::Gallery(_) => None,
             }
         }
     }
@@ -9006,6 +9428,134 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         drag(&mut fake, "project-0-1", empty);
         release(&mut fake, empty);
         let args = json!({ "project": shop, "top": true, "among": [shop, site, bar] });
+        assert_eq!(moves(&mut fake), [args]);
+    }
+
+    /// The agent in the first pane of each of these projects does this.
+    fn does(fake: &mut Fake, all: &[(u64, &str)]) {
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let state = |(id, state): &(u64, &str)| {
+            crate::sidebar::tests::status(id * 10 + 1, json!({ "state": state }))
+        };
+        let work = Work {
+            statuses: all.iter().map(state).collect(),
+            ..Work::clone(work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.waits_for(1.0);
+    }
+
+    fn rests(fake: &mut Fake, seconds: f64) {
+        fake.now += seconds;
+        fake.waits_for(1.0);
+    }
+
+    #[test]
+    fn a_project_at_the_bottom_is_up_while_an_agent_of_it_works() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let stands = |fake: &Fake| fake.window.state.project_places();
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        bottom_is(&mut fake, vec![shop.clone(), site.clone()]);
+        let down = [
+            (Standing::List, bar.clone()),
+            (Standing::Bottom, shop.clone()),
+            (Standing::Bottom, site.clone()),
+        ];
+        // Nothing else brings it up.
+        for state in ["idle", "done", "blocked"] {
+            does(&mut fake, &[(2, state)]);
+            assert_eq!(stands(&fake), down);
+        }
+
+        // It comes below all others, with its tabs, and they stay where they are.
+        let before = middle(&fake, "project-1-1");
+        does(&mut fake, &[(2, "working")]);
+        let up = [
+            (Standing::List, bar.clone()),
+            (Standing::Up, site.clone()),
+            (Standing::Bottom, shop.clone()),
+        ];
+        assert_eq!(stands(&fake), up);
+        assert_eq!(middle(&fake, "project-1-1"), before);
+        assert!(middle(&fake, "tab-0-20").1 < 300.0);
+
+        // Between two turns it stays, and a new one starts the wait again.
+        let wait = crate::bottom::REST;
+        for _ in 0..2 {
+            does(&mut fake, &[(2, "idle")]);
+            rests(&mut fake, wait / 2.0);
+            assert_eq!(stands(&fake), up);
+            does(&mut fake, &[(2, "working")]);
+        }
+        does(&mut fake, &[(2, "blocked")]);
+        rests(&mut fake, wait);
+        assert_eq!(stands(&fake), down);
+
+        // The one in front stays until the person goes elsewhere.
+        does(&mut fake, &[(2, "working")]);
+        fake.window
+            .update(|s, tx| s.click(HERE.on(TabId(20)), None, tx));
+        does(&mut fake, &[(2, "idle")]);
+        rests(&mut fake, 2.0 * wait);
+        assert_eq!(stands(&fake), up);
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        rests(&mut fake, 0.0);
+        assert_eq!(stands(&fake), up);
+        rests(&mut fake, wait);
+        assert_eq!(stands(&fake), down);
+
+        // A new window has one that works up at once.
+        does(&mut fake, &[(2, "working")]);
+        fake.window.state.bottom = Bottom::default();
+        fake.frame();
+        assert_eq!(stands(&fake), up);
+    }
+
+    #[test]
+    fn no_project_moves_under_the_mouse_and_one_that_the_person_puts_back_stays() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let is_up = |fake: &Fake, key: &ProjectKey| {
+            fake.window.state.standing_of(key) == Some(Standing::Up)
+        };
+        fake.window.update(|s, tx| s.click(PC, None, tx));
+        // One that works while the person puts it there stays, until its agent starts again.
+        does(&mut fake, &[(1, "working")]);
+        bottom_is(&mut fake, vec![shop.clone(), site.clone()]);
+        assert!(!is_up(&fake, &shop));
+        let (x, y) = middle(&fake, "project-1-1");
+        fake.window.pointer_move(x, y);
+        fake.frame();
+        does(&mut fake, &[(1, "idle"), (2, "working")]);
+        does(&mut fake, &[(1, "working"), (2, "working")]);
+        assert!(!is_up(&fake, &shop) && !is_up(&fake, &site));
+        fake.window.pointer_move(SIDE + 200.0, 300.0);
+        fake.waits_for(1.0);
+        assert!(is_up(&fake, &shop) && is_up(&fake, &site));
+
+        // The list has its end above those that are up, and there it is their own place.
+        fake.called();
+        let all = json!([bar, shop, site]);
+        let at = middle(&fake, "project-0-2");
+        for project in ["project-0-1", "project-1-1"] {
+            drag(&mut fake, project, at);
+            release(&mut fake, at);
+        }
+        assert_eq!(moves(&mut fake), [] as [Value; 0]);
+        // Beside another one of the list it stays for good.
+        let (x, y) = middle(&fake, "project-1-1");
+        drag(&mut fake, "project-0-1", (x, y - 6.0));
+        release(&mut fake, (x, y - 6.0));
+        let args = json!({ "project": shop, "before": bar, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+        // On the foot it goes back at once, whatever it does.
+        let foot = (100.0, 640.0);
+        drag(&mut fake, "project-0-1", foot);
+        release(&mut fake, foot);
+        fake.waits_for(1.0);
+        assert!(!is_up(&fake, &shop) && is_up(&fake, &site));
+        let args = json!({ "project": shop, "bottom": true, "among": all });
         assert_eq!(moves(&mut fake), [args]);
     }
 

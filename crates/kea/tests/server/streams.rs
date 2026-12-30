@@ -7,8 +7,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_client::{
-    Connection, Error, Exit, Input, News, Output, PaneId, PaneName, Reason, Role, Size, StateCopy,
-    Stream,
+    Connection, Error, Exit, Goes, ImageStep, Input, News, Output, PaneId, PaneName, Reason, Role,
+    Size, StateCopy, Stream,
 };
 use kea_protocol::client::{
     Ask, EARLIER_BYTES, EARLIER_ROWS, Event, FromServer, RequestId, StreamId, Tell, WINDOW,
@@ -28,6 +28,7 @@ use crate::client::{Home, LIMIT, eventually};
 #[cfg(target_os = "linux")]
 use crate::screens::home_alone;
 use crate::screens::{home, shows, signal, texts};
+use crate::split::LOOK;
 use crate::workers::tab;
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -225,6 +226,69 @@ fn an_image_comes_to_a_client_that_is_late() {
                 );
             }
         }
+    });
+}
+
+#[test]
+fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
+    let (home, _server) = home();
+    // Red, green, red again, and blue. The first one scrolls away.
+    let image =
+        |id: u8, pixel: &str| format!("\\033_Ga=T,q=2,f=32,s=1,v=1,i={id};{pixel}\\033\\\\\\n");
+    let all = [
+        image(5, "/wAA/w=="),
+        r"\n".repeat(60),
+        image(6, "AP8A/w=="),
+        image(7, "/wAA/w=="),
+        image(8, "AAD//w=="),
+    ];
+    let pane = tab(
+        &home,
+        &format!("printf '{}'; echo shown; exec cat", all.concat()),
+    );
+    shows(&home, pane, "shown");
+    let id = pane.to_string();
+    let has = home.run(&["image", "list", &id]);
+    let has = has["images"].as_array().unwrap();
+    assert_eq!(has.len(), 3, "{has:?}");
+    assert_eq!(has[1]["number"], 2);
+    let names: Vec<_> = (has.iter())
+        .map(|one| one["image"].as_str().unwrap().to_owned())
+        .collect();
+    let (_, _, why) = home.fails(&["image", "open", &id, "--number", "4"]);
+    assert!(why.contains("no image 4"), "{why}");
+    block_on(async {
+        let window = open(&home).await;
+        window.looks(LOOK);
+        // An answer comes after the look got there.
+        window.commands().await.unwrap();
+        let (mut steps, mut tabs) = (window.image_steps(), window.shows());
+        let opens = |image: &String| ImageStep::Open {
+            pane: PaneId(pane),
+            image: image.clone(),
+        };
+        for (args, step) in [
+            (&["open", &id][..], opens(&names[2])),
+            (&["open", &id, "--number", "1"], opens(&names[0])),
+            (&["open", &id, "--to", "next"], ImageStep::Next),
+            (&["close"], ImageStep::Close),
+        ] {
+            home.run(&[&["image"], args].concat());
+            let came = timeout(LIMIT, steps.recv()).await;
+            assert_eq!(came.expect("it comes").unwrap(), step);
+        }
+        assert!(tabs.borrow_and_update().is_some(), "its tab shows first");
+        for (args, page) in [
+            (&["show", "board"][..], Some("board".to_owned())),
+            (&["close"], None),
+        ] {
+            home.run(&[&["page"], args].concat());
+            let came = timeout(LIMIT, tabs.changed()).await;
+            came.expect("it comes").unwrap();
+            assert_eq!(*tabs.borrow_and_update(), Some(Goes::Page(page)));
+        }
+        let (_, _, why) = home.fails(&["page", "show", "pulls"]);
+        assert!(why.contains("no plugin 'pulls' with a page"), "{why}");
     });
 }
 

@@ -535,7 +535,7 @@ export const render = () => <>
     fn an_error_says_the_place_and_what_helps() {
         let of = |body: &str| {
             let code = format!(
-                "import {{ call, Row, List, Text, Button, Head, Key, Menu, Card }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
+                "import {{ call, Row, List, Text, Button, Head, Key, Menu, Card, Diff }} from \"@kea/view\";\nexport const render = (state) =>\n  {body};"
             );
             drawn(&code, "null").unwrap_err()
         };
@@ -589,6 +589,10 @@ export const render = () => <>
             (
                 "<><Head>x</Head><Head>y</Head></>",
                 "one <Head>, and one <Head scrolled>",
+            ),
+            (
+                "<Card name=\"a\"><col><Diff from=\"patch\" /></col></Card>",
+                "<Diff> cannot stand in a <Card>",
             ),
             ("<text><row /></text>", "<text> takes only words"),
             ("<text>{{}}</text>", "<text> has an object in it"),

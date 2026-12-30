@@ -855,6 +855,7 @@ dependencies = [
  "libc",
  "rune",
  "rune-highlights",
+ "rune-kit-core",
  "rune-markdown",
  "rune-objc",
  "rune-psychoscript",
@@ -1861,6 +1862,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-highlights"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
@@ -1950,6 +1959,20 @@ source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=f8b0f946fa0c491f3bfc8fb157b4a9689f386430#f8b0f946fa0c491f3bfc8fb157b4a9689f386430"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-core",
+ "rune-headless",
+ "rune-highlights",
+ "rune-motion",
+ "rune-unicode",
+]
 
 [[package]]
 name = "rune-layout"
