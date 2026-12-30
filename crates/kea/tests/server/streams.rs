@@ -288,7 +288,10 @@ fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
             assert_eq!(*tabs.borrow_and_update(), Some(Goes::Page(page)));
         }
         let (_, _, why) = home.fails(&["page", "show", "pulls"]);
-        assert!(why.contains("no plugin 'pulls' with a page"), "{why}");
+        assert!(
+            why.contains("no plugin 'pulls' with a page is on this computer"),
+            "{why}"
+        );
     });
 }
 

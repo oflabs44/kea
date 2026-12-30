@@ -45,7 +45,7 @@ use crate::link::{Answer, Ended, Wake, about, clean};
 use crate::machine::On;
 use crate::order::Did;
 use crate::panel::step;
-use crate::plugin_page::PageId;
+use crate::plugin_page::{PageId, on_page};
 use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
 use crate::window::{FRESH, Hears, Which, Window};
@@ -998,7 +998,7 @@ impl Window {
     /// The view that has the keys.
     pub fn focused_view(&self) -> Option<On<Where>> {
         match self.shown_page() {
-            Some(Which::Plugin(page)) => Some(self.on_page(page)),
+            Some(Which::Plugin(page)) => Some(on_page(page)),
             _ => self
                 .focus()
                 .filter(|pane| self.has_view(*pane))
@@ -1138,7 +1138,7 @@ impl Window {
 
     fn shown_views(&self) -> Vec<(On<Where>, String)> {
         if let Some(Which::Plugin(page)) = self.shown_page() {
-            return vec![(self.on_page(page), self.plugin_page(page).plugin.clone())];
+            return vec![(on_page(page), self.plugin_page(page).plugin.clone())];
         }
         let places = self
             .tab()
@@ -1164,8 +1164,7 @@ impl Window {
         }
         let id = match view.id.id {
             Where::Pane(id) => id,
-            // The same plugin can come to a computer that goes before the one that had it.
-            Where::Page(page) => return self.on_page(page) == view.id,
+            Where::Page(_) => return true,
         };
         let Some(work) = self.machines[view.id.machine.0].server.last() else {
             return true;
