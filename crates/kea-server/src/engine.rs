@@ -170,11 +170,15 @@ pub struct Wanted {
     pub rows: usize,
 }
 
+/// All images of a terminal: [`Screen::named_images`].
+pub type Named = Result<Vec<(Name, u32, u32)>, String>;
+
 enum Reader {
     /// `None`: the terminal cannot say where that picture was.
     Earlier(Wanted, oneshot::Sender<Result<Option<Earlier>, String>>),
     /// The PNG of an image. `None`: it is gone.
     Image(Name, oneshot::Sender<Result<Option<Arc<Vec<u8>>>, String>>),
+    Images(oneshot::Sender<Named>),
     Capture(How, oneshot::Sender<Result<Capture, String>>),
     Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
     Leaves(oneshot::Sender<Result<Begins, String>>),
@@ -297,6 +301,12 @@ impl Engine {
     ) -> Result<Option<Arc<Vec<u8>>>, String> {
         let (tell, read) = oneshot::channel();
         self.give(terminal, Job::Read(Reader::Image(name, tell)));
+        read.await.unwrap_or_else(|_| gone())
+    }
+
+    pub async fn images(&self, terminal: Terminal) -> Named {
+        let (tell, read) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Images(tell)));
         read.await.unwrap_or_else(|_| gone())
     }
 
@@ -1111,6 +1121,10 @@ impl State {
             Reader::Image(name, tell) => {
                 let png = guard.with(terminal, |_| self.screen.png(name));
                 let _ = tell.send(png.map_err(|e| e.to_string()));
+            }
+            Reader::Images(tell) => {
+                let images = guard.with(terminal, |_| self.screen.named_images());
+                let _ = tell.send(images.map_err(|e| e.to_string()));
             }
             Reader::Encode(typed, tell) => {
                 let encoded = guard.with(terminal, |_| match typed {

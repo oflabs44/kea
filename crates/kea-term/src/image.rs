@@ -565,6 +565,23 @@ impl Screen {
             .collect()
     }
 
+    /// Each different image that is put somewhere, also far before the screen, in the order in which they came. With
+    /// its width and height.
+    pub fn named_images(&self) -> Result<Vec<(Name, u32, u32)>, Error> {
+        let storage = Storage::of(&self.terminal)?;
+        let mut images = self.images()?;
+        images.sort_unstable_by_key(|(_, generation)| *generation);
+        let mut all: Vec<(Name, u32, u32)> = Vec::new();
+        for (id, generation) in images {
+            if let Some(image) = self.name(&storage, id, generation)?
+                && !all.contains(&image)
+            {
+                all.push(image);
+            }
+        }
+        Ok(all)
+    }
+
     /// `None`: it is gone.
     pub fn image(&self, id: u32) -> Result<Option<Has>, Error> {
         Storage::of(&self.terminal)?.read(id)
