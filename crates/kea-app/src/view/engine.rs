@@ -364,58 +364,56 @@ mod tests {
 
     const PR: &str = include_str!("../../../../plugins/pr/view.tsx");
 
-    /// The page of the plugin `pr` with one pull request, of which somebody saw `seen`.
-    fn pull_page(pull: &str, seen: &str) -> Value {
-        let when = json!({"day": "Today", "time": "09:41"});
+    /// What the plugin `pr` keeps on the disk and in memory, with one pull request, of which somebody saw `seen`.
+    fn pull_page(pull: &str, seen: &str) -> [Value; 2] {
         let said = json!({"by": "mira", "text": "Does it round **once**?", "day": "Today", "time": "09:41"});
         let about = json!({
-            "pull": pull, "id": "PR_1", "url": "https://github.com/corner/shop/pull/412",
+            "url": "https://github.com/corner/shop/pull/412",
             "title": "Charge the tax of the country", "state": "open", "by": "ada", "you": "you", "text": "It takes 19 %.",
-            "day": "Today", "time": "09:41", "base": "main", "branch": "country-tax", "commit": "bbb", "commits": 2,
-            "files": 1, "added": 2, "removed": 1, "review": "required", "merge": "ready", "methods": ["squash", "merge"], "comments": 1, "can_close": true, "can_reopen": false,
-            "reviewers": [{"who": "you", "says": "waits"}], "assignees": ["ada"],
+            "age": "1 d", "base": "main", "branch": "country-tax",
+            "files": 1, "added": 2, "removed": 1, "review": "required", "merge": "ready", "methods": ["squash", "merge"], "can_close": true, "can_reopen": false,
+            "reviewers": [{"who": "you", "says": "waits"}],
             "labels": [{"name": "checkout", "color": "#d4c5f9"}], "closes": [{"pull": "corner/shop#398", "title": "Wrong tax"}],
         });
-        let thread = json!({"id": "T_1", "file": "total.ts", "side": "new", "line": 3, "from": 2, "resolved": false,
+        let thread = json!({"id": "T_1", "file": "total.ts", "side": "new", "line": 3, "from": 2, "code": "two\nthree", "resolved": false,
             "outdated": false, "review": "R_1", "comments": [said]});
         let mut review = said.clone();
         review["is"] = json!("review");
         review["id"] = json!("R_1");
         review["says"] = json!("changes");
-        let mut commit = when.clone();
-        commit["is"] = json!("commit");
-        commit["id"] = json!("bbb");
-        commit["by"] = json!("ada");
-        commit["title"] = json!("Find the rate");
         let open = json!({
             "pull": pull, "load": {"is": "ready"}, "seen": seen, "about": about,
-            "entries": [review, commit], "threads": [thread], "has_older": true, "commits": [commit],
-            "checks": [{"id": "7", "name": "test", "state": "failed", "says": "1 failed", "seconds": 61, "workflow": "CI", "url": "https://github.com", "has_log": true}],
+            "entries": [review], "threads": [thread], "has_newer_entries": false, "has_older": true,
+            "commits": [{"id": "bbb", "title": "Find the rate"}],
+            "checks": [{"id": "7", "name": "test", "state": "failed", "says": "1 failed", "seconds": 61, "url": "https://github.com", "has_log": true}],
             "files": [{"path": "src/total.ts", "change": "changed", "added": 2, "removed": 1, "viewed": "no"}],
-            "agents": [{"pane": 4, "name": "country-tax", "project": "shop", "state": "idle", "has_branch": true}],
+            "agents": [{"pane": 4, "name": "country-tax", "computer": "desk", "has_branch": true}],
         });
         let note = json!({"id": 1, "file": "total.ts", "side": "new", "line": 3, "text": "Both?", "quote": "+two"});
         let list =
             json!({"words": "is:open", "count": 25, "load": {"is": "failed", "why": "No network"}});
-        json!({"page": "pull", "list": list, "open": open,
-            "drafts": {pull: {"commit": seen, "all": [note]}}})
+        [
+            json!({"drafts": {pull: {"commit": seen, "all": [note]}}}),
+            json!({"computer": "desk", "list": list, "open": open}),
+        ]
     }
 
     /// A load draws only the empty page, so it does not find a fault in the others.
     #[test]
     fn each_part_of_a_pull_request_draws() {
-        let mut state = pull_page("corner/shop#412", "aaa");
-        state["open"]["newer"] = json!({"commits": 1});
+        let [state, mut memory] = pull_page("corner/shop#412", "aaa");
+        memory["open"]["newer"] = json!({"commits": 1});
         for (tab, has) in [
-            ("conversation", "1 of 1 check failed"),
-            ("commits", "Find the rate"),
-            ("checks", "test"),
-            ("files", "All commits"),
+            ("summary", "1 of 1 check fails"),
+            ("code", "All commits"),
+            ("activity", "requested changes 09:41"),
         ] {
-            let first = "let tab: Tab = \"conversation\"";
+            let first = "let tab: Tab = \"summary\"";
             assert!(PR.contains(first));
             let code = PR.replace(first, &format!("let tab: Tab = {tab:?}"));
-            let words = drawn(&code, &state.to_string()).unwrap();
+            let mut engine = Engine::start(&code).unwrap();
+            engine.remember(&memory.to_string()).unwrap();
+            let words = words(&engine.draw(&state.to_string(), &Texts::new()).unwrap());
             assert!(
                 words.contains(has) && words.contains("Load new commit"),
                 "{words}"
@@ -427,31 +425,33 @@ mod tests {
     struct Person {
         engine: Engine,
         texts: Texts,
-        state: Value,
+        kept: [Value; 2],
         parts: Vec<Part>,
     }
 
     impl Person {
-        fn at(state: Value) -> Person {
+        fn at(kept: [Value; 2]) -> Person {
             let mut person = Person {
                 engine: Engine::start(PR).unwrap(),
                 texts: Texts::new(),
-                state: Value::Null,
+                kept: [Value::Null, Value::Null],
                 parts: Vec::new(),
             };
-            person.sees(state);
+            person.sees(kept);
             person
         }
 
-        fn sees(&mut self, state: Value) {
-            self.parts = self.engine.draw(&state.to_string(), &self.texts).unwrap();
-            self.state = state;
+        fn sees(&mut self, kept: [Value; 2]) {
+            self.engine.remember(&kept[1].to_string()).unwrap();
+            let drawn = self.engine.draw(&kept[0].to_string(), &self.texts);
+            self.parts = drawn.unwrap();
+            self.kept = kept;
         }
 
         fn does(&mut self, at: u64, arg: Value) -> Vec<Call> {
             let did = self.engine.event(at, arg, true, &self.texts).unwrap();
             self.texts.extend(did.set);
-            self.sees(self.state.clone());
+            self.sees(self.kept.clone());
             did.calls
         }
 
@@ -473,7 +473,7 @@ mod tests {
             let own = all.iter().find(|(name, _)| name.starts_with(begins));
             let name = own.unwrap().0.to_owned();
             self.texts.insert(name, text.to_owned());
-            self.sees(self.state.clone());
+            self.sees(self.kept.clone());
         }
 
         fn chooses(&mut self, lines: Value) {
@@ -486,14 +486,21 @@ mod tests {
     fn a_review_belongs_to_one_pull_request_and_is_empty_after_it_went() {
         let [one, two] = ["corner/shop#1", "corner/shop#2"].map(|pull| pull_page(pull, "aaa"));
         let mut person = Person::at(one.clone());
+        person.presses("Activity");
         person.writes("review", "Fine");
         person.writes("comment", "Thanks");
+        // One is the choice in the card of the review.
+        let comments = |person: &Person| {
+            let all = person.buttons();
+            all.iter().filter(|(says, _)| says == "Comment").count()
+        };
+        assert_eq!(comments(&person), 2);
         person.presses("Approve");
         person.sees(two);
+        assert_eq!(comments(&person), 1);
         let sent = person.presses("Submit review");
         let plain = json!({"pull": "corner/shop#2", "commit": "aaa", "verdict": "comment"});
         assert_eq!(Value::from(sent[0].args.clone()), plain);
-        assert!(person.presses("Comment").is_empty());
 
         person.sees(one);
         let sent = person.presses("Submit review");
@@ -510,16 +517,16 @@ mod tests {
     #[test]
     fn a_comment_on_lines_names_the_commit_that_somebody_wrote_it_at() {
         let mut person = Person::at(pull_page("corner/shop#1", "aaa"));
-        person.presses("Files changed");
+        person.presses("Code");
         person.chooses(json!({"file": "total.ts", "side": "new", "from": 20, "to": 20}));
         person.writes("say", "Why?");
         // Another one shows nothing of it.
         person.sees(pull_page("corner/shop#2", "ccc"));
         let all = person.buttons();
-        assert!(!all.iter().any(|(says, _)| says == "Add single comment"));
+        assert!(!all.iter().any(|(says, _)| says == "Comment now"));
 
         person.sees(pull_page("corner/shop#1", "bbb"));
-        let sent = person.presses("Add single comment");
+        let sent = person.presses("Comment now");
         let args = &sent[0].args;
         assert_eq!(
             (&args["line"], &args["commit"], &args["to"]),
@@ -527,25 +534,26 @@ mod tests {
         );
     }
 
-    /// The second press of a double one comes to the same place, or for the keys to the same number.
+    /// The button in the bar only opens a card, whose first part is no merge: there the keys stand at first, and the
+    /// second press of a double one comes.
     #[test]
     fn a_double_press_on_merge_does_not_merge() {
-        let mut person = Person::at(pull_page("corner/shop#1", "aaa"));
-        let place = |person: &Person, says: &str| {
-            let all = person.buttons();
-            all.iter().position(|(own, _)| own == says)
-        };
-        let first = place(&person, "Squash and merge").unwrap();
-        assert!(person.presses("Squash and merge").is_empty());
-        assert_eq!(place(&person, "Cancel"), Some(first));
-        // What takes no press stands where the button was, before both.
-        let says = words(&person.parts);
-        assert!(
-            says.contains("Squash and merge  [Cancel]  [Confirm squash and merge]"),
-            "{says}"
+        let [_, mut memory] = pull_page("corner/shop#1", "aaa");
+        memory["open"]["about"]["reviewers"] = json!([]);
+        memory["open"]["checks"] = json!([]);
+        // Also where only one way is allowed.
+        memory["open"]["about"]["methods"] = json!(["squash"]);
+        let mut person = Person::at([Value::Null, memory]);
+        let all = person.buttons();
+        let place = |says: &str| all.iter().position(|(own, _)| own == says).unwrap();
+        assert_eq!(
+            place("Squash into one commit") + 1,
+            place("Squash and merge")
         );
-        let sent = person.presses("Confirm squash and merge");
+        assert!(person.presses("Squash into one commit").is_empty());
+        let sent = person.presses("Squash and merge");
         assert_eq!((&sent[0].command[..], sent.len()), ("merge", 1));
+        assert_eq!(sent[0].args["commit"], "aaa");
     }
 
     #[test]

@@ -1,60 +1,119 @@
-// What the page shows. The state has only that: the list, one pull request, and the drafts.
+// What the page shows. All of it is only in memory, here and in Kea, because it has the texts and the code of other people:
+// never on the disk. So it is gone with the process, and after a while that nobody looks at it.
 
-import { type Agent, agents, follow, type Kept, nameOf } from "./act.ts";
-import type { Kea } from "./github.ts";
+import { follow, nameOf } from "./act.ts";
+import { type Kea, Told } from "./github.ts";
+import { type Agent, agents, computer } from "./kea.ts";
+import { forgetPatches } from "./patch.ts";
 import * as read from "./read.ts";
 
 /** `failed` keeps what was there before. */
 type Load = { is: "loading" } | { is: "ready" } | { is: "failed"; why: string };
-/** A time as the person reads it. */
-type When = { day: string; time: string };
-/** A long text ends early, and the page links to GitHub for the rest. */
-type Cut = { cut?: true };
-
-type Row = Omit<read.Row, "opened"> & { opened: string };
 /** `count`: how many the person wants to see. */
-type List = { words: string; count: number; load: Load; found?: { total: number; pulls: Row[] }; facets?: read.Facets };
-type Said = Omit<read.Said, "at"> & When & Cut;
-type Thread = Omit<read.Thread, "comments"> & { comments: Said[] };
-type Entry = Omit<read.Timeline["entries"][number], "at"> & When & Cut;
-type Commit = Omit<read.Commit, "at"> & When;
+type List = { words: string; count: number; load: Load; found?: read.Rows; facets?: read.Facets; used: number };
+/** Where a conversation stands in the commit that the page shows. */
+type Lines = { line?: number; from?: number; outdated: boolean };
+/** One pull request. Those that somebody looked at stay, so that one opened again shows at once. */
 type Open = {
 	pull: string;
 	load: Load;
-	/** The commit that the person looks at. A review and a merge are for this one. */
-	seen?: string;
-	/** Somebody pushed since. `commits` is not there after a forced push. */
-	newer?: { commits?: number };
-	about?: Omit<read.Pull, "opened"> & When & Cut;
+	about?: read.Pull;
+	/** Of before all of this was read. So what changed meanwhile is new at the next question. */
+	glance?: read.Glance;
+	/** The commit that the person looks at. A review and a merge are for this one. `base`: where its change begins. */
+	seen?: { commit: string; base: string };
 	/** The entries before this one, and not the newest ones. */
 	before?: string;
-	entries: Entry[];
-	has_older: boolean;
-	threads: Thread[];
-	commits: Commit[];
+	timeline: read.Timeline;
+	/** GitHub counts the lines in the newest commit, and the page can still show the one before. */
+	lines: Map<string, Lines>;
+	commits: read.Commit[];
 	checks: read.Check[];
 	files: read.File[];
 	agents: Agent[];
 	/** The end of what one check says. */
 	log?: { check: string; load: Load; text: string };
+	used: number;
+	/** Each reading has a number. One that ends after a later one says nothing new. */
+	readings: { begun: number; taken: number };
 };
-export type State = Kept & { page: "list" | "pull"; list: List; open?: Open };
+type Part = "about" | "timeline" | "commits" | "files" | "checks";
+const ALL: Part[] = ["about", "timeline", "commits", "files", "checks"];
 
 /** As at GitHub. */
 export const ROWS = 25;
-const EMPTY: State = { page: "list", list: { words: "is:open", count: ROWS, load: { is: "loading" } }, drafts: {} };
-const whole = (old: any): State => ({ ...EMPTY, ...old });
+const newList = (): List => ({ words: "is:open", count: ROWS, load: { is: "loading" }, used: Date.now() });
+
+let list = newList();
+/** By their names. */
+const pulls = new Map<string, Open>();
+/** The one that the page shows. Without it: the list. */
+let shown: string | undefined;
+/** The login of `gh` that all of this was read with. */
+let you: string | undefined;
+
 const whyOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-// ---- Times ----
+// ---- What goes away ----
+
+const UNUSED = 30 * 60_000;
+
+/** All that somebody else could read, or nobody looks at. The page asks again. */
+function forget() {
+	pulls.clear();
+	forgetPatches();
+	list = { ...newList(), words: list.words, count: list.count };
+}
+
+function forgetPull(pull: string) {
+	pulls.delete(pull);
+	forgetPatches((one) => one.pull === pull);
+}
+
+/** Whether it is another login than before. Then nothing from before is there any more. */
+function knows(login: string): boolean {
+	const isOther = you !== undefined && you !== login;
+	if (isOther) forget();
+	you = login;
+	return isOther;
+}
+
+/** Each minute, also when the page is closed. */
+export async function sweep(kea: Kea) {
+	const isOld = ({ used }: { used: number }) => Date.now() - used > UNUSED;
+	const old = [...pulls.values()].filter(isOld);
+	for (const { pull } of old) forgetPull(pull);
+	forgetPatches(isOld);
+	const isListOld = list.found !== undefined && isOld(list);
+	if (isListOld) list = { ...newList(), words: list.words, count: list.count };
+	if (old.length > 0 || isListOld) await draw(kea);
+}
+
+// ---- What the view gets ----
+
+/** A time as the person reads it. */
+type When = { day: string; time: string };
+/** A long text ends early, and the page links to GitHub for the rest. */
+type Cut = { cut?: true };
+
+const dayOf = (at: string, long: boolean) => {
+	const isThisYear = new Date(at).getFullYear() === new Date().getFullYear();
+	return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: long ? "long" : "short", ...(!isThisYear && { year: "numeric" }) });
+};
 
 function when(at: string): When {
-	const time = new Date(at);
 	const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
-	const isThisYear = time.getFullYear() === new Date().getFullYear();
-	const date = time.toLocaleDateString("en-GB", { day: "numeric", month: "long", ...(!isThisYear && { year: "numeric" }) });
-	const day = days === 0 ? "Today" : days === 1 ? "Yesterday" : date;
-	return { day, time: time.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) };
+	const day = days === 0 ? "Today" : days === 1 ? "Yesterday" : dayOf(at, true);
+	return { day, time: new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) };
+}
+
+/** Such as `12 min`, `3 h`, `8 d`. */
+function age(at: string): string {
+	const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 60_000));
+	if (minutes < 1) return "now";
+	if (minutes < 60) return `${minutes} min`;
+	const days = Math.round(minutes / 1440);
+	return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : days < 30 ? `${days} d` : dayOf(at, false);
 }
 
 function ago(at: string): string {
@@ -67,168 +126,276 @@ function ago(at: string): string {
 	return day === "Yesterday" ? "yesterday" : days < 30 ? `${Math.max(2, days)} days ago` : `on ${day}`;
 }
 
-// ---- 64 KB ----
-
-/** Kea keeps 64 KB. */
-const MOST = 60_000;
-const LONGEST = 8_000;
-const size = (what: unknown) => Buffer.byteLength(JSON.stringify(what));
+/** A view draws 200,000 letters at most. */
+const MOST = 150_000;
+/** Of one text. */
+const LONGEST = 12_000;
 
 function short<T extends { text: string }>(said: T): T & Cut {
 	return said.text.length > LONGEST ? { ...said, text: said.text.slice(0, LONGEST), cut: true } : said;
 }
+const timed = <T extends { at: string }>({ at, ...rest }: T): Omit<T, "at"> & When => ({ ...rest, ...when(at) });
 
-/** Leaves out what is worth least, until all fits. The drafts always stay. */
-function fit(state: State): State {
-	const over = () => size(state) - MOST;
-	/** Takes from `all` until it fits or has only `least`. */
-	const thin = <T>(all: T[], least: number, takes: (all: T[]) => void) => {
-		while (over() > 0 && all.length > least) takes(all);
+function openOf({ pull, load, about, seen, before, timeline, lines, commits, checks, files, agents, log }: Open) {
+	const at = commits.findIndex(({ id }) => seen?.commit.startsWith(id));
+	const isOld = about !== undefined && seen !== undefined && seen.commit !== about.commit;
+	const open = {
+		pull,
+		load,
+		seen: seen?.commit,
+		seen_base: seen?.base,
+		/** Somebody pushed since. `commits` is not there after a forced push. */
+		...(isOld && { newer: at === -1 ? {} : { commits: commits.length - 1 - at } }),
+		...(about && { about: { ...short(about), age: age(about.opened) } }),
+		has_newer_entries: before !== undefined,
+		has_older: timeline.has_older,
+		entries: timeline.entries.map((entry) => timed(short(entry))),
+		threads: timeline.threads.map((thread) => {
+			const { line, from, ...rest } = thread;
+			const place = (isOld && lines.get(thread.id)) || thread;
+			return { ...rest, line: place.line, from: place.from, outdated: place.outdated, comments: thread.comments.map((said) => timed(short(said))) };
+		}),
+		commits: commits.map(({ id, title }) => ({ id, title })),
+		checks: checks.map(({ started, ...check }) => ({ ...check, ...(started && { seconds: Math.max(0, Math.round((Date.now() - Date.parse(started)) / 1000)) }) })),
+		files,
+		agents,
+		log,
 	};
-	const { open, list } = state;
-	if (open && state.page === "pull") {
-		thin(list.found?.pulls ?? [], 5, (all) => all.pop());
-		for (const thread of open.threads) if (thread.resolved && over() > 0) thread.comments = thread.comments.slice(0, 1).map((one) => ({ ...one, text: one.text.slice(0, 200), cut: true }));
-		thin(open.files, 300, (all) => all.splice(-50));
-		thin(open.entries, 10, (all) => {
-			all.shift();
-			open.has_older = true;
-		});
-		thin(open.threads, 10, (all) => all.shift());
-		if (open.log) while (over() > 0 && open.log.text.length > 1000) open.log.text = open.log.text.slice(-open.log.text.length / 2);
-		thin(open.files, 50, (all) => all.splice(-10));
-		thin(open.entries, 1, (all) => all.shift());
-	} else thin(list.found?.pulls ?? [], 5, (all) => all.pop());
-	return state;
+	// What is worth least goes first, until a view can draw it.
+	const over = () => JSON.stringify(open).length > MOST;
+	if (over()) open.files = open.files.slice(0, 300);
+	while (over() && open.entries.length > 10) {
+		open.entries.shift();
+		open.has_older = true;
+	}
+	while (over() && open.threads.length > 0) open.threads.shift();
+	while (over() && open.entries.length > 1) open.entries.shift();
+	return open;
 }
 
-const change = ({ state }: Kea, how: (old: State) => State) => state.change((old) => fit(how(whole(old))));
-/** Only when the page still shows this one: the person can be somewhere else when GitHub answers. */
-const changeOpen = (kea: Kea, pull: string, how: (old: Open) => Open) =>
-	change(kea, (old) => (old.open?.pull === pull ? { ...old, open: how(old.open) } : old));
+function listOf({ words, count, load, found, facets }: List) {
+	const few = <T>(all: T[]) => all.slice(0, 20);
+	return {
+		words,
+		count,
+		load,
+		...(found && { found: { total: found.total, pulls: found.pulls.map((row) => ({ ...row, opened: ago(row.opened) })) } }),
+		...(facets && { facets: { ...facets, repositories: few(facets.repositories), authors: few(facets.authors), labels: few(facets.labels) } }),
+	};
+}
+
+const page = () => {
+	const open = shown === undefined ? undefined : pulls.get(shown);
+	return { computer, list: listOf(list), ...(open && { open: openOf(open) }) };
+};
+export type Page = ReturnType<typeof page>;
+
+const draw = ({ memory }: Kea) => memory.set(page());
+
+/** Kea still has the page of the version before. This one knows nothing of it but its place, and reads it anew. */
+export async function begin(kea: Kea) {
+	const before: Page | null = await kea.memory.get();
+	shown = before?.open?.pull;
+	if (shown !== undefined) pulls.set(shown, newOpen(shown));
+	if (before === null) await draw(kea);
+	else await fresh(kea);
+}
 
 // ---- The list ----
 
-const rowOf = (row: read.Row): Row => ({ ...row, opened: ago(row.opened) });
-
-async function loadList(kea: Kea, words: string, count: number) {
-	const isSame = (list: List) => list.words === words && list.count === count;
-	const mine = (how: (old: List) => List) => change(kea, (old) => (isSame(old.list) ? { ...old, list: how(old.list) } : old));
-	const rows = async () => {
-		const { total, pulls } = await read.list(kea, words, count);
-		await mine((old) => ({ ...old, load: { is: "ready" }, found: { total, pulls: pulls.map(rowOf) } }));
+async function loadList(kea: Kea) {
+	const { words, count } = list;
+	/** Only when the person did not search for something else since. */
+	const take = async (what: Partial<List>) => {
+		if (list.words !== words || list.count !== count) return;
+		list = { ...list, ...what, used: Date.now() };
+		await draw(kea);
 	};
 	// The rows do not wait for the numbers of the filters.
-	const filters = async () => {
-		const { repositories, authors, labels, ...counts } = await read.facets(kea);
-		const few = <T>(all: T[]) => all.slice(0, 20);
-		await mine((old) => ({ ...old, facets: { ...counts, repositories: few(repositories), authors: few(authors), labels: few(labels) } }));
+	const rows = async () => {
+		const { you, ...found } = await read.list(kea, words, count);
+		knows(you);
+		await take({ load: { is: "ready" }, found });
 	};
+	const filters = async () => take({ facets: await read.facets(kea) });
 	try {
 		await Promise.all([rows(), filters()]);
 	} catch (error) {
-		await mine((old) => ({ ...old, load: { is: "failed", why: whyOf(error) } }));
+		if (error instanceof Told && error.kind === "signed_out") forget();
+		await take({ load: { is: "failed", why: whyOf(error) } });
 	}
 }
 
 export async function search(kea: Kea, words: string, count: number) {
-	await change(kea, (old) => ({ ...old, page: "list", list: { ...old.list, words, count, load: { is: "loading" } } }));
-	await loadList(kea, words, count);
+	shown = undefined;
+	list = { ...list, words, count, load: { is: "loading" } };
+	await draw(kea);
+	await loadList(kea);
 }
 
 // ---- One pull request ----
 
-const saidOf = ({ at, ...said }: read.Said): Said => ({ ...short(said), ...when(at) });
-const timed = <T extends { at: string }>({ at, ...rest }: T): Omit<T, "at"> & When => ({ ...rest, ...when(at) });
+const newOpen = (pull: string): Open => ({
+	pull, load: { is: "loading" }, timeline: { entries: [], threads: [], has_older: false }, lines: new Map(), commits: [], checks: [], files: [], agents: [],
+	used: Date.now(), readings: { begun: 0, taken: 0 },
+});
 
-/** `takes`: also the newest commit, when the person asks for it. Else it only says that there is one. */
-async function loadPull(kea: Kea, pull: string, before: string | undefined, takes: boolean) {
-	try {
-		const [about, timeline, commits, checks, files] = await Promise.all([
-			read.show(kea, pull),
-			read.timeline(kea, pull, before),
-			read.commits(kea, pull),
-			read.checks(kea, pull),
-			read.files(kea, pull),
-		]);
-		const near = await agents(kea, about.branch.split(":").at(-1)!).catch(() => []);
-		if (takes) await follow(kea, nameOf(pull), about.commit).catch(() => {});
-		const { opened, ...rest } = about;
-		await changeOpen(kea, pull, (old) => {
-			const seen = takes ? about.commit : (old.seen ?? about.commit);
-			const at = commits.findIndex(({ id }) => seen.startsWith(id));
-			return {
-				pull,
-				load: { is: "ready" },
-				seen,
-				...(seen !== about.commit && { newer: at === -1 ? {} : { commits: commits.length - 1 - at } }),
-				about: { ...short(rest), ...when(opened) },
-				before,
-				entries: timeline.entries.map((entry) => timed("text" in entry ? short(entry) : entry)) as Entry[],
-				has_older: timeline.has_older,
-				threads: timeline.threads.map((thread) => ({
-					// GitHub counts the lines in the newest commit, and the page can still show the one before.
-					...((seen !== about.commit && old.threads.find(({ id }) => id === thread.id)) || thread),
-					resolved: thread.resolved,
-					comments: thread.comments.map(saidOf),
-				})),
-				commits: commits.map(timed),
-				checks,
-				files,
-				agents: near,
-				log: old.log,
-			};
-		});
-	} catch (error) {
-		await changeOpen(kea, pull, (old) => ({ ...old, load: { is: "failed", why: whyOf(error) } }));
+const linesNow = ({ timeline }: Open) => new Map(timeline.threads.map(({ id, line, from, outdated }) => [id, { line, from, outdated }]));
+
+/** What is another one than when it was read. */
+function changed(old: read.Glance, now: read.Glance): Part[] {
+	const is = (name: keyof read.Glance) => old[name] !== now[name];
+	const isCode = is("commit") || is("base");
+	return [
+		...(isCode || is("updated") || is("checks") || is("merge") ? ["about" as const] : []),
+		...(isCode || is("updated") || is("resolved") ? ["timeline" as const] : []),
+		...(isCode ? ["commits" as const, "files" as const] : []),
+		...(isCode || is("checks") ? ["checks" as const] : []),
+	];
+}
+
+/** Reads these parts, or with one small question those that are new. `takes`: the newest commit too, when there is another
+ *  one. Else the page only says that there is one. */
+async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false) {
+	const open = pulls.get(pull);
+	if (open === undefined) return;
+	const number = ++open.readings.begun;
+	open.used = Date.now();
+	if (takes) {
+		open.load = { is: "loading" };
+		await draw(kea);
 	}
+	try {
+		let parts = wants === "new" ? ALL : wants;
+		let glance = open.glance;
+		if (wants === "new" && glance !== undefined) {
+			const now = await read.glance(kea, pull);
+			// It was read with another login.
+			if (now.you !== you) return await again(kea, pull);
+			parts = changed(glance, now);
+			glance = now;
+		}
+		const has = (part: Part) => parts.includes(part);
+		const [shows, timeline, commits, checks, files] = await Promise.all([
+			has("about") ? read.showWithGlance(kea, pull) : undefined,
+			has("timeline") ? read.timeline(kea, pull, open.before) : undefined,
+			has("commits") ? read.commits(kea, pull) : undefined,
+			has("checks") ? read.checks(kea, pull) : undefined,
+			has("files") ? read.files(kea, pull) : undefined,
+		]);
+		if (shows && knows(shows.about.you)) return await again(kea, pull);
+		const about = shows?.about ?? open.about;
+		if (takes && about) await follow(kea, pull, about.commit).catch(() => {});
+		// Meanwhile a later one can be done, or all is forgotten.
+		if (pulls.get(pull) !== open || number < open.readings.taken) return;
+		open.readings.taken = number;
+		// It goes into another branch now, so its change is another one, also with the same commit.
+		if (open.seen && about && open.about && about.base !== open.about.base) open.seen.base = about.base_commit;
+		Object.assign(open, {
+			load: { is: "ready" },
+			about,
+			// Some parts alone say nothing about the others.
+			glance: parts === ALL ? shows?.glance : glance,
+			...(timeline && { timeline }),
+			...(commits && { commits }),
+			...(checks && { checks }),
+			...(files && { files }),
+		});
+		if (about && (takes || open.seen === undefined)) open.seen = { commit: about.commit, base: about.base_commit };
+		if (about && open.seen?.commit === about.commit) open.lines = linesNow(open);
+	} catch (error) {
+		if (error instanceof Told && error.kind === "signed_out") forget();
+		if (error instanceof Told && error.kind === "gone") forgetPull(pull);
+		const now = pulls.get(pull) ?? (shown === pull ? newOpen(pull) : undefined);
+		if (now === undefined) return;
+		pulls.set(pull, now);
+		now.load = { is: "failed", why: whyOf(error) };
+	}
+	if (shown === pull) await draw(kea);
+}
+
+/** With nothing of what was there. */
+async function again(kea: Kea, pull: string) {
+	forget();
+	you = undefined;
+	pulls.set(pull, newOpen(pull));
+	await load(kea, pull, ALL);
+}
+
+async function findAgents(kea: Kea, pull: string) {
+	const branch = pulls.get(pull)?.about?.branch.split(":").at(-1);
+	if (branch === undefined) return;
+	const near = await agents(kea, branch).catch(() => []);
+	const open = pulls.get(pull);
+	if (open === undefined || JSON.stringify(open.agents) === JSON.stringify(near)) return;
+	open.agents = near;
+	if (shown === pull) await draw(kea);
+}
+
+/** GitHub looks for conflicts only when somebody asks, and says it a moment later. */
+async function findConflicts(kea: Kea, pull: string) {
+	const about = pulls.get(pull)?.about;
+	if (about?.merge !== "unknown" || about.state === "merged" || about.state === "closed") return;
+	await new Promise((done) => setTimeout(done, 2_000));
+	await load(kea, pull, ["about"]);
 }
 
 export async function open(kea: Kea, name: string) {
 	const pull = nameOf(name);
-	const none = { entries: [], threads: [], commits: [], checks: [], files: [], agents: [], has_older: false };
-	await change(kea, (old) => {
-		// The one from before shows at once.
-		const same = old.open?.pull === pull && old.open.about ? old.open : { pull, ...none };
-		return { ...old, page: "pull", open: { ...same, load: { is: "loading" } } };
-	});
-	await loadPull(kea, pull, undefined, true);
+	shown = pull;
+	const own = pulls.get(pull) ?? newOpen(pull);
+	pulls.set(pull, own);
+	// The newest entries again.
+	own.before = undefined;
+	// Where the branch is known, the agents need not wait.
+	const isKnown = own.about !== undefined;
+	await Promise.all([load(kea, pull, ALL, true), isKnown && findAgents(kea, pull)]);
+	await Promise.all([!isKnown && findAgents(kea, pull), findConflicts(kea, pull)]);
 }
 
-export const back = (kea: Kea) => change(kea, (old) => ({ ...old, page: "list" }));
-
-/** What shows now, once more. A newer commit is only named. */
-export async function fresh(kea: Kea) {
-	const { page, list, open } = whole(await kea.state.get());
-	if (page === "list" || open === undefined) return loadList(kea, list.words, list.count);
-	await loadPull(kea, open.pull, open.before, false);
+export async function back(kea: Kea) {
+	shown = undefined;
+	await draw(kea);
+	await loadList(kea);
 }
 
-/** After a change: only when the page shows this pull request. */
-export async function shows(kea: Kea, name: string) {
-	const { page, open } = whole(await kea.state.get());
-	if (page === "pull" && open?.pull === nameOf(name)) await fresh(kea);
+/** What shows now, once more. A newer commit is only named. `all`: not only what a small question finds. */
+export async function fresh(kea: Kea, all = false) {
+	if (shown === undefined) return loadList(kea);
+	const pull = shown;
+	if (pulls.get(pull)?.about === undefined) return open(kea, pull);
+	await Promise.all([load(kea, pull, all ? ALL : "new"), findAgents(kea, pull)]);
+	await findConflicts(kea, pull);
 }
 
+/** After a change of this kind. */
+export const did = (kea: Kea, name: string, parts: Part[]) => load(kea, nameOf(name), parts);
+
+/** The person wants to see the newest commit. Its checks and files must be there too, so it asks what is new. */
 export async function newest(kea: Kea) {
-	const { open } = whole(await kea.state.get());
-	if (open) await loadPull(kea, open.pull, open.before, true);
+	if (shown !== undefined) await load(kea, shown, "new", true);
 }
 
 /** Older entries, or the newest ones again. */
 export async function older(kea: Kea, not: boolean) {
-	const { open } = whole(await kea.state.get());
-	if (open) await loadPull(kea, open.pull, not ? undefined : open.entries[0]?.cursor, false);
+	const open = shown === undefined ? undefined : pulls.get(shown);
+	if (open === undefined) return;
+	open.before = not ? undefined : open.timeline.entries[0]?.cursor;
+	await load(kea, open.pull, ["timeline"]);
 }
 
 export async function readLog(kea: Kea, check: string) {
-	const { open } = whole(await kea.state.get());
+	const open = shown === undefined ? undefined : pulls.get(shown);
 	if (open === undefined) return;
-	const mine = (load: Load, text: string) => changeOpen(kea, open.pull, (old) => ({ ...old, log: { check, load, text } }));
-	await mine({ is: "loading" }, "");
+	const take = async (load: Load, text: string) => {
+		if (load.is !== "loading" && open.log?.check !== check) return;
+		open.log = { check, load, text };
+		if (shown === open.pull) await draw(kea);
+	};
+	await take({ is: "loading" }, "");
 	try {
-		await mine({ is: "ready" }, (await read.log(kea, open.pull, check)).slice(-24_000));
+		await take({ is: "ready" }, (await read.log(kea, open.pull, check)).slice(-24_000));
 	} catch (error) {
-		await mine({ is: "failed", why: whyOf(error) }, "");
+		await take({ is: "failed", why: whyOf(error) }, "");
 	}
 }

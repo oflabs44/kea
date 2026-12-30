@@ -24,6 +24,7 @@ case "$*" in
         printf '%s\n' "$request" >> changes
         [ -e says ] || { echo '{"data":{"done":{}}}'; exit 0; }
         cat says >&2; exit "$(cat code)" ;;
+    *search\(*) echo '{"data":{"viewer":{"login":"you"},"s0":{"issueCount":2,"nodes":[]},"s1":{"issueCount":3,"nodes":[]}}}' ;;
     *) printf '{"data":{"viewer":{"login":"you"},"repository":{"viewerPermission":"WRITE","viewerDefaultMergeMethod":"SQUASH","mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":true,"pullRequest":{"id":"PR_1","headRefOid":"%s"}}}}' "$(cat head)" ;;
     esac ;;
 *pulls/412*) printf 'base\t%s\n' "$(cat head)" ;;
@@ -234,12 +235,54 @@ fn a_merge_names_the_commit_that_was_read_and_takes_only_an_allowed_way() {
     assert_eq!(last_change(&home), merge);
 }
 
+/// Without a place or a person, never everything that the person can see.
+#[test]
+fn the_list_has_what_is_of_the_person_and_of_their_projects() {
+    let (home, _server) = begins();
+    let list = |words: &str| {
+        let said = home.call(&["pr", "list", "--words", words])["text"].clone();
+        let said: Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
+        (said["searched"].clone(), said["total"].clone())
+    };
+    let own = "is:pr is:open archived:false (review-requested:@me OR author:@me)";
+    assert_eq!(list("is:open"), (json!([own]), json!(2)));
+
+    let folder = home.path.join("shop");
+    fs::create_dir(&folder).unwrap();
+    let git = |args: &[&str]| {
+        let did = home
+            .command("git")
+            .arg("-C")
+            .arg(&folder)
+            .args(args)
+            .status();
+        assert!(did.unwrap().success());
+    };
+    git(&["init", "-q"]);
+    let url = "https://you:secret-1@github.com/corner/shop.git";
+    git(&["remote", "add", "origin", url]);
+    git(&[
+        "remote",
+        "add",
+        "other",
+        "ssh://git@example.com/corner/till",
+    ]);
+    let folder = folder.to_str().unwrap();
+    home.run(&["project", "new", "--local", "shop", "--folder", folder]);
+    let others =
+        "is:pr is:open archived:false -review-requested:@me -author:@me (repo:corner/shop)";
+    assert_eq!(list("is:open"), (json!([own, others]), json!(5)));
+    // Who names a place wants just that.
+    let named = json!(["is:pr is:open repo:corner/till"]);
+    assert_eq!(list("is:open repo:corner/till").0, named);
+}
+
 /// A line that is missing in `plugin.json` fails only when somebody needs it.
 #[test]
 fn the_plugin_may_run_each_line_that_it_has() {
     let read = |name: &str| fs::read_to_string(Path::new(FOLDER).join(name)).unwrap();
     let manifest: Value = serde_json::from_str(&read("plugin.json")).unwrap();
-    let code = ["github.ts", "patch.ts", "read.ts", "act.ts"]
+    let code = ["github.ts", "kea.ts", "patch.ts", "read.ts", "act.ts"]
         .map(read)
         .join("\n");
     for line in manifest["run"].as_array().unwrap() {
@@ -256,6 +299,7 @@ fn the_plugin_may_run_each_line_that_it_has() {
         "gh run ",
         "git -C ",
         "kea agent ",
+        "kea machine ",
         "kea project ",
         "kea message ",
     ];

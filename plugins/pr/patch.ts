@@ -8,17 +8,55 @@ const HEADS = "gh api {path} --jq '[.base.sha, .head.sha] | @tsv'";
 /** Kea takes 1 MB as an answer. */
 const MOST = 1_000_000;
 
-/** From the base to `commit`, or to the newest commit. `only`: what this one commit changed. */
-export async function patch(kea: Kea, name: string, commit?: string, only = false): Promise<string> {
+// Between two commits that are named, the change never is another one. So it stays here, in memory only.
+
+/** Of all of them, in letters. */
+const MOST_KEPT = 16_000_000;
+type Known = { pull: string; text: string; used: number };
+/** The one that somebody read last is the last. */
+const kept = new Map<string, Known>();
+/** A branch moves, and a short name can become that of another commit. */
+const isFixed = (commit: string) => /^[0-9a-f]{40}$/.test(commit);
+
+export function forgetPatches(which: (one: Known) => boolean = () => true) {
+	for (const [path, one] of kept) if (which(one)) kept.delete(path);
+}
+
+function keep(path: string, one: Known) {
+	kept.delete(path);
+	kept.set(path, one);
+	let size = [...kept.values()].reduce((sum, { text }) => sum + text.length, 0);
+	for (const [oldest, { text }] of kept) {
+		if (size <= MOST_KEPT) return;
+		kept.delete(oldest);
+		size -= text.length;
+	}
+}
+
+/** From `base` to `commit`. Without them, from the newest base and to the newest commit. `only`: what this one commit
+ *  changed. */
+export async function patch(kea: Kea, name: string, commit?: string, { only = false, base }: { only?: boolean; base?: string } = {}): Promise<string> {
 	const { owner, repo, number } = place(name);
 	const here = `repos/${owner}/${repo}`;
 	let path = `${here}/commits/${commit}`;
+	let ends = [commit ?? ""];
 	if (!only || commit === undefined) {
-		const heads = await kea.run(HEADS, { path: `${here}/pulls/${number}` });
-		if (heads.code !== 0) throw why(heads);
-		const [base, newest] = heads.output.trim().split("\t");
-		path = `${here}/compare/${base}...${commit ?? newest}`;
+		let [from, to] = [base, commit];
+		if (from === undefined || to === undefined) {
+			const heads = await kea.run(HEADS, { path: `${here}/pulls/${number}` });
+			if (heads.code !== 0) throw why(heads);
+			const [newestBase, newest] = heads.output.trim().split("\t");
+			[from, to] = [from ?? newestBase, to ?? newest];
+		}
+		path = `${here}/compare/${from}...${to}`;
+		ends = [from, to];
 	}
+	const text = kept.get(path)?.text ?? (await read(kea, path));
+	if (ends.every(isFixed)) keep(path, { pull: `${owner}/${repo}#${number}`, text, used: Date.now() });
+	return text;
+}
+
+async function read(kea: Kea, path: string): Promise<string> {
 	// More than 1 MB: Kea refuses the output.
 	const whole = await kea.run(PATCH, { path }).catch(() => undefined);
 	if (whole?.code === 0 && whole.output.length < MOST) return whole.output;

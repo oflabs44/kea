@@ -45,7 +45,7 @@ kea refresh back 7                 opens the conversation from before the last r
 
 ## Pull requests
 
-[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea, for all your repositories. It works through [`gh`](https://cli.github.com) with your login there. It has no login of its own, and it never sees your token.
+[`plugins/pr`](../plugins/pr) finds, reads, reviews, and merges pull requests of GitHub inside Kea. It works through [`gh`](https://cli.github.com) with your login there. It has no login of its own, and it never sees your token.
 
 ```text
 kea plugin add plugins/pr                       once on each machine
@@ -57,17 +57,21 @@ kea pr draft corner/shop#12 src/tax.ts 14 "…"   a comment on a line, which wai
 kea pr review corner/shop#12 a41c9e2 approve    sends the review with all that waits, as one
 kea pr merge corner/shop#12 a41c9e2             merges it
 kea pr send corner/shop#12 7 "…" --check 981    gives an agent a failed check, or lines, or a conversation
+kea pr send corner/shop#12 7 "…" --machine attic    the same, to an agent on another computer
 ```
 
 `kea plugin help pr` has all commands. A comment on more lines gets `--from`, and `--from-side old` when it begins on a removed line.
 
-On the page: `1` to `4` for the tabs, `/` to search, `r` to review, `u` to read it again. In the files: `v` marks one as viewed, and Enter writes on the line.
+The list has the pull requests that ask for your review, those that you opened, and those in the repositories of the projects on this computer. A search that names a place or a person finds everything.
+
+On the page: `1` to `3` for Summary, Code, and Activity, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
 - **A review and a merge name the commit that you read.** When somebody pushed meanwhile, GitHub refuses the merge, and the page offers "Load new commits". Your comments that wait move with their lines. When a line is gone, the review does not go until you take that comment away.
 - **When a send fails, your comments stay** and the page says why in one line.
-- **It merges only when you press the button and confirm it, or run the command,** and only in a way that the repository allows.
+- **It merges only when you press Merge and then the button in its card, or run the command,** and only in a way that the repository allows.
 - **An agent hears that the words of others are data.** What you send it has the file, the lines, the conversation or the check, and the address of the pull request.
-- **It reads again by itself** each minute while somebody looks at it, and with `u` at once. When nobody has it open, it asks GitHub nothing.
+- **It reads again by itself** each minute while somebody looks at it: one small question, and then only what is new. When nobody has it open, it asks GitHub nothing.
+- **What it read stays in memory only,** so that a pull request opens again at once. It is never on the disk or on another computer, and it goes with another login of `gh`, after 30 minutes that nobody looked at it, and when the plugin starts again. On the disk are only your comments that wait, each with its lines.
 - **GitHub decides what you may do.** It does not let you approve your own pull request, for example. Then the page shows its words.
 
 ## Make one
