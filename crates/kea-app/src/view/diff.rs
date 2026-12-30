@@ -9,7 +9,7 @@ use std::thread;
 
 use kea_client::theme::Behind;
 use kea_term::Key as Pressed;
-use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 use rune_kit_core::diff::{
     Annotation, DiffAction, DiffLabel, DiffLine, DiffLook, DiffMode, DiffRowKind, DiffRowMeta,
     DiffState, DiffView, FileDiff, FileStatus, FoldRow, Line, LineKind, LineRange, LineRef,
@@ -20,10 +20,10 @@ use rune_kit_core::{Kit, PaletteSeed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::draw::{Drawing, key_of, key_of_typed};
+use super::draw::{Drawing, key_of_typed};
 use super::parts::{self, Does, Part, Spot, spots};
 use super::process::Job;
-use super::{Mark, View, Where};
+use super::{Layer, Mark, View, Where, all_spots};
 use crate::draw::rgb;
 use crate::editor::card::item;
 use crate::editor::look::Look;
@@ -694,7 +694,7 @@ impl Shown {
 fn field_of<'a>(spot: &Spot<'a>) -> Option<&'a str> {
     match spot.does {
         Does::Types { name, .. } => Some(name),
-        Does::Press(_) | Does::Nothing => None,
+        Does::Press(_) | Does::Opens(_) | Does::Nothing => None,
     }
 }
 
@@ -819,6 +819,9 @@ impl View {
 
     /// The field that gets the keys, because somebody pressed the lines above it.
     pub fn opened_field(&mut self) -> Option<usize> {
+        if self.open.is_some() {
+            return None;
+        }
         let parts = super::drawn(&self.shows);
         self.diff
             .as_mut()?
@@ -833,7 +836,11 @@ impl View {
 
     /// The keys go to where this spot is.
     pub fn goes_to_spot(&mut self, nth: usize) {
-        let spots = spots(super::drawn(&self.shows));
+        // The keys are in a menu or a card.
+        if self.open.is_some() {
+            return;
+        }
+        let spots = all_spots(&self.shows, self.is_scrolled);
         if let Some(diff) = parts::diff(super::drawn(&self.shows))
             && let Some(shown) = &mut self.diff
             && let Some(spot) = spots.get(nth)
@@ -866,7 +873,7 @@ impl Window {
         let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
             return false;
         };
-        let spots = spots(super::drawn(&view.shows));
+        let spots = all_spots(&view.shows, view.is_scrolled);
         let diff = parts::diff(super::drawn(&view.shows));
         let Some((diff, shown)) = diff.zip(view.diff.as_mut()) else {
             return false;
@@ -933,7 +940,7 @@ impl Window {
                 shown.goes_to(diff, &spots[nth]);
                 view.choose(nth);
                 view.mark = Mark::Shown;
-                tx.scroll_into_view(key_of(pane, nth, view.at.1.as_deref()));
+                tx.scroll_into_view(view.key_at());
             }
             Goes::Back => {
                 shown.set_keys(Keys::Lines);
@@ -947,10 +954,6 @@ impl Window {
             }
         }
         true
-    }
-
-    fn change_view(&mut self, pane: On<Where>) -> Option<&mut View> {
-        self.views.iter_mut().find(|view| view.id == pane)
     }
 }
 
@@ -981,7 +984,7 @@ impl Holds for Window {
     }
 
     fn did_in_diff(&mut self, pane: On<Where>, did: Did, tx: &mut Tx) {
-        let Some(view) = self.change_view(pane) else {
+        let Some(view) = self.view_mut(pane) else {
             return;
         };
         let spots = spots(super::drawn(&view.shows));
@@ -1003,15 +1006,16 @@ impl Holds for Window {
 
     fn sees_file(&mut self, pane: On<Where>) {
         let wake = self.changes.wake.clone();
-        if let Some(view) = self.change_view(pane) {
+        if let Some(view) = self.view_mut(pane) {
             view.tell_file(&wake);
         }
     }
 
     /// Before what the press does.
     fn pressed_diff(&mut self, pane: On<Where>, tx: &mut Tx) {
-        // Rune says it also when something else lies over the pane.
-        if !matches!(self.hears, Hears::Leader(_) | Hears::Field(..)) {
+        // Rune says it also when something else lies over the pane, such as a card of the view.
+        let is_below = self.view_in(pane).is_some_and(|view| view.open.is_some());
+        if is_below || !matches!(self.hears, Hears::Leader(_) | Hears::Field(..)) {
             return tx.live_only();
         }
         // Who writes in a field goes on, also after a click in its text.
@@ -1023,7 +1027,7 @@ impl Holds for Window {
             tx.blur();
         }
         self.click_place(pane, tx);
-        if let Some(view) = self.change_view(pane) {
+        if let Some(view) = self.view_mut(pane) {
             view.mark = Mark::Hidden;
             if let Some(shown) = &mut view.diff {
                 shown.set_keys(Keys::Lines);
@@ -1032,7 +1036,7 @@ impl Holds for Window {
     }
 
     fn sized_diff(&mut self, pane: On<Where>, width: f32) {
-        if let Some(view) = self.change_view(pane) {
+        if let Some(view) = self.view_mut(pane) {
             view.sized_diff(width);
         }
     }
@@ -1128,19 +1132,10 @@ fn under<S: Holds>(
     let diff = parts::diff(view.parts())?;
     let mut unders = diff.unders().enumerate();
     let (nth, under) = unders.find(|(nth, under)| id_of(under, *nth) == own.id)?;
-    let typing: Option<(&str, &TextEdit)> =
-        typing.and_then(|name| Some((name, view.fields.get(name)?)));
     let mut drawing = Drawing {
-        pane,
-        at,
-        theme,
-        pictures: &view.pictures,
-        typing,
-        widths: &view.widths,
         count: *counts.get(nth)?,
         sides: EDGE,
-        // There is one in a view, and this is in it.
-        diffs: &|_, _, _| el(),
+        ..view.drawing(Layer::View, at, typing, theme)
     };
     let rows = DiffView::new(
         move |s: &S| s.diff(pane),

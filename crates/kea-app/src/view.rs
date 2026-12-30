@@ -4,6 +4,7 @@
 pub mod diff;
 mod draw;
 mod engine;
+mod float;
 mod hover;
 mod look;
 mod parts;
@@ -18,21 +19,27 @@ use std::rc::Rc;
 
 use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
-use rune::{El, ScrollSpec, TextEdit, Tx, col, memo, text};
+use rune::{El, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, memo, row, text};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 
 use diff::{Holds, Keys};
 use draw::{Drawing, key_of};
 pub use engine::check;
 use engine::{Call, Engine};
+use float::{Open, scrolls};
 use hover::{Hovers, Over};
-use parts::{Does, Event, Part, Texts, any, comes_for_keys, spots, words};
+use parts::{
+    Does, Event, Head, Part, Spot, Texts, any, comes_for_keys, fields, key_alone, menus, spots,
+    words,
+};
 use picture::{Picture, Pictures};
 pub use still::still;
 
 use crate::draw::rgb;
-use crate::layout::{self, EDGE, place};
+use crate::ground;
+use crate::layout::{self, EDGE, INNER, TITLE, place};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, Wake, about, clean};
 use crate::machine::On;
@@ -79,9 +86,16 @@ pub struct View {
     runner: Runner,
     /// The programs that ended since the last draw.
     ends: u8,
-    /// The spot that the keys are on, and its own key.
+    /// The spot that the keys are on, and its own key. While a menu or a card is open, it is one of those in it.
     at: (usize, Option<String>),
     mark: Mark,
+    /// The menu or the card that is open. While there is one, the keys reach nothing else of the view.
+    open: Option<Open>,
+    /// A press wants that one to close.
+    closes: bool,
+    /// Something opened, closed, or is another list since the server heard of it.
+    is_turned: bool,
+    is_scrolled: bool,
     /// Goes up with each draw while somebody writes.
     writes: Cell<u64>,
     /// What presses called.
@@ -106,6 +120,22 @@ pub struct View {
     refreshed: Option<f64>,
 }
 
+/// Where a part stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Layer {
+    /// In the pane or the page, or in its head.
+    View,
+    /// In the menu or the card that is open.
+    Float,
+}
+
+/// What a key of the plugin does.
+enum Keyed {
+    /// The same as a click on this spot.
+    Spot(usize),
+    Calls(u64),
+}
+
 /// The width that each Markdown got. Its text is laid out for one, which only the layout knows.
 #[derive(Default)]
 pub struct Widths {
@@ -120,7 +150,7 @@ pub struct Widths {
 enum Mark {
     Hidden,
     Shown,
-    /// The field that somebody wrote in went away. What they still type is for nobody, until a key moves the mark, or
+    /// The field that somebody wrote in went away, or a command brought the view here. What they still type is for nobody, until a key moves the mark, or
     /// the mouse or another pane is used. Then it is `Hidden` or `Shown` again.
     Lost,
 }
@@ -195,6 +225,10 @@ impl View {
             ends: 0,
             at: (0, None),
             mark: Mark::Hidden,
+            open: None,
+            closes: false,
+            is_turned: false,
+            is_scrolled: false,
             writes: Cell::new(0),
             calls: Vec::new(),
             failed: None,
@@ -223,6 +257,67 @@ impl View {
 
     fn parts(&self) -> &[Part] {
         drawn(&self.shows)
+    }
+
+    pub fn head(&self) -> Option<&Head> {
+        parts::head(self.parts(), self.is_scrolled)
+    }
+
+    /// Those of the view, and then those of the head that shows.
+    fn spots(&self) -> Vec<Spot<'_>> {
+        all_spots(&self.shows, self.is_scrolled)
+    }
+
+    /// What the keys can go to now.
+    fn reached(&self) -> Vec<Spot<'_>> {
+        match &self.open {
+            Some(open) => spots(&open.float.children),
+            None => self.spots(),
+        }
+    }
+
+    fn layer(&self) -> Layer {
+        match self.open {
+            Some(_) => Layer::Float,
+            None => Layer::View,
+        }
+    }
+
+    /// The head goes first.
+    fn keyed(&self, typed: char) -> Option<Keyed> {
+        let all = self.reached();
+        let (head, parts) = match &self.open {
+            Some(open) => (&[][..], &open.float.children[..]),
+            None => (
+                self.head().map_or(&[][..], |head| &head.children),
+                self.parts(),
+            ),
+        };
+        let first = spots(parts).len();
+        let spot = (first..all.len())
+            .chain(0..first)
+            .find(|nth| all[*nth].shortcut == Some(typed));
+        spot.map(Keyed::Spot).or_else(|| {
+            let alone = key_alone(head, typed).or_else(|| key_alone(parts, typed));
+            alone.map(Keyed::Calls)
+        })
+    }
+
+    /// Of the spot that the keys are on.
+    fn key_at(&self) -> String {
+        key_of(self.id, self.layer(), self.at.0, self.at.1.as_deref())
+    }
+
+    fn opener(&self) -> Option<usize> {
+        self.open.as_ref().map(Open::opener)
+    }
+
+    /// What the keys scroll.
+    fn scrolls(&self) -> String {
+        match self.layer() {
+            Layer::View => key(self.id),
+            Layer::Float => scrolls(self.id),
+        }
     }
 
     /// What tells the server which view it is.
@@ -263,7 +358,7 @@ impl View {
     /// Takes what came. Whether there is something to draw, and what to tell the server.
     /// `has`: what the pictures of all views need.
     fn take(&mut self, numbers: &mut u64, has: usize, wake: &Wake, calls: &mut Vec<Call>) -> bool {
-        let mut is_new = false;
+        let mut is_new = std::mem::take(&mut self.is_turned);
         while let Some(answer) = self.runner.take() {
             self.answered(answer, numbers, calls, wake);
             self.go_on(wake);
@@ -469,6 +564,9 @@ impl View {
                 self.ends = 0;
                 *numbers += 1;
                 self.wants_keys = comes_for_keys(self.parts(), &parts);
+                if parts::diff(&parts).is_some() {
+                    self.is_scrolled = false;
+                }
                 self.shows = Shows::Drawn(Drawn {
                     parts,
                     number: *numbers,
@@ -476,6 +574,7 @@ impl View {
                 if let Some(why) = memory {
                     self.failed = Some(Failed::Memory(why));
                 }
+                self.keep_open();
                 self.keep_spot();
                 self.keep_fields();
                 self.keep_pictures();
@@ -488,6 +587,7 @@ impl View {
                         if !matches!(self.failed, Some(Failed::Full)) {
                             self.failed = None;
                         }
+                        self.closes |= did.closes;
                         calls.extend(did.calls);
                         for (name, text) in did.set {
                             let typed = self
@@ -514,13 +614,10 @@ impl View {
         }
     }
 
-    /// Each field that shows has a text.
+    /// Each field has a text, also one in a card that is closed.
     fn keep_fields(&mut self) {
-        let spots = spots(self.parts());
-        let shown = spots.iter().filter_map(|spot| match spot.does {
-            Does::Types { name, lines } => Some((name.to_owned(), lines)),
-            Does::Nothing | Does::Press(_) => None,
-        });
+        let shown = fields(self.parts()).into_iter();
+        let shown = shown.map(|(name, lines)| (name.to_owned(), lines));
         let shown: Vec<_> = shown.collect();
         if self.fields.len() > MOST_FIELDS {
             self.fields
@@ -558,7 +655,7 @@ impl View {
     /// The keys stay on the same item, also when others came before it.
     fn keep_spot(&mut self) {
         let (nth, key) = &self.at;
-        let spots = spots(self.parts());
+        let spots = self.reached();
         let same = (key.as_deref()).and_then(|key| spots.iter().position(|s| s.id == Some(key)));
         let nth = same.unwrap_or_else(|| (*nth).min(spots.len().saturating_sub(1)));
         let key = spots.get(nth).and_then(|spot| spot.id).map(str::to_owned);
@@ -585,6 +682,12 @@ impl View {
         };
         if let Some(why) = self.diff.as_ref().and_then(diff::Shown::wrong) {
             says = format!("{says}\nThe diff: {}", safe(why));
+        }
+        if let Some(open) = self.open.as_ref().filter(|_| name == "words") {
+            let filter = open.filter().filter(|typed| !typed.is_empty());
+            let filter = filter.map_or(String::new(), |typed| format!(", with '{typed}'"));
+            let (name, inside) = (&open.float.name, words(&open.float.children));
+            says = format!("{says}\nOpen: {}{filter}\n{inside}", safe(name));
         }
         // Else the agent that wrote it hears nothing of it.
         if let Some(why) = self.failed.as_ref().filter(|_| name == "words") {
@@ -621,7 +724,8 @@ impl View {
         }
     }
 
-    /// `is_active`: the keys go to this pane. `typing`: the field that somebody writes in.
+    /// With its head above it in a pane. A page has it in its bar. `is_active`: the keys go to this pane. `typing`: the
+    /// field that somebody writes in.
     pub fn view<S: Holds>(
         &self,
         s: &S,
@@ -629,78 +733,179 @@ impl View {
         typing: Option<&str>,
         theme: &Theme,
     ) -> El {
-        let body = col().key(key(self.id)).w_full().h_full();
-        let drawn = match &self.shows {
-            Shows::Nothing => return body,
-            Shows::Gone(why) => {
-                let says = text(safe(why)).font(theme.font).color(rgb(theme.quiet));
-                return body.px(EDGE).py(EDGE).child(says.wrap().w_full());
-            }
-            Shows::Wrong { before: None, .. } => return body,
-            Shows::Drawn(drawn)
-            | Shows::Wrong {
-                before: Some(drawn),
-                ..
-            } => drawn,
+        let head = match self.id.id {
+            Where::Pane(_) => self.head_line(is_active, typing, theme),
+            Where::Page(_) => None,
         };
-        let diff = self.diff.as_ref();
-        let at = (is_active && self.mark == Mark::Shown).then_some(self.at.0);
-        let at = at.filter(|_| diff.is_none_or(|diff| diff.keys() != Keys::Lines));
-        let font = (theme.font.size.to_bits(), theme.font.family);
-        let typing = typing.and_then(|name| Some((name, self.fields.get(name)?)));
-        // The caret moves also when no letter changes, so then it is always a new one.
-        let writes = typing.map(|_| {
-            self.writes.set(self.writes.get() + 1);
-            self.writes.get()
-        });
-        let lines = diff.map(diff::Shown::changes);
-        let widths = self.widths.changes.get();
-        let version = (
-            drawn.number,
-            at,
-            font,
-            &theme.colours,
-            writes,
-            lines,
-            widths,
-        );
+        let all = col().w_full().h_full().children(head);
+        let body = col().key(key(self.id)).w_full().grow(1.0).min_h(0.0);
+        let Some(rows) = self.rows(s, is_active, typing, theme) else {
+            return all.child(match &self.shows {
+                Shows::Gone(why) => {
+                    let says = text(safe(why)).font(theme.font).color(rgb(theme.quiet));
+                    body.px(EDGE).py(EDGE).child(says.wrap().w_full())
+                }
+                _ => body,
+            });
+        };
+        let body = body.child(rows);
+        // A diff takes the room that is left, and scrolls itself.
+        let body = match self.diff {
+            Some(_) => body,
+            None => body.scroll(ScrollSpec::default()),
+        };
+        let pane = self.id;
+        let body = match parts::head(self.parts(), true).is_some_and(|head| head.scrolled) {
+            true => {
+                body.on_scroll_offset_state(move |s: &mut Window, at: ScrollPos, tx: &mut Tx| {
+                    let is_scrolled = at.offset[1] > 0.5;
+                    match s.view_mut(pane) {
+                        Some(view) if view.is_scrolled != is_scrolled => view.scrolled(is_scrolled),
+                        _ => tx.live_only(),
+                    }
+                })
+            }
+            false => body,
+        };
+        let hears = any(self.parts(), &|own| own.hears(Event::Hover).is_some());
+        all.child(if hears { hovered(body, pane) } else { body })
+    }
+
+    /// As high as all of it, for a picture.
+    fn whole<S: Holds>(&self, s: &S, theme: &Theme) -> El {
+        let all = col().key(format!("{}-whole", key(self.id))).w_full();
+        let all = all.children(self.head_line(false, None, theme));
+        all.children(self.rows(s, false, None, theme))
+    }
+
+    fn rows<S: Holds>(
+        &self,
+        s: &S,
+        is_active: bool,
+        typing: Option<&str>,
+        theme: &Theme,
+    ) -> Option<El> {
+        let (Shows::Drawn(drawn)
+        | Shows::Wrong {
+            before: Some(drawn),
+            ..
+        }) = &self.shows
+        else {
+            return None;
+        };
+        let at = self.at_in_view(is_active);
         let rows = || {
             let mut drawing = Drawing {
-                pane: self.id,
-                at,
-                theme,
-                pictures: &self.pictures,
-                typing,
-                widths: &self.widths,
-                count: 0,
-                sides: layout::INNER,
                 diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
+                ..self.drawing(Layer::View, at, typing, theme)
             };
             // What is there when the pane shows does not come: only what changes later moves.
             let rows = col().w_full().mount_whole();
-            let rows = match diff {
+            let rows = match self.diff {
                 Some(_) => rows.h_full(),
                 None => rows,
             };
             rows.children(drawing.all(&drawn.parts))
         };
         // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
-        let rows = memo(format!("{}-rows", key(self.id)), version, rows);
-        let body = body.child(rows);
-        // A diff takes the room that is left, and scrolls itself.
-        let body = match diff {
-            Some(_) => body,
-            None => body.scroll(ScrollSpec::default()),
+        let version = self.version(at, typing, theme);
+        Some(memo(format!("{}-rows", key(self.id)), version, rows))
+    }
+
+    /// The words and buttons of the head that shows, for the bar of a page.
+    pub fn head_view(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> Option<El> {
+        let head = self.head()?;
+        let at = self.at_in_view(is_active);
+        let version = (self.version(at, typing, theme), self.is_scrolled);
+        let line = || {
+            let mut drawing = self.drawing(Layer::View, at, typing, theme);
+            drawing.count = spots(self.parts()).len();
+            drawing.head(head)
         };
-        let pane = self.id;
-        match any(&drawn.parts, &|own| own.hears(Event::Hover).is_some()) {
-            true => body
-                .on_pointer_move_local(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx))
-                // The mouse can go out of the pane with one move.
-                .on_hover_change(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx)),
-            false => body,
+        let line = memo(format!("{}-head", key(self.id)), version, line);
+        Some(row().grow(1.0).min_w(0.0).child(line))
+    }
+
+    /// The same as the first row of a pane.
+    fn head_line(&self, is_active: bool, typing: Option<&str>, theme: &Theme) -> Option<El> {
+        let head = self.head_view(is_active, typing, theme)?;
+        let line = row().w_full().h(TITLE).px(INNER).items_center();
+        Some(ground::edged(
+            line.child(head),
+            [false, false, true, false],
+            theme,
+        ))
+    }
+
+    fn at_in_view(&self, is_active: bool) -> Option<usize> {
+        let is_in_lines = (self.diff.as_ref()).is_some_and(|diff| diff.keys() == Keys::Lines);
+        let shows = is_active && self.mark == Mark::Shown && self.open.is_none() && !is_in_lines;
+        shows.then_some(self.at.0)
+    }
+
+    /// Whether Rune has to draw the parts again.
+    fn version<'a>(
+        &self,
+        at: Option<usize>,
+        typing: Option<&str>,
+        theme: &'a Theme,
+    ) -> impl Hash + use<'a> {
+        let number = match &self.shows {
+            Shows::Drawn(drawn)
+            | Shows::Wrong {
+                before: Some(drawn),
+                ..
+            } => drawn.number,
+            _ => 0,
+        };
+        let font = (theme.font.size.to_bits(), theme.font.family);
+        // The caret moves also when no letter changes, so then it is always a new one.
+        let writes = typing.map(|_| {
+            self.writes.set(self.writes.get() + 1);
+            self.writes.get()
+        });
+        let at = (at, self.opener());
+        let lines = self.diff.as_ref().map(diff::Shown::changes);
+        let widths = self.widths.changes.get();
+        (number, at, font, &theme.colours, writes, lines, widths)
+    }
+
+    fn drawing<'a>(
+        &'a self,
+        layer: Layer,
+        at: Option<usize>,
+        typing: Option<&'a str>,
+        theme: &'a Theme,
+    ) -> Drawing<'a> {
+        Drawing {
+            pane: self.id,
+            layer,
+            menus: menus(self.parts()),
+            at,
+            opener: self.opener().filter(|_| layer == Layer::View),
+            theme,
+            pictures: &self.pictures,
+            typing: typing.and_then(|name| Some((name, self.fields.get(name)?))),
+            widths: &self.widths,
+            count: 0,
+            sides: INNER,
+            // Only the view itself has one.
+            diffs: &|_, _, _| el(),
         }
     }
+
+    /// The other head can show now.
+    fn scrolled(&mut self, is_scrolled: bool) {
+        self.is_scrolled = is_scrolled;
+        self.keep_open();
+        self.keep_spot();
+    }
+}
+
+fn hovered(part: El, pane: On<Where>) -> El {
+    part.on_pointer_move_local(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx))
+        // The mouse can go out of the pane with one move.
+        .on_hover_change(move |s: &mut Window, _, tx| s.moved_over_view(pane, tx))
 }
 
 fn drawn(shows: &Shows) -> &[Part] {
@@ -712,6 +917,15 @@ fn drawn(shows: &Shows) -> &[Part] {
         } => &drawn.parts,
         _ => &[],
     }
+}
+
+/// Those of the view, and then those of the head that shows.
+fn all_spots(shows: &Shows, is_scrolled: bool) -> Vec<Spot<'_>> {
+    let parts = drawn(shows);
+    let mut all = spots(parts);
+    let head = parts::head(parts, is_scrolled);
+    all.extend(head.iter().flat_map(|head| spots(&head.children)));
+    all
 }
 
 /// What scrolls.
@@ -769,6 +983,7 @@ impl Window {
         }
         let mut is_new = false;
         let mut wakes: Option<f64> = None;
+        let mut closing = Vec::new();
         let focus = self.focused_view();
         for nth in 0..views.len() {
             let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
@@ -792,6 +1007,9 @@ impl Window {
                 }
             }
             is_new |= changed;
+            if std::mem::take(&mut view.closes) {
+                closing.push(view.id);
+            }
             // Rune moves only what an input changed, and this came from the server.
             if changed && (moved || view.moves()) {
                 tx.animated();
@@ -849,7 +1067,11 @@ impl Window {
         if let Some(next) = wakes {
             tx.wake_at_key(FRESH, next);
         }
+        for id in closing {
+            self.close_float(id);
+        }
         self.keep_typing();
+        self.keep_float();
         // First, because it knows better where: below the lines that somebody pressed.
         self.open_field(tx);
         self.give_keys();
@@ -862,7 +1084,8 @@ impl Window {
         let free = matches!(self.hears, Hears::Leader(_));
         let wants = self.views.iter_mut().find_map(|view| {
             let name = view.wants_keys.take()?;
-            let is_its = free && focus == Some(view.id) && view.mark != Mark::Lost;
+            let is_free = free && view.open.is_none() && view.mark != Mark::Lost;
+            let is_its = is_free && focus == Some(view.id);
             is_its.then_some((view.id, name))
         });
         let Some((pane, name)) = wants else {
@@ -912,31 +1135,33 @@ impl Window {
         tabs.any(|tab| has(&tab.layout, id, view))
     }
 
+    fn view_mut(&mut self, pane: On<Where>) -> Option<&mut View> {
+        self.views.iter_mut().find(|view| view.id == pane)
+    }
+
     /// A key while such a pane has the keys.
     pub fn view_hears(&mut self, pane: On<Where>, did: &Did, tx: &mut Tx) {
-        let does = match did {
-            Did::Key(key) => self.shortcuts.now.in_card(key),
+        let key = match did {
+            Did::Key(key) => Some(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
+        let does = key.and_then(|key| self.shortcuts.now.in_card(key));
+        let of_diff = key.and_then(|key| self.shortcuts.now.in_diff(key));
+        let types = key.and_then(kea_term::Key::types);
         let line = f64::from(self.theme.font.line_height);
         let is_held = tx.key_repeat();
-        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+        let Some(view) = self.view_mut(pane) else {
             return;
         };
-        let last = spots(view.parts()).len().checked_sub(1);
         if view.mark == Mark::Lost {
             // Somebody can still be writing. Of the letters, only those that go one further, such as j, end this.
-            let types = matches!(did, Did::Key(key) if key.types().is_some());
-            let jumps = match did {
-                Did::Key(key) if view.diff.is_some() => self.shortcuts.now.in_diff(key),
-                _ => None,
-            };
-            let jumps = jumps.is_some_and(InDiff::is_jump);
+            let jumps = of_diff.is_some_and(InDiff::is_jump);
+            let jumps = jumps && view.diff.is_some() && view.open.is_none();
             match does {
                 _ if jumps => view.mark = Mark::Hidden,
                 Some(InList::Next | InList::Previous) => view.mark = Mark::Hidden,
                 Some(does)
-                    if !types
+                    if types.is_none()
                         && !matches!(does, InList::Take | InList::TakeBeside | InList::Close) =>
                 {
                     view.mark = Mark::Hidden;
@@ -944,86 +1169,186 @@ impl Window {
                 _ => return,
             }
         }
-        if self.diff_hears(pane, did, tx) {
+        let has_diff = view.diff.is_some() && view.open.is_none();
+        let closes = does == Some(InList::Close) && !(has_diff && view.is_in_diff());
+        // What is open closes first, or the way back of the diff goes, or then that of the head.
+        if closes && !is_held && self.view_closes(pane, tx) {
             return;
         }
-        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+        if has_diff && self.diff_hears(pane, did, tx) {
+            return;
+        }
+        let Some(view) = self.view_mut(pane) else {
             return;
         };
+        // The keys of the person and of Kea go first.
+        if does.is_none()
+            && !(has_diff && of_diff.is_some())
+            && !is_held
+            && let Some(keyed) = types.and_then(|typed| view.keyed(typed))
+        {
+            self.is_by_key = true;
+            return match keyed {
+                Keyed::Spot(nth) => self.press_spot(pane, nth, tx),
+                Keyed::Calls(at) => self.view_event(pane, at, Value::Null, true, tx),
+            };
+        }
+        let last = view.reached().len().checked_sub(1);
         let shows = matches!(
             does,
             Some(InList::Take | InList::TakeBeside | InList::Next | InList::Previous)
         );
         if shows && last.is_some() && view.mark == Mark::Hidden {
             view.mark = Mark::Shown;
-            return tx.scroll_into_view(key_of(pane, view.at.0, view.at.1.as_deref()));
+            return tx.scroll_into_view(view.key_at());
         }
         let lines = match (does, last) {
             (None | Some(InList::Close), _) => return,
-            (Some(InList::Take | InList::TakeBeside), _) => {
-                if !is_held {
-                    let nth = view.at.0;
-                    self.press_view(pane, nth, tx);
-                }
-                return;
-            }
+            (Some(InList::Take | InList::TakeBeside), _) => return self.take_in_view(pane, tx),
             (Some(InList::HalfDown), _) => 10.0,
             (Some(InList::HalfUp), _) => -10.0,
             (Some(InList::PageDown), _) => 20.0,
             (Some(InList::PageUp), _) => -20.0,
-            (Some(does), Some(last)) => {
+            (Some(does), Some(_)) => {
                 let Some(by) = does.steps() else { return };
-                let nth = step(view.at.0, by, last);
-                view.choose(nth);
-                view.mark = Mark::Shown;
-                // What is above the first one has no other way to come back.
-                let to = key_of(pane, nth, view.at.1.as_deref());
-                return match nth {
-                    0 => tx.scroll_to_y(key(pane), 0.0),
-                    _ => tx.scroll_into_view(to),
-                };
+                return self.step_in_view(pane, by, tx);
             }
             (Some(InList::First), None) => -1e6,
             (Some(InList::Last), None) => 1e6,
             (Some(InList::Previous), None) => -3.0,
             (Some(InList::Next | InList::Into), None) => 3.0,
         };
-        tx.scroll_by_f64(key(pane), None, Some(lines * line));
+        tx.scroll_by_f64(view.scrolls(), None, Some(lines * line));
+        tx.blur();
     }
 
-    /// The mouse did it.
-    pub fn click_view(&mut self, pane: On<Where>, nth: usize, tx: &mut Tx) {
-        if let Some(view) = self.views.iter_mut().find(|view| view.id == pane) {
-            view.mark = Mark::Hidden;
+    /// What is open closes, or else the head goes back. Whether there was something to do.
+    pub fn view_closes(&mut self, pane: On<Where>, tx: &mut Tx) -> bool {
+        let Some(view) = self.view_in(pane) else {
+            return false;
+        };
+        if view.open.is_some() {
+            self.close_float(pane);
+            return true;
         }
-        self.press_view(pane, nth, tx);
+        // One that does not work any more has no way back, and must not keep one in its page.
+        let works = matches!(view.runner, Runner::Idle(_) | Runner::Busy(..));
+        let back = view.head().and_then(|head| head.back).filter(|_| works);
+        if let Some(at) = back {
+            self.view_event(pane, at, Value::Null, true, tx);
+        }
+        back.is_some()
     }
 
-    /// `nth`: the spot.
-    fn press_view(&mut self, pane: On<Where>, nth: usize, tx: &mut Tx) {
-        let Some(view) = self.views.iter_mut().find(|view| view.id == pane) else {
+    /// The mark goes so many spots further. From a field, the keys go there too.
+    fn step_in_view(&mut self, pane: On<Where>, by: isize, tx: &mut Tx) {
+        let writes = matches!(self.hears, Hears::Field(..));
+        let Some(view) = self.view_mut(pane) else {
             return;
+        };
+        let Some(last) = view.reached().len().checked_sub(1) else {
+            return;
+        };
+        // The end is that of what scrolls, not the head.
+        let end = spots(view.parts()).len().checked_sub(1);
+        let nth = match end.filter(|_| by == isize::MAX && view.open.is_none()) {
+            Some(end) => end,
+            None => step(view.at.0, by, last),
         };
         view.choose(nth);
         view.goes_to_spot(nth);
-        let (press, field) = match spots(view.parts()).get(view.at.0).map(|spot| spot.does) {
-            Some(Does::Press(at)) => (Some(at), None),
-            Some(Does::Types { name, lines }) => (None, Some((name.to_owned(), lines))),
-            Some(Does::Nothing) | None => (None, None),
-        };
-        self.click_place(pane, tx);
-        if let Some(at) = press {
-            self.view_event(pane, at, Value::Null, true, tx);
+        view.mark = Mark::Shown;
+        match nth {
+            // What is above the first one has no other way to come back.
+            0 if view.diff.is_none() => tx.scroll_to_y(view.scrolls(), 0.0),
+            _ => tx.scroll_into_view(view.key_at()),
         }
-        if let Some((name, lines)) = field {
-            self.hear(Hears::Field(pane, name.clone()));
-            if let Some(typed) = self.field_of_view(pane, &name) {
-                // In a long text, one goes on where one was.
-                if !lines {
-                    typed.set_selection(typed.text.len(), typed.text.len());
-                }
-                typed.focused = true;
+        if writes {
+            match view.reached().get(nth).map(|spot| spot.does) {
+                Some(Does::Types { .. }) => return self.press_spot(pane, nth, tx),
+                _ => self.hear(Hears::Leader(Leader::Ended)),
             }
+        }
+        // When a field goes, Rune gives its own focus to a button of the window, and draws a line around it.
+        if !matches!(self.hears, Hears::Filter(_)) {
+            tx.blur();
+        }
+    }
+
+    /// Enter.
+    fn take_in_view(&mut self, pane: On<Where>, tx: &mut Tx) {
+        let nth = self.view_in(pane).map(|view| view.at.0);
+        if let Some(nth) = nth.filter(|_| !tx.key_repeat()) {
+            self.press_spot(pane, nth, tx);
+        }
+    }
+
+    /// The mouse did it.
+    pub fn click_view(&mut self, pane: On<Where>, layer: Layer, nth: usize, tx: &mut Tx) {
+        let Some(view) = self.view_mut(pane).filter(|view| view.layer() == layer) else {
+            return;
+        };
+        // In a menu with a filter, the keys go on.
+        if !view.open.as_ref().is_some_and(Open::has_filter) {
+            view.mark = Mark::Hidden;
+        }
+        view.choose(nth);
+        view.goes_to_spot(nth);
+        self.press_spot(pane, nth, tx);
+    }
+
+    /// What a press on this spot does. The keys stay where they are, but for a field.
+    fn press_spot(&mut self, pane: On<Where>, nth: usize, tx: &mut Tx) {
+        let Some(view) = self.view_in(pane) else {
+            return;
+        };
+        let all = view.reached();
+        let does = all.get(nth).map_or(Does::Nothing, |spot| spot.does);
+        let open = view.open.as_ref();
+        let (closes, writes) = (
+            open.is_some_and(Open::ends),
+            open.is_some_and(Open::has_filter),
+        );
+        match does {
+            Does::Press(at) => {
+                if closes {
+                    self.close_float(pane);
+                } else if !writes {
+                    self.click_place(pane, tx);
+                }
+                self.view_event(pane, at, Value::Null, true, tx);
+            }
+            Does::Opens(name) => {
+                let name = name.to_owned();
+                self.click_place(pane, tx);
+                self.open_float(pane, &name, nth, tx);
+            }
+            Does::Types { name, lines } => {
+                let name = name.to_owned();
+                self.click_place(pane, tx);
+                if let Some(view) = self.view_mut(pane) {
+                    view.choose(nth);
+                    view.goes_to_spot(nth);
+                }
+                self.hear(Hears::Field(pane, name.clone()));
+                if let Some(typed) = self.field_of_view(pane, &name) {
+                    // In a long text, one goes on where one was.
+                    if !lines {
+                        typed.set_selection(typed.text.len(), typed.text.len());
+                    }
+                    typed.focused = true;
+                }
+            }
+            Does::Nothing if writes => {}
+            Does::Nothing => self.click_place(pane, tx),
+        }
+    }
+
+    /// Escape in a field.
+    fn leave_field(&mut self, pane: On<Where>) {
+        match self.view_in(pane).is_some_and(|view| view.open.is_some()) {
+            true => self.close_float(pane),
+            false => self.hear(Hears::Leader(Leader::Ended)),
         }
     }
 
@@ -1034,7 +1359,7 @@ impl Window {
         };
         let view = self.views.iter_mut().find(|view| view.id == pane);
         if let Some(nth) = view.and_then(View::opened_field) {
-            self.press_view(pane, nth, tx);
+            self.press_spot(pane, nth, tx);
         }
     }
 
@@ -1051,6 +1376,14 @@ impl Window {
         view.fields.get_mut(name)
     }
 
+    /// A command brought the view here, and the person can still be typing for what was there before.
+    pub fn surprise(&mut self) {
+        let view = self.focused_view().and_then(|view| self.view_mut(view));
+        if let Some(view) = view {
+            view.mark = Mark::Lost;
+        }
+    }
+
     /// The field that somebody writes in can go, with its pane or with the next state of the view.
     fn keep_typing(&mut self) {
         let Hears::Field(pane, name) = &self.hears else {
@@ -1059,7 +1392,7 @@ impl Window {
         let is_active = self.focused_view() == Some(*pane);
         let view = self.views.iter_mut().find(|view| view.id == *pane);
         let has_field = |view: &View| {
-            let spots = spots(view.parts());
+            let spots = view.reached();
             let is_it = |does| matches!(does, Does::Types { name: own, .. } if own == name);
             spots.iter().any(|spot| is_it(spot.does))
         };

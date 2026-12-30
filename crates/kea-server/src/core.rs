@@ -605,6 +605,11 @@ impl Core {
         self.tell_window(Event::Shows { tab });
     }
 
+    /// Without a page, it goes back from the one that it shows.
+    pub fn shows_page(&self, page: Option<String>) {
+        self.tell_window(Event::Page { page });
+    }
+
     /// For the window where the person typed last. Without a window, nothing happens.
     pub fn tell_window(&self, event: Event) {
         let of = *(self.look_of.lock()).unwrap_or_else(PoisonError::into_inner);

@@ -7,8 +7,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_client::{
-    Connection, Error, Exit, ImageStep, Input, News, Output, PaneId, PaneName, Reason, Role, Size,
-    StateCopy, Stream,
+    Connection, Error, Exit, Goes, ImageStep, Input, News, Output, PaneId, PaneName, Reason, Role,
+    Size, StateCopy, Stream,
 };
 use kea_protocol::client::{
     Ask, EARLIER_BYTES, EARLIER_ROWS, Event, FromServer, RequestId, StreamId, Tell, WINDOW,
@@ -278,6 +278,17 @@ fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
             assert_eq!(came.expect("it comes").unwrap(), step);
         }
         assert!(tabs.borrow_and_update().is_some(), "its tab shows first");
+        for (args, page) in [
+            (&["show", "board"][..], Some("board".to_owned())),
+            (&["close"], None),
+        ] {
+            home.run(&[&["page"], args].concat());
+            let came = timeout(LIMIT, tabs.changed()).await;
+            came.expect("it comes").unwrap();
+            assert_eq!(*tabs.borrow_and_update(), Some(Goes::Page(page)));
+        }
+        let (_, _, why) = home.fails(&["page", "show", "pulls"]);
+        assert!(why.contains("no plugin 'pulls' with a page"), "{why}");
     });
 }
 

@@ -199,6 +199,7 @@ pub fn look(own: &Own, with: &With) -> Got<El> {
                 later(e, &mut all.radius, radius)
             }
             "clip" => later(e, &mut all.clips, p.flag()?),
+            "sticky" => p.when(e, |e| e.sticky_top(0.0))?,
             "scrollY" => later(e, &mut all.scrolls.1, p.flag()?),
             "scrollX" => later(e, &mut all.scrolls.0, p.flag()?),
             "stickBottom" => later(e, &mut all.sticks, p.flag()?),

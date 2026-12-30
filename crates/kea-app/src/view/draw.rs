@@ -13,17 +13,20 @@ use crate::draw::rgb;
 use crate::editor::look::Mark;
 use crate::editor::page;
 use crate::ground;
-use crate::layout::{EDGE, LINE, ROW, STEP, round};
+use crate::layout::{self, EDGE, LINE, ROW, SMALL_BUTTON, STEP, round};
 use crate::leader::Leader;
 use crate::machine::On;
+use crate::sidebar;
+use crate::tasks;
 use crate::theme::Theme;
-use crate::view::Where;
 use crate::view::Widths;
 use crate::view::diff::Diff;
+use crate::view::float;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
-use crate::view::parts::{Color, Event, Own, Part, line, said, spots};
+use crate::view::parts::{Color, Event, Head, Own, Part, Press, line, said, spots};
 use crate::view::picture::Pictures;
+use crate::view::{Layer, Where};
 use crate::window::{Hears, Window};
 
 /// A text area is so many lines high at least, and at most. Then it scrolls.
@@ -35,8 +38,13 @@ const CHOSEN: f32 = 2.0;
 
 pub struct Drawing<'a> {
     pub pane: On<Where>,
+    pub layer: Layer,
+    /// The names of the menus. A button that opens one says so.
+    pub menus: Vec<&'a str>,
     /// The spot that the keys are on. `None`: they go to another pane.
     pub at: Option<usize>,
+    /// The spot whose menu or card is open.
+    pub opener: Option<usize>,
     pub theme: &'a Theme,
     pub pictures: &'a Pictures,
     /// The field that somebody writes in now, and what is in it.
@@ -56,12 +64,18 @@ pub fn key_of_typed(pane: On<Where>) -> String {
 }
 
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
-pub fn key_of(pane: On<Where>, spot: usize, id: Option<&str>) -> String {
+pub fn key_of(pane: On<Where>, layer: Layer, spot: usize, id: Option<&str>) -> String {
     let own = super::key(pane);
-    match id {
-        Some(id) => format!("{own}{id}"),
-        None => format!("{own}-{spot}"),
+    match (id, layer) {
+        (Some(id), _) => format!("{own}{id}"),
+        (None, Layer::View) => format!("{own}-{spot}"),
+        (None, Layer::Float) => format!("{own}-float-{spot}"),
     }
+}
+
+/// What has no place among the others, also not the gap beside one.
+fn nothing() -> El {
+    el().absolute(0.0, 0.0).size(0.0, 0.0)
 }
 
 fn has_rows(part: &Part) -> bool {
@@ -84,6 +98,67 @@ impl Drawing<'_> {
 
     fn line(&self) -> El {
         ground::across(self.theme)
+    }
+
+    /// Small names over the items, and lines only between lists.
+    pub fn menu(&mut self, parts: &[Part]) -> Vec<El> {
+        let theme = self.theme;
+        let mut all = Vec::new();
+        for (nth, part) in parts.iter().enumerate() {
+            match part {
+                Part::Section { title, children } => {
+                    let name = text(title.clone()).font(theme.font).color(rgb(theme.quiet));
+                    let head = row().w_full().h(SMALL_BUTTON).px(self.sides).items_center();
+                    all.push(head.child(name.min_w(0.0).truncate()));
+                    all.extend(self.menu(children));
+                }
+                Part::List { children } => {
+                    if nth > 0 {
+                        all.push(col().w_full().py(ABOVE).child(self.line()));
+                    }
+                    all.extend(self.menu(children));
+                }
+                _ => all.push(self.part(part)),
+            }
+        }
+        all
+    }
+
+    /// What stands in the bar of a page, or in the first row of a pane.
+    pub fn head(&mut self, head: &Head) -> El {
+        let (pane, theme) = (self.pane, self.theme);
+        let back = head.back.map(|at| {
+            let sign = rune::icon(&tasks::BACK, layout::icon::FULL).color(rgb(theme.quiet));
+            el().key(format!("{}-back", super::key(pane)))
+                .role("button")
+                .label("Back")
+                .size(SMALL_BUTTON, SMALL_BUTTON)
+                .center()
+                .radius(round::PART)
+                .no_window_drag()
+                .cursor(Cursor::Pointer)
+                .hover_group()
+                .hover_fill(ground::hover(theme))
+                .on_press(move |s: &mut Window, tx: &mut Tx| {
+                    s.view_event(pane, at, Value::Null, true, tx);
+                })
+                .child(sign.group_color(rgb(theme.ink)))
+        });
+        let line = row().grow(1.0).min_w(0.0).gap(STEP).items_center();
+        line.children(back).children(self.cells(&head.children))
+    }
+
+    /// Before the words of an item: its tick or the room for one, and its sign.
+    fn before(&self, ticked: Option<bool>, name: Option<&str>) -> Vec<El> {
+        let ink = rgb(self.theme.ink);
+        let place = || el().size(layout::icon::FULL, layout::icon::FULL).center();
+        let tick = ticked.map(|is| {
+            let check = || rune::icon(&tasks::CHECK, layout::icon::SMALL).color(ink);
+            place().children(is.then(check))
+        });
+        let sign = name.and_then(float::sign);
+        let sign = sign.map(|sign| place().child(rune::icon(sign, layout::icon::FULL).color(ink)));
+        tick.into_iter().chain(sign).collect()
     }
 
     fn part(&mut self, part: &Part) -> El {
@@ -109,9 +184,12 @@ impl Drawing<'_> {
             Part::Item {
                 id,
                 press,
+                shortcut: _,
+                sign,
+                ticked,
                 children,
             } => {
-                let (pane, nth) = (self.pane, self.count);
+                let (pane, layer, nth) = (self.pane, self.layer, self.count);
                 self.count += 1;
                 let cells: Vec<_> = children.iter().map(line).collect();
                 let line = row()
@@ -125,11 +203,12 @@ impl Drawing<'_> {
                     self.at == Some(nth),
                     theme,
                 )
-                .key(key_of(pane, nth, id.as_deref()))
+                .key(key_of(pane, layer, nth, id.as_deref()))
                 .role("option")
                 .label(cells.join(" "))
+                .children(self.before(*ticked, sign.as_deref()))
                 .children(self.cells(children))
-                .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, layer, nth, tx));
                 match press {
                     Some(_) => line.cursor(Cursor::Pointer),
                     None => line,
@@ -161,8 +240,8 @@ impl Drawing<'_> {
                 self.count += spots(std::slice::from_ref(part)).len();
                 (self.diffs)(diff, self, first)
             }
-            // The diff draws them.
-            Part::Under(_) => el(),
+            // The diff draws an `<Under>`, and the others have a place of their own.
+            Part::Under(_) | Part::Key { .. } | Part::Head(_) | Part::Float(_) => nothing(),
             Part::Text { .. } | Part::Words(_) | Part::Space => {
                 let says = self.text(part).wrap().w_full();
                 col().w_full().px(self.sides).py(ABOVE).child(says)
@@ -200,26 +279,36 @@ impl Drawing<'_> {
             Part::Markdown { name, source } => self.markdown(name, source),
             Part::Button {
                 id,
-                press: _,
+                press,
+                shortcut: _,
                 main,
                 children,
             } => {
-                let (pane, nth) = (self.pane, self.count);
+                let (pane, layer, nth) = (self.pane, self.layer, self.count);
                 self.count += 1;
                 let rank = if *main { Rank::Main } else { Rank::Other };
-                let is = match self.at == Some(nth) {
+                let is = match [self.at, self.opener].contains(&Some(nth)) {
                     true => Is::Chosen,
                     false => Is::Ready,
                 };
+                let is_menu =
+                    matches!(press, Press::Opens(name) if self.menus.contains(&&name[..]));
+                let opens = is_menu.then(|| {
+                    let sign = rune::icon(&sidebar::OPEN, layout::icon::SMALL);
+                    sign.color(rgb(self.theme.quiet)).ml(STEP / 2.0)
+                });
                 button(&said(children), rank, is, self.theme)
-                    .key(key_of(pane, nth, id.as_deref()))
-                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx))
+                    .key(key_of(pane, layer, nth, id.as_deref()))
+                    .no_window_drag()
+                    .children(opens)
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, layer, nth, tx))
             }
             Part::Field {
                 id,
                 name,
                 placeholder,
                 plain,
+                shortcut: _,
                 lines,
                 enter,
                 text,
@@ -227,7 +316,7 @@ impl Drawing<'_> {
             } => {
                 let nth = self.count;
                 self.count += 1;
-                let key = key_of(self.pane, nth, id.as_deref());
+                let key = key_of(self.pane, self.layer, nth, id.as_deref());
                 let typing = self.typing.filter(|(own, _)| own == name);
                 // Also after a click, which shows no mark.
                 let is_chosen = self.at == Some(nth) || typing.is_some();
@@ -271,7 +360,7 @@ impl Drawing<'_> {
     }
 
     fn frame(&self, field: El, is_plain: bool, lines: bool, is_chosen: bool, nth: usize) -> El {
-        let pane = self.pane;
+        let (pane, layer) = (self.pane, self.layer);
         let line = match is_chosen {
             true => rgb(self.theme.active),
             false => ground::hair(self.theme),
@@ -292,8 +381,9 @@ impl Drawing<'_> {
                 .border(LINE, line),
         };
         frame
+            .no_window_drag()
             .cursor(Cursor::Text)
-            .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx))
+            .on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, layer, nth, tx))
             .child(field)
     }
 
@@ -350,12 +440,14 @@ impl Drawing<'_> {
             .on_edit_opt(rune::edit_access_opt(move |s: &mut Window| {
                 s.field_of_view(pane, &own)
             }))
-            .on_input_key(|s: &mut Window, event: &KeyEvent, _| {
-                let is_escape = event.key == Key::Escape;
-                if is_escape {
-                    s.hear(Hears::Leader(Leader::Ended));
+            .on_input_key(move |s: &mut Window, event: &KeyEvent, tx: &mut Tx| {
+                match event.key {
+                    Key::Escape => s.leave_field(pane),
+                    Key::Tab if event.mods.shift => s.step_in_view(pane, -1, tx),
+                    Key::Tab => s.step_in_view(pane, 1, tx),
+                    _ => return false,
                 }
-                is_escape
+                true
             })
             .on_submit(move |s: &mut Window, tx: &mut Tx| match enter {
                 // One can write the next one at once.
@@ -377,27 +469,27 @@ impl Drawing<'_> {
         let Ok(mut e) = look(own, &with) else {
             return el();
         };
-        let pane = self.pane;
+        let (pane, layer) = (self.pane, self.layer);
         if let Some(id) = &own.id {
-            e = e.key(key_of(pane, 0, Some(id)));
+            e = e.key(key_of(pane, layer, 0, Some(id)));
         }
-        if own.press().is_some() {
+        if own.is_pressed() {
             let nth = self.count;
             self.count += 1;
-            e = e.key(key_of(pane, nth, own.id.as_deref()));
-            e = e.role("button").focusable(false);
+            e = e.key(key_of(pane, layer, nth, own.id.as_deref()));
+            e = e.role("button").focusable(false).no_window_drag();
             if !own.props.contains_key("cursor") {
                 e = e.cursor(Cursor::Pointer);
             }
             if self.at == Some(nth) {
                 e = e.outline(CHOSEN, -CHOSEN, rgb(self.theme.active));
             }
-            e = e.on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, nth, tx));
+            e = e.on_press(move |s: &mut Window, tx: &mut Tx| s.click_view(pane, layer, nth, tx));
         }
         for &(event, at) in &own.events {
             let does = move |s: &mut Window, arg: Value, may: bool, tx: &mut Tx| {
-                // The mouse can pass over a pane that has no keys.
-                if may {
+                // The mouse can pass over a pane that has no keys. What is over the panes has them already.
+                if may && layer == Layer::View {
                     s.click_place(pane, tx);
                 }
                 s.view_event(pane, at, arg, may, tx);

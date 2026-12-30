@@ -45,11 +45,34 @@ It needs "view": "view.tsx" in plugin.json, and that file:
   tables, and code with colors. It is safe for a text of a stranger: a picture shows only its words,
   HTML shows as text, and only http and https links open, by a press. One has 20,000 letters at most.
 - <Diff> shows a patch, with many files: A PATCH, below.
+- <Head>, <Menu>, <Card>, and <Key> are below: A HEAD, KEYS, AND WHAT OPENS AT A BUTTON.
 - Keys and scrolling work by themselves. There is no HTML, no CSS, no hooks, and no import but
   "@kea/view". A function of yours can be an element: <Pull {...pull} />.
 - The view has no files, network, timers, or async. A draw has 50 ms and 5,000 elements.
 - 'plugin load' draws it first, with null and with the state of now. When that fails, the error has
   the line, and the panes go on with the version before.
+
+A HEAD, KEYS, AND WHAT OPENS AT A BUTTON. All come from "@kea/view", also 'close':
+
+  <Head onBack={() => { shown = null; }}><Text strong>{pull.title}</Text><Space />
+    <Button shortcut="r" opens="review">Review</Button></Head>
+  <Menu name="repos" filter="Find a repository" many>{repos.map((repo) =>
+    <Item key={repo} ticked={chosen.has(repo)} onPress={() => turn(repo)}><Text>{repo}</Text></Item>)}</Menu>
+  <Card name="review"><Field name="words" placeholder="Your review" />
+    <Button main onPress={() => { call("review", { text: field("words") }); close(); }}>Submit</Button></Card>
+- <Head> stays above what scrolls: in the bar of a page in the place of icon and title, or in the first row of a
+  pane. It is in no other element. <Head scrolled> takes its place while one is scrolled. 'onBack' draws the way
+  back, and Escape and q do it too: leave it out where there is no way back, else nobody can close the page so.
+- opens="review", in the place of onPress, opens the <Menu> or <Card> with that name at this part. Escape and a
+  click beside it close it. Keep no variable for it. What stands in one cannot open another one.
+- <Menu> has <Item>, also in a <Section> or a <List>. An item closes it, but not with 'many'. 'filter' gives it a
+  field to search in. <Item> takes 'ticked' everywhere (true: a tick, false: its empty room), and 'sign', an
+  icon: one of those for a page, or agent, plus.
+- <Card> has any parts, and stays until close(), only in an onPress. A field that is first, or a
+  <TextArea autoFocus>, gets the keys at once.
+- shortcut="r" on what one can press, or on a <Field>, is a key that does the same as a click. <Key name="v"
+  onPress={…} /> is one with nothing to see. One character, and not j, k, q, g, G, or Space. The keys of the
+  person go first. No such key works while one types.
 
 A FREE DESIGN, for what the person describes. Elements in lower case are Rune's:
 
@@ -103,7 +126,7 @@ A PATCH, such as that of git diff or gh pr diff. A command of yours answers with
 - onLines gets { file, side, from, to }, and 'fromSide' when that is the other side: somebody pressed "+" or
   Enter on lines. onViewed gets { file, viewed }. onFile gets the file in view, and cannot call().
 - <Under file side line> is a card below a line. A <Field> or <TextArea> in it has the keys at once after such a press.
-- One <Diff> in a view. It takes the room that is left and scrolls by itself. Two sides from 680 points on,
+- One <Diff> in a view, not in a <Head>, <Menu>, or <Card>. It takes the room that is left and scrolls by itself. Two sides from 680 points on,
   or say unified or split. The picture needs the pane, so that its command can run.
 
 COLORS: ink, quiet, surface, floats, sidebar, line, active, done, warning, info, failed, needs_you, blue,
@@ -127,7 +150,8 @@ ALL OF THEM TAKE (what is in brackets is about the word before it)
             minCol={220}, pin={{ top: 8, right: 8 }} (from the sides of its parent), offset={{ x, y }}
   look      fill, border, borderWidth, radius="group|control|part", outline, outlineWidth, opacity,
             shadow="raised|floating|overlay", gradient={["active", "blue"]}, angle={90}, clip
-  scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already)
+  scrolls   scrollY, scrollX, stickBottom (give it an h. The pane itself scrolls already), sticky (it stays at
+            the top while the rest scrolls, such as tabs. Give it a fill)
   mouse     hover, press (both are colors), pressScale, cursor="pointer", hoverGroup (on a box. These are
             for what is in it:) revealOnHover, hoverGroupColor (of a text), hoverTransition={0.2}
   turns     scale, rotate (degrees), origin={{ x: 0.5, y: 0.5 }}
@@ -152,5 +176,5 @@ A pane is often narrow, 400 points or less. <box minCol={220}> is good for both.
 Look at what you made, in dark, light, and narrow: "$KEA_BIN" guide plugin says how.
 A page that has no data yet hides its errors, because the load draws only what is there: give the picture
 --state '{"pulls": [{"number": 1, "title": "A"}]}' to draw it with data.
-There is no absolute place outside the pane, no window over it, no timer, no keys of your own, no fonts of
+There is no absolute place outside the pane, no window over it but <Menu> and <Card>, no timer, no fonts of
 your own, and no video. An error says the line, and what it takes.
