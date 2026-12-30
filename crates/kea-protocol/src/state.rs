@@ -1212,6 +1212,9 @@ pub struct PluginView {
     /// It is also a page of the window, beside the Board. That belongs to no project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PluginPage>,
+    /// While a window shows it, it asks for `plugin.fresh` each time that so many seconds went by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<u64>,
 }
 
 /// How the page of a plugin stands in the foot of the sidebar.

@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use self::manifest::{Manifest, can_be_called, check_arguments, described, read};
+use self::manifest::{Fresh, Manifest, can_be_called, check_arguments, described, read};
 use self::needs::Needs;
 use self::node::Pin;
 use self::process::{IS_OLD, Process};
@@ -171,6 +171,10 @@ struct Version {
     view: Option<Arc<str>>,
     /// Of that view.
     page: Option<PluginPage>,
+    /// Of that view too.
+    fresh: Option<Fresh>,
+    /// Held while that command runs.
+    refreshes: Arc<Mutex<()>>,
 }
 
 /// What a version does outside of its calls, such as in `start`.
@@ -874,6 +878,7 @@ async fn load(
             return Err(why.to_owned());
         }
         let (needs, view, page) = (manifest.needs(), manifest.code.clone(), manifest.page());
+        let fresh = manifest.fresh.clone();
         let (about, help) = (manifest.about.clone(), manifest.help.clone());
         let commands = described(manifest);
         let own = commands.clone();
@@ -924,7 +929,7 @@ async fn load(
             shows(plugin);
             plugin.needs = needs;
         };
-        Ok((process, shows, may, view, page, notices))
+        Ok((process, shows, may, view, page, fresh, notices))
     };
     let mut all = core.plugins.all.subscribe();
     let is_old = |all: &BTreeMap<_, Plugin>| all.get(name).is_none_or(|new| new.turn != turn);
@@ -933,7 +938,7 @@ async fn load(
         // What it started ends here.
         _ = all.wait_for(is_old) => Err("it was loaded again or removed meanwhile".to_owned()),
     };
-    let (process, shows, may, view, page, notices) = match started {
+    let (process, shows, may, view, page, fresh, notices) = match started {
         Ok(started) => started,
         Err(why) => {
             let mut goes_on = "";
@@ -953,12 +958,7 @@ async fn load(
         let mut waits = BTreeMap::new();
         let fault = |why: String| {
             if let Some(core) = weak.upgrade() {
-                core.plugins.all.send_modify(|all| {
-                    let version = all.get_mut(&own).and_then(|own| own.state.version(turn));
-                    if let Some(version) = version {
-                        version.by_itself = ByItself::Failed(why);
-                    }
-                });
+                core.plugins.fails_by_itself(&own, turn, why);
             }
         };
         let ends = process.answer(weak.clone(), take, &mut waits, fault);
@@ -1002,6 +1002,8 @@ async fn load(
             words,
             view,
             page,
+            fresh,
+            refreshes: Arc::default(),
         });
     });
     let name = name.to_owned();
@@ -1050,6 +1052,16 @@ impl Plugins {
         self.all.send_modify(|all| {
             if let Some(plugin) = all.get_mut(name).filter(|plugin| plugin.turn == turn) {
                 change(plugin);
+            }
+        });
+    }
+
+    /// For the list of plugins, because nobody waits for an answer.
+    fn fails_by_itself(&self, name: &str, turn: u64, why: String) {
+        self.all.send_modify(|all| {
+            let version = (all.get_mut(name)).and_then(|own| own.state.version(turn));
+            if let Some(version) = version {
+                version.by_itself = ByItself::Failed(why);
             }
         });
     }

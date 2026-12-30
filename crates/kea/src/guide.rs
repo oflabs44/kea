@@ -48,7 +48,7 @@ plugin and the extension run it, so they are always those of the Kea that is ins
 
 /// How the window shows the view of a plugin, what the person sets up once, and what only the link in an agent calls:
 /// nothing for an agent itself.
-const NOT_FOR_AGENTS: [&str; 16] = [
+const NOT_FOR_AGENTS: [&str; 17] = [
     "agent.context",
     "agent.model",
     "agent.opened",
@@ -61,6 +61,7 @@ const NOT_FOR_AGENTS: [&str; 16] = [
     "message.stopped",
     "message.taken",
     "plugin.answer",
+    "plugin.fresh",
     "plugin.picture",
     "plugin.press",
     "plugin.shows",

@@ -183,6 +183,7 @@ const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
 const BOTTOM: WakeKey = WakeKey::new(8);
+pub const FRESH: WakeKey = WakeKey::new(9);
 
 pub struct Window {
     /// This one first.
@@ -747,7 +748,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     is_new |= s.take_notices(tx);
     is_new |= s.take_tasks();
     is_new |= s.take_pages();
-    is_new |= s.take_views(tx);
+    is_new |= s.take_views(now, tx);
     // As Rune does with those of the system: in a frame, after this.
     #[cfg(feature = "timing")]
     crate::timing::wheel::waiting(now, |event, time| {
@@ -2156,7 +2157,7 @@ impl Window {
                 let before = self.shown_page();
                 self.open_plugin_page(plugin, tx);
                 if self.shown_page() != before {
-                    self.take_views(tx);
+                    self.take_views(tx.clock(), tx);
                     self.surprise();
                 }
             }
@@ -5597,7 +5598,7 @@ pub mod tests {
                     self.woke
                         .recv_timeout(std::time::Duration::from_secs(12))
                         .expect("view answer");
-                    s.take_views(tx);
+                    s.take_views(now, tx);
                 }
             });
             self.window.frame(1.0 / 60.0);
@@ -5608,7 +5609,7 @@ pub mod tests {
                         self.woke
                             .recv_timeout(std::time::Duration::from_secs(12))
                             .expect("view answer");
-                        s.take_views(tx);
+                        s.take_views(now, tx);
                     }
                 });
             }
@@ -6013,6 +6014,7 @@ pub mod tests {
                 kept,
                 off,
                 page: None,
+                every: None,
             }],
             ..Work::default()
         };
@@ -6626,8 +6628,9 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
         };
         fake.waits.pop().unwrap().send(Ok(new)).unwrap();
         // The window has the new code, and the press comes before the new version drew.
+        let now = fake.now;
         fake.window.update(|s, tx| {
-            s.take_views(tx);
+            s.take_views(now, tx);
         });
         happens(&mut fake, [Value::Null]);
         fake.frame();
@@ -6671,6 +6674,7 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
             kept: 0,
             off: Vec::new(),
             page: Some(page),
+            every: None,
         };
         Server::Known(Arc::new(Work {
             views: vec![view],
@@ -6680,6 +6684,33 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
 
     fn work_of(server: &watch::Sender<Server>) -> Work {
         Work::clone(server.borrow().now().unwrap())
+    }
+
+    #[test]
+    fn a_view_is_kept_fresh_only_while_somebody_looks_at_it() {
+        let mut fake = Fake::new(1, pane(1));
+        let mut work = with_page(work_of(&fake.server), "Pull requests", 7);
+        if let Server::Known(work) = &mut work {
+            Arc::make_mut(work).views[0].every = Some(60);
+        }
+        fake.server.send_replace(work);
+        let asks = |fake: &mut Fake, later: f64| {
+            fake.now += later;
+            fake.frame();
+            let called = fake.called().into_iter();
+            let asks: Vec<_> = called.filter(|(name, _)| *name == "plugin.fresh").collect();
+            asks.into_iter().map(|(_, args)| args).collect::<Vec<_>>()
+        };
+        assert!(asks(&mut fake, 100.0).is_empty());
+        turns_page(&mut fake);
+        assert_eq!(asks(&mut fake, 0.0), [json!({"plugin": "pulls"})]);
+        assert!(asks(&mut fake, 59.0).is_empty());
+        assert_eq!(asks(&mut fake, 1.0).len(), 1);
+        turns_page(&mut fake);
+        assert!(asks(&mut fake, 100.0).is_empty());
+        // What it has is old by now.
+        turns_page(&mut fake);
+        assert_eq!(asks(&mut fake, 0.0).len(), 1);
     }
 
     /// The names over the icons in the foot of the sidebar, without those of Kea itself.
