@@ -5561,6 +5561,7 @@ pub mod tests {
             notes_folder: None,
             orchestrator: None,
             remote_control: None,
+            stage: Default::default(),
             worker: None,
             place: Default::default(),
         }

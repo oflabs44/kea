@@ -22,7 +22,7 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
     Owner, Pane, PaneId, Place, PluginView, Project, ProjectId, RemoteControl, ScreenState,
-    Selection, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
+    Selection, Stage, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -62,8 +62,9 @@ use crate::restart::{self, No, restart};
 use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
-    cloud, comments, conversations, dropped, editor, ending, engine, environment, file, messages,
-    notify, opening, orchestrator, plugin, questions, remote_control, servers, setup, shell, tasks,
+    archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
+    messages, notify, opening, orchestrator, plugin, questions, remote_control, servers, setup,
+    shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -84,7 +85,11 @@ pub fn all() -> Registry {
          a new one starts its orchestrator there, `claude`",
         project_open,
     );
-    all.add("project.list", "Show every project", project_list);
+    all.add(
+        "project.list",
+        "Show every project, or with `--archived` only those that are put away",
+        project_list,
+    );
     all.add_wait(
         "project.show",
         "Show a project with its goal, folders, tabs, and panes",
@@ -110,6 +115,7 @@ pub fn all() -> Registry {
          folders stay on the disk. With `open end`, all in it ends first",
         project_remove,
     );
+    archive::add(&mut all);
     all.add("folder.add", "Add a folder to a project", folder_add);
     all.add(
         "folder.remove",
@@ -480,7 +486,7 @@ pub enum Busy {
 
 /// What becomes of what is open in a project that somebody removes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StillOpen {
+pub enum StillOpen {
     Ask,
     End,
 }
@@ -601,6 +607,11 @@ fields! {
         agent_failed: Option<AgentFailed>,
         /// Why it did not start
         why: Option<String>,
+    }
+
+    struct ProjectList {
+        /// Only those that are archived. Without it, all others
+        archived: Option<bool>,
     }
 
     struct Projects {
@@ -2797,7 +2808,7 @@ fn lead(
 
 /// The tab of the orchestrator of a new project, with an empty pane yet. In the same step as the project, so that no
 /// command sees one without the other.
-fn orchestrator_tab(
+pub fn orchestrator_tab(
     model: &mut Model,
     project: ProjectId,
     folder: Text,
@@ -2979,6 +2990,7 @@ async fn project_open(
         let model = &mut draft.model;
         let find = |names: &[PathBuf]| model.projects.iter().find(|project| has(project, names));
         let found = find(&named).or_else(|| find(&linked));
+        found.map_or(Ok(()), |project| model.is_active(project.id))?;
         let found = found.map(|project| (project.id, project.tabs.first().map(|tab| tab.id)));
         // Only a new project starts its orchestrator.
         let (project, tab, lead) = match found {
@@ -3045,8 +3057,10 @@ fn path_of(folder: &Text) -> PathBuf {
     PathBuf::from(OsString::from(folder.clone()))
 }
 
-fn project_list(draft: &mut Draft, _: Nothing) -> Result<Projects, Refusal> {
+fn project_list(draft: &mut Draft, args: ProjectList) -> Result<Projects, Refusal> {
+    let is_archived = args.archived == Some(true);
     let all = draft.model.projects.iter();
+    let all = all.filter(|project| (project.stage == Stage::Archived) == is_archived);
     let mut projects: Vec<_> = all.filter(|project| Hears::caller_of(project)).collect();
     projects.sort_by_key(|project| {
         let key = project.key(&draft.machine);
@@ -4306,17 +4320,17 @@ async fn pane_close(core: Arc<Core>, args: PaneClose) -> Result<Answer<ClosedPan
 }
 
 /// What a person must hear before panes end.
-struct InTheWay {
-    busy: Vec<PaneId>,
+pub struct InTheWay {
+    pub busy: Vec<PaneId>,
     /// Of each of them.
-    why: Vec<String>,
+    pub why: Vec<String>,
     /// The buffers that are not saved, with their files.
-    texts: Vec<(u64, String)>,
+    pub texts: Vec<(u64, String)>,
 }
 
 impl InTheWay {
     /// Whether text would be lost that nobody named.
-    fn has_more_than(&self, named: &[u64]) -> bool {
+    pub fn has_more_than(&self, named: &[u64]) -> bool {
         self.texts.iter().any(|(buffer, _)| !named.contains(buffer))
     }
 
@@ -4332,7 +4346,7 @@ impl InTheWay {
         }
     }
 
-    fn texts(&self) -> (Option<Vec<String>>, Option<Vec<u64>>) {
+    pub fn texts(&self) -> (Option<Vec<String>>, Option<Vec<u64>>) {
         if self.texts.is_empty() {
             return (None, None);
         }
@@ -4342,7 +4356,7 @@ impl InTheWay {
 }
 
 /// Looks at these panes, and changes nothing.
-async fn in_the_way(core: &Arc<Core>, panes: &[PaneId]) -> Result<InTheWay, Refusal> {
+pub async fn in_the_way(core: &Arc<Core>, panes: &[PaneId]) -> Result<InTheWay, Refusal> {
     let mut way = InTheWay {
         busy: Vec::new(),
         why: Vec::new(),
@@ -4507,7 +4521,7 @@ async fn running_in(
 }
 
 /// Whether the workers of these panes answer: else nobody can end what they have.
-async fn answer(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
+pub async fn answer(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
     for pane in panes {
         let program = core.look(|model| match model.look(*pane) {
             Ok((found, Some(worker))) => match &found.content {
@@ -4533,7 +4547,7 @@ async fn answer(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
 }
 
 /// Waits for them: nobody can end what is not there yet.
-async fn have_started(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
+pub async fn have_started(core: &Core, panes: &[PaneId]) -> Result<(), Refusal> {
     let is_there = |model: &Model| {
         let mut all = panes.iter().filter_map(|pane| model.look(*pane).ok());
         !all.any(|(pane, _)| is_starting(&pane.content))

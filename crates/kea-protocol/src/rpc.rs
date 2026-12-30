@@ -113,6 +113,8 @@ pub enum Reason {
     TaskState = 127,
     /// The settings of this machine do not allow that to the machine of the caller.
     NotAllowed = 128,
+    /// The project is put away, and nothing starts or changes in it until somebody brings it back.
+    Archived = 129,
 
     /// A reason from a newer version. Never sent.
     #[serde(other)]
@@ -121,7 +123,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every one that can be sent.
-    const ALL: [Reason; 47] = [
+    const ALL: [Reason; 48] = [
         Reason::ParseError,
         Reason::InvalidRequest,
         Reason::UnknownMessage,
@@ -169,6 +171,7 @@ impl Reason {
         Reason::NotYourTask,
         Reason::TaskState,
         Reason::NotAllowed,
+        Reason::Archived,
     ];
 
     fn from_code(code: i64) -> Reason {

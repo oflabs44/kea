@@ -15,8 +15,8 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FooterWord,
     Guest, HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView,
-    Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Status, Tab, TabId, Task,
-    Terminal, View, Was, Who, Window, Worker, WorkerId, WorkerState,
+    Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Stage, Status, Tab,
+    TabId, Task, Terminal, View, Was, Who, Window, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -291,10 +291,46 @@ impl Model {
             notes_folder: None,
             orchestrator: None,
             remote_control: None,
+            stage: Stage::Active,
             owner: Owner::Here {},
             place: Default::default(),
         }));
         id
+    }
+
+    /// Refuses what somebody wants to begin or to change in a project that is put away.
+    pub fn is_active(&self, project: ProjectId) -> Result<(), Refusal> {
+        let mut all = self.projects.iter();
+        match all.find(|one| one.id == project) {
+            Some(project) if !project.stage.is_active() => {
+                refuse(Reason::Archived, archived(project))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn is_archived(&self, project: ProjectId) -> bool {
+        let mut all = self.projects.iter();
+        all.any(|one| one.id == project && one.stage == Stage::Archived)
+    }
+
+    /// Whether something of it is open or runs.
+    pub fn is_in_use(&self, project: &Project) -> bool {
+        let mut workers = self.workers.iter();
+        !project.tabs.is_empty()
+            || !project.hidden.is_empty()
+            || workers.any(|worker| worker.project == Some(project.id) && worker.has_others())
+    }
+
+    /// Puts a project away. While something of it runs, it is only on its way: see `archive`.
+    pub fn put_away(&mut self, project: &ProjectRef) -> Result<Stage, Refusal> {
+        let at = self.position(project)?;
+        let stage = match self.is_in_use(&self.projects[at]) {
+            true => Stage::Archiving,
+            false => Stage::Archived,
+        };
+        Arc::make_mut(&mut self.projects[at]).stage = stage;
+        Ok(stage)
     }
 
     /// The key of one here, or a key as it is. Only the order knows whether there is such a project.
@@ -555,6 +591,7 @@ impl Model {
             let why = format!("pane {} is not empty", id.0);
             return refuse(Reason::NotEmpty, why);
         }
+        self.is_active(self.projects[place.project()].id)?;
         let content = self.content(runs);
         let project = Arc::make_mut(&mut self.projects[place.project()]);
         if let Some(pane) = panes_mut(project).into_iter().find(|pane| pane.id == id) {
@@ -654,6 +691,7 @@ impl Model {
         runs: Option<Runs>,
     ) -> Result<(TabId, PaneId), Refusal> {
         let at = self.position(project)?;
+        self.is_active(self.projects[at].id)?;
         let id = TabId(self.id());
         let pane = self.new_pane(folder, runs);
         let pane_id = pane.id;
@@ -718,6 +756,7 @@ impl Model {
         runs: Option<Runs>,
     ) -> Result<PaneId, Refusal> {
         let (at, tab_at, old) = self.find_shown(pane)?;
+        self.is_active(self.projects[at].id)?;
         let folder = folder.unwrap_or_else(|| old.folder.clone());
         let new = self.new_pane(folder, runs);
         let id = new.id;
@@ -2350,7 +2389,12 @@ impl Model {
                 );
             }
             if !names.insert(&project.name) {
-                return refuse(Reason::NameTaken, "another project has this name");
+                let mut all = self.projects.iter().filter(|one| one.name == project.name);
+                let why = match all.find(|one| !one.stage.is_active()) {
+                    Some(other) => format!("another project has this name: {}", archived(other)),
+                    None => "another project has this name".to_owned(),
+                };
+                return refuse(Reason::NameTaken, why);
             }
             if let Some(folder) = &project.notes_folder {
                 check_folder(folder)?;
@@ -2413,6 +2457,12 @@ impl Model {
         }
         Ok(())
     }
+}
+
+/// Why nothing goes on in this project, and what to do.
+fn archived(project: &Project) -> String {
+    let name = &project.name;
+    format!("the project {name:?} is archived. To bring it back: kea project unarchive {name:?}")
 }
 
 /// Which pane takes a file that needs none of its own.
@@ -2990,6 +3040,7 @@ mod tests {
                 notes_folder: None,
                 orchestrator: None,
                 remote_control: None,
+                stage: Stage::Active,
                 owner: Owner::Here {},
                 place: Default::default(),
             })],

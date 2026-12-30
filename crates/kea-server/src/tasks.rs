@@ -704,7 +704,8 @@ fn silence(
     (began, rests): (u64, u64),
 ) -> Option<Silence> {
     let pane = task.pane()?;
-    if task.told == Told::Ended {
+    // The agents of a project that is put away end with it, and that is no news.
+    if task.told == Told::Ended || model.is_active(task.project).is_err() {
         return None;
     }
     let mut all = model.statuses.iter();
@@ -1169,6 +1170,7 @@ async fn change_task<R: Send + 'static>(
     by: impl FnOnce(&mut Saved, &Model, Option<PaneId>) -> Result<R, Refusal> + Send + 'static,
 ) -> Result<R, Refusal> {
     let (result, wish) = change_by(core, move |saved, model, caller| {
+        model.is_active(saved.tasks[at(saved, task)?].project)?;
         let result = by(saved, model, caller)?;
         Ok((result, work::wish(saved, task)))
     })
@@ -1494,6 +1496,7 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
                 return refuse(Reason::InvalidParams, why);
             }
         };
+        model.is_active(model.projects[project].id)?;
         if saved.tasks.iter().filter(|task| !is_done(task)).count() >= MOST_OPEN {
             let why = "300 tasks are open already. End or cancel some: kea tasks";
             return refuse(Reason::NoRoom, why);
@@ -1547,9 +1550,12 @@ async fn list(core: Arc<Core>, args: List) -> Result<Answer<Listed>, Refusal> {
         if Caller::is_limited() {
             hide_texts(&mut tasks);
         }
-        if let Some(project) = &args.project {
-            let project = model.projects[model.position(project)?].id;
-            tasks.retain(|task| task.project == project);
+        match &args.project {
+            Some(project) => {
+                let project = model.projects[model.position(project)?].id;
+                tasks.retain(|task| task.project == project);
+            }
+            None => tasks.retain(|task| !model.is_archived(task.project)),
         }
         if args.mine == Some(true) {
             let Some(own) = caller(&chain, model) else {
@@ -1962,6 +1968,30 @@ pub async fn cancel_all(core: &Arc<Core>, project: ProjectId) -> Result<(), Refu
     Ok(())
 }
 
+/// The tasks of a project that is put away stay as they are. Before its panes end, so that nobody hears of the end of
+/// their agents, also not when it comes back. An agent of another project hears that it can stop.
+pub async fn put_away(core: &Arc<Core>, project: ProjectId) -> Result<(), Refusal> {
+    change(core, move |saved, model| {
+        let is_open = |task: &&Task| task.project == project && !is_done(task);
+        let open: Vec<_> = saved.tasks.iter().filter(is_open).cloned().collect();
+        for task in open {
+            let Some(pane) = task.pane() else {
+                continue;
+            };
+            let does = model.project_with(pane).map(|at| model.projects[at].id);
+            if does.is_ok_and(|does| does != project) {
+                let why = "is of a project that is archived now";
+                stop(saved, model, &task, why, None);
+                continue;
+            }
+            let at = at(saved, task.id)?;
+            Arc::make_mut(&mut saved.tasks)[at].told = Told::Ended;
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn cancel(core: Arc<Core>, args: Cancel) -> Result<Answer<Nothing>, Refusal> {
     let reason = args.reason.map(title).transpose()?;
     let why = reason.map_or("is cancelled".to_owned(), |reason| {
@@ -1996,8 +2026,9 @@ fn author(caller: Option<PaneId>, there: Option<There>) -> Giver {
 }
 
 /// The task, for those who may write in its thread, also when it is completed.
-fn thread_of(saved: &Saved, id: u64, by: &Giver) -> Result<Task, Refusal> {
+fn thread_of(saved: &Saved, model: &Model, id: u64, by: &Giver) -> Result<Task, Refusal> {
     let task = saved.tasks[at(saved, id)?].clone();
+    model.is_active(task.project)?;
     if threads::may_write(saved, &task, by) {
         return Ok(task);
     }
@@ -2052,7 +2083,7 @@ async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
     let (task, wakes, written) = change_by(&core, move |saved, model, caller| {
         let by = author(caller, there);
         if at(saved, number).is_ok() {
-            let task = thread_of(saved, number, &by)?;
+            let task = thread_of(saved, model, number, &by)?;
             let thread = saved.threads.get(&number);
             let open = thread.map(|thread| thread.open()).unwrap_or_default();
             let for_you = open.iter().find(|one| {
@@ -2088,7 +2119,7 @@ async fn reply(core: Arc<Core>, args: Reply) -> Result<Answer<Wrote>, Refusal> {
             );
             return refuse(Reason::InvalidParams, why);
         }
-        let task = thread_of(saved, id, &by)?;
+        let task = thread_of(saved, model, id, &by)?;
         let blocks = task.blocked_by() == Some(number);
         let may = by == (Giver::Nobody {})
             || threads::is_same(&by, &task.giver)
@@ -2121,7 +2152,7 @@ async fn ask(core: Arc<Core>, args: Ask) -> Result<Answer<Wrote>, Refusal> {
     let (id, there) = (args.task, Caller::there());
     let written = change_by(&core, move |saved, model, caller| {
         let by = author(caller, there);
-        let task = thread_of(saved, id, &by)?;
+        let task = thread_of(saved, model, id, &by)?;
         question(saved, model, &task, (by, text), caller)
     })
     .await?;
@@ -2214,7 +2245,7 @@ async fn unblock(core: Arc<Core>, args: Number) -> Result<Answer<Nothing>, Refus
         }
         let by = author(caller, there);
         // `own` takes each pane of another machine for the person there.
-        thread_of(saved, id, &by)?;
+        thread_of(saved, model, id, &by)?;
         let is_doer = caller.is_some() && caller == task.pane();
         let mut unheard = None;
         if let (Some(to), false) = (task.blocked_by(), is_doer) {
