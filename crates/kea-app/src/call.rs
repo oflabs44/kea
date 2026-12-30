@@ -16,6 +16,8 @@ pub enum Call {
     Act(Action),
     /// Opens the page of this plugin, or closes it.
     Page(String),
+    /// Goes to the orchestrator of the project with this name. Of several, to the one on this computer.
+    Orchestrator(String),
     /// A command of the server, in the words that one types after `kea`.
     Server(Vec<OsString>),
     /// `settings` and `theme`: the program `kea` does these itself, with the files of this machine.
@@ -51,11 +53,18 @@ impl Call {
         let Some(first) = words.first() else {
             return Err("a command is missing".to_owned());
         };
-        if let ["plugin.page", name] = [&first[..], words.get(1).map_or("", |name| name)] {
-            return match (name.strip_prefix("name="), words.len()) {
-                (Some(name), 2) if !name.is_empty() => Ok(Call::Page(name.to_owned())),
-                _ => Err("it is 'plugin.page name=' and the name of the plugin".to_owned()),
-            };
+        let named = |argument: &str| match &words[1..] {
+            [name] => name.strip_prefix(argument).filter(|name| !name.is_empty()),
+            _ => None,
+        };
+        if first == "plugin.page" {
+            let name = named("name=").map(|name| Call::Page(name.to_owned()));
+            return name.ok_or("it is 'plugin.page name=' and the name of the plugin".to_owned());
+        }
+        if first == "project.orchestrator" {
+            let name = named("project=").map(|name| Call::Orchestrator(name.to_owned()));
+            let why = "it is 'project.orchestrator project=' and the name of the project";
+            return name.ok_or(why.to_owned());
         }
         let two = words[..words.len().min(2)].join(".");
         if IN_A_TERMINAL.contains(&&first[..]) || IN_A_TERMINAL.contains(&&two[..]) {

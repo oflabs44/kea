@@ -14,8 +14,8 @@ use crate::tasks::now;
 pub fn add(all: &mut Registry) {
     all.add_work(
         "pane.orchestrator",
-        "Make the agent of a pane the orchestrator of its project, in the place of the one before: it leads the work, \
-         gives it to helpers, and owns the result. The pane keeps this when its agent starts again. The old \
+        "Make the agent of a pane the orchestrator of its project on this computer, in the place of the one before: it \
+         leads the work, gives it to helpers, and owns the result. The pane keeps this when its agent starts again. The old \
          and the new one get one line",
         set,
     );
@@ -25,7 +25,7 @@ fields! {
     struct Set {
         /// The pane
         pane: PaneRef,
-        /// It is not the orchestrator any more, and the project has none
+        /// It is not the orchestrator any more, and the project has none on this computer
         off: Option<bool>,
     }
 

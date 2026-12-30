@@ -114,10 +114,8 @@ pub enum Side {
 /// Where a project goes in the sidebar.
 #[derive(Clone, Copy)]
 pub enum NewPlace<T> {
-    /// To the top of the list.
-    First,
-    /// Below the others at the bottom. One that is there already stays where it is.
-    Bottom,
+    /// To the top of the list, or below the others that are fixed there. One that is fixed there already stays where it is.
+    Into(Section),
     /// Into the section that the other one is in.
     Beside(Side, T),
 }
@@ -217,9 +215,11 @@ pub struct Model {
     pub projects: Vec<Arc<Project>>,
     /// As the person sees the projects of all machines: see [`kea_protocol::state::State::order`].
     pub order: Vec<ProjectKey>,
-    /// Those at the bottom of the sidebar. A key is in one of the two at most.
+    /// Those that are fixed to the top of the sidebar.
+    pub top: Vec<ProjectKey>,
+    /// Those at the bottom of it. A key is in one of the three at most.
     pub bottom: Vec<ProjectKey>,
-    /// Those that are folded in the list.
+    /// Those that are folded at the top and in the list.
     pub folded: Vec<ProjectKey>,
     /// What is known of each worker now. It is never saved.
     pub workers: Vec<Worker>,
@@ -352,8 +352,7 @@ impl Model {
     ) -> Result<(), Refusal> {
         let project = self.key(project, machine)?;
         let to = match to {
-            NewPlace::First => NewPlace::First,
-            NewPlace::Bottom => NewPlace::Bottom,
+            NewPlace::Into(section) => NewPlace::Into(section),
             NewPlace::Beside(side, other) => NewPlace::Beside(side, self.key(other, machine)?),
         };
         // Those without a place get the one that the person sees now, so that only one project moves.
@@ -368,15 +367,15 @@ impl Model {
             }
         }
         let is_known = match &to {
-            NewPlace::First | NewPlace::Bottom => true,
+            NewPlace::Into(_) => true,
             NewPlace::Beside(_, other) => self.has_place(other),
         };
         if !is_known || !self.has_place(&project) {
             return refuse(Reason::NoSuchProject, "there is no such project");
         }
         let stays = match &to {
-            NewPlace::First => false,
-            NewPlace::Bottom => self.bottom.contains(&project),
+            NewPlace::Into(Section::List) => false,
+            NewPlace::Into(section) => self.place(&project).0 == *section,
             NewPlace::Beside(_, other) => *other == project,
         };
         if stays {
@@ -384,21 +383,31 @@ impl Model {
         }
         self.forget_place(&project);
         let (section, at) = match to {
-            NewPlace::First => (Section::List, 0),
-            NewPlace::Bottom => (Section::Bottom, self.bottom.len()),
+            NewPlace::Into(Section::List) => (Section::List, 0),
+            NewPlace::Into(section) => (section, self.keys_in(section).len()),
             NewPlace::Beside(side, other) => {
-                let (section, at) = other.place(&self.order, &self.bottom);
+                let (section, at) = self.place(&other);
                 match side {
                     Side::Before => (section, at),
                     Side::After => (section, at + 1),
                 }
             }
         };
-        match section {
-            Section::List => self.order.insert(at, project),
-            Section::Bottom => self.bottom.insert(at, project),
-        }
+        self.keys_in(section).insert(at, project);
         Ok(())
+    }
+
+    /// Where the sidebar has it.
+    pub fn place(&self, project: &ProjectKey) -> (Section, usize) {
+        project.place([&self.top, &self.order, &self.bottom])
+    }
+
+    fn keys_in(&mut self, section: Section) -> &mut Vec<ProjectKey> {
+        match section {
+            Section::Top => &mut self.top,
+            Section::List => &mut self.order,
+            Section::Bottom => &mut self.bottom,
+        }
     }
 
     /// Takes a project into the account of the person, or out of it. Its key is another one then, and it stays where
@@ -413,8 +422,8 @@ impl Model {
         let old = project.key(machine);
         let before = std::mem::replace(&mut project.place, place);
         let new = project.key(machine);
-        let all = self.order.iter_mut().chain(&mut self.bottom);
-        for key in all.chain(&mut self.folded) {
+        let all = self.top.iter_mut().chain(&mut self.order);
+        for key in all.chain(&mut self.bottom).chain(&mut self.folded) {
             if *key == old {
                 *key = new.clone();
             }
@@ -423,10 +432,13 @@ impl Model {
     }
 
     fn has_place(&self, key: &ProjectKey) -> bool {
-        self.order.contains(key) || self.bottom.contains(key)
+        [&self.top, &self.order, &self.bottom]
+            .iter()
+            .any(|keys| keys.contains(key))
     }
 
     fn forget_place(&mut self, project: &ProjectKey) {
+        self.top.retain(|key| key != project);
         self.order.retain(|key| key != project);
         self.bottom.retain(|key| key != project);
     }
@@ -3045,6 +3057,7 @@ mod tests {
                 place: Default::default(),
             })],
             order: Vec::new(),
+            top: Vec::new(),
             bottom: Vec::new(),
             folded: Vec::new(),
             workers: Vec::new(),
@@ -3087,6 +3100,7 @@ mod tests {
                 next_id: 1,
                 projects: Vec::new(),
                 order: Vec::new(),
+                top: Vec::new(),
                 bottom: Vec::new(),
                 folded: Vec::new(),
                 workers: Vec::new(),
@@ -3125,6 +3139,7 @@ mod tests {
             next_id: 1,
             projects: Vec::new(),
             order: Vec::new(),
+            top: Vec::new(),
             bottom: Vec::new(),
             folded: Vec::new(),
             workers: Vec::new(),

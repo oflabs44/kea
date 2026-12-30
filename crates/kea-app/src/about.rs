@@ -17,7 +17,7 @@ use crate::footer;
 use crate::layout;
 use crate::machine::{HERE, Machine, On};
 use crate::sidebar::{self, Block, Is, Owned, Row, Waiting, blocks};
-use crate::team::Teams;
+use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::Window;
 
@@ -489,13 +489,13 @@ impl Card<'_> {
                 }),
             );
         }
-        // The one of the orchestrator first, so that its sign is in front.
-        let leads = (block.members.iter())
-            .find(|(.., project)| project.orchestrator.is_some())
-            .map(|&(at, ..)| &self.machines[at.0].name);
+        // Those of an orchestrator first, the one of this window before the others, so that its sign is in front.
+        let leads = team::leads(&block.members).map(|pane| &self.machines[pane.machine.0].name);
+        let leads: Vec<_> = leads.collect();
         computers.sort_by_key(|at| {
             let name = &self.machines[at.0].name;
-            (Some(name) != leads, name)
+            let lead = leads.iter().position(|lead| *lead == name);
+            (lead.unwrap_or(leads.len()), name)
         });
         let names: Vec<_> = (computers.iter())
             .map(|at| &self.machines[at.0].name[..])

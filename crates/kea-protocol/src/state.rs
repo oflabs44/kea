@@ -890,10 +890,14 @@ pub struct State {
     /// in it comes after them. It can name some that are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<ProjectKey>,
-    /// Those that the person fixed to the bottom of the sidebar, in their order there. None of them is in `order`.
+    /// Those that the person fixed to the top of the sidebar, in their order there. A key is in one of `top`, `order`,
+    /// and `bottom` at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<ProjectKey>,
+    /// The same at the bottom.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bottom: Vec<ProjectKey>,
-    /// Those of the list that the person folded. At the bottom, a window says itself which one is open.
+    /// Those that the person folded at the top and in the list. At the bottom, a window says itself which one is open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<ProjectKey>,
     /// Every worker that the server knows of.
@@ -1046,21 +1050,24 @@ impl ProjectKey {
         ProjectKey(format!("{}:{}", String::from(machine.clone()), id.0))
     }
 
-    /// Where the sidebar has it, by [`State::order`] and [`State::bottom`]. Those that are in none of them are the last
-    /// ones of the list, and stay as they are among each other.
-    pub fn place(&self, order: &[ProjectKey], bottom: &[ProjectKey]) -> (Section, usize) {
+    /// Where the sidebar has it, by [`State::top`], [`State::order`], and [`State::bottom`]. Those that are in none of
+    /// them are the last ones of the list, and stay as they are among each other.
+    pub fn place(&self, [top, order, bottom]: [&[ProjectKey]; 3]) -> (Section, usize) {
         let at = |keys: &[ProjectKey]| keys.iter().position(|key| key == self);
-        match at(bottom) {
-            Some(at) => (Section::Bottom, at),
-            None => (Section::List, at(order).unwrap_or(usize::MAX)),
+        match (at(top), at(bottom)) {
+            (Some(at), _) => (Section::Top, at),
+            (None, Some(at)) => (Section::Bottom, at),
+            (None, None) => (Section::List, at(order).unwrap_or(usize::MAX)),
         }
     }
 }
 
-/// The two sections of the sidebar, from the top on.
+/// The sections of the sidebar, from the top on. Each project stands in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
-    /// All that the person did not put away.
+    /// Fixed above all others.
+    Top,
+    /// All that the person did not fix.
     List,
     /// Fixed above the foot.
     Bottom,

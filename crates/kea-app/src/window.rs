@@ -3959,6 +3959,23 @@ impl Window {
         }
     }
 
+    /// Of the first project in the sidebar that has this name and one.
+    fn go_to_orchestrator(&mut self, project: &str, tx: &mut Tx) {
+        let is_there = |at: At| self.machines[at.0].server.now().is_some();
+        let blocks = sidebar::standing(&self.machines, &self.bottom);
+        let named = blocks.iter().filter(|block| block.name() == project);
+        let lead = named
+            .flat_map(|block| team::leads(&block.members))
+            .find(|pane| is_there(pane.machine));
+        match lead {
+            Some(pane) => self.go_to_waiting_agent(pane, tx),
+            None => {
+                let why = format!("No project “{project}” with an orchestrator is here.");
+                self.complain(&why, tx.clock());
+            }
+        }
+    }
+
     fn bring_back(&mut self, pane: On<PaneId>, tx: &mut Tx) {
         let answer = self.call("pane.show", pane.machine, self.focus(), about(pane.id));
         self.wait(To::Back(pane.id), pane.machine, answer, tx);
@@ -3997,6 +4014,7 @@ impl Window {
         match call {
             Call::Act(action) => self.act(action, tx),
             Call::Page(plugin) => self.turn_page(&plugin, tx),
+            Call::Orchestrator(project) => self.go_to_orchestrator(&project, tx),
             Call::Program(program, side) => {
                 if let Some(pane) = focus {
                     let mut args = about(pane.id);
@@ -4250,18 +4268,8 @@ impl Window {
             }
             Action::ProjectUp => self.shift_project(-1),
             Action::ProjectDown => self.shift_project(1),
-            Action::ProjectBottom => {
-                let block = self.block_in_front();
-                if let Some((stands, key)) =
-                    block.and_then(|block| Some((block.stands, block.key()?)))
-                {
-                    let other = match stands {
-                        Standing::List | Standing::Up => Section::Bottom,
-                        Standing::Bottom => Section::List,
-                    };
-                    self.move_project(&key, Landing::Into(other));
-                }
-            }
+            Action::ProjectTop => self.fix_project(Standing::Top),
+            Action::ProjectBottom => self.fix_project(Standing::Bottom),
             Action::Local => {
                 if let Some((project, _)) = self.project() {
                     let mut args = Map::new();
@@ -4284,6 +4292,15 @@ impl Window {
             Action::CancelTask => self.cancel_task(tx),
             Action::SettingsFile => self.edit_own(self.paths.settings.clone(), None, tx),
             Action::Keys => self.edit_own(self.paths.keys.clone(), None, tx),
+        }
+    }
+
+    /// Fixes the project of the shown tab there, or brings it back to the list when it stands there.
+    fn fix_project(&mut self, to: Standing) {
+        let block = self.block_in_front();
+        if let Some((stands, key)) = block.and_then(|block| Some((block.stands, block.key()?))) {
+            let to = if stands == to { Standing::List } else { to };
+            self.move_project(&key, Landing::Into(to.section()));
         }
     }
 
@@ -4357,14 +4374,14 @@ impl Window {
                     tx.scroll_into_view(sidebar::place_of(&key));
                 }
             }
-            (Section::List, Some(key)) => {
+            (Section::Top | Section::List, Some(key)) => {
                 let mut args = Map::new();
                 if is_folded {
                     args.insert("off".to_owned(), json!(true));
                 }
                 self.change_project("project.fold", &key, args);
             }
-            (Section::List, None) => {}
+            (Section::Top | Section::List, None) => {}
         }
     }
 
@@ -4387,6 +4404,11 @@ impl Window {
     /// has no place of its own in the list, so what is held over it lands at the end of the others.
     pub fn lands(&self, project: &ProjectKey, over: &HeldOver, is_below: bool) -> Option<Landing> {
         let (stands, other) = match over {
+            HeldOver::Above => {
+                let top = self.keys_in(Standing::Top);
+                return Landing::new((Section::Top, &top), project, 0);
+            }
+            HeldOver::End(Section::Top) => (Standing::Top, None),
             HeldOver::End(Section::List) => (Standing::List, None),
             HeldOver::End(Section::Bottom) => (Standing::Bottom, None),
             HeldOver::Project(other) => match self.standing_of(other)? {
@@ -4415,6 +4437,7 @@ impl Window {
         let (to, value) = match landing {
             Landing::Before(next) => ("before", json!(next)),
             Landing::After(last) => ("after", json!(last)),
+            Landing::Into(Section::Top) => ("fixed_top", json!(true)),
             Landing::Into(Section::Bottom) => ("bottom", json!(true)),
             Landing::Into(Section::List) => ("top", json!(true)),
         };
@@ -10157,6 +10180,109 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert_eq!(moves(&mut fake), [args]);
     }
 
+    fn area(fake: &Fake, key: &str) -> [f32; 4] {
+        let all = fake.window.elements();
+        let one = all.iter().find(|one| one.key.as_deref() == Some(key));
+        one.unwrap().rect
+    }
+
+    fn top_is(fake: &mut Fake, top: Vec<ProjectKey>) {
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let work = Work {
+            top,
+            ..Work::clone(work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        // Until the projects are in their places.
+        fake.waits_for(1.0);
+    }
+
+    #[test]
+    fn a_project_is_fixed_to_the_top_and_no_other_one_goes_above_it() {
+        let mut fake = three_projects();
+        let (shop, site, bar) = (key_of('a', 1), key_of('a', 2), key_of('b', 1));
+        let all = json!([shop, site, bar]);
+        // Nothing is there yet: the header takes it.
+        let header = (120.0, 20.0);
+        drag(&mut fake, "project-0-2", header);
+        assert_eq!(
+            fake.window.state.landing,
+            Some((site.clone(), Landing::Into(Section::Top)))
+        );
+        release(&mut fake, header);
+        let args = json!({ "project": site, "fixed_top": true, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+
+        top_is(&mut fake, vec![site.clone()]);
+        assert_eq!(keys(&fake), [site.clone(), shop.clone(), bar.clone()]);
+        let all = json!([site, shop, bar]);
+        let y = |fake: &Fake, key: &str| middle(fake, key).1;
+        assert!(y(&fake, "project-0-2") < y(&fake, "project-0-1"));
+        // It folds as those of the list.
+        folds(&mut fake, vec![site.clone()]);
+        fake.press("project-0-2");
+        let args = json!({ "project": site, "off": true, "among": all });
+        assert_eq!(fake.called(), [("project.fold", args)]);
+
+        // Its own command brings it back, and up and down stay among those that are fixed.
+        let mut acts = |action: Action| {
+            let tab = HERE.on(TabId(20));
+            fake.window.update(|s, tx| s.click(tab, None, tx));
+            fake.window.update(|s, tx| s.act(action, tx));
+            moves(&mut fake)
+        };
+        assert!(acts(Action::ProjectUp).is_empty() && acts(Action::ProjectDown).is_empty());
+        let back = json!({ "project": site, "top": true, "among": all });
+        assert_eq!(acts(Action::ProjectTop), [back]);
+        let down = json!({ "project": site, "bottom": true, "among": all });
+        assert_eq!(acts(Action::ProjectBottom), [down]);
+
+        // Down again, to a place in the list.
+        let (x, y) = middle(&fake, "project-1-1");
+        drag(&mut fake, "project-0-2", (x, y - 6.0));
+        release(&mut fake, (x, y - 6.0));
+        let args = json!({ "project": site, "before": bar, "among": all });
+        assert_eq!(moves(&mut fake), [args]);
+    }
+
+    #[test]
+    fn a_long_project_at_the_top_leaves_room_for_the_list() {
+        let mut fake = Fake::empty();
+        let machine = String::from('a').repeat(32).try_into().unwrap();
+        let one = |id: u64| {
+            let tabs = (0..20).map(|n| tab(id * 100 + n, &[id * 1000 + n]));
+            project(id, &format!("p{id}"), tabs.collect())
+        };
+        fake.server.send_replace(Server::Known(Arc::new(Work {
+            machine: Some(machine),
+            projects: (1..=2).map(one).collect(),
+            top: vec![key_of('a', 1)],
+            ..Work::default()
+        })));
+        fake.waits_for(1.0);
+        let ([_, y, _, h], [_, top, _, high]) = (area(&fake, "top"), area(&fake, "projects"));
+        assert!(y + h <= top && high > 200.0, "{y} {h} {top} {high}");
+    }
+
+    #[test]
+    fn a_key_opens_the_orchestrator_of_a_project_by_its_name() {
+        let mut fake = three_projects();
+        let file = "leader_anywhere = 'ctrl+b'\n[leader_map]\n'1' = 'project.orchestrator project=site'\n\
+                    '2' = 'project.orchestrator project=nope'";
+        fake.window.state.take_keys(Ok(Keys::read(file).unwrap()));
+        let work = fake.window.state.machines[0].server.now().unwrap();
+        let mut work = Work::clone(work);
+        let site = work.projects.iter_mut().find(|one| one.name == "site");
+        site.unwrap().orchestrator = Some(PaneId(21));
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        fake.presses("^1");
+        assert_eq!(fake.window.state.at(), Some(HERE.on(TabId(20))));
+        // Without one, the person stays where they are.
+        fake.presses("^2");
+        assert_eq!(fake.window.state.at(), Some(HERE.on(TabId(20))));
+    }
+
     /// The agent in the first pane of each of these projects does this.
     fn does(fake: &mut Fake, all: &[(u64, &str)]) {
         let work = fake.window.state.machines[0].server.now().unwrap();
@@ -10297,11 +10423,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             ..Work::default()
         })));
         fake.frame();
-        let area = |fake: &Fake, key: &str| {
-            let all = fake.window.elements();
-            let one = all.iter().find(|one| one.key.as_deref() == Some(key));
-            one.unwrap().rect
-        };
         let ([_, y, _, h], [_, top, _, high]) = (area(&fake, "projects"), area(&fake, "bottom"));
         assert!((y + h - top).abs() < 20.0 && high <= (h + high + 20.0) / 2.0);
         // Both scroll, so one can go to each of them.

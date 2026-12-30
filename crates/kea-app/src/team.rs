@@ -1,6 +1,7 @@
 //! Which agents work for which one, from the tasks of all servers, and who has a row in the sidebar, and where. Each
 //! agent has one, and so has each tab without an agent. The orchestrator comes first, then the agents that work for it,
-//! also those on another machine, and then the others in the order of their tabs.
+//! also those on another machine, and then the others in the order of their tabs. A project on several computers can have
+//! an orchestrator on each: they are equal, and each has its own rows below it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,10 +58,18 @@ pub enum Of {
     Agent,
 }
 
-/// Where a group stands in its project.
+/// An orchestrator with all that stands below it. In a block where no tab shows one: all of the block.
+pub struct Part<'a> {
+    /// What the computers that belong to it have of the project.
+    pub members: Vec<Member<'a>>,
+    /// In the order that one sees, also of what is folded.
+    pub groups: Vec<Group<'a>>,
+}
+
+/// Where a group stands in its part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stands {
-    /// In a plain list: no tab shows an orchestrator.
+    /// In a plain list: no tab of the block shows an orchestrator.
     Alone,
     /// It is the one of the orchestrator, where the line of the tree begins.
     First,
@@ -75,6 +84,12 @@ pub struct Agent<'a> {
     /// `None`: it is hidden.
     pub tab: Option<&'a Tab>,
     pub pane: &'a Pane,
+}
+
+/// The orchestrators of a block: at most one on each computer, that of the window first.
+pub fn leads(block: &[Member]) -> impl Iterator<Item = On<PaneId>> + Clone {
+    let leads = block.iter();
+    leads.filter_map(|(at, _, one)| Some(at.on(one.orchestrator?)))
 }
 
 pub fn shown(tab: &Tab) -> impl Iterator<Item = &Pane> {
@@ -149,12 +164,39 @@ impl<'a> Teams<'a> {
         }
     }
 
+    /// The orchestrator that all of this computer stands below when no task says more: its own one, or else the first of
+    /// the block, which begins with the computer of the window.
+    fn head(&self, block: &[Member], machine: At) -> Option<On<PaneId>> {
+        let mut shown = leads(block).filter(|pane| self.shown.contains_key(pane));
+        let first = shown.clone().next();
+        shown.find(|pane| pane.machine == machine).or(first)
+    }
+
+    pub fn parts(&self, block: &[Member<'a>]) -> Vec<Part<'a>> {
+        let mut parts: Vec<(Option<On<PaneId>>, Part)> = Vec::new();
+        for &member in block {
+            let head = self.head(block, member.0);
+            let at = parts.iter().position(|(one, _)| *one == head);
+            let at = at.unwrap_or_else(|| {
+                let (members, groups) = (Vec::new(), Vec::new());
+                parts.push((head, Part { members, groups }));
+                parts.len() - 1
+            });
+            let part = &mut parts[at].1;
+            part.members.push(member);
+            part.groups.extend(self.groups(block, member));
+        }
+        let parts = parts.into_iter().map(|(_, mut part)| {
+            (part.groups).sort_by_key(|group| group.stands != Stands::First);
+            part
+        });
+        parts.collect()
+    }
+
     /// All rows of this block, in the order that one sees, also of what is folded.
     pub fn rows(&self, block: &[Member<'a>]) -> Vec<Group<'a>> {
-        let groups = block.iter().flat_map(|member| self.groups(block, *member));
-        let mut groups: Vec<_> = groups.collect();
-        groups.sort_by_key(|group| group.stands != Stands::First);
-        groups
+        let parts = self.parts(block).into_iter();
+        parts.flat_map(|part| part.groups).collect()
     }
 
     /// Those of one member of the block, in the order of its tabs.
@@ -167,10 +209,7 @@ impl<'a> Teams<'a> {
         let below: Vec<_> = below
             .filter(|agent| self.is_below(block, agent.id()))
             .collect();
-        let mut all = block
-            .iter()
-            .filter_map(|(at, _, one)| Some(at.on(one.orchestrator?)));
-        let first = all.find(|pane| self.shown.contains_key(pane));
+        let head = self.head(block, machine);
         let group = |tab, row, panes: Vec<&'a Pane>, agent| {
             let has = |id| panes.iter().any(|pane| machine.on(pane.id) == id);
             let is_ours = |agent: &&Agent| {
@@ -182,9 +221,9 @@ impl<'a> Teams<'a> {
                 tab,
                 agent,
                 row,
-                stands: match first {
+                stands: match head {
                     None => Stands::Alone,
-                    Some(first) if has(first) => Stands::First,
+                    Some(head) if has(head) => Stands::First,
                     Some(_) => Stands::After,
                 },
                 agents: below.iter().filter(is_ours).copied().collect(),
