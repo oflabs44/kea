@@ -128,6 +128,32 @@ impl Hears {
         *self != Hears::All && self.pane(core, pane.clone(), &mut Vec::new()).is_err()
     }
 
+    /// Whether it is a pane of a project that this one hears of. One that ended is none, so the two cannot be told apart.
+    fn has_pane(&self, model: &Model, pane: u64) -> bool {
+        let project = model.project_with(PaneId(pane));
+        project.is_ok_and(|at| self.of(&model.projects[at]))
+    }
+
+    /// Whether the caller of this command may name this pane to a plugin.
+    pub fn caller_has_pane(core: &Core, pane: u64) -> bool {
+        let hears = Hears::caller();
+        hears == Hears::All || core.look(|model| hears.has_pane(model, pane))
+    }
+
+    /// What a plugin says to the caller of this command, as JSON: without each object whose `pane` is of a project that
+    /// the caller does not hear of. `None`: all of it can go out.
+    pub fn caller_gets_less(core: &Core, json: &str) -> Option<String> {
+        let hears = Hears::caller();
+        if hears == Hears::All {
+            return None;
+        }
+        // A text that is no JSON, such as a patch, names no pane.
+        let mut value = serde_json::from_str(json).ok()?;
+        core.look(|model| {
+            leave_out(&mut value, &|pane| !hears.has_pane(model, pane)).then(|| value.to_string())
+        })
+    }
+
     /// The same for a picker. One whose question is gone goes on until the client closes it.
     pub fn hides_pick(&self, core: &Core, of: &(PickSource, Option<ProjectId>)) -> bool {
         let (source, project) = of;
@@ -402,6 +428,36 @@ impl Hears {
             false => Ok(()),
         }
     }
+}
+
+/// Takes out each object whose `pane` is one of these, with all that it says. Gives whether there was one.
+fn leave_out(value: &mut Value, is_hidden: &impl Fn(u64) -> bool) -> bool {
+    let hides = |value: &Value| {
+        let pane = value.get("pane").and_then(Value::as_u64);
+        pane.is_some_and(is_hidden)
+    };
+    if hides(value) {
+        *value = Value::Null;
+        return true;
+    }
+    let mut did = false;
+    match value {
+        Value::Array(all) => {
+            let before = all.len();
+            all.retain(|one| !hides(one));
+            did |= all.len() < before;
+            for one in all {
+                did |= leave_out(one, is_hidden);
+            }
+        }
+        Value::Object(all) => {
+            for one in all.values_mut() {
+                did |= leave_out(one, is_hidden);
+            }
+        }
+        _ => {}
+    }
+    did
 }
 
 pub fn not_here<T>() -> Result<T, Refusal> {

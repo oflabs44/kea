@@ -27,6 +27,7 @@ pub use still::{Looks, still};
 use super::manifest::read_picture;
 use super::{Plugin, State, Version, aside, is_on, kept};
 use crate::core::Core;
+use crate::hears::Hears;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::harmless;
@@ -326,13 +327,16 @@ async fn view(core: Arc<Core>, asks: Which) -> Result<Answer<View>, Refusal> {
         Some(_) => memory_of(&core, &plugin, account.as_ref()),
         None => in_memory(&core, &plugin),
     });
+    let memory = memory.flatten().map(|memory| {
+        Hears::caller_gets_less(&core, &memory).unwrap_or_else(|| memory.to_string())
+    });
     Ok(View {
         plugin,
         load,
         kept: count,
         code: (has != Some(load)).then(|| code.to_string()),
         state: state.or_else(|why| refuse(Reason::System, why))?,
-        memory: memory.flatten().map(|memory| memory.to_string()),
+        memory,
     }
     .into())
 }
@@ -433,6 +437,10 @@ async fn run(core: &Core, place: &Place, command: &str, args: &str) -> Result<St
     let Ok(mut args) = serde_json::from_str::<Object>(args) else {
         return refuse(Reason::InvalidParams, "`args` is not a JSON object");
     };
+    let named = args.get("pane").and_then(Value::as_u64);
+    if named.is_some_and(|named| !Hears::caller_has_pane(core, named)) {
+        return refuse(Reason::NoSuchPane, "there is no such pane");
+    }
     if let Some(account) = account {
         if !own.args.iter().any(|arg| arg.name == ACCOUNT) {
             let why = format!(
@@ -444,7 +452,7 @@ async fn run(core: &Core, place: &Place, command: &str, args: &str) -> Result<St
     }
     let mut answer = core.plugins.call(own, args, *pane).await?.result;
     Ok(match answer.remove("text") {
-        Some(Value::String(text)) => text,
+        Some(Value::String(text)) => Hears::caller_gets_less(core, &text).unwrap_or(text),
         _ => String::new(),
     })
 }

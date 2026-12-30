@@ -38,7 +38,7 @@ fn with_node(home: Home) -> Home {
 }
 
 /// `state`: the folder of the profile.
-fn gets_node(state: &Path) {
+pub fn gets_node(state: &Path) {
     fs::create_dir_all(state).unwrap();
     let private = Command::new("chmod").arg("700").arg(state).status();
     assert!(private.unwrap().success());

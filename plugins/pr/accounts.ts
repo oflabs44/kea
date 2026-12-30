@@ -29,7 +29,8 @@ export async function look(kea: Host): Promise<boolean> {
 		return false;
 	}
 	const had = names.length > 0;
-	names = all.sort((a, b) => Number(b.active) - Number(a.active)).map(({ login }) => login);
+	// One that is in `GH_TOKEN` too is there twice.
+	names = [...new Set(all.sort((a, b) => Number(b.active) - Number(a.active)).map(({ login }) => login))];
 	await kea.accounts(names);
 	// It said that nobody is signed in.
 	if (!had && names.length > 0) await kea.memory.set(null);
