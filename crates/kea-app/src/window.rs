@@ -40,6 +40,7 @@ use crate::choice::{self, Does, Empty};
 use crate::closing::{self, Closes, Closing};
 use crate::command::Action;
 use crate::comment::{self, Writing};
+use crate::copied::{self, Copied};
 use crate::draw::rgb;
 use crate::editor::card::{self, Heard};
 use crate::editor::command;
@@ -183,6 +184,7 @@ const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
 const BOTTOM: WakeKey = WakeKey::new(8);
+const COPIED: WakeKey = WakeKey::new(10);
 pub const FRESH: WakeKey = WakeKey::new(9);
 
 pub struct Window {
@@ -281,6 +283,10 @@ pub struct Window {
     copying: Vec<Copying>,
     /// The pane that last heard that it has the keys.
     entered: Option<On<PaneId>>,
+    /// The word that says that Kea copied, while it is there.
+    copied: Option<Copied>,
+    /// Where a button went down last, in the window. The word is there when nothing says a nearer place.
+    pressed_at: (f32, f32),
     /// Text that an input method has not finished. Empty: none.
     pub composed: String,
     /// The last key, on the clock of the window. The cursor blinks from here.
@@ -658,6 +664,14 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
     if let Some(until) = until {
         tx.wake_at_key(SAID, until);
     }
+    if let Some(word) = &s.copied {
+        if now < word.until {
+            tx.wake_at_key(COPIED, word.until);
+        } else {
+            s.copied = None;
+            is_new = true;
+        }
+    }
     while let Ok(read) = s.changes.logos.try_recv() {
         s.wrong_logo = read.show();
         is_new = true;
@@ -1025,6 +1039,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .fill(rgb(theme.surface))
         .on_layout_tx(fit)
+        .on_any_press(|s: &mut Window, _, at, tx| {
+            s.pressed_at = (at.window_x, at.window_y);
+            tx.live_only();
+        })
         // A setting that a held key changes is written when the key is up.
         .on_key_up(|s: &mut Window, _, _| {
             s.save_setting();
@@ -1107,6 +1125,10 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         }
         _ => None,
     };
+    let copied = s
+        .copied
+        .as_ref()
+        .and_then(|word| Some(copied::view(word.at, s.room(word.of)?, theme)));
     if let Some(page) = page {
         return window
             .child(at(area).clip_corners([0.0; 4]).child(page))
@@ -1115,6 +1137,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .children(needs)
             .children(said)
             .children(s.view_float().into_iter().flatten())
+            .children(copied)
             .children(over);
     }
     let Some(layout) = layout else {
@@ -1190,6 +1213,7 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         .children(needs)
         .children(said)
         .children(s.view_float().into_iter().flatten())
+        .children(copied)
         .children(over)
 }
 
@@ -1394,6 +1418,8 @@ impl Window {
             copying: Vec::new(),
             left: None,
             entered: None,
+            copied: None,
+            pressed_at: (0.0, 0.0),
             composed: String::new(),
             typed_at: 0.0,
             turned: 0.0,
@@ -4633,7 +4659,7 @@ impl Window {
         }
         for (pane, asks) in asks {
             match asks {
-                Asks::Copy(Register::Clipboard, text) => tx.copy(text),
+                Asks::Copy(Register::Clipboard, text) => self.editor_copies(pane, text, tx),
                 Asks::Copy(Register::Selection, text) => {
                     tx.offer_primary_selection(move |_: &Window| text.clone());
                 }
@@ -4702,24 +4728,25 @@ impl Window {
         }
         let cell = cell(self.theme.mono);
         let now = tx.clock();
+        let released = mouse.at;
         let Some(What::Terminal(terminal)) = self.what(pane) else {
             return;
         };
         let (step, took) = terminal.drag(&mouse, cell, now);
-        match took {
-            Some(Took::Text(text)) => {
-                tx.copy(text.clone());
-                // Where the system has such a clipboard, as on Linux. The middle button pastes it.
-                tx.offer_primary_selection(move |_: &Window| text.clone());
-            }
-            Some(Took::Image(name)) if !drag.cancelled() => self.open_image(pane, name, now),
-            Some(Took::Image(_)) | None => {}
-        }
         if let Some(next) = step.next {
             tx.wake_at(next);
         }
         if !step.changed {
             tx.live_only();
+        }
+        match took {
+            Some(Took::Text(text)) => {
+                self.copy_and_say(text.clone(), Some(pane), Some(released), tx);
+                // Where the system has such a clipboard, as on Linux. The middle button pastes it.
+                tx.offer_primary_selection(move |_: &Window| text.clone());
+            }
+            Some(Took::Image(name)) if !drag.cancelled() => self.open_image(pane, name, now),
+            Some(Took::Image(_)) | None => {}
         }
     }
 
@@ -4734,18 +4761,71 @@ impl Window {
         tx.live_only();
     }
 
+    /// Puts a text that Kea itself took into the clipboard, and says so. What a program copies by itself does not
+    /// come here: it has its own words for it. `point`: from the corner of the pane under its title.
+    pub fn copy_and_say(
+        &mut self,
+        text: String,
+        of: Option<On<PaneId>>,
+        point: Option<(f32, f32)>,
+        tx: &mut Tx,
+    ) {
+        tx.copy(text);
+        let point = point.zip(of.and_then(|_| self.room(of)));
+        let at = point.map(|((x, y), room)| (room.x + x, room.y + TITLE + y));
+        let until = tx.clock() + copied::STAYS;
+        self.copied = Some(Copied {
+            of,
+            at: at.unwrap_or(self.pressed_at),
+            until,
+        });
+        tx.wake_at_key(COPIED, until);
+    }
+
+    /// The place of a pane in the window. `None`: of no pane, so all beside the sidebar. Also `None` when the
+    /// pane is not in view.
+    fn room(&self, of: Option<On<PaneId>>) -> Option<Rect> {
+        let (area, _) = self.area()?;
+        let Some(of) = of else {
+            return Some(area);
+        };
+        let layout = self.layout()?;
+        let places = self.zoomed(place(&layout, area), area);
+        let mut panes = places.panes.iter();
+        panes
+            .find(|(pane, _)| self.on(pane) == of)
+            .map(|(_, at)| *at)
+    }
+
+    /// Neovim also copies what was never selected, such as a deleted line where its clipboard takes all. Only of
+    /// a selection the window says a word.
+    fn editor_copies(&mut self, pane: On<PaneId>, text: String, tx: &mut Tx) {
+        let cell = cell(self.theme.mono);
+        let selected = match self.what(pane) {
+            Some(What::Editor(editor)) => editor.selected(cell),
+            _ => None,
+        };
+        match selected {
+            Some(end) => self.copy_and_say(text, Some(pane), end, tx),
+            None => tx.copy(text),
+        }
+    }
+
     /// Copies what is selected in the pane that has the keys.
     fn copy(&mut self, tx: &mut Tx) {
         // Of a card. Nothing else in the window is a text that one can select.
         if let Some(selected) = tx.text_selection() {
             let text = selected.text().to_owned();
-            return tx.copy(text);
+            return self.copy_and_say(text, self.focus(), None, tx);
         }
+        let cell = cell(self.theme.mono);
+        let focus = self.focus();
         match self.focused().map(|running| &mut running.what) {
             Some(What::Editor(editor)) => editor.copy(tx.clock()),
             Some(What::Terminal(terminal)) => {
+                let end = terminal.selection_end(cell);
                 if let Some(text) = terminal.selected() {
-                    tx.copy(text);
+                    self.copy_and_say(text, focus, end, tx);
                 }
             }
             None => {}
@@ -6465,6 +6545,8 @@ export const render = () => <box w={200} h={40} onPress={() => copy("git switch\
         fake.mouse(at, at);
         assert_eq!(copied(&mut fake).as_deref(), Some("git switch tax"));
         assert_eq!(copied(&mut fake), None);
+        let all = fake.window.elements();
+        assert!(all.iter().any(|one| one.text.as_deref() == Some("Copied")));
     }
 
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
@@ -8672,6 +8754,46 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             let text = before.map(|copy| copy.content().text().to_owned());
             assert_eq!(text.as_deref(), sets.then_some("kea"));
         }
+    }
+
+    /// A program has its own words for what it copies, and two would be noise.
+    #[test]
+    fn the_window_says_that_it_copied_and_nothing_of_what_a_program_copies() {
+        let mut fake = on_pc(vec![project(1, "bar", vec![tab(10, &[1])])]);
+        fake.frame();
+        let pane = fake.window.state.focus().unwrap();
+        let writes = |fake: &mut Fake, output: &str| {
+            let Some(What::Terminal(terminal)) = fake.window.state.what(pane) else {
+                panic!("no terminal");
+            };
+            terminal.writes(output);
+            fake.frame();
+        };
+        let says = |fake: &Fake| {
+            let all = fake.window.elements();
+            all.iter().any(|one| one.text.as_deref() == Some("Copied"))
+        };
+        writes(&mut fake, "kea\r\n\x1b]52;c;a2Vh\x07");
+        assert!(fake.window.take_copy_request().is_some());
+        assert!(!says(&fake));
+        fake.mouse((300.0, 48.0), (1.0, 48.0));
+        fake.frame();
+        assert!(says(&fake));
+        fake.waits_for(1.5);
+        assert!(!says(&fake));
+    }
+
+    /// A wake of a key replaces the one that waits with the same key.
+    #[test]
+    fn no_two_wakes_have_one_key() {
+        let mut keys = HashSet::new();
+        let lines = include_str!("window.rs").lines();
+        for line in lines.filter(|line| !line.starts_with(' ')) {
+            if let Some((_, key)) = line.split_once("= WakeKey::new(") {
+                assert!(keys.insert(key), "{line}");
+            }
+        }
+        assert!(keys.len() > 1);
     }
 
     #[test]

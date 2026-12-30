@@ -106,6 +106,15 @@ pub struct Editor {
     /// The menu of a completion. The window draws it too.
     menu: Option<menu::Shown>,
     pointer: Pointer,
+    /// Something was selected at the last key, so a copy after it is of that.
+    visual: Option<Visual>,
+}
+
+#[derive(Clone, Copy)]
+struct Visual {
+    /// The row and the column of the cursor, which was at the end of the selection. `None`: it is not in the text
+    /// of this pane, or the file is read as a page.
+    end: Option<(u16, u16)>,
 }
 
 /// The keys of a command that is not whole, such as `2d`. Neovim has each key there for a moment.
@@ -393,6 +402,7 @@ impl Editor {
             asked: None,
             said: RefCell::default(),
             card: None,
+            visual: None,
             menu: None,
             pointer: Pointer::default(),
         }
@@ -570,6 +580,12 @@ impl Editor {
         self.pane.send(Input::Keys(Vec::new()));
     }
 
+    /// `None`: nothing was selected at the last key. Or where the selection ended, from the corner of the pane.
+    pub fn selected(&self, (w, h): (f32, f32)) -> Option<Option<(f32, f32)>> {
+        let end = self.visual?.end;
+        Some(end.map(|(row, col)| (ROOM[3] + f32::from(col) * w, ROOM[0] + f32::from(row) * h)))
+    }
+
     /// Copies what is selected.
     pub fn copy(&mut self, now: f64) {
         let drawn = self.drawn.get_mut();
@@ -598,6 +614,16 @@ impl Editor {
         shown.is_new |= shown.trouble.take().is_some() | self.said.get_mut().typed();
         drop(shown);
         self.stop();
+        let drawn = self.drawn.get_mut();
+        self.visual = (drawn.mode == Mode::Visual).then(|| {
+            let cursor = match (&drawn.body, &drawn.page) {
+                (Body::Text(sheet), None) => drawn.cursor.filter(|c| c.grid == sheet.grid),
+                _ => None,
+            };
+            Visual {
+                end: cursor.map(|c| (c.row, c.col)),
+            }
+        });
         // It says nothing before the mouse moves again.
         if self.pointer != Pointer::OnCard {
             self.pointer = Pointer::Away;
