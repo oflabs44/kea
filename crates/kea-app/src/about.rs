@@ -622,6 +622,7 @@ fn row_of(sign: El, says: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bottom::Bottom;
     use crate::link::Work;
     use crate::machine::At;
     use crate::sidebar::tests::{status, task, works};
@@ -680,7 +681,14 @@ mod tests {
             ..Work::default()
         };
         let machines = [machine("pc", work)];
-        let listed = sidebar::listed(&machines, None, None, &HashSet::new(), true, 0);
+        let listed = sidebar::listed(
+            &machines,
+            None,
+            &Bottom::default(),
+            &HashSet::new(),
+            true,
+            0,
+        );
         let card = Card {
             machines: &machines,
             rows: &listed.rows,
@@ -707,7 +715,14 @@ mod tests {
                 ..Work::default()
             };
             let machines = [machine("pc", work(here)), machine("mac", work(there))];
-            let listed = sidebar::listed(&machines, None, None, &HashSet::new(), true, 0);
+            let listed = sidebar::listed(
+                &machines,
+                None,
+                &Bottom::default(),
+                &HashSet::new(),
+                true,
+                0,
+            );
             let card = Card {
                 machines: &machines,
                 rows: &listed.rows,

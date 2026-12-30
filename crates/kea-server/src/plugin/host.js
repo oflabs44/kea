@@ -37,7 +37,9 @@ const inTurn = (work) => {
 	return done;
 };
 const get = async (id, error) => JSON.parse((await want(id, "get", error)) ?? "null");
-const keaFor = (id) => ({
+const keaFor = (id, from) => ({
+	// Who called: `pane`, and `far` when that is on another machine. A call from no pane has none.
+	from,
 	run: (line, values = {}) => want(id, { run: { line: String(line), values } }),
 	notify: async (args) => void (await want(id, { notify: args ?? null })),
 	footer: async (word, of) => void (await want(id, { footer: { word: word ?? null, of: of ?? null } })),
@@ -89,7 +91,7 @@ say("ready");
 const lines = createInterface({ input: process.stdin });
 lines.on("close", () => process.exit());
 lines.on("line", async (line) => {
-	const { id, command, args, did, ...rest } = JSON.parse(line);
+	const { id, command, args, from, did, ...rest } = JSON.parse(line);
 	if (did) {
 		wants.get(did)?.(rest);
 		wants.delete(did);
@@ -98,7 +100,7 @@ lines.on("line", async (line) => {
 	try {
 		// This version is the one that answers now.
 		if (id === 0) return void (await (commands.includes("start") || plugin.start?.(keaFor(0))));
-		const given = await plugin[command](args, keaFor(id));
+		const given = await plugin[command](args, keaFor(id, from));
 		const answer = typeof given === "string" ? given : (JSON.stringify(given) ?? "");
 		if (Buffer.byteLength(text(answer)) > MOST - 100) throw new Error("the answer is longer than 1 MB");
 		// Or the call would end before what it keeps.

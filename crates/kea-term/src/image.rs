@@ -8,7 +8,7 @@
 //! Adapted from Kea v1 (branch `terminal-images`, `src/vt.rs`, see `NOTICE.md`).
 
 use std::cell::{Cell as Flag, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::c_void;
 use std::fmt::{self, Write as _};
 use std::io::Cursor;
@@ -31,6 +31,8 @@ const MOST_PIXELS: u64 = 4096 * 2160;
 /// The most memory for the pixels of one screen, in bytes. A terminal has two: a full-screen program has its own. The
 /// oldest images go first.
 pub const MOST_IMAGES: u64 = 64 << 20;
+/// How many images a list has at most. Those of one pixel take nearly no memory, so a program can show very many.
+const MOST_NAMED: usize = 1000;
 /// The most Base64 of images in a picture that has them whole.
 const MOST_WHOLE: usize = 4 << 20;
 /// The protocol allows so much Base64 in one sequence.
@@ -565,6 +567,24 @@ impl Screen {
             .collect()
     }
 
+    /// Each different image that is put somewhere, also far before the screen, in the order in which they came. With
+    /// its width and height. Of very many, only the last [`MOST_NAMED`].
+    pub fn named_images(&self) -> Result<Vec<(Name, u32, u32)>, Error> {
+        let storage = Storage::of(&self.terminal)?;
+        let mut images = self.images()?;
+        images.sort_unstable_by_key(|(_, generation)| *generation);
+        let mut all = Vec::new();
+        let mut known = HashSet::new();
+        for (id, generation) in images.split_off(images.len().saturating_sub(MOST_NAMED)) {
+            if let Some(image) = self.name(&storage, id, generation)?
+                && known.insert(image.0)
+            {
+                all.push(image);
+            }
+        }
+        Ok(all)
+    }
+
     /// `None`: it is gone.
     pub fn image(&self, id: u32) -> Result<Option<Has>, Error> {
         Storage::of(&self.terminal)?.read(id)
@@ -767,6 +787,11 @@ impl Sending {
 
     pub fn is_open(&self) -> bool {
         self.waits
+    }
+
+    /// Whether the last output ended inside of one of these sequences.
+    pub fn is_inside(&self) -> bool {
+        !matches!(self.at, At::Outside | At::Begins(_))
     }
 }
 
@@ -1048,6 +1073,37 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids, [3, 4]);
+    }
+
+    #[test]
+    fn a_list_has_each_image_once_and_of_very_many_the_last_ones() {
+        let mut screen = screen();
+        let shows = |screen: &mut Screen, red: usize| {
+            let (one, two) = ((red % 256) as u8, (red / 256) as u8);
+            let pixel = BASE64_STANDARD.encode([one, two, 0, 255]);
+            screen.write(format!("\x1b[H\x1b_Ga=T,q=2,f=32,s=1,v=1;{pixel}\x1b\\").as_bytes());
+        };
+        let name = |red: usize| {
+            let rgba = vec![(red % 256) as u8, (red / 256) as u8, 0, 255];
+            let (width, height) = (1, 1);
+            Image {
+                width,
+                height,
+                rgba,
+            }
+            .name()
+        };
+        for red in [0, 1, 0] {
+            shows(&mut screen, red);
+        }
+        let all = screen.named_images().unwrap();
+        assert_eq!(all, [(name(0), 1, 1), (name(1), 1, 1)]);
+        for red in 2..=MOST_NAMED + 2 {
+            shows(&mut screen, red);
+        }
+        let all = screen.named_images().unwrap();
+        assert_eq!(all.len(), MOST_NAMED);
+        assert_eq!(all.last(), Some(&(name(MOST_NAMED + 2), 1, 1)));
     }
 
     #[test]

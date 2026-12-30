@@ -48,7 +48,7 @@ plugin and the extension run it, so they are always those of the Kea that is ins
 
 /// How the window shows the view of a plugin, what the person sets up once, and what only the link in an agent calls:
 /// nothing for an agent itself.
-const NOT_FOR_AGENTS: [&str; 15] = [
+const NOT_FOR_AGENTS: [&str; 16] = [
     "agent.context",
     "agent.model",
     "agent.opened",
@@ -60,6 +60,7 @@ const NOT_FOR_AGENTS: [&str; 15] = [
     "message.next",
     "message.stopped",
     "message.taken",
+    "plugin.answer",
     "plugin.picture",
     "plugin.press",
     "plugin.shows",
@@ -417,7 +418,7 @@ const EXAMPLES: [Example; 18] = [
         "wait 7 --timeout 5m",
     ),
     Example {
-        about: "Wait for a text on its screen, 60 seconds at most",
+        about: "Wait for a text on its screen, at most 60 s",
         around: [
             "for i in $(seq 60); do ",
             " | grep -q 'ready' && break; sleep 1; done",
@@ -428,7 +429,7 @@ const EXAMPLES: [Example; 18] = [
         "Open a file at a line, beside you",
         "edit src/main.rs --line 20",
     ),
-    plain("Hide a pane. What runs in it goes on", "pane hide 7"),
+    plain("Hide a pane. Its program goes on", "pane hide 7"),
     plain(
         "Find a function or type by name. Also: diagnostics, changed, list",
         "pick symbols price",

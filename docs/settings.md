@@ -87,6 +87,11 @@ link = true
 # start of Pi: one that runs goes on as before.
 link = true
 
+[orchestrator]
+# How full the conversation of an orchestrator gets, in percent (5 to 95), before a fresh one takes its place by itself,
+# or "off". For the orchestrators on this machine. It needs the plugin `refresh`: see docs/plugins.md.
+refresh_at = 60
+
 [new_project]
 # What the box "New project" begins with. The window writes your last choice here when the project is made: the agent
 # ("claude" or "pi"), and for each agent its own model. A word that the box does not know, such as a model
@@ -180,6 +185,11 @@ Only this file counts. No file of a project can give a key something to do.
 | `half-page-down`, `half-page-up` | Four rows | None |
 | `first`, `last` | The first or the last row | None |
 | `close` | Closes the list, or leaves the question | `ctrl+c`, `ctrl+[` |
+| `next-change`, `previous-change` | Only in a diff that a plugin shows, as all below | `n`, `N` |
+| `next-file`, `previous-file` | The head of a file | `]`, `[` |
+| `more-down`, `more-up` | Chooses one more line | `J`, `K` |
+| `fold` | Folds the file, or opens it | `z` |
+| `viewed` | Says that you read the file, or not any more | `v` |
 
 - **Enter, Esc, and the arrow keys work always,** whatever the file says, so nothing can lock you in. No other key is in the code.
 - **An action that you leave out keeps its key from this table.** One that you give a key has only yours.

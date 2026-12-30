@@ -62,6 +62,15 @@ impl Images {
     }
 }
 
+/// This image, when the window has it. It counts as drawn now.
+pub fn kept(name: Name) -> Option<Pixels> {
+    let images = &mut *images();
+    images.uses += 1;
+    let kept = images.kept.get_mut(&name)?;
+    kept.used = images.uses;
+    Some(kept.pixels.clone())
+}
+
 /// Takes the images of a terminal that are new in it. The window does not wait for this: it can take long.
 pub fn look(screen: &Screen) -> Result<(), Error> {
     for (id, generation) in screen.images()? {
@@ -93,6 +102,8 @@ pub struct Wants {
 struct Names {
     /// Those that show now, from the top. One that scrolled away is not asked for.
     missing: Vec<Name>,
+    /// For the large view over the window. They come first.
+    large: Vec<Name>,
     asked: HashMap<Name, Instant>,
 }
 
@@ -110,11 +121,22 @@ impl Wants {
         }
     }
 
+    /// The same for the large view. Empty: it closed, or has all.
+    pub fn ask_large(&self, missing: Vec<Name>) {
+        let has_some = !missing.is_empty();
+        self.names().large = missing;
+        if has_some {
+            self.news.notify_one();
+        }
+    }
+
     fn next(&self) -> Option<Name> {
         let names = &mut *self.names();
         names.asked.retain(|_, at| at.elapsed() < AGAIN);
         let is_new = |name: &&Name| !names.asked.contains_key(name);
-        let next = names.missing.iter().find(is_new).copied()?;
+        let next = (names.large.iter().chain(&names.missing))
+            .find(is_new)
+            .copied()?;
         names.asked.insert(next, Instant::now());
         Some(next)
     }
@@ -151,6 +173,8 @@ pub struct Drawn {
     pub below: Vec<El>,
     pub above: Vec<El>,
     pub missing: Vec<Name>,
+    /// Each one that a click can open, and its place in cells. What lies over another comes later.
+    pub places: Vec<(Name, [f32; 4])>,
 }
 
 /// The images in these rows, from the top left of the first one. `cell`: its size in points.
@@ -167,6 +191,7 @@ pub fn draw<'a>(rows: impl Iterator<Item = &'a [Piece]>, cell: (f32, f32)) -> Dr
         let Some(name) = images.names.get(&piece.generation) else {
             continue;
         };
+        drawn.places.push((*name, piece.place));
         let Some(kept) = images.kept.get_mut(name) else {
             drawn.missing.push(*name);
             continue;

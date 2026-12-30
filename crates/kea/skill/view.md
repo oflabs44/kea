@@ -20,18 +20,29 @@ It needs "view": "view.tsx" in plugin.json, and that file:
   }
 - 'state' is what state.get() gives in background.ts: null before the first change. 'render' runs
   again after each state.change and each press. So background.ts reads and works, and the view shows.
+- For all projects at once, plugin.json can make the view a page of the window too, in the place of the Board:
+  "page": { "title": "Pull requests", "icon": "pull-request" }. The icon is one of pull-request, branch, list,
+  chart, clock, inbox, star, globe, box, plugin. Kea draws the head with the title. Look at it in a pane.
 - call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It
   gives nothing back: let the command change the state. When the command throws, the pane shows why.
   Only the person presses, so try the same commands in your shell.
 - Did the person say how it should look? Then build that, with the elements in lower case, which are
   below: A FREE DESIGN. No wish? Then use only Kea's parts. Both can be in one view.
 - Kea's parts begin with a capital, have the look of Kea, and take only this: <Text color strong>,
-  <Row>, <Space>, <Section title>, <List>, <Item key onPress>, <Button onPress main>, and
-  <Field name placeholder onEnter>. A color is quiet, active, done, warning, or failed. 'main' is for the
+  <Row>, <Space>, <Section title>, <List>, <Item key onPress>, <Button onPress main>,
+  <Field name placeholder onEnter>, <TextArea name placeholder onSubmit>, and <Markdown>. A color is quiet, active, done, warning, or failed. 'main' is for the
   one button that one mostly wants. <Space> puts what comes after it at the right end. A <Button> is
   not in an <Item>: Enter presses the item. {open && <Text>…</Text>} works.
 - <Field name="who" /> is for one line of text. field("who") gives what is in it, and
   setField("who", "") changes it, both from "@kea/view". 'render' runs again after each letter.
+- <TextArea name="review" onSubmit={() => call("send", { text: field("review") })} /> is for a longer
+  text. It grows from 3 to 12 lines, then scrolls. With autoFocus it takes the keys when it comes, such
+  as after a press on a line, if the pane has them and nobody writes. Enter makes a new line, and Ctrl+Enter (Cmd+Enter on
+  a Mac) is onSubmit. It takes 20,000 characters. All arguments of a call have 64 KB together.
+- <Markdown>{pull.body}</Markdown> draws a text as Markdown: headings, lists, tasks, links, quotes,
+  tables, and code with colors. It is safe for a text of a stranger: a picture shows only its words,
+  HTML shows as text, and only http and https links open, by a press. One has 20,000 letters at most.
+- <Diff> shows a patch, with many files: A PATCH, below.
 - Keys and scrolling work by themselves. There is no HTML, no CSS, no hooks, and no import but
   "@kea/view". A function of yours can be an element: <Pull {...pull} />.
 - The view has no files, network, timers, or async. A draw has 50 ms and 5,000 elements.
@@ -69,8 +80,29 @@ ELEMENTS: lower case is drawn as you say, with no look of its own. Capitals are 
                      million pixels. Or fit="contain". Nothing comes from the network. When the
                      file changes, the old picture stays until the next 'plugin load'. A view shows
                      100 at most, and those of all views have 64 MB of memory (4 bytes a pixel)
+  <TextArea name placeholder onSubmit autoFocus plain>  and  <Markdown>   as above. Both work in your design too
   <Field name placeholder onEnter plain>   'plain' has no frame, for one inside a <box> of yours. The
                      function gets nothing: onEnter={() => call("add", { who: field("who") })}
+
+A PATCH, such as that of git diff or gh pr diff. A command of yours answers with its text, at most 1 MB:
+  <row grow={1} minH={0}>
+    <col w={220} scrollY>{files.map(…)}</col>
+    <Diff from="patch" args={{ number, commit }} at={go} viewed={viewed}
+      onFile={(file) => { shown = file; }} onViewed={(one) => call("viewed", one)}
+      onLines={(lines) => { writes = lines; }}>
+      {threads.map((t) => <Under key={t.id} file={t.file} side={t.side} line={t.line}><Row>{t.text}</Row></Under>)}
+      {writes && <Under key="new" file={writes.file} side={writes.side} line={writes.to}>
+        <Field name="say" onEnter={() => { call("comment", { ...writes, say: field("say") }); writes = null; }} /></Under>}
+    </Diff></row>
+- 'from' is a command without "changes": true. Kea asks again only when 'from' or 'args' is another one, or
+  after a load: so give the commit too. The patch is not in the state, and the view does not get its text.
+- at={{ file, side: "new", line: 12 }} goes there when it is another one. Only 'file' must be there. With
+  another 'n' in it, it goes there again. 'viewed' has the files with a tick, which are folded.
+- onLines gets { file, side, from, to }, and 'fromSide' when that is the other side: somebody pressed "+" or
+  Enter on lines. onViewed gets { file, viewed }. onFile gets the file in view, and cannot call().
+- <Under file side line> is a card below a line. A <Field> or <TextArea> in it has the keys at once after such a press.
+- One <Diff> in a view. It takes the room that is left and scrolls by itself. Two sides from 680 points on,
+  or say unified or split. The picture needs the pane, so that its command can run.
 
 COLORS: ink, quiet, surface, floats, sidebar, line, active, done, warning, info, failed, needs_you, blue,
   yellow, hover (what is under the mouse), chosen (the row that one chose), selection (selected text),
@@ -119,4 +151,4 @@ Look at what you made, in dark, light, and narrow: "$KEA_BIN" guide plugin says 
 A page that has no data yet hides its errors, because the load draws only what is there: give the picture
 --state '{"pulls": [{"number": 1, "title": "A"}]}' to draw it with data.
 There is no absolute place outside the pane, no window over it, no timer, no keys of your own, no fonts of
-your own, no text with many lines to write in, and no video. An error says the line, and what it takes.
+your own, and no video. An error says the line, and what it takes.

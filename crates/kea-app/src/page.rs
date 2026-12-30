@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use kea_client::look::{self, Setting, Takes, word};
+use kea_client::look::{self, OFF, Setting, Takes, word};
 use kea_client::{Settings, theme};
 use kea_nvim::Value;
 use kea_nvim::screen::Screen;
@@ -127,7 +127,14 @@ fn shown() -> &'static [Setting] {
 /// The value one step further, as it is written. `None`: this setting has no steps.
 fn stepped(setting: &Setting, now: &str, by: isize) -> Option<String> {
     match &setting.takes {
-        Takes::Number(least, most, step) => {
+        Takes::PercentOrOff(_, most, _) if now == OFF => match by > 0 {
+            true => Some(OFF.to_owned()),
+            false => Some(most.to_string()),
+        },
+        Takes::PercentOrOff(_, most, _) if by > 0 && now == most.to_string() => {
+            Some(OFF.to_owned())
+        }
+        Takes::Number(least, most, step) | Takes::PercentOrOff(least, most, step) => {
             // To the next whole step, also from a number between two.
             let now = now.parse::<f64>().ok()?;
             let next = match by > 0 {
@@ -297,7 +304,7 @@ impl Window {
         };
         let now = word(&setting.of(&self.settings.now));
         match setting.takes {
-            Takes::Number(..) | Takes::Last(_) => {}
+            Takes::Number(..) | Takes::PercentOrOff(..) | Takes::Last(_) => {}
             Takes::Switch => self.turn(if now == "true" { -1 } else { 1 }),
             // After the last word comes the first.
             Takes::One(words) => match words.last() == Some(&&now[..]) {
@@ -355,7 +362,7 @@ impl Window {
         let wrong = wrong.filter(|_| self.settings.fault().is_none());
         let bar = bar(buttons)
             .window_drag()
-            .child(sidebar::sign_of_page(Which::Settings, theme.ink))
+            .child(sidebar::sign_of_page(&SIGN, theme.ink))
             .child(title.ml(STEP - OVER))
             .children(wrong)
             .child(spacer())
@@ -588,7 +595,7 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
     let part = || part(theme);
     let font = theme.font.features("'tnum' 1");
     match &setting.takes {
-        Takes::Number(..) => {
+        Takes::Number(..) | Takes::PercentOrOff(..) => {
             let button = |sign: &'static Icon, by: isize, says: &str| {
                 let is_last = stepped(setting, now, by).as_deref() == Some(now);
                 let color = if is_last { theme.line } else { theme.ink };
@@ -612,7 +619,11 @@ fn control(at: usize, setting: &'static Setting, now: &str, theme: &Theme) -> El
                         Phase::Up => s.save_setting(),
                     })
             };
-            let number = text(now.to_owned()).font(font).color(rgb(theme.ink));
+            let is_percent = matches!(setting.takes, Takes::PercentOrOff(..)) && now != OFF;
+            let unit = if is_percent { "%" } else { "" };
+            let number = text(format!("{now}{unit}"))
+                .font(font)
+                .color(rgb(theme.ink));
             let number = row().w(56.0).h_full().center().child(number);
             frame
                 .child(button(&MINUS, -1, "less"))
@@ -828,6 +839,10 @@ mod tests {
             ("line_height", "1.65", "1.618", "1.7"),
             ("line_height", "1.15", "1.1", "1.2"),
             ("scroll.sensitivity", "0.3", "0.2", "0.4"),
+            ("orchestrator.refresh_at", "60", "55", "65"),
+            ("orchestrator.refresh_at", "5", "5", "10"),
+            ("orchestrator.refresh_at", "95", "90", "off"),
+            ("orchestrator.refresh_at", "off", "95", "off"),
             ("cursor.style", "solid", "solid", "outline"),
             ("cursor.blink", "true", "false", "true"),
         ] {

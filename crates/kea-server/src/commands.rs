@@ -14,8 +14,8 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use kea_protocol::agent::Harness;
 use kea_protocol::client::{
-    Colours, EARLIER_ROWS, Earlier, EditorRoom, IMAGE_PIECE, ImagePiece, Level, PICK_TEXT,
-    PaneName, PickRow, PickState, Query,
+    self, Colours, EARLIER_ROWS, Earlier, EditorRoom, IMAGE_PIECE, ImagePiece, ImageStep, Level,
+    PICK_TEXT, PaneImage, PaneName, PickRow, PickState, Query,
 };
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
@@ -93,7 +93,7 @@ pub fn all() -> Registry {
     all.add(
         "project.move",
         "Give a project another place in the sidebar: before or after another one, or fixed to the bottom, where it is \
-         one row. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
+         one row, and comes up while an agent of it works. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
          window of this computer, and `project list` has the same order",
         project_move,
     );
@@ -209,6 +209,23 @@ pub fn all() -> Registry {
         pane_capture,
     );
     all.short("pane.capture", "capture");
+    all.add_work(
+        "image.list",
+        "Show the images that the program of a pane put into its terminal, the oldest first. Also those that scrolled \
+         away, as long as the terminal has them",
+        image_list,
+    );
+    all.add_work(
+        "image.open",
+        "Show an image of a pane large, over the window where the person typed last. Without a number, the newest one. \
+         With `to`, the open view goes to another one of the same pane",
+        image_open,
+    );
+    all.add_work(
+        "image.close",
+        "Close the large image in the window where the person typed last",
+        image_close,
+    );
     all.add_work(
         "editor.show",
         "What the person sees in an editor: the file, the cursor, the lines in view, and the selection with its text",
@@ -461,7 +478,7 @@ enum UnsavedText {
     Drop,
 }
 
-/// Another tab of the project.
+/// Another one of a row: a tab of the project, or an image of a pane.
 enum Beside {
     Next,
     Previous,
@@ -1089,6 +1106,25 @@ fields! {
         state: Option<String>,
     }
 
+    struct ImageList {
+        /// The pane
+        pane: PaneRef,
+    }
+
+    struct Images {
+        /// Each image: its `number`, `image` (its name, made of its pixels), `width`, and `height` in pixels, as the program sent it
+        images: Vec<PaneImage>,
+    }
+
+    struct ImageOpen {
+        /// The pane. It shows in a tab
+        pane: PaneRef,
+        /// Which one, as in `image list`
+        number: Option<u64>,
+        /// Another one, seen from the one that is open. At an end nothing changes
+        to: Option<Beside>,
+    }
+
     struct Captured {
         /// The rows before the screen, the oldest first. While a full-screen program runs, those of the normal screen that it covers
         lines: Rows,
@@ -1566,6 +1602,67 @@ pub fn named(pane: &PaneName) -> Result<PaneRef, Refusal> {
 
 /// The most text in one answer, as JSON. Below the limit of a message.
 const MOST_TEXT: usize = MAX_JSON / 4 * 3;
+
+async fn images_of(core: &Core, pane: &PaneRef) -> Result<Vec<PaneImage>, Refusal> {
+    let terminal = until_connected(core, pane).await?;
+    let images = core.engine.images(terminal).await;
+    let images = images.or_else(|why| refuse(Reason::System, why))?;
+    let named = images.into_iter().zip(1..);
+    let named = named.map(|((name, width, height), number)| PaneImage {
+        number,
+        image: name.to_string(),
+        width,
+        height,
+    });
+    Ok(named.collect())
+}
+
+async fn image_list(core: Arc<Core>, args: ImageList) -> Result<Answer<Images>, Refusal> {
+    let images = images_of(&core, &args.pane).await?;
+    Ok(Images { images }.into())
+}
+
+async fn image_open(core: Arc<Core>, args: ImageOpen) -> Result<Answer<Nothing>, Refusal> {
+    let step = match (args.to, args.number) {
+        (Some(_), Some(_)) => {
+            return refuse(Reason::InvalidParams, "give `number` or `to`, not both");
+        }
+        (Some(Beside::Next), None) => ImageStep::Next,
+        (Some(Beside::Previous), None) => ImageStep::Previous,
+        (Some(Beside::First), None) => ImageStep::First,
+        (Some(Beside::Last), None) => ImageStep::Last,
+        (None, number) => {
+            let (pane, tab) = core.look(|model| {
+                let pane = model.resolve(&args.pane)?;
+                let (project, at) = model.tab_of(pane)?;
+                Ok::<_, Refusal>((pane, project.tabs[at].id))
+            })?;
+            let images = images_of(&core, &args.pane).await?;
+            let count = images.len();
+            let wanted = number.unwrap_or(count as u64);
+            let found = images.into_iter().find(|one| one.number == wanted);
+            let Some(found) = found else {
+                let why = match count {
+                    0 => "the pane has no image".to_owned(),
+                    _ => format!("the pane has no image {wanted}: it has {count}"),
+                };
+                return refuse(Reason::InvalidParams, why);
+            };
+            core.shows_tab(tab);
+            ImageStep::Open {
+                pane,
+                image: found.image,
+            }
+        }
+    };
+    core.tell_window(client::Event::ShowsImage(step));
+    Ok(Nothing {}.into())
+}
+
+async fn image_close(core: Arc<Core>, _: Nothing) -> Result<Answer<Nothing>, Refusal> {
+    core.tell_window(client::Event::ShowsImage(ImageStep::Close));
+    Ok(Nothing {}.into())
+}
 
 /// Reads the screen as it is when all output is in it that the server has now.
 async fn pane_capture(core: Arc<Core>, args: PaneCapture) -> Result<Answer<Captured>, Refusal> {

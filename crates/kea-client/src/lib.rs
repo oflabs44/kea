@@ -28,9 +28,9 @@ use std::time::Duration;
 pub use kea_protocol::agent::Harness;
 pub use kea_protocol::client::{
     Ask, Called, Cells, Changed, Colours, Command, Commands, Connections, Draws, EARLIER_ROWS,
-    Earlier, EditorRoom, Field, FromMachine, Highlight, Kind, Look, MOST_COPIED, MachineLink,
-    PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState, Register, Role,
-    ToMachine, Tried, Tries, Turn, TurnEnd, same_host,
+    Earlier, EditorRoom, Field, FromMachine, Highlight, ImageStep, Kind, Look, MOST_COPIED,
+    MachineLink, PaneImage, PaneName, PickRow, PickSource, PickState, Picked, Plugin, PluginState,
+    Register, Role, ToMachine, Tried, Tries, Turn, TurnEnd, same_host,
 };
 use kea_protocol::client::{FromServer, Hello, RequestId, StreamId, Tell, VERSIONS};
 pub use kea_protocol::conversation;
@@ -43,9 +43,9 @@ pub use kea_protocol::state::{
     Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Computer,
     Content, Diagnosis, Direction, Doubt, Editor, EditorView, Entry, EntryKind, FarProject,
     FooterWord, Giver, Guest, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need,
-    Notification, NotificationState, Owner, Pane, PaneId, PaneStatus, Part, Place, Places,
-    PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId, Reported, Ring,
-    ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot,
+    Notification, NotificationState, Owner, PAGE_ICONS, Pane, PaneId, PaneStatus, Part, Place,
+    Places, PluginPage, PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId,
+    Reported, Ring, ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Wanted, Watch, Who, Worker, WorkerState, with_worker,
 };
@@ -264,6 +264,11 @@ impl Connection {
     /// The tab that a command wants the window to show.
     pub fn shows(&self) -> watch::Receiver<Option<TabId>> {
         self.shared.shows.subscribe()
+    }
+
+    /// What commands want of the large image in the window, from now on.
+    pub fn image_steps(&self) -> broadcast::Receiver<ImageStep> {
+        self.shared.images.0.subscribe()
     }
 
     /// Which machines are connected with the server.

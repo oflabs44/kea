@@ -89,8 +89,9 @@ pub mod size {
     pub const NAME: f32 = 1.0;
     /// Also the text of a Markdown page.
     pub const TITLE: f32 = 2.0;
+    /// The third heading of a Markdown page.
     pub const HEAD: f32 = 4.0;
-    /// The second and the first heading of a Markdown page.
+    /// The second and the first heading of a Markdown page. The second is also what a page is about.
     pub const CHAPTER: f32 = 8.0;
     pub const PAGE: f32 = 15.0;
 }
@@ -148,7 +149,7 @@ impl Theme {
             group: ui(size::NAME, 600.0),
             field: ui(size::TITLE, 400.0),
             title: ui(size::TITLE, 600.0),
-            head: ui(size::HEAD, 600.0),
+            head: ui(size::CHAPTER, 600.0),
             key: ui(size::BODY, 600.0).family(code),
             mono: mono(settings.terminal.line_height),
             text: mono(settings.line_height),
