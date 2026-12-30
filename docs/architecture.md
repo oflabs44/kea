@@ -290,6 +290,7 @@ profile = "main"
 | `kea task` | [A piece of work](tasks.md): who gave it, who does it, why it waits, and its report |
 | `kea conversation show 3` | What the person and the agent in a pane said and did: all of it, also long outputs. With `--id` or `--file`, one that no pane has. With `--json`, [the common form](protocol.md#conversations). Only for Claude Code now |
 | `kea capture 3 --lines 100` | Prints the screen of a pane as text, with 100 rows from before it. `capture` is short for `pane capture` |
+| `kea image list 3`, `kea image open 3 --number 2`, `kea image close` | The images that a program put into its terminal, the oldest first. Shows one large over the window where you typed last, without a number the newest, and closes it. `--to next` goes to another one |
 | `kea editor show`, `kea editor read --first 10 --last 40` | What the person sees in their editor: file, cursor, lines in view, selection. And its text as it is now, also what is not saved |
 | `kea editor diagnostics --file src/main.rs` | The errors and warnings of the language servers, with one word for what the list is worth: `fresh`, `settled`, or `not_known`. Without `--file`: of the project |
 | `kea editor give` | Shows the person what is wrong in a line, and puts it into the prompt of the agent that they choose. The card of an error has a row for it |
@@ -328,6 +329,7 @@ profile = "main"
 | `kea server show`, `start`, `stop` | How the server runs, and starts or stops it in the background. The programs go on |
 | `kea plugin new hello`, `add`, `load`, `list`, `remove`, `off`, `on` | Makes a plugin, runs it again after a change, turns it off in a project, and says what is wrong with it: [Plugins](plugins.md) |
 | `kea pr list` | A plugin's command, under the plugin's name |
+| `kea page show pr`, `kea page close` | Shows the page of a plugin, or `board` or `settings`, in the window where you typed last. `close` closes the one that shows, and the tab comes back |
 
 **A command that needs a pane takes the one that it runs in**, when none is given. The server puts it in `KEA_PANE`. A given pane always wins. Outside Kea, or when that pane is gone or belongs to another Kea, the command is refused. It never guesses.
 
