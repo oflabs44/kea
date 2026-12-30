@@ -5511,7 +5511,9 @@ pub mod tests {
     use crate::view::diff::Holds;
     use base64::Engine as _;
     use base64::prelude::BASE64_STANDARD;
-    use kea_client::{Axis, Cause, Computer, HiddenPane, Level, ProjectId, Reason, Refused};
+    use kea_client::{
+        Axis, Cause, Computer, HiddenPane, Level, LinkIs, ProjectId, Reason, Refused,
+    };
     use rune_kit_core::diff::{LineRef, Side};
     use tokio::sync::{mpsc, watch};
 
@@ -6110,6 +6112,20 @@ pub mod tests {
             fake.other_called();
             let wanted = fake.fetches.pop().expect(file);
             assert_eq!((wanted.file, wanted.gets), (file.into(), gets));
+        }
+        // Nobody clicked: a command there gets no app of this computer to open something.
+        let (asks, links) = mpsc::unbounded_channel();
+        fake.window.state.machines[1].link.links = links;
+        for (file, is, comes) in [
+            ("/shop/plan.pdf", Some(LinkIs::Other), 0),
+            ("/shop/plan.pdf", Some(LinkIs::Text), 0),
+            ("/shop/plan.pdf", None, 0),
+            ("/shop/a.png", Some(LinkIs::Image), 1),
+        ] {
+            asks.send((file.to_owned(), is)).unwrap();
+            fake.frame();
+            assert!(!fake.other_called().1.contains(&"link.open"));
+            assert_eq!(fake.fetches.drain(..).len(), comes, "{is:?}");
         }
         // An image from there is large over the window.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAC0lEQVR4nGP4DwUAI+UH+Yo0eLMAAAAASUVORK5CYII=";

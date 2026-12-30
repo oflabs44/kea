@@ -302,7 +302,7 @@ impl Connection {
             })?;
             let bytes = BASE64_STANDARD.decode(piece.bytes);
             let bytes = bytes.map_err(|e| e.to_string())?;
-            let whole = from + bytes.len() as u64 + piece.more;
+            let whole = (from + bytes.len() as u64).saturating_add(piece.more);
             if whole > MOST_DROPPED {
                 let most = MOST_DROPPED >> 20;
                 return Err(format!("it has more than {most} MB"));

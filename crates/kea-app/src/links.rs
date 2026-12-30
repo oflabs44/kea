@@ -843,11 +843,19 @@ impl Window {
         true
     }
 
-    /// Opens what commands asked for, on whatever machine they ran.
+    /// Opens what commands asked for, on whatever machine they ran. Nobody clicked, so of a file of another machine only an
+    /// image shows, and only while its tab does: an app never gets one, and the keys stay where they are.
     pub fn open_asked(&mut self, tx: &mut Tx) {
         for at in (0..self.machines.len()).map(At) {
             while let Ok((target, is)) = self.machines[at.0].link.links.try_recv() {
+                let is_shown = self.at().is_some_and(|tab| tab.machine == at);
                 match is {
+                    _ if at != HERE
+                        && !is_address(&target)
+                        && !(is == Some(LinkIs::Image) && is_shown) =>
+                    {
+                        self.complain(&is_on(&self.machines[at.0].name), tx.clock());
+                    }
                     Some(is) if is != LinkIs::Text => self.open_linked_file(at, &target, is, tx),
                     _ => self.open_target(&self.base(at, None, Vec::new()), &target, tx),
                 }
