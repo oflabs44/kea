@@ -986,6 +986,31 @@ fn all_of_a_removed_project_goes_on_each_computer_and_in_the_account() {
     assert_eq!(account.entries[0]["body"]["text"], "All of them");
 }
 
+/// Kea made the repository of its small folder, so code that somebody wrote there goes with it.
+#[test]
+fn the_question_for_a_remote_project_counts_the_code_in_its_small_folder() {
+    let home = Home::new();
+    let _server = home.serve();
+    let _cloud = with_shop(&home);
+    let folder = folder(&home, "shop");
+    fs::write(folder.join("plan.md"), "Red socks").unwrap();
+    let ask = || home.run(&["project", "remove", "shop", "--open", "ask"]);
+    assert!(ask()["others"].is_null());
+    fs::create_dir(folder.join("src")).unwrap();
+    for name in ["main.rs", "lib.rs"] {
+        fs::write(folder.join("src").join(name), "mine").unwrap();
+    }
+    eventually("Kea made the repository", || {
+        folder.join(".git/kea").exists()
+    });
+    assert_eq!(ask()["others"], "2 other files in ~/kea/shop");
+    let (_, _, why) = home.fails(&["project", "remove", "shop"]);
+    let line = "\n- 2 other files in ~/kea/shop, counted on this computer\n";
+    assert!(why.contains(line), "{why}");
+    home.run(&ALL);
+    assert!(!folder.exists());
+}
+
 /// The other computer was off, and has more than anybody else knows of.
 #[test]
 fn a_computer_that_was_off_removes_its_part_and_brings_nothing_back() {

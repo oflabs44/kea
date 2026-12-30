@@ -113,8 +113,8 @@ pub fn all() -> Registry {
     all.add_work(
         "project.remove",
         "Delete a project with all that Kea keeps for it, on all your computers and in your Cloudflare account: tasks, \
-         README, notes, and saved conversations. Nothing brings it back. Folders with code, their repositories, and the \
-         own files of the agents stay. Without `--delete-all-data`, it changes nothing and says what would go. To only \
+         README, notes, all else in its small folder, and saved conversations. Nothing brings it back. The folders that \
+         were added to it, their repositories, and the own files of the agents stay. Without `--delete-all-data`, it changes nothing and says what would go. To only \
          put a project away: `kea project archive`",
         project_remove,
     );
@@ -670,7 +670,7 @@ fields! {
     struct ProjectRemove {
         /// The project
         project: ProjectRef,
-        /// Delete it: its tasks with all that was said in them, its README and notes, its saved conversations, and all of it in your Cloudflare account and on your other computers. Nothing brings it back. Folders with code stay. Without it, nothing changes
+        /// Delete it: its tasks with all that was said in them, its README, notes, and all else in its small folder, its saved conversations, and all of it in your Cloudflare account and on your other computers. Nothing brings it back. The folders that were added to it stay. Without it, nothing changes
         delete_all_data: Option<bool>,
         /// What becomes of what is open in it. `end`: all its panes end, also the hidden ones, its open tasks are cancelled, and it goes. `ask`: nothing changes, and the result says what is in the way, and what would go. Without it, such a project is refused
         open: Option<StillOpen>,
@@ -695,6 +695,8 @@ fields! {
         buffers: Option<Vec<u64>>,
         /// With `ask`: what would be deleted, one line for each
         goes: Option<Vec<String>>,
+        /// With `ask`: the files in its small folder that are not Markdown and would go too, such as `57 other files in ~/kea/shop`. It is in `goes` too, and counts what this computer has
+        others: Option<String>,
         /// With `ask`: what looks like a part of it and would stay, with the reason
         stays: Option<Vec<String>>,
         /// It is gone here, and not yet in your Cloudflare account. Kea goes on by itself
@@ -3197,6 +3199,7 @@ async fn project_remove(
         files: None,
         buffers: None,
         goes: None,
+        others: None,
         stays: None,
         waits: None,
     };
@@ -3221,8 +3224,9 @@ async fn project_remove(
         if let Some(way) = archive::stops(&core, &panes, args.open, known).await? {
             (result.files, result.buffers) = way.texts();
             (result.panes, result.busy, result.why) = (Some(panes), Some(way.busy), Some(way.why));
-            let removal::Goes { goes, stays } = removal::goes(&core, id).await;
-            (result.goes, result.stays) = (Some(goes), Some(stays));
+            let all = removal::goes(&core, id).await;
+            (result.goes, result.others, result.stays) =
+                (Some(all.goes), all.others, Some(all.stays));
             return Ok(result.into());
         }
         cloud::can_remove(&core, &project)?;

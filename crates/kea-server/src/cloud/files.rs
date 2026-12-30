@@ -241,6 +241,8 @@ impl Keeper {
         }
         if !self.folder.join(".git").exists() {
             self.git(&["init", "-q", "-b", "main"]).await?;
+            // It says from the start that Kea made the repository: see `notes::fate`. `renew` fills it.
+            std::fs::write(self.folder.join(".git/kea"), "").map_err(|e| e.to_string())?;
         }
         if let Some(why) = self.in_the_middle().await? {
             return Ok(Done::Waits(why));

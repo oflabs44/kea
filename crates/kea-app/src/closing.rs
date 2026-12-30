@@ -505,12 +505,19 @@ impl Window {
         let mut lines = Vec::new();
         let mut loses = false;
         let mut stays = Vec::new();
+        // The machine that counted. A second one with the same says nothing new.
+        let mut others: Vec<(At, String)> = Vec::new();
         for part in &closing.parts {
             let Step::Kept(result) = &part.step else {
                 continue;
             };
             let more = list(result, "stays").into_iter();
             stays.extend(more.filter_map(|one| Some(clean(one.as_str()?))));
+            if let Some(says) = result.get("others").and_then(Value::as_str).map(clean)
+                && !others.iter().any(|(_, one)| *one == says)
+            {
+                others.push((part.machine, says));
+            }
             loses |= !list(result, "buffers").is_empty();
             let busy = list(result, "busy").into_iter();
             for (pane, why) in busy.zip(list(result, "why")) {
@@ -565,8 +572,17 @@ impl Window {
                             count => format!(" ({count} open)"),
                         };
                         lines.insert(0, format!(
-                            "Its tasks{open}, notes, and saved conversations are deleted for good{also}. Folders with code stay."
+                            "Its tasks{open}, notes, and saved conversations are deleted for good{also}. Folders that you added stay."
                         ));
+                        let others = others.iter().map(|(at, says)| match (is_shared, *at) {
+                            (false, _) => format!("Deleted too: {says}."),
+                            (true, HERE) => format!("Deleted too: {says}, counted here."),
+                            (true, at) => {
+                                let name = &self.machines[at.0].name;
+                                format!("Deleted too: {says}, counted on {name}.")
+                            }
+                        });
+                        lines.splice(1..1, others);
                         lines.extend(stays.iter().map(|one| format!("This stays: {one}")));
                     }
                 }

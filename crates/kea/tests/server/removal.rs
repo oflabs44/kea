@@ -68,7 +68,7 @@ fn without_the_flag_nothing_changes_and_the_person_hears_what_would_go() {
             "nothing changed",
             "1 task with all that was said",
             folder.to_str().unwrap(),
-            "all folders with code",
+            "the folders that were added to it",
             "--delete-all-data",
             "kea project archive \"shop\"",
         ] {
@@ -97,7 +97,10 @@ fn no_folder_with_code_goes() {
         home.run(&["project", "new", "--local", name]);
         notes(&home, name)
     };
-    // It has an own origin, a clone in it, a folder of another project in it, and it is a link to code.
+    // It is an own repository without and with an origin, has a clone in it, a folder of another project in it, and it is a link to code.
+    let own = new("own");
+    fs::write(own.join("main.rs"), "mine").unwrap();
+    git(&own, &["init", "-q"]);
     let origin = new("origin");
     git(&origin, &["init", "-q"]);
     git(
@@ -121,6 +124,7 @@ fn no_folder_with_code_goes() {
     symlink(&code, plain.join("code")).unwrap();
 
     for (name, folder) in [
+        ("own", &own),
         ("origin", &origin),
         ("clone", &clone),
         ("holds", &holds),
@@ -129,12 +133,14 @@ fn no_folder_with_code_goes() {
         let asked = home.run(&["project", "remove", name, "--open", "ask"]);
         let stays = asked["stays"][0].as_str().unwrap();
         assert!(stays.starts_with(folder.to_str().unwrap()), "{stays}");
+        assert!(asked["others"].is_null(), "{asked}");
         let says = notices(&home, &["project", "remove", name, "--delete-all-data"]);
         assert!(says.contains(&format!("this stays: {stays}")), "{says}");
         assert!(folder.symlink_metadata().is_ok());
     }
     assert!(origin.join("README.md").exists() && clone.join("lib/.git").exists());
     assert!(has_mine(&holds.join("app/main.rs")));
+    assert!(has_mine(&own.join("main.rs")) && own.join(".git/HEAD").exists());
     home.run(&["project", "remove", "plain", "--delete-all-data"]);
     assert!(!plain.exists());
     // Its folders are only named in it.

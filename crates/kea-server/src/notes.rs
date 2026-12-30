@@ -140,7 +140,7 @@ pub fn delete(folder: &Path, beside: &Beside, git: Option<&Path>) -> io::Result<
     Ok(Fate::Gone)
 }
 
-/// The own repository of the folder is that of Kea, or one that is nowhere else. For any other one: why it stays.
+/// For an own repository of the folder that is not the one of Kea: why it stays.
 fn of_another_repository(folder: &Path, git: Option<&Path>) -> io::Result<Option<String>> {
     let own = folder.join(".git");
     match fs::symlink_metadata(&own) {
@@ -166,8 +166,11 @@ fn of_another_repository(folder: &Path, git: Option<&Path>) -> io::Result<Option
     // What Kea wrote there itself: see `cloud/files.rs`.
     let of_kea = remotes(git, &own.join("kea"))?;
     let all = remotes(git, &own.join("config"))?;
-    let other = all.into_iter().find(|one| !of_kea.contains(one));
-    Ok(other.map(|_| "is a repository with another origin".to_owned()))
+    if all.iter().any(|one| !of_kea.contains(one)) {
+        return Ok(Some("is a repository with another origin".to_owned()));
+    }
+    let is_of_kea = own.join("kea").exists();
+    Ok((!is_of_kea).then(|| "is a repository that Kea did not make".to_owned()))
 }
 
 /// The addresses of the other repositories in a file with settings of Git.
@@ -228,6 +231,26 @@ fn more_in(folder: &Path, disk: u64, is_top: bool) -> io::Result<Option<String>>
         }
     }
     Ok(None)
+}
+
+/// How many files of a small folder are no Markdown, without those of Git. It follows no link, and leaves out what it cannot
+/// read: that cannot be deleted either.
+pub fn others(folder: &Path) -> usize {
+    let all = fs::read_dir(folder).into_iter().flatten().flatten();
+    let count = |one: fs::DirEntry| {
+        let path = one.path();
+        match one.file_type() {
+            Ok(kind) if kind.is_dir() && one.file_name() != ".git" => others(&path),
+            Ok(kind) if kind.is_file() => {
+                let is_note = path
+                    .extension()
+                    .is_some_and(|end| end.eq_ignore_ascii_case("md"));
+                usize::from(!is_note)
+            }
+            _ => 0,
+        }
+    };
+    all.map(count).sum()
 }
 
 /// The goal as the README has it now. `None`: there is none, or the file cannot be read.
@@ -354,7 +377,10 @@ mod tests {
         git(&code, &["commit", "-q", "--allow-empty", "-m", "x"]);
         let all = |notes: &Path| fs::read(notes.join(README)).is_ok();
         type Does<'a> = &'a dyn Fn(&Path);
-        let cases: [(&str, Does); 7] = [
+        let cases: [(&str, Does); 8] = [
+            ("that Kea did not make", &|notes| {
+                git(notes, &["init", "-q"]);
+            }),
             ("has another repository in it", &|notes| {
                 fs::create_dir_all(notes.join("a/api")).unwrap();
                 git(&notes.join("a/api"), &["init", "-q"]);

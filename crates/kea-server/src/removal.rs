@@ -46,8 +46,11 @@ pub struct Rest {
 }
 
 /// What would go with a project, for somebody who decides.
+#[derive(Default)]
 pub struct Goes {
     pub goes: Vec<String>,
+    /// The files in its small folder that are no notes, such as code. It is in `goes` too.
+    pub others: Option<String>,
     pub stays: Vec<String>,
 }
 
@@ -64,7 +67,7 @@ impl Goes {
             true => "\n- the project itself, which has nothing else".to_owned(),
             false => lines(&self.goes),
         };
-        says += "\nThis stays:\n- all folders with code, their repositories, and the own files of the agents";
+        says += "\nThis stays:\n- the folders that were added to it, their repositories, and the own files of the agents";
         says += &lines(&self.stays);
         says += &format!("\nTo delete it: kea project remove {name:?} --delete-all-data");
         says + &format!("\nTo only put it away, with all it has: kea project archive {name:?}")
@@ -101,7 +104,7 @@ fn beside(model: &Model, id: ProjectId, home: &Path) -> Beside {
 
 /// Changes nothing.
 pub async fn goes(core: &Arc<Core>, project: ProjectId) -> Goes {
-    let (mut goes, mut stays) = (Vec::new(), Vec::new());
+    let (mut goes, mut others, mut stays) = (Vec::new(), None, Vec::new());
     let found = core.look(|model| {
         let at = model.position(&ProjectRef::Id(project)).ok()?;
         let own = model.projects[at].clone();
@@ -115,7 +118,7 @@ pub async fn goes(core: &Arc<Core>, project: ProjectId) -> Goes {
         ))
     });
     let Some((tasks, named, beside, own)) = found else {
-        return Goes { goes, stays };
+        return Goes::default();
     };
     if tasks > 0 {
         goes.push(format!(
@@ -127,18 +130,34 @@ pub async fn goes(core: &Arc<Core>, project: ProjectId) -> Goes {
     let store = core.saves.store.clone();
     let folder = own.notes_folder.as_ref().map(path);
     let looked = spawn_blocking(move || {
-        let fate = folder.map(|folder| (notes::fate(&folder, &beside, git.as_deref()), folder));
+        let fate = folder.map(|folder| {
+            let fate = notes::fate(&folder, &beside, git.as_deref());
+            (fate, notes::others(&folder), folder)
+        });
         (fate, store.count(&named))
     });
     let (fate, conversations) = looked.await.unwrap_or_default();
     match fate {
-        Some((Ok(Some(Fate::Stays(why))), folder)) => {
+        Some((Ok(Some(Fate::Stays(why))), _, folder)) => {
             stays.push(format!("{}: it {why}", folder.display()));
         }
-        Some((Ok(None) | Err(_), folder)) => {
+        Some((Ok(None) | Err(_), count, folder)) => {
             goes.push(format!("the README and the notes: {}", folder.display()));
+            if count > 0 {
+                let short = match folder.strip_prefix(&core.home) {
+                    Ok(inside) => Path::new("~").join(inside),
+                    Err(_) => folder,
+                };
+                let says = format!("{} in {}", counted(count, "other file"), short.display());
+                // Another computer can have files that did not come here yet.
+                goes.push(match own.place.is_local() {
+                    true => says.clone(),
+                    false => format!("{says}, counted on this computer"),
+                });
+                others = Some(says);
+            }
         }
-        Some((Ok(Some(Fate::Gone)), _)) | None => {}
+        Some((Ok(Some(Fate::Gone)), ..)) | None => {}
     }
     if conversations > 0 {
         goes.push(counted(conversations, "saved conversation"));
@@ -146,7 +165,11 @@ pub async fn goes(core: &Arc<Core>, project: ProjectId) -> Goes {
     if !own.place.is_local() {
         goes.push("all of it in your Cloudflare account, and on your other computers".to_owned());
     }
-    Goes { goes, stays }
+    Goes {
+        goes,
+        others,
+        stays,
+    }
 }
 
 async fn git(core: &Core) -> Option<PathBuf> {

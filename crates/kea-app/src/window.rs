@@ -12441,15 +12441,18 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         for says in [
             "Close 2 tabs and remove shop?",
             "is working.",
-            "Its tasks (2 open), notes, and saved conversations are deleted for good. Folders with code stay.",
+            "Its tasks (2 open), notes, and saved conversations are deleted for good. Folders that you added stay.",
         ] {
             assert!(fake.has_text(says), "{says}");
         }
+        assert!(!fake.has_text("Deleted too"));
         fake.waits_for(1.0);
         fake.gets(rune::Key::Enter, false);
         assert_eq!(fake.called(), []);
         fake.press("close-project-0-1000");
-        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"] }));
+        let others = "57 other files in ~/kea/shop";
+        fake.did(json!({ "panes": [1, 3], "busy": [3], "why": ["is working"], "others": others }));
+        assert!(fake.has_text("Deleted too: 57 other files in ~/kea/shop."));
         // The second half of a double click falls beside the question.
         fake.mouse((500.0, 640.0), (500.0, 640.0));
         assert!(fake.asks_to_close());
