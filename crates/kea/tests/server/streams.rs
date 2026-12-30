@@ -285,7 +285,11 @@ fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
             home.run(&[&["page"], args].concat());
             let came = timeout(LIMIT, tabs.changed()).await;
             came.expect("it comes").unwrap();
-            assert_eq!(*tabs.borrow_and_update(), Some(Goes::Page(page)));
+            let account = None;
+            assert_eq!(
+                *tabs.borrow_and_update(),
+                Some(Goes::Page { page, account })
+            );
         }
         let mut links = window.links();
         for target in ["https://a.test/x", "mailto:me@a.test", "/"] {

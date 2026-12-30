@@ -265,6 +265,10 @@ pub struct Window {
     pub no_diff: DiffState,
     /// Those that a server has, or had.
     pub plugin_pages: Vec<PluginPage>,
+    /// The names of all that a person switched to. It only grows.
+    pub accounts: Vec<String>,
+    /// The menu with the accounts of the shown page is open, at this line.
+    pub accounts_at: Option<usize>,
     pub view_numbers: u64,
     /// A key of a plugin brought the person here, and is still held. A field does not get its repeats.
     pub is_by_key: bool,
@@ -1416,6 +1420,8 @@ impl Window {
             views: Vec::new(),
             no_diff: DiffState::default(),
             plugin_pages: Vec::new(),
+            accounts: Vec::new(),
+            accounts_at: None,
             view_numbers: 0,
             is_by_key: false,
             clicked: Clicked::No,
@@ -2186,15 +2192,18 @@ impl Window {
     }
 
     /// By its name in the command. `None`: back from the one that shows.
-    fn go_to_page(&mut self, name: Option<&str>, tx: &mut Tx) {
+    fn go_to_page(&mut self, name: Option<&str>, account: Option<&str>, tx: &mut Tx) {
         match name {
             None => self.close_page(tx),
             Some("board") => self.open_tasks(tx),
             Some("settings") => self.open_page(tx),
             Some(plugin) => {
-                let before = self.shown_page();
+                let before = self.focused_view();
                 self.open_plugin_page(plugin, tx);
-                if self.shown_page() != before {
+                if let Some(account) = account {
+                    self.switch_to(account, tx);
+                }
+                if self.focused_view() != before {
                     self.take_views(tx.clock(), tx);
                     self.surprise();
                 }
@@ -3033,6 +3042,7 @@ impl Window {
             // All of this belongs to the tab before.
             self.composed.clear();
             self.moving = Moving::No;
+            self.accounts_at = None;
             self.shown = shown;
         }
         let Some(layout) = self.tab().map(|tab| tab.layout.clone()) else {
@@ -4449,9 +4459,9 @@ impl Window {
                     self.go(at.on(tab), None, tx);
                     return true;
                 }
-                Some(Goes::Page(page)) if is_own => {
+                Some(Goes::Page { page, account }) if is_own => {
                     link.shows.mark_unchanged();
-                    self.go_to_page(page.as_deref(), tx);
+                    self.go_to_page(page.as_deref(), account.as_deref(), tx);
                     return true;
                 }
                 _ => link.shows.mark_unchanged(),
@@ -6195,6 +6205,7 @@ pub mod tests {
                 off,
                 page: None,
                 every: None,
+                accounts: Vec::new(),
             }],
             ..Work::default()
         };
@@ -6956,6 +6967,7 @@ export const render = () => <box h={50} onPress={() => { n++; }}><text>NAME {n}<
             off: Vec::new(),
             page: Some(page),
             every: None,
+            accounts: Vec::new(),
         };
         Server::Known(Arc::new(Work {
             views: vec![view],
@@ -7150,7 +7162,9 @@ export const render = () => <>
         fake.window.state.machines[0].link.shows = shows;
         fake.frame();
         let goes = |fake: &mut Fake, page: Option<&str>| {
-            tell.send_replace(Some(Goes::Page(page.map(str::to_owned))));
+            let page = page.map(str::to_owned);
+            let account = None;
+            tell.send_replace(Some(Goes::Page { page, account }));
             fake.frame();
         };
         goes(&mut fake, Some("board"));
@@ -7207,6 +7221,116 @@ export const render = () => <>
         assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
         turns_page(&mut fake);
         assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
+    /// A server whose plugin says these names, the active one first.
+    fn with_accounts(work: Work, load: u64, names: &[&str]) -> Server {
+        let mut server = with_page(work, "Pull requests", load);
+        if let Server::Known(work) = &mut server {
+            let view = &mut Arc::make_mut(work).views[0];
+            view.accounts = names.iter().map(|name| (*name).to_owned()).collect();
+            view.memory = true;
+        }
+        server
+    }
+
+    /// What the page asks each of the two computers.
+    fn page_asks(fake: &mut Fake) -> [Vec<(&'static str, Value)>; 2] {
+        fake.frame();
+        let own = fake.called();
+        let own = own
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("plugin."));
+        let mut there = Vec::new();
+        while let Ok(want) = fake.other_wants.try_recv() {
+            if let Want::Call {
+                command,
+                args,
+                done,
+                ..
+            } = want
+            {
+                fake.waits.push(done);
+                there.push((name(command), Value::from(args)));
+            }
+        }
+        there.retain(|(name, _)| name.starts_with("plugin."));
+        [own.collect(), there]
+    }
+
+    /// The rows of the open menu.
+    fn account_rows(fake: &Fake) -> Vec<String> {
+        let all = fake.window.elements().into_iter();
+        let rows = all.filter(|one| one.role == "menuitemradio");
+        rows.filter_map(|one| one.label).collect()
+    }
+
+    const SWITCH: &str = "plugin-page-account";
+
+    /// What one presses must go out with the name that one sees, and nothing but a press changes that name.
+    #[test]
+    fn a_page_acts_with_the_account_that_it_shows_and_only_a_person_changes_it() {
+        let mut fake = Fake::two();
+        let (here, there) = (work_of(&fake.server), work_of(&fake.other));
+        fake.other_is(with_accounts(there.clone(), 7, &["grace", "ada"]));
+        fake.server
+            .send_replace(with_accounts(here.clone(), 8, &["ada", "bot"]));
+        fake.frame();
+        turns_page(&mut fake);
+        let asks = |name: &str| {
+            let args = json!({"plugin": "pulls", "account": name, "memory": true});
+            vec![("plugin.view", args)]
+        };
+        assert_eq!(page_asks(&mut fake), [asks("ada"), vec![]]);
+
+        // The active one here changes in a terminal. The page stays.
+        fake.server
+            .send_replace(with_accounts(here.clone(), 8, &["bot", "ada"]));
+        fake.frame();
+        assert!(fake.has_text("ada") && !fake.has_text("bot"));
+
+        fake.press(SWITCH);
+        fake.frame();
+        assert_eq!(account_rows(&fake), ["bot", "ada", "grace"]);
+        page_asks(&mut fake);
+        fake.system_key(rune::Key::Down);
+        fake.system_key(rune::Key::Enter);
+        assert_eq!(page_asks(&mut fake), [vec![], asks("grace")]);
+        let code = r#"import { Button, call } from "@kea/view";
+export const render = () => <Button onPress={() => call("add", { account: "ada" })}>Add</Button>;"#;
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        page_asks(&mut fake);
+        let enter = rune::Key::Enter;
+        fake.gets(enter.clone(), false);
+        fake.gets(enter.clone(), false);
+        let [own, pressed] = page_asks(&mut fake);
+        assert_eq!(own, []);
+        assert_eq!(pressed[0].0, "plugin.press");
+        assert_eq!(pressed[0].1["account"], "grace");
+
+        // Its computer goes away: no other one takes over, also when this one has the name too.
+        fake.server
+            .send_replace(with_accounts(here.clone(), 8, &["ada"]));
+        fake.other_away();
+        assert!(fake.has_text("grace") && fake.has_text("Not connected") && fake.has_text("Add"));
+        fake.gets(enter, false);
+        let [own, away] = page_asks(&mut fake);
+        assert!(own.is_empty() && away.iter().all(|(name, _)| *name != "plugin.press"));
+        fake.press(SWITCH);
+        fake.frame();
+        assert_eq!(account_rows(&fake), ["ada", "grace"]);
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+
+        // With one there is nothing to switch.
+        fake.other_is(Server::Known(Arc::new(there)));
+        fake.press(SWITCH);
+        fake.system_key(rune::Key::Up);
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        assert!(fake.has_text("ada") && !fake.has_text("grace"));
+        let all = fake.window.elements();
+        assert!(all.iter().all(|one| one.key.as_deref() != Some(SWITCH)));
     }
 
     /// Also for a state that comes from the server, where no person did anything.

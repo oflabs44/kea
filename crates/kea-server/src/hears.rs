@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::core::Core;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
+use crate::plugin::view;
 use crate::registry::{Argument, Object};
 
 tokio::task_local! {
@@ -229,6 +230,8 @@ impl Hears {
             "pick.preview" | "pick.colours" | "project.open" => true,
             // Else it makes one that this window never shows.
             "project.new" => args.get("local") != Some(&Value::Bool(true)),
+            // No project has one, and the person chose it.
+            _ if view::is_of_an_account(command, args) => true,
             _ => false,
         };
         match names_one || is_open {

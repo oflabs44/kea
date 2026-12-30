@@ -606,8 +606,8 @@ impl Core {
     }
 
     /// Without a page, it goes back from the one that it shows.
-    pub fn shows_page(&self, page: Option<String>) {
-        self.tell_window(Event::Page { page });
+    pub fn shows_page(&self, page: Option<String>, account: Option<String>) {
+        self.tell_window(Event::Page { page, account });
     }
 
     /// For the window where the person typed last. Without a window, nothing happens.
@@ -789,8 +789,9 @@ impl Core {
             tasks.iter_mut().for_each(|task| task.hide_local(to));
         }
         changed.footer.retain(|word| has(word.project));
-        // A window of another machine can show none.
-        changed.views.clear();
+        // A window of another machine shows only the page of an account, and that belongs to no project.
+        (changed.views).retain(|view| view.page.is_some() && !view.accounts.is_empty());
+        changed.views.iter_mut().for_each(|view| view.off.clear());
         changed
     }
 

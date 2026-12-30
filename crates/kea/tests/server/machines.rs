@@ -75,7 +75,7 @@ fn two_machines(far: &Home) -> (Near<'_>, Server, u64, u64) {
 }
 
 /// The ID of the Kea of the near machine, after its server began.
-fn id_of(near: &Near) -> String {
+pub fn id_of(near: &Near) -> String {
     let id = fs::read_to_string(near.path.join("state/kea-near/machine")).unwrap();
     id.trim().to_owned()
 }

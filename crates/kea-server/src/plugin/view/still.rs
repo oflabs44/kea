@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::{APP, CHECKED_IN, answer_of, found, in_memory, now, plugin_of, until_decided};
+use super::{APP, CHECKED_IN, Place, answer_of, found, in_memory, now, plugin_of, until_decided};
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
@@ -58,6 +58,11 @@ enum Says {
 /// The PNG of the view as it is now, in base64. Nothing is pressed.
 pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Refusal> {
     let (_, plugin) = plugin_of(core, &PaneRef::Id(pane))?;
+    let place = Place {
+        pane: Some(pane),
+        plugin: plugin.clone(),
+        account: None,
+    };
     until_decided(core, &plugin).await;
     let (_, _, code) = found(core, &plugin)?;
     let (state, memory) = match looks.state {
@@ -102,7 +107,7 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
                         Reason::NotAllowed,
                         "a computer that may only read gets no patch",
                     ),
-                    false => answer_of(core, Some(pane), &plugin, &command, &args).await,
+                    false => answer_of(core, &place, &command, &args).await,
                 };
                 asks["patch"] = match answer {
                     Ok(text) => json!({ "text": text }),

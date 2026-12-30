@@ -77,9 +77,10 @@ enum What {
     /// What the plugin keeps, as JSON in a text.
     Get,
     Set(String),
-    /// The same in memory only.
-    Recall,
-    Remember(String),
+    /// The same in memory only, of an account or of none.
+    Recall(Option<String>),
+    Remember(Option<String>, String),
+    Accounts(Value),
 }
 
 impl What {
@@ -107,12 +108,18 @@ impl What {
                 super::says(core, name, turn, object(word)?, object(of)?)
             }
             What::Get => super::kept(core, name).await.map(Value::from),
-            What::Recall => {
+            What::Recall(of) => {
                 let all = core.plugins.all.borrow();
-                let memory = all.get(name).and_then(|plugin| plugin.memory.as_deref());
-                Ok(memory.map_or(Value::Null, Value::from))
+                let memory = all.get(name).and_then(|plugin| plugin.memory.get(&of));
+                Ok(memory.map_or(Value::Null, |memory| Value::from(&**memory)))
             }
-            What::Remember(value) => super::remember(core, name, turn, value).map(|()| Value::Null),
+            What::Remember(of, value) => {
+                super::remember(core, name, turn, of, value).map(|()| Value::Null)
+            }
+            What::Accounts(names) => {
+                let names = serde_json::from_value(names).map_err(|_| super::NO_NAMES)?;
+                super::has_accounts(core, name, turn, names).map(|()| Value::Null)
+            }
             What::Set(value) => (super::keep(core, name, turn, value).await).map(|()| Value::Null),
         }
     }

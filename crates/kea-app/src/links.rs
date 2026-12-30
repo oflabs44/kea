@@ -692,7 +692,7 @@ impl Window {
         }
         let bases = self.views.iter().map(|view| match view.id.id {
             Where::Pane(pane) => self.links_of(view.id.machine.on(pane)),
-            Where::Page(_) => Some(self.base(view.id.machine, Vec::new())),
+            Where::Page(..) => Some(self.base(view.id.machine, Vec::new())),
         });
         let bases: Vec<_> = bases.map(|base| base.filter(|_| is_held)).collect();
         for (view, base) in self.views.iter_mut().zip(bases) {

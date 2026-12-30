@@ -154,7 +154,8 @@ type Kea = {
 		set: (value: unknown) => Promise<void>;
 		change: (how: (old: any) => unknown) => Promise<any>;
 	};
-	memory: Kea["state"];
+	memory: Kea["state"] & { of: (account: string) => Kea["state"] };
+	accounts: (names: string[]) => Promise<void>;
 	notify: (what: { title: string; [field: string]: unknown }) => Promise<void>;
 	footer: (
 		word?: { text: string; level?: "info" | "warning" | "error"; share?: number; about?: string },
@@ -207,6 +208,7 @@ export function start({ notify }: Kea) {
 
 - **`state` is one JSON value,** at most 64 KB. It stays over a load, a crash, and a new start of the server, in `plugin-state/<name>.json` in the state folder of the profile. A new version gets what the old one kept, so check its form. Commands run at the same time, so change it with `state.change`, which gets the old value, and keeps and returns the new one, with no other change between. Its function is not `async`. A `get` and then a `set` could lose what another command kept. `kea plugin remove` deletes it, so that a later plugin with the same name does not get values that it did not make.
 - **`memory` is a second value, for what must never be on the disk,** such as the private code and texts of others. See [below](#what-must-never-be-on-the-disk).
+- **`accounts(["ada", "grace"])`** says between which names the person switches on the page of the plugin. See [below](#a-page-with-several-accounts).
 - **`notify`** takes the fields of `kea notify --help`, and the person sees the name of the plugin. **An action runs only what the plugin itself may run:** one of its own commands, or a line in `run` that begins with `kea`. The same is true for `kea notify` in a line of `run`. Else a click would lend the plugin the rights of the person. A line that controls panes, such as `kea split -- {program}`, is full trust in any case. A line `kea notify` with `--on` or `--profile` is refused, because another Kea does not know that a plugin asks. A line that runs `kea` through another program, such as `env` or `setsid`, gets around these checks: it is full trust too.
 - **`footer({ text: "Week: 38% left", level: "warning" })`** shows a few words in the header of the pane that has the keys, at its right end, 30 characters at most. A longer text is an error, because half of it could say something else. The next text takes its place, and `footer()` takes all texts of the plugin away. It has a level and no colour: the theme has the colours. A window shows the texts of the machine of the project in front, also where the plugin is off, and hears of new ones once a second at most. When there is no room, they go one by one, whole, and a warning goes after the others. `kea plugin list` always has them. A new version goes on with the text of the old one until it says its own. The text goes when the plugin is broken or removed, and a new start of the server does not keep it: say it in `start`.
 - **`footer({ text: "Week: 38% left", share: 0.62, about: "Claude weekly: 62%\nResets Fri 10:00" })`** shows a small ring at the right end of the foot of the sidebar, and nothing in the header. `share` is how much of it is full, from 0 to 1, clockwise from the top. It is blue, and with a level it has the colour of a warning or an error. `about` shows while the mouse or the keyboard is on the ring: 1 to 4 lines, each with 40 characters at most, the first one strong and the others small and quiet. Use few words. Without it, `text` shows there. A wrong `share`, or an `about` without one, is an error. The rings of several plugins stand beside each other; when there is no room for all, those that warn stay. A window shows the rings of its own machine only, also when a project of another one is in front, and none while the sidebar is hidden.
@@ -234,7 +236,7 @@ export const render = (state: Kept | null, memory: Pull | null) => <Text strong>
 
 - **The server has it in its own memory, and nowhere else.** It stays over a load and a crash of the plugin. It is gone after a new start of the server, with `kea plugin remove`, and with `memory.set(null)`. So a plugin must be able to read it again, as with [`fresh`](#a-view-that-stays-fresh).
 - **It has about 1 MB,** as one answer of a plugin. The view reads it again only when it changed, so that a long one does not slow down what somebody types. A patch does not belong in it: [`<Diff>`](#a-patch-line-by-line) asks a command for it, and that answer is never on the disk either.
-- **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
+- **It never goes to the account of Kea, and to another computer only for one thing:** the [page of an account](#a-page-with-several-accounts) that the person switched to in a window there. That window gets what `memory.of` has for this account, and keeps it in memory only. A pane there that shows this view gets `null`, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
 - **Do not change it in the view:** it is the same object at each draw.
 - **An error of the view has only its place** in `kea plugin list` and `kea plugin load` while something is in memory, because its words can have a part of that. The pane shows them.
 - **What you do with it yourself is not guarded.** So put none of it into an error, a notification, the footer, or the `state`. An agent that captures the pane on this computer reads its words.
@@ -422,7 +424,30 @@ What belongs to no project, such as all your pull requests, gets a page in the p
 - **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross, and a `<Head>` of yours takes the place of the first two. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
 - **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
 - **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
-- **A window shows only the pages of its own computer.** A page can show what is private on a computer, and act with the logins there. When the plugin is not on the computer of the window, there is no icon and no title in the command panel, and `kea page show pulls` says so. To see the view of another computer, open it in a pane of a project there.
+- **A window shows the pages of its own computer.** A page can show what is private on a computer, and act with the logins there. So that of another computer comes only when the person switches to [an account](#a-page-with-several-accounts) that is there. When the plugin is not on the computer of the window, there is no icon and no title in the command panel, and `kea page show pulls` says so. To see the view of another computer without accounts, open it in a pane of a project there.
+
+### A page with several accounts
+
+A plugin that works with logins says their names, the active one first:
+
+```ts
+export async function start({ accounts, memory }: Kea) {
+	await accounts(["ada", "grace"]);
+	await memory.of("grace").set(await read("grace"));
+}
+export async function merge({ number, account }: { number: number; account?: string }, kea: Kea) { … }
+```
+
+- **The name stands at the right end of the head of the page,** and Kea draws it, so it is there above each part of the page. With more than one name, a click on it opens the list of them. It has the names of all connected computers that have the plugin, those of this computer first, and each name once. With one name there is nothing to press.
+- **A window begins with the active account of its own computer.** Another choice holds until the window closes, only in that window. Only the person changes it: also when the computer of the account goes away, the page stays as it is and says "Not connected".
+- **The computer that has the account does the work.** The view and its commands run as if the window were there, and no login leaves that computer.
+- **Kea fills in the argument `account` of each command that the page runs,** also of `fresh` and of the patch of a `<Diff>`. The view cannot name another one, so nothing happens with a name that the person does not see. Give each command of the view an optional argument `account`. Without one, as from a shell, take the active account.
+- **`memory.of("grace")` is the memory of one account,** and the page of that account gets only this. A name that is not in the next `accounts([…])` loses it. `memory` without a name is for the time without accounts.
+- **The `state` is one for all.** So keep there under the name what belongs to an account, such as a draft.
+- **Each account has a view of its own,** so what somebody wrote in a field for one never goes out with another.
+- **`kea page show pulls --account grace` switches from a shell.** It is only for the person, and refused to an agent. An agent gives the account to the commands of the plugin.
+- **A computer with the level `message` or `read`** gets no names, so its windows have no page of another account.
+- **At most 20 names,** each with 40 characters at most.
 
 ## A view that stays fresh
 
