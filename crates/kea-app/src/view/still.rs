@@ -43,6 +43,8 @@ struct Asks {
     profile: String,
     code: String,
     state: String,
+    /// What the plugin keeps in memory only.
+    memory: Option<String>,
     /// `light`, `dark`, or the name of a theme. Without it, that of the settings.
     theme: Option<String>,
     width: Option<u32>,
@@ -88,8 +90,12 @@ fn of(asks: Asks) -> Result<Value, String> {
 
     let pane = HERE.on(Where::Pane(PaneId(0)));
     let mut view = View::new(pane, String::new());
-    let draw =
-        Engine::start(&asks.code).and_then(|mut engine| engine.draw(&asks.state, &view.texts));
+    let draw = Engine::start(&asks.code).and_then(|mut engine| {
+        if let Some(memory) = &asks.memory {
+            engine.remember(memory)?;
+        }
+        engine.draw(&asks.state, &view.texts)
+    });
     let parts = match draw {
         Ok(parts) => parts,
         Err(why) => return Ok(json!({ "wrong": why })),

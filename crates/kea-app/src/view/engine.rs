@@ -111,6 +111,12 @@ impl Engine {
         }
     }
 
+    /// What the plugin keeps in memory only, as JSON, for each draw from now on. It can be long, so it goes to the
+    /// program only when it is another one.
+    pub fn remember(&mut self, memory: &str) -> Result<(), String> {
+        self.query("remember", Some(memory.to_owned())).map(drop)
+    }
+
     /// `state`: what the plugin keeps, as JSON.
     pub fn draw(&mut self, state: &str, texts: &Texts) -> Result<Vec<Part>, String> {
         let parts = self.prepare(state, texts)?;
@@ -322,23 +328,35 @@ pub fn check() -> String {
     struct Asks {
         code: String,
         states: Vec<String>,
+        /// What the plugin keeps in memory only, for the last state.
+        memory: Option<String>,
     }
     let mut asks = String::new();
     let read = std::io::stdin().read_to_string(&mut asks);
     let asks = read.map_err(|e| e.to_string()).and_then(|_| {
         serde_json::from_str::<Asks>(&asks).map_err(|e| format!("the input is wrong: {e}"))
     });
-    let drawn = asks.and_then(|Asks { code, states }| {
+    let drawn = asks.and_then(|asks| {
+        let Asks {
+            code,
+            states,
+            memory,
+        } = asks;
         let mut last = (String::new(), Vec::new());
         // A person can write whatever they want, but at first nobody did.
         let texts = Texts::new();
-        for state in states {
+        let count = states.len();
+        for (nth, state) in states.into_iter().enumerate() {
+            let memory = memory.as_deref().filter(|_| nth + 1 == count);
+            let memory = memory.unwrap_or("null");
             let mut engine = Engine::start(&code)?;
+            engine.remember(memory)?;
             engine.draw(&state, &texts)?;
             // As the next version of it will get it.
             let kept = engine.save()?;
             let mut next = Engine::start(&code)?;
             next.restore(&kept)?;
+            next.remember(memory)?;
             let parts = next.draw(&state, &texts)?;
             last.0 = words(&parts);
             // Only the server has the folder.

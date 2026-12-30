@@ -1485,6 +1485,73 @@ export const dies = () => process.exit(1);"#;
     assert_eq!(add(), "0");
 }
 
+/// It can be the private code of others, and more than the state may have.
+#[test]
+fn what_a_plugin_keeps_in_memory_reaches_only_a_window_here_and_never_the_disk() {
+    let home = home_with_node();
+    let server = home.serve();
+    let code = r#"
+export const read = (_, { state, memory }) => Promise.all([state.set("a draft"), memory.set("SECRET ".repeat(50000))]);
+export const add = (_, { memory }) => memory.change((old) => old + "more").then((all) => String(all.length));
+export const forget = (_, { memory }) => memory.set(null);
+export const much = (_, { memory }) => memory.set("SECRET ".repeat(200000));"#;
+    let folder = write(&home, "keeps", &["read", "add", "forget", "much"], code);
+    let path = Path::new(&folder).join("plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["view"] = json!("view.tsx");
+    fs::write(&path, manifest.to_string()).unwrap();
+    let view =
+        "export const render = (state, memory) => <text>{state} {memory?.slice(0, 6)}</text>;";
+    fs::write(Path::new(&folder).join("view.tsx"), view).unwrap();
+    let does = |args: &[&str]| {
+        let did = home.kea(args);
+        assert!(did.status.success(), "{did:?}");
+    };
+    does(&["plugin", "add", &folder]);
+    let shows = |client: &mut Client, memory: bool| {
+        let asks = json!({"plugin": "keeps", "memory": memory});
+        let shown = client.call("plugin.view", asks).unwrap().result;
+        (
+            shown["state"].clone(),
+            shown.get("memory").map(|all| all.to_string().len()),
+        )
+    };
+    let (draft, nothing) = (json!("\"a draft\""), json!("null"));
+    let mut window = server.client();
+    does(&["keeps", "read"]);
+    assert_eq!(home.call(&["keeps", "add"])["text"], "350004");
+    // It has two more quotes for each text around it.
+    let all = Some(350_010);
+    assert_eq!(shows(&mut window, true), (draft.clone(), all));
+    assert_eq!(shows(&mut window, false), (draft.clone(), None));
+    let (mut far, _) = crate::machines::far_client(&server);
+    assert_eq!(shows(&mut far, true), (draft.clone(), None));
+    let why = home.fails(&["keeps", "much"]).2;
+    assert!(why.contains("1 MB") && !why.contains("SECRET"), "{why}");
+
+    // A load keeps it, as it does the state.
+    does(&["plugin", "load", "keeps"]);
+    assert_eq!(shows(&mut window, true), (draft.clone(), all));
+    does(&["keeps", "forget"]);
+    assert_eq!(shows(&mut window, true), (draft.clone(), None));
+    does(&["keeps", "read"]);
+    let files = std::process::Command::new("grep")
+        .args(["-rlF", "SECRET SECRET"])
+        .arg(home.folder())
+        .output();
+    assert_eq!(String::from_utf8(files.unwrap().stdout).unwrap(), "");
+
+    drop(window);
+    drop(server);
+    let server = home.serve();
+    let mut window = server.client();
+    assert_eq!(shows(&mut window, true), (draft, None));
+    does(&["keeps", "read"]);
+    does(&["plugin", "remove", "keeps"]);
+    does(&["plugin", "add", &folder]);
+    assert_eq!(shows(&mut window, true), (nothing, None));
+}
+
 #[test]
 fn changes_at_the_same_time_all_count() {
     let home = home_with_node();

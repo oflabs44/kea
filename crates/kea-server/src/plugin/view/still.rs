@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::{APP, CHECKED_IN, answer_of, found, now, plugin_of, until_decided};
+use super::{APP, CHECKED_IN, answer_of, found, in_memory, now, plugin_of, until_decided};
 use crate::core::Core;
 use crate::messages::Caller;
 use crate::model::{PaneRef, Refusal, refuse};
@@ -65,6 +65,7 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
         Some(_) => return refuse(Reason::InvalidParams, "`state` is not JSON"),
         None => (now(core, &plugin).await).or_else(|why| refuse(Reason::System, why))?,
     };
+    let memory = in_memory(core, &plugin);
     let folder = (core.plugins.all.borrow().get(&plugin)).map(|plugin| plugin.folder.clone());
     let Some(folder) = folder else {
         return refuse(Reason::Plugin, format!("The plugin {plugin} is not here"));
@@ -74,6 +75,7 @@ pub async fn still(core: &Core, pane: PaneId, looks: Looks) -> Result<String, Re
         "profile": core.starter.profile,
         "code": &*code,
         "state": state,
+        "memory": memory.as_deref(),
         "theme": looks.theme,
         "width": looks.width,
         "height": looks.height,

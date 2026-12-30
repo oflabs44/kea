@@ -1206,6 +1206,9 @@ pub struct PluginView {
     pub load: u64,
     /// The plugin kept something so many times.
     pub kept: u64,
+    /// Some of it is in memory only. A window asks for that part only on its own computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
     /// Where the plugin is off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<ProjectId>,
