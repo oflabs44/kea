@@ -8,6 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use kea_client::Error;
+use kea_protocol::rpc::Reason;
 use kea_protocol::state::{Content, Life, PaneId, WorkerState};
 use kea_protocol::text::Text;
 use serde_json::{Value, json};
@@ -15,6 +19,7 @@ use serde_json::{Value, json};
 use crate::client::{Home, Server, Way, eventually};
 use crate::editor::{Editors, neovims};
 use crate::screens::shows;
+use crate::streams::{View, block_on, open};
 use crate::workers::{becomes, both_ways, is_running, kill};
 
 both_ways! {
@@ -556,6 +561,70 @@ fn the_conversation_of_a_pane_can_be_read_while_its_agent_runs() {
         .collect();
     assert_eq!(lines[0]["form"], 1);
     assert_eq!(lines[2]["text"], "It is 4.");
+}
+
+#[test]
+fn a_pane_gives_the_images_of_its_conversation_and_of_no_other_one() {
+    let (home, _server) = home(Way::Session);
+    let pane = tab(&home, &["--", "claude", "--resume", "talk"]);
+    have_said(&home, 1);
+    let head = |start: &[u8], more: usize| [start, &vec![7; more]].concat();
+    // Only what says how large they are. The first one is longer than one piece.
+    let png = |width: u8, more| {
+        let start = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+        head(&[&start[..], &[0, 0, 1, width, 0, 0, 0, 9]].concat(), more)
+    };
+    let jpeg = [
+        &b"\xff\xd8\xff\xe0\0\x04ab\xff\xc4\0\x03a\xff\xc0\0\x11\x08"[..],
+        &[0, 20, 1, 0, 3],
+    ]
+    .concat();
+    let (long, short) = (png(1, 100_000), png(2, 0));
+    let image = |kind: &str, bytes: &[u8]| {
+        let data = BASE64_STANDARD.encode(bytes);
+        json!({ "type": "image", "source": { "type": "base64", "media_type": kind, "data": data } })
+    };
+    let line = |id: &str, before: Option<&str>, images: &[Value]| {
+        let message = json!({ "content": images });
+        let line = json!({ "type": "user", "uuid": id, "parentUuid": before, "message": message });
+        format!("{line}\n")
+    };
+    let has = [image("image/png", &long), image("image/jpeg", &jpeg)];
+    let first = line("p1", None, &has);
+    // The same one again counts once.
+    let again = [image("image/png", &long), image("image/png", &short)];
+    writes(&home, "talk", &(first + &line("p2", Some("p1"), &again)));
+    writes(
+        &home,
+        "other",
+        &line("o1", None, &[image("image/png", &png(3, 0))]),
+    );
+    let larger = |pane: u64| home.run(&["image", "list", &pane.to_string()])["larger"].clone();
+    let all = larger(pane);
+    let all = all.as_array().unwrap();
+    let sizes: Vec<_> = (all.iter())
+        .map(|one| [&one["number"], &one["width"], &one["height"]].map(|n| n.as_u64().unwrap()))
+        .collect();
+    assert_eq!(sizes, [[1, 257, 9], [2, 256, 20], [3, 258, 9]]);
+    let other = tab(&home, &["--", "claude", "--resume", "other"]);
+    have_said(&home, 2);
+    let others = larger(other);
+    assert_eq!(others.as_array().unwrap().len(), 1);
+    block_on(async {
+        let connection = open(&home).await;
+        let view = View::attach(&connection, pane, None).await;
+        let before = view.output.before();
+        for (one, file) in all.iter().zip([&long, &jpeg, &short]) {
+            let name = one["image"].as_str().unwrap().to_owned();
+            assert!(before.image(name).await.unwrap().as_ref() == Some(file));
+        }
+        let name = others[0]["image"].as_str().unwrap().to_owned();
+        let refused = before.image(name).await;
+        assert!(matches!(refused, Err(Error::Refused(why)) if why.reason == Reason::NoScreen));
+    });
+    // A shell has none.
+    let shell = tab(&home, &[]);
+    assert_eq!(larger(shell), json!([]));
 }
 
 #[test]

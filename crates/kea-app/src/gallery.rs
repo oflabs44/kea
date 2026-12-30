@@ -1,6 +1,9 @@
 //! An image of a terminal, large over the whole window, and from there the others of its pane, in the order in which
 //! they came. Kea shows it, so the program in the pane hears nothing of it.
 //!
+//! An agent shows small ones and has them larger in its conversation. Then the gallery is of those: it opens with the small
+//! one, and goes over when it knows which one is the same.
+//!
 //! The zoom and the moving are Rune's own [`ImageZoom`], as in the image view of OpenCode. A notch of a mouse wheel zooms
 //! as in its view for diagrams.
 
@@ -20,8 +23,9 @@ use crate::layout::{self, EDGE, STEP, TITLE, round};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended};
 use crate::machine::{At, On};
-use crate::running::What;
+use crate::running::{Running, What};
 use crate::shortcuts::InList;
+use crate::terminal::Terminal;
 use crate::theme::Theme;
 use crate::window::{Hears, Window, cross};
 use crate::{ground, image};
@@ -48,18 +52,36 @@ static FORWARD: Icon = Icon::svg(
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="m6 3 5 5-5 5"/></svg>"#,
 );
 
+/// So many images of a conversation are looked at, to find the one that is the same.
+const LOOKS_AT: usize = 64;
+
+#[derive(Clone)]
 struct One {
     name: Name,
     /// In pixels. `None`: nobody said it yet.
     size: Option<(u32, u32)>,
 }
 
+/// What the gallery waits for.
+enum Waits {
+    /// The server says which images the pane has.
+    Lists(Answer),
+    /// The window looks which one of the `larger` ones is open. When it is none of them, there are the `small` ones.
+    Finds {
+        small: Vec<One>,
+        larger: Vec<One>,
+    },
+    Nothing,
+}
+
 pub struct Gallery {
     pane: On<PaneId>,
-    /// Until the server said which ones the pane has, and with an older server, only the one that opened.
+    /// Until it is known which ones there are, and with an older server, only the one that opened.
     all: Vec<One>,
     at: usize,
-    lists: Option<Answer>,
+    /// The person went back last, so the one before is the next one.
+    goes_back: bool,
+    waits: Waits,
     zoom: ImageZoom,
     /// When it opened, on the clock of the window.
     since: f64,
@@ -70,22 +92,15 @@ pub struct Gallery {
 impl Gallery {
     fn step(&mut self, to: usize) {
         if to < self.all.len() && to != self.at {
+            self.goes_back = to < self.at;
             self.at = to;
             self.zoom.reset();
             self.is_down = false;
         }
     }
 
-    /// What the server has, with the one that is open. `false`: nothing new.
-    fn take(&mut self, images: Vec<PaneImage>) -> bool {
-        let open = self.all[self.at].name;
-        let named = images.into_iter().filter_map(|one| {
-            Some(One {
-                name: one.image.parse().ok()?,
-                size: Some((one.width, one.height)),
-            })
-        });
-        let all: Vec<_> = named.collect();
+    /// Goes over to these, where `open` is. `false`: it is not there.
+    fn take(&mut self, all: Vec<One>, open: Name) -> bool {
         let Some(at) = all.iter().position(|one| one.name == open) else {
             return false;
         };
@@ -93,15 +108,14 @@ impl Gallery {
         true
     }
 
-    /// What the window does not have of this one and those beside it.
+    /// What the window does not have of this one and the next one.
     fn missing(&self) -> Vec<Name> {
-        let beside = [
-            Some(self.at),
-            self.at.checked_add(1),
-            self.at.checked_sub(1),
-        ];
-        let beside = beside.into_iter().flatten();
-        let names = beside.filter_map(|at| Some(self.all.get(at)?.name));
+        let next = match self.goes_back {
+            true => self.at.checked_sub(1),
+            false => Some(self.at + 1),
+        };
+        let both = [Some(self.at), next].into_iter().flatten();
+        let names = both.filter_map(|at| Some(self.all.get(at)?.name));
         names.filter(|name| image::kept(*name).is_none()).collect()
     }
 
@@ -225,12 +239,56 @@ impl Gallery {
     }
 }
 
+fn named(images: Option<serde_json::Value>) -> Vec<One> {
+    let images: Vec<PaneImage> = (images.map(serde_json::from_value))
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let named = images.into_iter().filter_map(|one| {
+        Some(One {
+            name: one.image.parse().ok()?,
+            size: Some((one.width, one.height)),
+        })
+    });
+    named.collect()
+}
+
+/// Which of the `larger` ones can be this small one, the likely one first. They have its shape. Both lists have the same
+/// order and the terminal lost some, so it is as far from the end as it is there, or further.
+fn candidates(open: Name, small: &[One], larger: &[One]) -> Vec<Name> {
+    let Some(at) = small.iter().position(|one| one.name == open) else {
+        return Vec::new();
+    };
+    let is_so = |one: &&One| is_shape(one.size, small[at].size);
+    let after = small[at + 1..].iter().filter(is_so).count();
+    let all: Vec<_> = larger.iter().filter(is_so).map(|one| one.name).collect();
+    let (before, rest) = all.split_at(all.len().saturating_sub(after));
+    let likely = before.iter().rev().chain(rest);
+    likely.take(LOOKS_AT).copied().collect()
+}
+
+/// Whether one of these is the other one in another size. Each side of the small one is a whole number.
+fn is_shape(one: Option<(u32, u32)>, small: Option<(u32, u32)>) -> bool {
+    let (Some((width, height)), Some((w, h))) = (one, small) else {
+        return false;
+    };
+    let [width, height, w, h] = [width, height, w, h].map(u64::from);
+    (width * h).abs_diff(height * w) <= width + height
+}
+
 /// How large an image is at its real size, in points: one of its pixels on one of the screen. A small one is so much
 /// larger that it fits.
 fn natural((width, height): (u32, u32), scale: f32, (w, h): (f32, f32)) -> [f32; 2] {
     let (width, height) = (width as f32 / scale, height as f32 / scale);
     let grows = (w / width).min(h / height).clamp(1.0, GROWS);
     [width * grows, height * grows]
+}
+
+fn terminal(running: &[Running], pane: On<PaneId>) -> Option<&Terminal> {
+    let running = running.iter().find(|running| running.id == pane)?;
+    match &running.what {
+        What::Terminal(terminal) => Some(terminal),
+        _ => None,
+    }
 }
 
 impl Window {
@@ -242,12 +300,14 @@ impl Window {
         let args = Map::from_iter([("pane".to_owned(), json!(pane.id))]);
         // Without an answer, there is only this one.
         let lists = self.call("image.list", pane.machine, None, args);
+        let waits = lists.map_or(Waits::Nothing, Waits::Lists);
         self.composed.clear();
         self.hear(Hears::Gallery(Box::new(Gallery {
             pane,
             all: vec![One { name, size: None }],
             at: 0,
-            lists,
+            goes_back: false,
+            waits,
             zoom: ImageZoom::new(),
             since: now,
             is_down: false,
@@ -258,6 +318,9 @@ impl Window {
     pub fn close_gallery(&mut self) {
         if let Hears::Gallery(gallery) = &self.hears {
             self.ask_large(gallery.pane, Vec::new());
+            if let Some(terminal) = terminal(&self.running, gallery.pane) {
+                terminal.stop_finding();
+            }
             self.hear(Hears::Leader(Leader::Ended));
         }
     }
@@ -269,8 +332,7 @@ impl Window {
     }
 
     fn ask_large(&self, pane: On<PaneId>, names: Vec<Name>) {
-        let running = self.running.iter().find(|running| running.id == pane);
-        if let Some(What::Terminal(terminal)) = running.map(|running| &running.what) {
+        if let Some(terminal) = terminal(&self.running, pane) {
             terminal.ask_large(names);
         }
     }
@@ -328,14 +390,37 @@ impl Window {
         let Hears::Gallery(gallery) = &mut self.hears else {
             return is_new;
         };
-        if let Some(ended) = gallery.lists.as_mut().and_then(Answer::take) {
-            gallery.lists = None;
-            let images = match ended {
-                Ended::Did(mut result) => result.remove("images"),
-                Ended::Refused(_) | Ended::Lost => None,
+        let terminal = terminal(&self.running, gallery.pane);
+        let open = gallery.all[gallery.at].name;
+        if let Waits::Lists(lists) = &mut gallery.waits
+            && let Some(ended) = lists.take()
+        {
+            gallery.waits = Waits::Nothing;
+            let (small, larger) = match ended {
+                Ended::Did(mut result) => {
+                    let mut images = |which| named(result.remove(which));
+                    (images("images"), images("larger"))
+                }
+                Ended::Refused(_) | Ended::Lost => Default::default(),
             };
-            let images = images.map(serde_json::from_value).and_then(Result::ok);
-            is_new |= images.is_some_and(|images| gallery.take(images));
+            let among = candidates(open, &small, &larger);
+            match terminal {
+                Some(terminal) if !among.is_empty() => {
+                    terminal.find_larger(open, among);
+                    gallery.waits = Waits::Finds { small, larger };
+                }
+                _ => is_new |= gallery.take(small, open),
+            }
+        }
+        if let Waits::Finds { small, larger } = &mut gallery.waits
+            && let Some(found) = terminal.and_then(Terminal::found_larger)
+        {
+            let (small, larger) = (std::mem::take(small), std::mem::take(larger));
+            gallery.waits = Waits::Nothing;
+            is_new |= match found {
+                Some(name) => gallery.take(larger, name),
+                None => gallery.take(small, open),
+            };
         }
         if gallery.zoom.gliding() {
             is_new |= gallery.zoom.poll(now, tx);
@@ -362,5 +447,34 @@ impl Window {
             ImageStep::Close => self.close_gallery(),
             ImageStep::Open { .. } | ImageStep::Unknown => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_image_is_first_looked_for_where_the_order_has_it() {
+        let one = |n: u8, size| One {
+            name: Name::of_file(&[n]),
+            size: Some(size),
+        };
+        let (page, thumb) = ((2576, 1424), (492, 272));
+        let larger = [
+            one(1, page),
+            one(2, page),
+            one(3, (644, 2576)),
+            one(4, page),
+            one(5, page),
+        ];
+        // The terminal lost the first one and the fourth one.
+        let small = [one(12, thumb), one(13, (68, 272)), one(15, thumb)];
+        let looks = |n: u8| candidates(Name::of_file(&[n]), &small, &larger);
+        let names = |all: &[u8]| all.iter().map(|n| Name::of_file(&[*n])).collect::<Vec<_>>();
+        assert_eq!(looks(15), names(&[5, 4, 2, 1]));
+        assert_eq!(looks(12), names(&[4, 2, 1, 5]));
+        assert_eq!(looks(13), names(&[3]));
+        assert_eq!(looks(9), names(&[]));
     }
 }
