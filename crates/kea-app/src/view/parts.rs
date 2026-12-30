@@ -68,13 +68,23 @@ pub enum Part {
         main: bool,
         children: Vec<Part>,
     },
-    /// The text belongs to the app, by its name.
+    /// A long text of somebody, drawn as the Board draws it. `name`: its own, for the width that it got.
+    Markdown {
+        name: String,
+        source: String,
+    },
+    /// The text belongs to the app, by its name. `<Field>` and `<TextArea>`.
     Field {
         id: Option<String>,
         name: String,
         placeholder: String,
         /// Without its own frame, for one that the view draws.
         plain: bool,
+        /// A `<TextArea>`.
+        lines: bool,
+        /// It takes the keys when it comes.
+        auto_focus: bool,
+        /// `onEnter` of a field, `onSubmit` of a text area.
         enter: Option<u64>,
         text: String,
     },
@@ -227,10 +237,33 @@ fn children(all: Vec<Child>, within: &str, around: u64, with: &With) -> Result<V
         let own = id
             .clone()
             .unwrap_or_else(|| name(&|hasher| at.hash(hasher)));
-        let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
-        parts.push(part(raw, id, inside, with).map_err(|why| Wrong { nth, why })?);
+        let made = match &raw.tag[..] {
+            // Its line breaks mean something, so its words are not those of other elements.
+            "Markdown" => markdown(raw, own, with),
+            _ => {
+                let inside = children(std::mem::take(&mut raw.children), &own, nth, with)?;
+                part(raw, id, inside, with)
+            }
+        };
+        parts.push(made.map_err(|why| Wrong { nth, why })?);
     }
     Ok(parts)
+}
+
+fn markdown(raw: Raw, name: String, with: &With) -> Result<Part, String> {
+    if let Some(name) = raw.props.keys().next() {
+        return Err(format!("<Markdown> has no '{name}'. It has key"));
+    }
+    let mut source = String::new();
+    for child in raw.children {
+        match child {
+            Child::Words(words) => source.push_str(&words),
+            Child::Node(_) => return Err("<Markdown> takes only words and numbers".to_owned()),
+        }
+    }
+    with.seen.fits(&source)?;
+    let source = super::safe_lines(&source);
+    Ok(Part::Markdown { name, source })
 }
 
 fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Result<Part, String> {
@@ -312,7 +345,9 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
             };
             (part, "onPress, main, key")
         }
-        "Field" => {
+        "Field" | "TextArea" => {
+            let lines = tag == "TextArea";
+            let submit = if lines { "onSubmit" } else { "onEnter" };
             let mut words = |name: &str| match takes(name) {
                 None => Ok(None),
                 Some(Value::String(own)) if own.len() <= MOST_NAME => Ok(Some(own)),
@@ -339,10 +374,11 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
                 ));
             }
             let plain = flag("plain", takes("plain"))?;
-            let enter = takes("onEnter")
+            let auto_focus = lines && flag("autoFocus", takes("autoFocus"))?;
+            let enter = takes(submit)
                 .map(|value| handler(&value).ok_or(()))
                 .transpose();
-            let enter = enter.map_err(|()| format!("'onEnter' of <{tag}> is a function"))?;
+            let enter = enter.map_err(|()| format!("'{submit}' of <{tag}> is a function"))?;
             if !children.is_empty() {
                 return Err(format!(
                     "<{tag}> has nothing in it. To change its text: setField(name, text)"
@@ -354,10 +390,16 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
                 name,
                 placeholder,
                 plain,
+                lines,
+                auto_focus,
                 enter,
                 text,
             };
-            (part, "name, placeholder, onEnter, plain, key")
+            let has = match lines {
+                true => "name, placeholder, onSubmit, autoFocus, plain, key",
+                false => "name, placeholder, onEnter, plain, key",
+            };
+            (part, has)
         }
         _ => return Err(format!("Kea has no <{tag}>")),
     };
@@ -481,6 +523,9 @@ fn write(part: &Part, lines: &mut Vec<String>) {
         Part::Words(_) | Part::Text { .. } | Part::Button { .. } | Part::Field { .. } => {
             lines.push(line(part));
         }
+        Part::Markdown { source, .. } => {
+            lines.push(source.clone());
+        }
     }
 }
 
@@ -509,6 +554,7 @@ pub fn line(part: &Part) -> String {
         Part::Button { children, .. } => format!("[{}]", said(children)),
         Part::Text { children, .. } => said(children),
         Part::Field { name, text, .. } => format!("{name}: [{text}]"),
+        Part::Markdown { source, .. } => source.clone(),
         Part::Own(own) if own.kind.is_text() => said(&own.children),
         Part::Own(_) => {
             let mut lines = Vec::new();
@@ -544,6 +590,37 @@ impl Own {
     }
 }
 
+/// The name of the first field that wants the keys when it comes, and that `before` did not have.
+pub fn comes_for_keys(before: &[Part], now: &[Part]) -> Option<String> {
+    let had = spots(before);
+    let wants = fields_for_keys(now).into_iter();
+    let mut new = wants.filter(|name| {
+        !had.iter()
+            .any(|spot| matches!(spot.does, Does::Types { name: own, .. } if own == *name))
+    });
+    new.next().map(str::to_owned)
+}
+
+fn fields_for_keys(parts: &[Part]) -> Vec<&str> {
+    let mut all = Vec::new();
+    for part in parts {
+        match part {
+            Part::Field {
+                name,
+                auto_focus: true,
+                ..
+            } => all.push(&name[..]),
+            Part::Own(Own { children, .. })
+            | Part::Item { children, .. }
+            | Part::Section { children, .. }
+            | Part::List { children }
+            | Part::Row { children } => all.extend(fields_for_keys(children)),
+            _ => {}
+        }
+    }
+    all
+}
+
 /// All elements. Words are none.
 pub fn count(all: &[Child]) -> usize {
     let own = |child: &Child| match child {
@@ -565,8 +642,11 @@ pub enum Does<'a> {
     Nothing,
     /// The number of a function in the view.
     Press(u64),
-    /// Somebody writes in the field with this name.
-    Types(&'a str),
+    /// Somebody writes in the field with this name. `lines`: a text area.
+    Types {
+        name: &'a str,
+        lines: bool,
+    },
 }
 
 pub fn spots(parts: &[Part]) -> Vec<Spot<'_>> {
@@ -592,9 +672,14 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
                 id: id.as_deref(),
                 does: Does::Press(*press),
             }),
-            Part::Field { id, name, .. } => spots.push(Spot {
+            Part::Field {
+                id, name, lines, ..
+            } => spots.push(Spot {
                 id: id.as_deref(),
-                does: Does::Types(name),
+                does: Does::Types {
+                    name,
+                    lines: *lines,
+                },
             }),
             Part::Own(own) => {
                 if let Some(press) = own.press() {
@@ -608,7 +693,7 @@ fn find<'a>(parts: &'a [Part], spots: &mut Vec<Spot<'a>>) {
             Part::Section { children, .. } | Part::List { children } | Part::Row { children } => {
                 find(children, spots);
             }
-            Part::Words(_) | Part::Text { .. } | Part::Space => {}
+            Part::Words(_) | Part::Text { .. } | Part::Space | Part::Markdown { .. } => {}
         }
     }
 }

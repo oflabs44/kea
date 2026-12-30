@@ -247,6 +247,8 @@ Kea's parts:
 | `<Item>` | `onPress`, which Enter does too | words, `<Text>`, `<Space>` |
 | `<Button>` | `onPress`, `main` for the one that one mostly wants | words |
 | `<Field>` | `name`, `placeholder`, `onEnter`, `plain` for one without a frame | nothing |
+| `<TextArea>` | `name`, `placeholder`, `onSubmit`, `autoFocus`, `plain` | nothing. It grows from 3 to 12 lines, then scrolls |
+| `<Markdown>` | | words: a text in Markdown |
 
 A design of your own:
 
@@ -267,6 +269,8 @@ A design of your own:
 - **All properties** are in `kea guide view`: sizes, colours, borders, shadows, motion, and events. Corners are round, as everywhere in Kea: Kea's own parts have them, and an element gets them with `radius="group"`, `"control"`, or `"part"`, and with no number. One that does not exist is an error with its line.
 - **Colours have names,** such as `ink`, `floats`, `active`, and `done/20`, which are right in dark and in light. `hover` is for what is under the mouse, and `chosen` for the row that one chose: Kea makes them so strong that one sees them in each theme, with `quiet` text still readable on them. `selected` is the line of the cursor in an editor, so do not take it for a row. `#rrggbb` is the same in both.
 - **What somebody types in a `<Field>`** belongs to the window, and stays over a load. `field("name")` gives it to the view, and `setField("name", "")` changes it. Escape gives the keys back to the view.
+- **A `<TextArea>` is for a longer text,** such as a review. Its text is kept as that of a `<Field>`. Enter makes a new line, and Ctrl+Enter, or Cmd+Enter on a Mac, is `onSubmit`: `onSubmit={() => call("send", { text: field("review") })}`. With `autoFocus` it takes the keys when it comes, such as after a press, if its pane has them and nobody writes. It takes 20,000 characters. The arguments of one call have 64 KB together.
+- **`<Markdown>{pull.body}</Markdown>`** looks as a text on the [Board](tasks.md): headings, lists, task lists, links, quotes, tables, and code with colours. The text can come from a stranger: no picture is loaded, only its words show, HTML shows as text and never runs, and only `http` and `https` links open, by a press. One has 20,000 letters at most.
 - **A view stays in its pane.** It can put nothing over the rest of the window, and a link opens only by a press.
 - **`plugin load` draws a view before it takes it,** with `null` and with the state of now. An error has the line, and all goes on with the version before. An error that comes later shows in the pane, below what it showed before, and in `plugin list`. The program `kea-app` does this. On a machine that has only `kea`, the load works and says that the view is not checked.
 - **A view has no files, no network, and no timers.** Each draw and each press has 50 ms, 16 MB, and 5,000 elements. A view that has no motion runs nothing while nothing changes. The file has at most 128 KB.
