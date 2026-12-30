@@ -477,6 +477,7 @@ fn called(calls: &Placed<Calls>) -> Result<Bound, Wrong> {
     let says = match (&call, &calls.is) {
         (Call::Act(action), _) => command::says(*action).to_owned(),
         (Call::Page(plugin), _) => format!("The page of {plugin}"),
+        (Call::Orchestrator(project), _) => format!("The orchestrator of {project}"),
         (_, Calls::Command(written)) => written.clone(),
         (_, Calls::Program(program, _)) => program.join(" "),
     };

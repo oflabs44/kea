@@ -425,6 +425,7 @@ impl Core {
         let mut model = draft.model;
         let same_projects = model.projects == current.model.projects;
         let same_sidebar = model.order == current.model.order
+            && model.top == current.model.top
             && model.bottom == current.model.bottom
             && model.folded == current.model.folded;
         let same_computers = model.computers == current.model.computers;
@@ -735,6 +736,7 @@ impl Core {
             position: self.position(current.revision),
             projects: copy(&current.model.projects),
             order: current.model.order.clone(),
+            top: current.model.top.clone(),
             bottom: current.model.bottom.clone(),
             folded: current.model.folded.clone(),
             workers: current.model.workers.clone(),
@@ -775,6 +777,7 @@ impl Core {
         changed.changed.retain(|project| project.is_shown_to(to));
         let keys: HashSet<_> = own().map(|project| project.key(&self.machine)).collect();
         changed.order.retain(|key| keys.contains(key));
+        changed.top.retain(|key| keys.contains(key));
         changed.bottom.retain(|key| keys.contains(key));
         changed.folded.retain(|key| keys.contains(key));
         changed.workers.retain(|worker| has(worker.project));
@@ -811,6 +814,7 @@ impl Core {
             position: self.position(current.revision),
             projects: projects.iter().map(|project| project.id).collect(),
             order: current.model.order.clone(),
+            top: current.model.top.clone(),
             bottom: current.model.bottom.clone(),
             folded: current.model.folded.clone(),
             changed: copy(projects.iter().filter(is_new)),

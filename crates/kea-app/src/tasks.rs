@@ -5,7 +5,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 
 use kea_client::{
-    Entry, EntryKind, Giver, Label, Owner, ProgramStatus, ProjectId, Task, TaskState, WaitsFor, Who,
+    Entry, EntryKind, Giver, Label, Owner, PaneId, ProgramStatus, ProjectId, Task, TaskState,
+    WaitsFor, Who,
 };
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
@@ -991,6 +992,12 @@ impl Window {
         let on = on.map(|(sign, name)| fact(small(sign), None, name, "Computer"));
         let (gave, sign) = known(&task.giver, &task.gave);
         let gave = gave.unwrap_or_else(an_agent);
+        // The project can have an orchestrator on each computer.
+        let lead = team::giver(&self.machines, id.machine, &task.giver);
+        let gave = match lead.filter(|lead| is_one_of_several(&self.machines, *lead)) {
+            Some(lead) => format!("{gave} on {}", self.machines[lead.machine.0].name),
+            None => gave,
+        };
         let line = row()
             .w_full()
             .flex_wrap()
@@ -1426,6 +1433,13 @@ fn seen(
         .map(Sign::of_agent)
         .or(now.filter(|sign| sign.is_agent()));
     (name, Some(sign.unwrap_or(Sign::Agent)))
+}
+
+/// Whether it is an orchestrator of a project that has more than one.
+fn is_one_of_several(machines: &[Machine], pane: On<PaneId>) -> bool {
+    let blocks = sidebar::blocks(machines);
+    let mut leads = blocks.iter().map(|block| team::leads(&block.members));
+    leads.any(|mut leads| leads.clone().count() > 1 && leads.any(|lead| lead == pane))
 }
 
 /// One on another machine has it with itself.
