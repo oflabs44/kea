@@ -74,7 +74,9 @@ fn begins() -> (Home, Server) {
     has("patch-aaa", FIRST);
     has("patch-bbb", SECOND);
     let server = serve_with_login(&home);
-    home.call(&["plugin", "add", FOLDER]);
+    // It can say that the view is not checked, when `kea-app` is missing.
+    let added = home.kea(&["plugin", "add", FOLDER]);
+    assert!(added.status.success(), "{added:?}");
     (home, server)
 }
 
