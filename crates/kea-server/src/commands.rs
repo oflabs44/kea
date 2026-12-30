@@ -5006,6 +5006,16 @@ async fn link_open(core: Arc<Core>, args: LinkOpen) -> Result<Answer<Nothing>, R
     Ok(Nothing {}.into())
 }
 
+/// Whether nothing says that a program calls for an agent. Who is not known, or is on another computer, is no person. A
+/// guard against mistakes, as [`resume::agent_that_calls`]: this one asks for the whole pane, also behind a shell.
+fn can_be_person(core: &Core) -> bool {
+    if Caller::chain().is_empty() || resume::agent_that_calls(core).is_some() {
+        return false;
+    }
+    let pane = crate::plugin::caller(core);
+    !pane.is_some_and(|pane| core.look(|model| model.says_status(pane)))
+}
+
 async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, Refusal> {
     let PageShow { page, account } = args;
     if account.is_some() {
@@ -5013,7 +5023,7 @@ async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, R
             return refuse(Reason::InvalidParams, format!("'{page}' has no accounts"));
         }
         // What the person presses there acts with it, so they must know which one it is.
-        if resume::agent_that_calls(&core).is_some() {
+        if !can_be_person(&core) {
             let why = "only the person switches the account of a page. An agent names one to the commands of the \
                        plugin, such as with `--account`";
             return refuse(Reason::InvalidParams, why);

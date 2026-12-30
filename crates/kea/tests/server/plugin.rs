@@ -2385,6 +2385,35 @@ fn a_page_of_an_account_acts_with_it_and_its_memory_goes_only_to_a_window() {
     }
 }
 
+/// Else the person presses Merge with a login that an agent chose.
+#[test]
+fn only_the_person_switches_the_account_of_a_page() {
+    let home = home_with_node();
+    let server = home.serve();
+    let added = home.kea(&["plugin", "add", &two_accounts(&home)]);
+    assert!(added.status.success(), "{added:?}");
+    home.call(&["page", "show", "shop", "--account", "grace"]);
+    // Also behind a shell of its own.
+    let kea = env!("CARGO_BIN_EXE_kea");
+    let does = format!(
+        r"printf '\033]7501;state=working:app=claude\033\'; sleep 1; sh -c '{kea} page show shop && echo shown; {kea} page show shop --account grace; :'; exec sleep 1000"
+    );
+    home.call(&["project", "new", "--local", "own"]);
+    let pane = home.run(&["tab", "new", "own", "--", "sh", "-c", &does])["pane"].to_string();
+    let says = || {
+        let screen = home.kea(&["pane", "capture", &pane]);
+        String::from_utf8_lossy(&screen.stdout).into_owned()
+    };
+    eventually("the agent is refused", || {
+        says().contains("only the person")
+    });
+    assert!(says().contains("shown"), "{}", says());
+    let (mut far, _) = crate::machines::far_client(&server);
+    let asks = json!({"page": "shop", "account": "grace"});
+    let refused = far.call("page.show", asks);
+    assert_eq!(refused.unwrap_err(), Reason::InvalidParams);
+}
+
 /// Most computers know each other only so. The page can act, so one that may only read has no name to switch to.
 #[test]
 fn a_window_of_a_computer_of_the_account_has_the_page_only_with_the_level_control() {
