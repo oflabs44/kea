@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::process::{ExitCode, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -58,7 +58,7 @@ pub fn run() -> ExitCode {
                 engine = Some(new);
                 String::new()
             }),
-            (Some(engine), "draw" | "event" | "save" | "restore" | "shown", arg) => {
+            (Some(engine), "draw" | "event" | "save" | "restore" | "remember" | "shown", arg) => {
                 engine.query(&what, arg)
             }
             _ => return ExitCode::FAILURE,
@@ -283,6 +283,7 @@ pub(super) enum Ask {
         load: u64,
         code: String,
         state: String,
+        memory: Arc<str>,
         texts: Texts,
     },
     Event {
@@ -446,6 +447,8 @@ impl Runner {
 struct Page {
     load: u64,
     engine: Engine,
+    /// What it has of the plugin's memory.
+    memory: Arc<str>,
 }
 
 impl Page {
@@ -461,11 +464,16 @@ impl Page {
     fn draw(
         &mut self,
         state: &str,
+        memory: &Arc<str>,
         texts: &Texts,
         kept: Option<&str>,
     ) -> Result<Vec<Part>, String> {
         if let Some(kept) = kept {
             self.engine.restore(kept)?;
+        }
+        if self.memory != *memory {
+            self.engine.remember(memory)?;
+            self.memory = memory.clone();
         }
         self.engine.prepare(state, texts)
     }
@@ -497,13 +505,14 @@ fn serve(
                 load,
                 code,
                 state,
+                memory: given,
                 texts,
             } => {
                 if let Some(page) = current
                     .as_mut()
                     .filter(|p| p.load == load && !p.engine.is_dead())
                 {
-                    let result = page.draw(&state, &texts, None);
+                    let result = page.draw(&state, &given, &texts, None);
                     page.failed()?;
                     match result {
                         Ok(parts) => Answer::Drawn {
@@ -521,12 +530,16 @@ fn serve(
                     // What goes wrong with the new program leaves the one before as it is.
                     loop {
                         let mut page = match Pipe::start(&code) {
-                            Ok(Ok(engine)) => Page { load, engine },
+                            Ok(Ok(engine)) => Page {
+                                load,
+                                engine,
+                                memory: "null".into(),
+                            },
                             Ok(Err(why)) => break Answer::Wrong { why, ended: false },
                             Err(why) => break Answer::Wrong { why, ended: true },
                         };
                         let old = kept.as_deref().filter(|_| memory.is_none());
-                        let result = page.draw(&state, &texts, old);
+                        let result = page.draw(&state, &given, &texts, old);
                         if let Err(why) = page.failed() {
                             break Answer::Wrong { why, ended: true };
                         }

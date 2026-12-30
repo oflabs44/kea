@@ -31,6 +31,10 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   await state.change((old) => [...(old ?? []), repo]), which gives the new value. The function
   is not async. 64 KB at most. It stays over a load, a crash, and a restart. 'plugin remove'
   deletes it.
+- memory has the same get, set, and change, for a second value that must never be on the disk, such
+  as private code of others. About 1 MB. It stays over a load and a crash, and is gone after a restart of Kea,
+  after 'plugin remove', and with memory.set(null). The view gets it as the second argument of
+  'render'. On another computer that is null. Put none of it into an error, 'notify', or 'state'.
 - await notify({ title, text, level, key, action: [{ label, command: ["pr", "watch", "o/r"] }] })
   tells the person. Only 'title' must be there. A level is info, warning, or error. An action
   is a command of this plugin, or a 'kea' line in "run", as words without 'kea'. Each word is

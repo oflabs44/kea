@@ -36,34 +36,39 @@ const inTurn = (work) => {
 	before = done.catch(() => {});
 	return done;
 };
-const get = async (id, error) => JSON.parse((await want(id, "get", error)) ?? "null");
+// `get`, `set`: what Kea calls it for the value on the disk, and for the one in memory only.
+const kept = (id, get, set) => {
+	const now = async (error) => JSON.parse((await want(id, get, error)) ?? "null");
+	return {
+		get: () => {
+			const error = new Error("?");
+			return inTurn(() => now(error));
+		},
+		set: async (value) => {
+			const [text, error] = [JSON.stringify(value) ?? "null", new Error("?")];
+			await inTurn(() => want(id, { [set]: text }, error));
+		},
+		change: (how) => {
+			const error = new Error("?");
+			return inTurn(async () => {
+				const value = how(await now(error));
+				// One that waits could wait for its own turn.
+				const isGood = value !== undefined && typeof value?.then !== "function";
+				if (!isGood) throw new Error("'change' takes a function that returns the new value, and is not async");
+				await want(id, { [set]: JSON.stringify(value) ?? "null" }, error);
+				return value;
+			});
+		},
+	};
+};
 const keaFor = (id, from) => ({
 	// Who called: `pane`, and `far` when that is on another machine. A call from no pane has none.
 	from,
 	run: (line, values = {}) => want(id, { run: { line: String(line), values } }),
 	notify: async (args) => void (await want(id, { notify: args ?? null })),
 	footer: async (word, of) => void (await want(id, { footer: { word: word ?? null, of: of ?? null } })),
-	state: {
-		get: () => {
-			const error = new Error("?");
-			return inTurn(() => get(id, error));
-		},
-		set: async (value) => {
-			const [set, error] = [JSON.stringify(value) ?? "null", new Error("?")];
-			await inTurn(() => want(id, { set }, error));
-		},
-		change: (how) => {
-			const error = new Error("?");
-			return inTurn(async () => {
-				const value = how(await get(id, error));
-				// One that waits could wait for its own turn.
-				const isGood = value !== undefined && typeof value?.then !== "function";
-				if (!isGood) throw new Error("'state.change' takes a function that returns the new value, and is not async");
-				await want(id, { set: JSON.stringify(value) ?? "null" }, error);
-				return value;
-			});
-		},
-	},
+	state: kept(id, "get", "set"),
+	memory: kept(id, "recall", "remember"),
 });
 const isNetwork = (error) => error?.code === "ERR_ACCESS_DENIED" && /--allow-net|^getaddrinfo/.test(error.message);
 

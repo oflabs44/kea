@@ -16,6 +16,7 @@ mod still;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
@@ -42,7 +43,7 @@ use crate::ground;
 use crate::layout::{self, EDGE, INNER, TITLE, place};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, Wake, about, clean};
-use crate::machine::On;
+use crate::machine::{HERE, On};
 use crate::order::Did;
 use crate::panel::step;
 use crate::plugin_page::PageId;
@@ -82,6 +83,8 @@ pub struct View {
     code: Option<(u64, String)>,
     /// What the plugin keeps, and how many times it did.
     state: (u64, String),
+    /// What it keeps in memory only. Never of another computer.
+    memory: Arc<str>,
     shows: Shows,
     runner: Runner,
     /// The programs that ended since the last draw.
@@ -228,6 +231,7 @@ impl View {
             asks: Asks::Never,
             code: None,
             state: (0, "null".to_owned()),
+            memory: "null".into(),
             shows: Shows::Nothing,
             runner: Runner::Off,
             ends: 0,
@@ -349,6 +353,9 @@ impl View {
         let mut args = self.named();
         if let Some((load, _)) = &self.code {
             args.insert("has".to_owned(), json!(load));
+        }
+        if known.is_some_and(|known| known.memory) && self.id.machine == HERE {
+            args.insert("memory".to_owned(), json!(true));
         }
         Some(args)
     }
@@ -475,6 +482,7 @@ impl View {
                     self.pictures.clear();
                 }
                 self.state = (kept, state);
+                self.memory = text("memory").map_or("null".into(), Arc::from);
                 self.queue(Job::Draw, wake);
             }
         }
@@ -483,6 +491,7 @@ impl View {
     fn gone(&mut self, why: String) {
         self.shows = Shows::Gone(why);
         self.code = None;
+        self.memory = "null".into();
         self.runner = Runner::Off;
     }
 
@@ -540,6 +549,7 @@ impl View {
                     load: *load,
                     code: code.clone(),
                     state: self.state.1.clone(),
+                    memory: self.memory.clone(),
                     texts: self.texts.clone(),
                 }
             }

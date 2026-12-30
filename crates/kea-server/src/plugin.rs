@@ -132,8 +132,11 @@ struct Plugin {
     commands: Vec<Command>,
     /// Which load this is. What an older one still says does not count.
     turn: u64,
-    /// It kept something so many times.
+    /// It kept something so many times, on the disk or in memory.
     kept: u64,
+    /// What it keeps in memory only, as it gave it. It can be private: it never goes to the disk, to the account, or to
+    /// another computer. A line of a plugin has at most 1 MB, so this too.
+    memory: Option<Arc<str>>,
     state: State,
     /// All that run, also an old one that ends its last calls. They end when this is dropped.
     versions: JoinSet<()>,
@@ -634,6 +637,27 @@ async fn keep(core: &Core, name: &str, turn: u64, value: String) -> Result<(), S
     Ok(())
 }
 
+/// The same for what is in memory only. With `null`, it is forgotten.
+fn remember(core: &Core, name: &str, turn: u64, value: String) -> Result<(), String> {
+    let mut answers = false;
+    core.plugins.all.send_if_modified(|all| {
+        let Some(plugin) = all.get_mut(name) else {
+            return false;
+        };
+        answers = plugin.state.version(turn).is_some();
+        if !answers {
+            return false;
+        }
+        plugin.memory = (value != "null").then(|| value.into());
+        plugin.kept += 1;
+        true
+    });
+    match answers {
+        true => Ok(()),
+        false => Err(IS_OLD.to_owned()),
+    }
+}
+
 /// Changes what a plugin says in the footer, for the machine or for one project. No word takes away the one of the
 /// project, or all of them. `turn`: as in [`keep`].
 fn says(
@@ -1036,6 +1060,7 @@ impl Plugins {
                 commands: Vec::new(),
                 turn,
                 kept: 0,
+                memory: None,
                 state: State::Starting,
                 versions: JoinSet::new(),
             };

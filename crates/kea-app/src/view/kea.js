@@ -25,6 +25,8 @@ let closes = false;
 let count = 0;
 let loaded = 0;
 let fault = null;
+// What the plugin keeps in memory only.
+let memory = null;
 
 const list = (names) => names.map((name) => `<${name}>`).join(", ");
 
@@ -120,12 +122,16 @@ module.exports = {
 		if (typeof view.render !== "function") throw new TypeError("view.tsx needs 'export function render(state)'");
 		loaded = count;
 	},
+	/** What the plugin keeps in memory only, for each draw from now on. */
+	remember(given) {
+		memory = JSON.parse(given);
+	},
 	draw(asks) {
 		const { state, wrong, texts } = JSON.parse(asks);
 		fields = texts;
 		count = loaded;
 		fault = wrong;
-		const drawn = flat([view.render(JSON.parse(state))]);
+		const drawn = flat([view.render(JSON.parse(state), memory)]);
 		check("'render'", drawn);
 		const into = { handlers: [], count: 0 };
 		const all = plainAll(drawn, into);

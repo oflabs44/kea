@@ -1441,7 +1441,7 @@ Something for the person that needs no answer, from anybody: one list on the ser
 - **`plugin.add`** and **`plugin.load`** give it what its `plugin.json` asks for, and answer with `may`.
 - **`plugin.off`** and **`plugin.on`** take a `name` and a `project`. The server knows the project of a caller by its process, as for messages. A call from no pane is never refused.
 - **`plugin.help`** gives the `text` that a plugin has about itself.
-- They are in `plugins.json`, beside `state.json`, and what each keeps is in `plugin-state/<name>.json`. `plugin.remove` deletes that.
+- They are in `plugins.json`, beside `state.json`, and what each keeps is in `plugin-state/<name>.json`. `plugin.remove` deletes that. What a plugin keeps with `memory` is only in the server. `plugin.view` gives it with `memory: true`, which a window asks only of the server of its own computer, and never to a caller of another machine.
 
 ### Events
 
