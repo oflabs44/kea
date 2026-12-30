@@ -6996,28 +6996,24 @@ export const render = () => <>
         assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
     }
 
+    /// The other computer can be one with private work, and its plugins have the logins there.
     #[test]
-    fn a_plugin_on_two_computers_has_one_page_and_that_of_the_own_one_goes_first() {
+    fn a_window_has_only_the_pages_of_its_own_computer() {
         let mut fake = Fake::two();
         let there = work_of(&fake.other);
         fake.other_is(with_page(there, "There", 7));
-        assert_eq!(page_icons(&fake), ["There"]);
-        let page = |fake: &Fake| fake.window.state.focused_view().unwrap().machine;
+        assert_eq!(page_icons(&fake), Vec::<String>::new());
         turns_page(&mut fake);
-        assert_eq!(page(&fake), At(1));
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
 
         let here = work_of(&fake.server);
         fake.server.send_replace(with_page(here.clone(), "Here", 8));
         fake.frame();
         assert_eq!(page_icons(&fake), ["Here"]);
-        assert_eq!(page(&fake), HERE);
+        turns_page(&mut fake);
+        assert_eq!(fake.window.state.focused_view().unwrap().machine, HERE);
 
-        // Without any, the page stays and can be closed, and there is no way back to it.
-        let there = work_of(&fake.other);
-        fake.other_is(Server::Known(Arc::new(Work {
-            views: Vec::new(),
-            ..there
-        })));
+        // When the plugin goes, the page stays and can be closed, and there is no way back to it.
         let none = Work {
             views: Vec::new(),
             ..here

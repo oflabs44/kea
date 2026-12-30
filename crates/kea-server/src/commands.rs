@@ -4975,7 +4975,7 @@ async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, R
         || core.look(|model| model.views.iter().any(has_page));
     if !is_there {
         let why = format!(
-            "no plugin '{page}' with a page is here. The others are 'board' and 'settings'"
+            "no plugin '{page}' with a page is on this computer. The others are 'board' and 'settings'"
         );
         return refuse(Reason::InvalidParams, why);
     }

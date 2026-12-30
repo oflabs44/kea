@@ -807,17 +807,24 @@ impl Window {
         let teams = Teams::new(&self.machines);
         let groups = groups.iter().enumerate().map(|(nth, (group, own))| {
             let name = named(group.name(), theme.group, theme.ink);
-            let head = row().h(layout::ROW).px(SIDE).items_center().child(name);
-            let rows = own.iter().map(|item| {
+            let head = row()
+                .h(layout::ROW)
+                .px(2.0 * SIDE)
+                .items_center()
+                .child(name);
+            // A line between two rows. The space around a group parts it from its name and from the next one.
+            let rows = own.iter().enumerate().flat_map(|(nth, item)| {
                 let project = is_mixed.then(|| project_of(&self.machines, item.0, item.1));
-                self.task_row(page, *item, project, &teams, theme)
+                let line = (nth > 0).then(|| between(1.0, theme).w_full());
+                let row = self.task_row(page, *item, project, &teams, theme);
+                line.into_iter().chain([row])
             });
             let above = if nth == 0 { 0.0 } else { APART };
-            let part = col().w_full().pt(above).gap(BETWEEN);
-            part.child(head).children(rows)
+            let part = col().w_full().pt(above);
+            part.child(head.mb(BETWEEN)).children(rows)
         });
         let list = col().key(LIST_KEY).role("listbox").label(NAME);
-        let list = list.w(width).h_full().px(SIDE).pt(SIDE).pb(SIDE);
+        let list = list.w(width).h_full().pt(SIDE).pb(SIDE);
         list.children(groups).scroll(ScrollSpec::default())
     }
 
@@ -859,11 +866,10 @@ impl Window {
             .role("option")
             .label(label)
             .w_full()
-            .pl(SIDE)
-            .pr(12.0)
+            .pl(2.0 * SIDE)
+            .pr(12.0 + SIDE)
             .py(STEP)
             .gap(2.0)
-            .radius(round::CONTROL)
             .focusable(false)
             .press_on_down()
             .on_press(move |s: &mut Window, tx: &mut Tx| s.read_task(id, tx));
