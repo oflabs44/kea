@@ -76,7 +76,7 @@ SOFTWARE.
 | [ripgrep's libraries](https://github.com/BurntSushi/ripgrep): `ignore`, `globset`, `grep-searcher`, `grep-regex`, `grep-matcher` | MIT or Unlicense, Copyright (c) 2015 Andrew Gallant |
 | [frizbee](https://github.com/saghen/frizbee) | MIT, Copyright (c) 2024 Liam Dyer |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs), in ripgrep's libraries | MIT or Apache 2.0, Copyright Mozilla Foundation, and for its data BSD 3-Clause, Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |
-| [Rune](https://github.com/anomalyco/rune) and its `rune-highlights`, `rune-markdown`, and `rune-psychoscript`, in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
+| [Rune](https://github.com/anomalyco/rune) and its `rune-highlights`, `rune-kit-core`, `rune-markdown`, and `rune-psychoscript`, in `kea-app` only | MIT, Copyright (c) 2026 Anomaly. It has the font [Inter](https://github.com/rsms/inter) (SIL Open Font License 1.1, Copyright (c) 2016 The Inter Project Authors) |
 | [Highlights](https://www.npmjs.com/package/@pierre/highlights) 0.7.0, translated to Rust in `rune-highlights`, in `kea-app` only | Apache 2.0, Copyright 2025 Pierre Computer Company: `docs/design/licences/Highlights-LICENSE.txt` |
 | [PsychoScript](https://github.com/anomalyco/psychoscript) 0.9.0, the script engine of `rune-psychoscript` | MIT, Copyright (c) 2026 Anomaly |
 | [Oxc](https://github.com/oxc-project/oxc) 0.159, its parser | MIT, Copyright (c) Boshen and the Oxc contributors |

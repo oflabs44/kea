@@ -28,6 +28,7 @@ use rune::{
     KeyboardDispatch, Phase, PointerButton, PointerEvent, ResizeSync, TextStyle, Titlebar, Tx,
     WakeKey, WheelEvent, col, el, icon, row, spacer, text,
 };
+use rune_kit_core::diff::DiffState;
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
@@ -254,6 +255,8 @@ pub struct Window {
     pub running: Vec<Running>,
     /// Those that this window showed, also in other tabs.
     pub views: Vec<View>,
+    /// For a view that has none any more.
+    pub no_diff: DiffState,
     /// Those that a server has, or had.
     pub plugin_pages: Vec<PluginPage>,
     pub view_numbers: u64,
@@ -899,6 +902,8 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
             .radius(round::CONTROL)
             .padding(10.0, 7.0),
     );
+    // When a field goes away, the keys are for the pane, not for what stands beside the field.
+    cx.no_focus_rescue();
     // Else a light desktop gives dark window buttons, on our dark surface.
     cx.caption_color(rgb(theme.ink));
     let (w, h) = cx.window_size();
@@ -1361,6 +1366,7 @@ impl Window {
             renamed: Renamed::No,
             running: Vec::new(),
             views: Vec::new(),
+            no_diff: DiffState::default(),
             plugin_pages: Vec::new(),
             view_numbers: 0,
             clicked: Clicked::No,
@@ -5073,7 +5079,7 @@ impl Window {
                 Hears::Field(of, name) if *of == in_pane(id) => Some(&name[..]),
                 _ => None,
             };
-            Some(body.child(view?.view(is_active, typing, theme)))
+            Some(body.child(view?.view(self, is_active, typing, theme)))
         });
         let over = self.over(pane);
         let waits = self.order.says().filter(|_| is_active);
@@ -5285,7 +5291,9 @@ pub mod tests {
     use crate::pane::Half;
     use crate::pane::Reader;
     use crate::shortcuts::{Keys, START};
+    use crate::view::diff::Holds;
     use kea_client::{Axis, Cause, Computer, HiddenPane, Level, ProjectId, Reason, Refused};
+    use rune_kit_core::diff::{LineRef, Side};
     use tokio::sync::{mpsc, watch};
 
     fn no() -> Refused {
@@ -5667,6 +5675,8 @@ pub mod tests {
             let Value::Object(result) = result else {
                 panic!("{result}")
             };
+            // The window waits for no answer to what it only tells.
+            self.waits.retain(|wait| !wait.is_closed());
             self.waits.pop().unwrap().send(Ok(result)).unwrap();
             self.frame();
         }
@@ -5965,6 +5975,206 @@ pub mod tests {
         };
         fake.server.send_replace(Server::Known(Arc::new(work)));
         fake.frame();
+    }
+
+    const PATCH: &str = "\
+diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,3 +1,3 @@
+ one
+-two
++2
+ three
+diff --git a/b.ts b/b.ts
+new file mode 100644
+--- /dev/null
++++ b/b.ts
+@@ -0,0 +1,2 @@
++first
++second
+";
+
+    const REVIEW: &str = r#"import { Button, call, Diff, field, Field, setField, Text, Under } from "@kea/view";
+let writes = null;
+let shown = "";
+let go = undefined;
+export const render = (viewed) => <><Text>{shown}</Text><Button onPress={() => { go = { file: "b.ts", line: 2 }; }}>Go</Button>
+<Diff unified from="patch" args={{ number: 12 }} at={go} viewed={viewed ?? []} onFile={(file) => { shown = file; }}
+  onViewed={(one) => call("viewed", one)} onLines={(lines) => { writes = lines; }}>
+  {writes && <Under file={writes.file} side={writes.side} line={writes.to}>
+    <Field name="say" onEnter={() => { call("comment", { ...writes, say: field("say") }); setField("say", ""); writes = null; }} /></Under>}
+</Diff></>;"#;
+
+    /// What the view told its plugin with the last press.
+    fn pressed(fake: &mut Fake) -> Option<(String, Value)> {
+        let mut called = fake.called().into_iter();
+        let press = called.rfind(|(name, _)| *name == "plugin.press")?;
+        let args = serde_json::from_str(press.1["args"].as_str()?).unwrap();
+        Some((press.1["command"].as_str()?.to_owned(), args))
+    }
+
+    /// The patch is the answer of a command, and all that one does in it reaches the plugin by the keys alone.
+    #[test]
+    fn a_view_shows_a_patch_and_hears_which_lines_somebody_chose() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        let called = fake.called();
+        let asked = called.iter().find(|(name, _)| *name == "plugin.answer");
+        let expected = json!({"pane": 1, "command": "patch", "args": "{\"number\":12}"});
+        assert_eq!(asked.unwrap().1, expected);
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        assert_eq!(
+            words_of(&mut fake),
+            "a.ts\n[Go]\n[diff: the answer of patch {\"number\":12}]"
+        );
+
+        // From "one" down to "2": the line that is gone, and the new one.
+        fake.presses("jjJ");
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        // The field below it has the keys now.
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.writes("Why?");
+        fake.system_key(rune::Key::Enter);
+        let lines = json!({"file": "a.ts", "side": "new", "from": 2, "to": 2, "fromSide": "old", "say": "Why?"});
+        assert_eq!(pressed(&mut fake), Some(("comment".to_owned(), lines)));
+
+        // The field is gone, and the keys move in the lines again.
+        fake.frame();
+        fake.presses("j");
+        let cursor = fake.window.state.diff(in_pane(HERE.on(PaneId(1)))).cursor();
+        assert_eq!(cursor.unwrap().at, LineRef::new(Side::New, 3));
+
+        // Tab goes to what stands around it, and to a line from there.
+        fake.gets(rune::Key::Tab, false);
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.writes("!");
+        fake.system_key(rune::Key::Enter);
+        let lines = json!({"file": "b.ts", "side": "new", "from": 2, "to": 2, "say": "!"});
+        assert_eq!(pressed(&mut fake), Some(("comment".to_owned(), lines)));
+
+        // A file that somebody read is folded.
+        fake.frame();
+        fake.presses("jv");
+        fake.frame();
+        let one = json!({"file": "b.ts", "viewed": true});
+        assert_eq!(pressed(&mut fake), Some(("viewed".to_owned(), one)));
+        assert_eq!(drawn(&fake, "added line 1: first").len(), 1);
+        has_view(&mut fake, 7, 1);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 1, "state": "[\"b.ts\"]"}));
+        fake.frame();
+        fake.frame();
+        assert_eq!(drawn(&fake, "added line 1: first"), []);
+
+        // The same with the mouse: the button comes at the line below it.
+        let [x, y, w, h] = drawn(&fake, "removed line 2: two")[0].0;
+        fake.window.pointer_move(x + w / 2.0, y + h / 2.0);
+        fake.frame();
+        // Each line has one, and one sees only this.
+        let mut all = drawn(&fake, "Comment on this line").into_iter();
+        let ([x, y, w, h], _) = all.find(|(at, _)| (y..y + h).contains(&at[1])).unwrap();
+        let at = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(at, at);
+        assert!(matches!(fake.window.state.hears, Hears::Field(..)));
+        fake.system_key(rune::Key::Enter);
+        let (_, says) = pressed(&mut fake).unwrap();
+        assert_eq!(
+            (&says["file"], &says["side"], &says["from"]),
+            (&json!("a.ts"), &json!("old"), &json!(2))
+        );
+    }
+
+    /// Else a comment goes out as a reply, and letters do what the keys of the diff do.
+    #[test]
+    fn a_field_below_a_line_gets_the_keys_only_when_it_is_the_new_one_and_keeps_them() {
+        let code = r#"import { Diff, Field, Under } from "@kea/view";
+let writes = null;
+export const render = () => <Diff unified from="patch" onLines={(lines) => { writes = lines; }}>
+  <Under file="a.ts" line={1}><Field name="reply" /></Under>
+  {writes && <Under file={writes.file} side={writes.side} line={writes.to}><Field name="say" /></Under>}</Diff>;"#;
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        let writes_in = |fake: &Fake| match &fake.window.state.hears {
+            Hears::Field(_, name) => name.clone(),
+            _ => String::new(),
+        };
+        fake.presses("n");
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        assert_eq!(writes_in(&fake), "say");
+
+        fake.writes("One");
+        fake.press("view-0-1-typed");
+        assert_eq!(writes_in(&fake), "say");
+        // Beside it, the keys go back to the lines.
+        let [x, y, w, h] = drawn(&fake, "removed line 2: two")[0].0;
+        let at = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(at, at);
+        assert_eq!(writes_in(&fake), "");
+    }
+
+    #[test]
+    fn a_page_shows_a_patch_and_escape_first_goes_back_in_it() {
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        fake.frame();
+        turns_page(&mut fake);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        let called = fake.called();
+        let asked = called.iter().find(|(name, _)| *name == "plugin.answer");
+        let expected = json!({"plugin": "pulls", "command": "patch", "args": "{\"number\":12}"});
+        assert_eq!(asked.unwrap().1, expected);
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        assert_eq!(drawn(&fake, "removed line 2: two").len(), 1);
+
+        // A jump takes the cursor along, also the first one, and the one after a comment.
+        let place = fake.window.state.focused_view().unwrap();
+        fake.presses("n");
+        let first = fake.window.state.diff(place).cursor().unwrap();
+        assert_eq!((first.file, first.at), (0, LineRef::new(Side::New, 1)));
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.writes("Why?");
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        fake.presses("]");
+        assert_eq!(fake.window.state.diff(place).cursor().unwrap().file, 1);
+
+        fake.presses("J");
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
+    #[test]
+    fn a_view_says_why_there_is_no_patch() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": REVIEW}));
+        fake.frame();
+        fake.refuses();
+        fake.frame();
+        let says = words_of(&mut fake);
+        assert!(says.contains("The diff: "), "{says}");
     }
 
     /// What the window told the server last of the view.

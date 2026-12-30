@@ -1,7 +1,9 @@
 // Between Kea and the code of a view. It makes the elements of the view plain data. Rust says what is right (`parts.rs`,
 // `look.rs`), so that no code of a view gets around it. What is here is for good errors. All that goes in and out is JSON.
 const runes = ["row", "col", "box", "spacer", "text", "rich", "shape", "picture"];
-const keas = ["Section", "List", "Item", "Button", "Row", "Text", "Space", "Field", "TextArea", "Markdown"];
+const keas = [
+  "Section", "List", "Item", "Button", "Row", "Text", "Space", "Field", "TextArea", "Markdown", "Diff", "Under",
+];
 const known = new Set([...runes, ...keas]);
 
 const MOST = 5000;

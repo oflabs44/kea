@@ -19,9 +19,10 @@ use crate::machine::On;
 use crate::theme::Theme;
 use crate::view::Where;
 use crate::view::Widths;
+use crate::view::diff::Diff;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
-use crate::view::parts::{Color, Event, Own, Part, line, said};
+use crate::view::parts::{Color, Event, Own, Part, line, said, spots};
 use crate::view::picture::Pictures;
 use crate::window::{Hears, Window};
 
@@ -45,6 +46,13 @@ pub struct Drawing<'a> {
     pub count: usize,
     /// From the sides to the words of Kea's parts.
     pub sides: f32,
+    /// Draws the diff, whose lines belong to the state of the window. The number: of its first spot.
+    pub diffs: &'a dyn Fn(&Diff, &Drawing, usize) -> El,
+}
+
+/// Of the field that somebody writes in.
+pub fn key_of_typed(pane: On<Where>) -> String {
+    format!("{}-typed", super::key(pane))
 }
 
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
@@ -148,6 +156,13 @@ impl Drawing<'_> {
                 line.children(self.cells(std::slice::from_ref(part)))
             }
             Part::Own(own) => self.own(own),
+            Part::Diff(diff) => {
+                let first = self.count;
+                self.count += spots(std::slice::from_ref(part)).len();
+                (self.diffs)(diff, self, first)
+            }
+            // The diff draws them.
+            Part::Under(_) => el(),
             Part::Text { .. } | Part::Words(_) | Part::Space => {
                 let says = self.text(part).wrap().w_full();
                 col().w_full().px(self.sides).py(ABOVE).child(says)
@@ -316,7 +331,7 @@ impl Drawing<'_> {
         let (pane, theme) = (self.pane, self.theme);
         let own = name.to_owned();
         let field = text_input(typed, theme.font)
-            .key(format!("{}-typed", super::key(pane)))
+            .key(key_of_typed(pane))
             .label(name.to_owned());
         let field = match lines {
             true => field

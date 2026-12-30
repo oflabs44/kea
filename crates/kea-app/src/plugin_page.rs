@@ -178,7 +178,9 @@ impl Window {
         };
         // A letter can still be for a field that went away while somebody wrote in it. Escape never is.
         let is_lost = self.view_in(place).is_some_and(View::is_lost);
+        let is_inside = self.view_in(place).is_some_and(View::is_in_diff);
         let closes = does == Some(InList::Close)
+            && !is_inside
             && (!is_lost || matches!(did, Did::Key(Key::ESCAPE)))
             && !tx.key_repeat();
         match closes {
@@ -208,7 +210,7 @@ impl Window {
             _ => None,
         };
         let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
-        let body = body.children(view.map(|view| view.view(true, typing, theme)));
+        let body = body.children(view.map(|view| view.view(self, true, typing, theme)));
         let notice = view.and_then(View::notice);
         col()
             .w_full()

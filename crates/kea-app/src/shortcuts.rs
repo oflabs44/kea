@@ -24,9 +24,9 @@ pub struct Keys {
     /// In the order of the file.
     after: Vec<(Vec<Combo>, Bound)>,
     direct: Vec<(Combo, Bound)>,
-    lists: Vec<(Combo, InList)>,
+    lists: Vec<(Combo, InTable)>,
     /// These come before those of the lists, where one only reads.
-    cards: Vec<(Combo, InList)>,
+    cards: Vec<(Combo, InTable)>,
     pub opens: Vec<Opens>,
 }
 
@@ -64,20 +64,59 @@ pub enum InList {
     Close,
 }
 
+/// What a key does in a diff, beside what it does in a list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum InDiff {
+    NextChange,
+    PreviousChange,
+    NextFile,
+    PreviousFile,
+    /// Chooses one more line.
+    MoreDown,
+    MoreUp,
+    /// Folds the file, or opens it.
+    Fold,
+    /// Says that the file is read, or not any more.
+    Viewed,
+}
+
+impl InDiff {
+    /// Whether it only goes to another place.
+    pub fn is_jump(self) -> bool {
+        use InDiff::{NextChange, NextFile, PreviousChange, PreviousFile};
+        matches!(self, NextChange | PreviousChange | NextFile | PreviousFile)
+    }
+}
+
+/// What stands in `[list_keys]` and `[card_keys]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InTable {
+    List(InList),
+    Diff(InDiff),
+}
+
 /// Their names in the file.
-const IN_LIST: [(&str, InList); 12] = [
-    ("next", InList::Next),
-    ("previous", InList::Previous),
-    ("page-down", InList::PageDown),
-    ("page-up", InList::PageUp),
-    ("half-page-down", InList::HalfDown),
-    ("half-page-up", InList::HalfUp),
-    ("first", InList::First),
-    ("last", InList::Last),
-    ("look-into", InList::Into),
-    ("take", InList::Take),
-    ("take-beside", InList::TakeBeside),
-    ("close", InList::Close),
+const IN_TABLE: [(&str, InTable); 20] = [
+    ("next", InTable::List(InList::Next)),
+    ("previous", InTable::List(InList::Previous)),
+    ("page-down", InTable::List(InList::PageDown)),
+    ("page-up", InTable::List(InList::PageUp)),
+    ("half-page-down", InTable::List(InList::HalfDown)),
+    ("half-page-up", InTable::List(InList::HalfUp)),
+    ("first", InTable::List(InList::First)),
+    ("last", InTable::List(InList::Last)),
+    ("look-into", InTable::List(InList::Into)),
+    ("take", InTable::List(InList::Take)),
+    ("take-beside", InTable::List(InList::TakeBeside)),
+    ("close", InTable::List(InList::Close)),
+    ("next-change", InTable::Diff(InDiff::NextChange)),
+    ("previous-change", InTable::Diff(InDiff::PreviousChange)),
+    ("next-file", InTable::Diff(InDiff::NextFile)),
+    ("previous-file", InTable::Diff(InDiff::PreviousFile)),
+    ("more-down", InTable::Diff(InDiff::MoreDown)),
+    ("more-up", InTable::Diff(InDiff::MoreUp)),
+    ("fold", InTable::Diff(InDiff::Fold)),
+    ("viewed", InTable::Diff(InDiff::Viewed)),
 ];
 
 impl InList {
@@ -234,19 +273,33 @@ impl Keys {
 
     /// What this key does in a list.
     pub fn in_list(&self, key: &Key) -> Option<InList> {
-        let mut lists = self.lists.iter();
-        let found = lists.find(|(combo, _)| combo.key == *key);
-        found.map(|(_, does)| *does).or_else(|| always(key))
+        match found(&self.lists, key) {
+            Some(InTable::List(does)) => Some(does),
+            Some(InTable::Diff(_)) => None,
+            None => always(key),
+        }
     }
 
     /// What this key does in a card, which has no field.
     pub fn in_card(&self, key: &Key) -> Option<InList> {
-        let found = self.cards.iter().find(|(combo, _)| combo.key == *key);
-        found.map(|(_, does)| *does).or_else(|| self.in_list(key))
+        match found(&self.cards, key) {
+            Some(InTable::List(does)) => Some(does),
+            Some(InTable::Diff(_)) => None,
+            None => self.in_list(key),
+        }
+    }
+
+    /// What this key does in a diff only.
+    pub fn in_diff(&self, key: &Key) -> Option<InDiff> {
+        match found(&self.cards, key).or_else(|| found(&self.lists, key)) {
+            Some(InTable::Diff(does)) => Some(does),
+            Some(InTable::List(_)) | None => None,
+        }
     }
 
     /// The first key that does this in a list with a field, for a hint. The field gets one that types a character.
     pub fn list_key(&self, does: InList) -> Option<&str> {
+        let does = InTable::List(does);
         let mut lists = self.lists.iter();
         let found = lists.find(|(combo, other)| *other == does && combo.key.types().is_none());
         found.map(|(combo, _)| &combo.written[..])
@@ -334,22 +387,27 @@ impl Keys {
     }
 }
 
+fn found(table: &[(Combo, InTable)], key: &Key) -> Option<InTable> {
+    let found = table.iter().find(|(combo, _)| combo.key == *key);
+    found.map(|(_, does)| *does)
+}
+
 /// The keys of `[list_keys]` or `[card_keys]`. `taken`: what never comes to a list.
 fn in_table(
     file: &[(Placed<String>, Placed<String>)],
     taken: impl Fn(&Key) -> bool,
-) -> Result<Vec<(Combo, InList)>, Wrong> {
+) -> Result<Vec<(Combo, InTable)>, Wrong> {
     let read = |(key, does): &(Placed<String>, Placed<String>)| {
         let combo = combo(key)?;
-        let found = IN_LIST.iter().find(|(name, _)| *name == does.is);
+        let found = IN_TABLE.iter().find(|(name, _)| *name == does.is);
         let Some((_, does)) = found else {
-            let names = IN_LIST.map(|(name, _)| name).join(", ");
+            let names = IN_TABLE.map(|(name, _)| name).join(", ");
             let why = format!("a list has no '{}'. It has: {names}", does.is);
             return wrong(does.line, why);
         };
         Ok((combo, *does))
     };
-    let mut lists: Vec<(Combo, InList)> = Vec::new();
+    let mut lists: Vec<(Combo, InTable)> = Vec::new();
     for entry in file {
         let (key, line) = (&entry.0.is, entry.0.line);
         let (combo, does) = read(entry)?;
@@ -746,6 +804,26 @@ mod tests {
         assert_eq!(card(&keys, "x"), Some(InList::Close));
         assert_eq!(card(&keys, "j"), None);
         assert_eq!(card(&keys, "ctrl+n"), Some(InList::Next));
+    }
+
+    #[test]
+    fn a_diff_has_its_keys_also_with_an_older_file_and_no_list_or_card_hears_them() {
+        let with =
+            |table: &str| Keys::read(&format!("leader_anywhere = 'ctrl+b'\n{table}")).unwrap();
+        let key = |key: &str| key.parse().unwrap();
+        let keys = with("[list_keys]\n'ctrl+j' = 'next'\n[card_keys]\n'j' = 'next'");
+        assert_eq!(keys.in_diff(&key("n")), Some(InDiff::NextChange));
+        assert_eq!(keys.in_diff(&key("N")), Some(InDiff::PreviousChange));
+        assert_eq!(keys.in_diff(&key("j")), None);
+        assert_eq!(
+            (keys.in_list(&key("n")), keys.in_card(&key("n"))),
+            (None, None)
+        );
+        // What the person wrote wins.
+        let keys = with("[card_keys]\n'n' = 'next'\n'x' = 'fold'");
+        assert_eq!(keys.in_diff(&key("n")), None);
+        assert_eq!(keys.in_card(&key("n")), Some(InList::Next));
+        assert_eq!(keys.in_diff(&key("x")), Some(InDiff::Fold));
     }
 
     #[test]
