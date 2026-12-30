@@ -2847,6 +2847,7 @@ impl Window {
             | Action::Pick(_)
             | Action::List
             | Action::Hidden
+            | Action::Archived
             | Action::Notices
             | Action::Theme
             | Action::OpenFolder
@@ -2953,6 +2954,12 @@ impl Window {
             Did::Chose(choice) => match choice {
                 Choice::Show(tab, pane) => self.go(tab, pane, tx),
                 Choice::BringBack(pane) => self.bring_back(pane, tx),
+                Choice::Unarchive(project) => {
+                    let args = Map::from_iter([("project".to_owned(), json!(project.id))]);
+                    let focus = self.focus();
+                    let answer = self.call("project.unarchive", project.machine, focus, args);
+                    self.wait(To::NewTab, project.machine, answer, tx);
+                }
                 Choice::Close(pane) => self.close(pane, tx),
                 Choice::CloseForGood(what) => self.close_for_good(what, tx),
                 Choice::Open(pane, key) => self.open(pane, key, tx),
@@ -4113,6 +4120,13 @@ impl Window {
                     self.close_for_good(Closes::Project(project), tx);
                 }
             }
+            Action::ArchiveProject => {
+                if let Some((project, _)) = self.project() {
+                    let project = project.machine.on(project.id.id);
+                    self.close_for_good(Closes::Archive(project), tx);
+                }
+            }
+            Action::Archived => self.find(Lists::Archived),
             Action::NewTab => {
                 // Without a tab, there is no other project to mean.
                 let Some(project) = self.project().map(|(project, _)| project) else {
@@ -12282,8 +12296,21 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         };
         let ([plus, _, wide, _], cross) = (rect("new-tab-0-2"), rect("close-project-0-2"));
         assert!(plus + wide <= cross[0]);
+        // One that is removed does not come back, so the question always comes. An archived one does.
         fake.press("close-project-0-2");
-        assert_eq!(fake.called(), [("project.remove", json!({ "project": 2 }))]);
+        let ask = json!({ "project": 2, "open": "ask" });
+        assert_eq!(fake.called(), [("project.remove", ask)]);
+        fake.did(json!({ "panes": [], "busy": [], "why": [] }));
+        assert!(fake.has_text("Remove bar?") && fake.has_text("Archive"));
+        fake.gets(rune::Key::Escape, false);
+        let archive = |s: &mut Window, tx: &mut Tx| {
+            s.close_for_good(Closes::Archive(HERE.on(ProjectId(2))), tx);
+        };
+        fake.window.update(archive);
+        assert_eq!(
+            fake.called(),
+            [("project.archive", json!({ "project": 2 }))]
+        );
         fake.did(json!({}));
         fake.waits_for(1.0);
         fake.press("close-project-0-1000");
@@ -12293,8 +12320,7 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         for says in [
             "Close 2 tabs and remove shop?",
             "is working.",
-            "Its 2 open tasks are cancelled.",
-            "Its folders stay on the disk.",
+            "Its tasks (2 open), notes, and saved conversations are deleted for good. Folders with code stay.",
         ] {
             assert!(fake.has_text(says), "{says}");
         }
@@ -12308,14 +12334,60 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(fake.asks_to_close());
         fake.waits_for(1.0);
         fake.system_key(rune::Key::Tab);
+        fake.system_key(rune::Key::Tab);
         fake.gets(rune::Key::Enter, false);
-        let end = json!({ "project": 1000, "open": "end", "panes": [1, 3], "seen": [3] });
+        let end = json!({
+            "project": 1000, "open": "end", "panes": [1, 3], "seen": [3], "delete_all_data": true,
+        });
         assert_eq!(fake.called(), [("project.remove", end)]);
         // Another tab opened since: the new question counts it.
         let tabs = vec![tab(10, &[1]), tab(20, &[3]), tab(30, &[4])];
         fake.has(vec![project(1000, "shop", tabs)]);
         fake.did(json!({ "panes": [1, 3, 4], "busy": [3], "why": ["is working"] }));
         assert!(fake.has_text("Close 3 tabs and remove shop?"));
+    }
+
+    #[test]
+    fn the_question_for_remove_can_archive_and_an_archived_project_comes_back_from_the_panel() {
+        let mut fake = Fake::empty();
+        fake.has(vec![project(1000, "shop", vec![tab(10, &[1])])]);
+        fake.has_tasks(&[(1, json!({ "state": "next" }), 0)]);
+        fake.press("close-project-0-1000");
+        fake.called();
+        fake.did(json!({ "panes": [1], "busy": [1], "why": ["is working"] }));
+        fake.waits_for(1.0);
+        fake.system_key(rune::Key::Tab);
+        fake.gets(rune::Key::Enter, false);
+        // What the person read in the question counts here too.
+        let end = json!({ "project": 1000, "open": "end", "panes": [1], "seen": [1] });
+        assert_eq!(fake.called(), [("project.archive", end)]);
+        // Another one began to work since. Now the question is about this only.
+        fake.did(json!({ "panes": [1, 2], "busy": [2], "why": ["is working"] }));
+        assert!(fake.has_text("Close 1 tab and archive shop?"));
+        assert!(fake.has_text("Its notes, tasks, and conversations stay."));
+        assert!(!fake.has_text("deleted for good"));
+        fake.gets(rune::Key::Escape, false);
+
+        let archived = Project {
+            stage: kea_client::Stage::Archived,
+            ..project(1000, "shop", vec![])
+        };
+        let work = Work {
+            projects: vec![project(2, "bar", vec![tab(20, &[3])])],
+            archived: vec![archived],
+            ..Work::default()
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        assert!(!fake.has_text("shop"));
+        fake.window.update(|s, tx| s.act(Action::Archived, tx));
+        fake.frame();
+        assert!(fake.has_text("shop"));
+        fake.gets(rune::Key::Enter, false);
+        assert_eq!(
+            fake.called(),
+            [("project.unarchive", json!({ "project": 1000 }))]
+        );
     }
 
     #[test]

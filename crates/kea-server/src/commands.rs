@@ -694,6 +694,8 @@ fields! {
         goes: Option<Vec<String>>,
         /// With `ask`: what looks like a part of it and would stay, with the reason
         stays: Option<Vec<String>>,
+        /// It is gone here, and not yet in your Cloudflare account. Kea goes on by itself
+        waits: Option<String>,
     }
 
     struct FolderAdd {
@@ -3190,6 +3192,7 @@ async fn project_remove(
         buffers: None,
         goes: None,
         stays: None,
+        waits: None,
     };
     let (project, panes, is_open) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
@@ -3258,6 +3261,7 @@ async fn project_remove(
     let waits = rest.waits.map(|why| {
         format!("the project is gone here. {why}. Kea goes on by itself: see 'kea cloud show'")
     });
+    result.waits.clone_from(&waits);
     Ok(Answer {
         result,
         notices: stays.chain(waits).collect(),

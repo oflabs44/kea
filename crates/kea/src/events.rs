@@ -471,8 +471,8 @@ fn differences(old: &Project, new: &Project) -> Vec<String> {
 
 fn stage(stage: Stage) -> &'static str {
     match stage {
-        Stage::Active => "active again",
-        Stage::Archiving => "is being archived",
+        Stage::Active => "not archived any more",
+        Stage::Archiving => "its panes end, to archive it",
         Stage::Archived => "archived",
         Stage::Removing | Stage::Removed => "is being removed",
     }

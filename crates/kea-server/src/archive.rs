@@ -95,6 +95,11 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
         files: None,
         buffers: None,
     };
+    // Another computer can have put it away just now, and then its panes end already.
+    let alone = match args.open {
+        Some(StillOpen::Ask) => None,
+        Some(StillOpen::End) | None => Some(core.archives.0.lock().await),
+    };
     let (id, panes, stage, is_in_use) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
         if project.stage.goes() {
@@ -130,7 +135,6 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
         }
         .into());
     }
-    let alone = core.archives.0.lock().await;
     core.act(|draft| draft.model.put_away(&ProjectRef::Id(id)))?;
     if !core.settled().await {
         back(&core, id, stage);

@@ -752,7 +752,8 @@ export const none = (_, { footer }) => footer();"#;
     eventually("each is there", || footer() == ["all", "of shop", "of kea"]);
     assert_eq!(home.call(&["tool", "bad"])["text"], "5");
     // The project takes its word with it.
-    home.call(&["project", "remove", "kea", "--delete-all-data"]);
+    let gone = home.kea(&["project", "remove", "kea", "--delete-all-data"]);
+    assert!(gone.status.success(), "{gone:?}");
     assert_eq!(footer(), ["all", "of shop"]);
     let listed = state(&home, "tool")["footer"].clone();
     assert_eq!(listed.as_array().unwrap().len(), 2, "{listed}");
