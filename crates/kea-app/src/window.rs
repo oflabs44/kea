@@ -2115,7 +2115,14 @@ impl Window {
             None => self.close_page(tx),
             Some("board") => self.open_tasks(tx),
             Some("settings") => self.open_page(tx),
-            Some(plugin) => self.open_plugin_page(plugin, tx),
+            Some(plugin) => {
+                let before = self.shown_page();
+                self.open_plugin_page(plugin, tx);
+                if self.shown_page() != before {
+                    self.take_views(tx);
+                    self.surprise();
+                }
+            }
         }
     }
 
@@ -6293,6 +6300,8 @@ export const render = () => <>
     #[test]
     fn a_menu_and_a_card_of_a_view_take_the_keys_and_give_them_back() {
         let mut fake = shows_view(FLOATS, "1");
+        // As in a real window, which hears a key before a field does.
+        fake.window.hooks.on_key_capture = Some(on_key);
         let closed = "Top  [Review]\n[Repositories]\nRow\ndid ";
         assert_eq!(words_of(&mut fake), closed);
         let is_free = |fake: &Fake| matches!(fake.window.state.hears, Hears::Leader(_));
@@ -6370,6 +6379,14 @@ export const render = () => <>
         fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": FLOATS}));
         fake.frame();
         assert!(fake.has_text("Top") && !fake.has_text("Further down"));
+        // Whoever typed when it came pressed nothing in it, until a key such as j.
+        fake.called();
+        fake.presses("n");
+        fake.frame();
+        assert!(told_words(&mut fake).is_none());
+        fake.presses("jn");
+        fake.frame();
+        assert!(words_of(&mut fake).ends_with("did n"));
         fake.presses("G");
         fake.waits_for(0.5);
         assert!(!fake.has_text("Top") && fake.has_text("Further down"));

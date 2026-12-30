@@ -125,7 +125,7 @@ enum Keyed {
 enum Mark {
     Hidden,
     Shown,
-    /// The field that somebody wrote in went away. What they still type is for nobody, until a key moves the mark, or
+    /// The field that somebody wrote in went away, or a command brought the view here. What they still type is for nobody, until a key moves the mark, or
     /// the mouse or another pane is used. Then it is `Hidden` or `Shown` again.
     Lost,
 }
@@ -1061,6 +1061,7 @@ impl Window {
             (Some(InList::Next | InList::Into), None) => 3.0,
         };
         tx.scroll_by_f64(view.scrolls(), None, Some(lines * line));
+        tx.blur();
     }
 
     /// What is open closes, or else the head goes back. Whether there was something to do.
@@ -1105,9 +1106,13 @@ impl Window {
         }
         if writes {
             match view.reached().get(nth).map(|spot| spot.does) {
-                Some(Does::Types(_)) => self.press_spot(pane, nth, tx),
+                Some(Does::Types(_)) => return self.press_spot(pane, nth, tx),
                 _ => self.hear(Hears::Leader(Leader::Ended)),
             }
+        }
+        // When a field goes, Rune gives its own focus to a button of the window, and draws a line around it.
+        if !matches!(self.hears, Hears::Filter(_)) {
+            tx.blur();
         }
     }
 
@@ -1194,6 +1199,14 @@ impl Window {
     pub fn field_of_view(&mut self, pane: On<Where>, name: &str) -> Option<&mut TextEdit> {
         let view = self.views.iter_mut().find(|view| view.id == pane)?;
         view.fields.get_mut(name)
+    }
+
+    /// A command brought the view here, and the person can still be typing for what was there before.
+    pub fn surprise(&mut self) {
+        let view = self.focused_view().and_then(|view| self.view_mut(view));
+        if let Some(view) = view {
+            view.mark = Mark::Lost;
+        }
     }
 
     /// The field that somebody writes in can go, with its pane or with the next state of the view.
