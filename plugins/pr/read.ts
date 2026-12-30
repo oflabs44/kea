@@ -1,6 +1,7 @@
 // What GitHub says of pull requests, in short and named as this plugin needs it. Nothing here changes anything.
 
 import { graphql, type Kea, type Place, place, Told, why } from "./github.ts";
+import { repositories } from "./kea.ts";
 
 export type Checks = { passed: number; failed: number; running: number };
 export type Label = { name: string; color: string };
@@ -22,8 +23,8 @@ export type Row = {
 	comments: number;
 };
 export type Rows = {
-	/** The words that GitHub got: without a place or a person, it would search everywhere. */
-	searched: string;
+	/** The words that GitHub got. */
+	searched: string[];
 	total: number;
 	pulls: Row[];
 };
@@ -46,6 +47,8 @@ export type Check = {
 	/** What a service says of it, in one line. */
 	says: string;
 	seconds: number;
+	/** When it runs now. */
+	started?: string;
 	url: string;
 	/** Has a log that `log` can read, and `rerun` can run it again. */
 	has_log: boolean;
@@ -58,6 +61,8 @@ export type Thread = {
 	/** The last line, and the first one when there are several. Not there when the line is gone. */
 	line?: number;
 	from?: number;
+	/** The lines that it is about, as they were when it began. */
+	code: string;
 	resolved: boolean;
 	outdated: boolean;
 	/** The review that it came with. */
@@ -66,11 +71,8 @@ export type Thread = {
 };
 export type Entry =
 	| ({ is: "comment" } & Said)
-	| ({ is: "review"; id: string; says: "approved" | "changes" | "commented" | "dismissed" } & Said)
-	| { is: "commit"; id: string; by: string; at: string; title: string; checks?: Check["state"] }
-	/** `what`: such as `added`, and `names` what was added, or whom. */
-	| { is: "event"; by: string; at: string; what: string; names: string[]; labels?: Label[] };
-export type Commit = { id: string; title: string; by: string; at: string; checks?: Check["state"] };
+	| ({ is: "review"; id: string; says: "approved" | "changes" | "commented" | "dismissed" } & Said);
+export type Commit = { id: string; title: string; by: string; at: string };
 export type File = { path: string; added: number; removed: number; change: "added" | "removed" | "renamed" | "changed"; viewed: "yes" | "no" | "changed" };
 export type Reviewer = { who: string; says: "waits" | "approved" | "changes" | "commented" };
 export type Method = "merge" | "squash" | "rebase";
@@ -93,9 +95,7 @@ export type Pull = {
 	removed: number;
 	files: number;
 	commits: number;
-	comments: number;
 	labels: Label[];
-	assignees: string[];
 	closes: { pull: string; title: string }[];
 	reviewers: Reviewer[];
 	review: Review;
@@ -140,33 +140,59 @@ const reviewOf = (word: string | null): Review => REVIEWS[word ?? ""] ?? "none";
 /** The words that say where or whose. Without one, GitHub searches all of the world. */
 const HAS_PLACE = /(?:^|\s)(?:repo|org|user|author|assignee|involves|mentions|commenter|review-requested|user-review-requested|team-review-requested|reviewed-by|team):/;
 
-const ROWS = `query ($words: String!, $count: Int!) {
-	viewer { login }
-	found: search(type: ISSUE, query: $words, first: $count) { issueCount nodes { ... on PullRequest {
-		number title state isDraft createdAt reviewDecision totalCommentsCount
-		author { login } repository { nameWithOwner }
-		labels(first: 5) { nodes { name color } }
-		reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-		${ROLLUP}
-	} } }
-}`;
-const FACETS = `query ($asks: String!, $yours: String!, $open: String!) {
-	asks: search(type: ISSUE, query: $asks) { issueCount }
-	yours: search(type: ISSUE, query: $yours) { issueCount }
-	open: search(type: ISSUE, query: $open, first: 100) { issueCount nodes { ... on PullRequest {
-		author { login } repository { nameWithOwner } labels(first: 5) { nodes { name color } }
-	} } }
-}`;
+const ROW = `number title state isDraft createdAt updatedAt reviewDecision totalCommentsCount
+	author { login } repository { nameWithOwner }
+	labels(first: 5) { nodes { name color } }
+	reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+	${ROLLUP}`;
+const FACET = `author { login } repository { nameWithOwner } labels(first: 5) { nodes { name color } }`;
 
-/** The person and their organisations, as words of a search. They stay the same while the plugin runs. */
-let scope: Promise<string> | undefined;
-const scopeOf = (kea: Kea) => {
-	scope ??= graphql(kea, `query { viewer { login organizations(first: 50) { nodes { login } } } }`, {}).then(({ viewer }) =>
-		[`user:${viewer.login}`, ...nodes(viewer.organizations).map(({ login }) => `org:${login}`)].join(" "),
-	);
-	scope.catch(() => (scope = undefined));
-	return scope;
+/** `and`: the words can have brackets and OR. */
+type Search = { and?: true; words: string; only_counts?: true };
+
+/** Without a place or a person: what waits for the person, what is theirs, and what is in the repositories of the projects
+ *  on this computer. None is in two of the searches, so their numbers add up. One search for all of it would leave out
+ *  private ones: GitHub looks only where a `repo:` in it says. */
+async function searchesOf(kea: Kea, words: string): Promise<Search[]> {
+	if (HAS_PLACE.test(words)) return [{ words: `is:pr ${words.trim()}` }];
+	// In brackets, because an OR among them would else be for the whole search.
+	const wants = words.trim() && `(${words.trim()}) `;
+	const every = `is:pr ${wants}archived:false`;
+	const own: Search = { and: true, words: `${every} (review-requested:@me OR author:@me)` };
+	const places = (await repositories(kea)).map((name) => `repo:${name}`);
+	if (places.length === 0) return [own];
+	return [own, { and: true, words: `${every} -review-requested:@me -author:@me (${places.join(" OR ")})` }];
+}
+
+/** All searches in one request. */
+async function find(kea: Kea, searches: Search[], count: number, fields: string) {
+	const rows = `nodes { ... on PullRequest { ${fields} } }`;
+	const asks = searches.map(({ and, only_counts }, at) => {
+		const how = `type: ${and ? "ISSUE_ADVANCED" : "ISSUE"}, query: $s${at}${only_counts ? "" : `, first: ${count}`}`;
+		return `s${at}: search(${how}) { issueCount ${only_counts ? "" : rows} }`;
+	});
+	const query = `query (${searches.map((_, at) => `$s${at}: String!`)}) { viewer { login } ${asks.join("\n")} }`;
+	const { viewer, ...found } = await graphql(kea, query, Object.fromEntries(searches.map(({ words }, at) => [`s${at}`, words])));
+	const all = searches.map((_, at) => found[`s${at}`]);
+	return {
+		you: viewer.login as string,
+		counts: all.map(({ issueCount }) => issueCount as number),
+		// Of an organisation that wants another login, only a hole is there.
+		pulls: all.map((one) => nodes(one).filter(({ repository }) => repository !== undefined)),
+	};
+}
+
+const SORTS: Record<string, (pull: any) => number> = {
+	created: ({ createdAt }) => Date.parse(createdAt),
+	updated: ({ updatedAt }) => Date.parse(updatedAt),
+	comments: ({ totalCommentsCount }) => totalCommentsCount ?? 0,
 };
+/** Of two searches in one order, as GitHub has it. */
+function sorted(pulls: any[], words: string) {
+	const [, by = "created", way] = /(?:^|\s)sort:([a-z]+)(?:-(asc|desc))?/.exec(words) ?? [];
+	const of = SORTS[by] ?? SORTS.created;
+	return pulls.sort((a, b) => (way === "asc" ? of(a) - of(b) : of(b) - of(a)));
+}
 
 /** The most frequent ones first. */
 function counts(names: string[]): Count[] {
@@ -175,16 +201,19 @@ function counts(names: string[]): Count[] {
 	return [...all].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-export async function list(kea: Kea, words: string, count: number): Promise<Rows> {
-	const place = HAS_PLACE.test(words) ? "" : ` archived:false ${await scopeOf(kea)}`;
-	const searched = `is:pr ${words.trim()}${place}`;
+const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
+
+export async function list(kea: Kea, words: string, count: number): Promise<Rows & { you: string }> {
+	const searches = await searchesOf(kea, words);
 	// GitHub gives 100 at once.
-	const { viewer, found } = await graphql(kea, ROWS, { words: searched, count: Math.min(Math.max(count, 1), 100) });
-	const pulls = nodes(found).filter(({ number }) => number !== undefined);
+	const most = Math.min(Math.max(count, 1), 100);
+	const { you, counts, pulls } = await find(kea, searches, most, ROW);
+	const all = pulls.length === 1 ? pulls[0] : sorted(pulls.flat(), words).slice(0, most);
 	return {
-		searched,
-		total: found.issueCount,
-		pulls: pulls.map((pull) => ({
+		you,
+		searched: searches.map(({ words }) => words),
+		total: sum(counts),
+		pulls: all.map((pull) => ({
 			pull: `${pull.repository.nameWithOwner}#${pull.number}`,
 			title: pull.title,
 			state: isState(pull),
@@ -193,25 +222,26 @@ export async function list(kea: Kea, words: string, count: number): Promise<Rows
 			labels: labelsOf(pull.labels),
 			checks: counted(pull.statusCheckRollup),
 			review: reviewOf(pull.reviewDecision),
-			asks_you: nodes(pull.reviewRequests).some(({ requestedReviewer }) => requestedReviewer?.login === viewer.login),
+			asks_you: nodes(pull.reviewRequests).some(({ requestedReviewer }) => requestedReviewer?.login === you),
 			comments: pull.totalCommentsCount ?? 0,
 		})),
 	};
 }
 
+/** Who is signed in with `gh`. */
+export const login = async (kea: Kea): Promise<string> => (await graphql(kea, "query { viewer { login } }", {})).viewer.login;
+
 export async function facets(kea: Kea): Promise<Facets> {
 	const every = "is:pr is:open archived:false";
-	const { asks, yours, open } = await graphql(kea, FACETS, {
-		asks: `${every} review-requested:@me`,
-		yours: `${every} author:@me`,
-		open: `${every} ${await scopeOf(kea)}`,
-	});
-	const all = nodes(open).filter(({ repository }) => repository !== undefined);
+	const own = ["review-requested:@me", "author:@me"].map((who): Search => ({ words: `${every} ${who}`, only_counts: true }));
+	const { counts: found, pulls } = await find(kea, [...own, ...(await searchesOf(kea, "is:open"))], 100, FACET);
+	const [asks_you, yours, ...open] = found;
+	const all = pulls.flat();
 	const labels = all.flatMap((pull) => labelsOf(pull.labels));
 	return {
-		asks_you: asks.issueCount,
-		yours: yours.issueCount,
-		open: open.issueCount,
+		asks_you,
+		yours,
+		open: sum(open),
 		repositories: counts(all.map(({ repository }) => repository.nameWithOwner)),
 		authors: counts(all.map(({ author }) => nameOf(author))),
 		labels: counts(labels.map(({ name }) => name)).map((label) => ({
@@ -230,15 +260,15 @@ async function ask(kea: Kea, { owner, repo, number }: Place, fields: string, bes
 		viewer { login } repository(owner: $owner, name: $repo) { ${beside} pullRequest(number: $number) { ${fields} } }
 	}`;
 	const { viewer, repository } = await graphql(kea, query, { owner, repo, number, ...more });
-	if (!repository.pullRequest) throw new Told(`There is no pull request ${owner}/${repo}#${number}`);
+	if (!repository.pullRequest) throw new Told(`There is no pull request ${owner}/${repo}#${number}`, "gone");
 	return { you: viewer.login as string, repository, pull: repository.pullRequest };
 }
 
 const SHOW = `id url title state isDraft body createdAt author { login }
-	baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles totalCommentsCount
+	baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
 	isCrossRepository headRepositoryOwner { login }
 	reviewDecision mergeable mergeStateStatus viewerCanClose viewerCanReopen
-	commits { totalCount } labels(first: 20) { nodes { name color } } assignees(first: 10) { nodes { login } }
+	commits { totalCount } labels(first: 20) { nodes { name color } }
 	closingIssuesReferences(first: 10) { nodes { number title repository { nameWithOwner } } }
 	reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } ... on Bot { login } ... on Team { slug } } } }
 	latestReviews(first: 20) { nodes { state author { login } } }
@@ -280,10 +310,33 @@ function mergeOf({ mergeable, mergeStateStatus: is }: any): Pull["merge"] {
 	return is === "BLOCKED" ? "blocked" : is === "BEHIND" ? "behind" : "unknown";
 }
 
-export async function show(kea: Kea, name: string): Promise<Pull> {
+/** What is another one when something changed that the page shows. A check that ends changes no time at GitHub. */
+export type Glance = { you: string; commit: string; base: string; updated: string; checks: string; resolved: string; merge: string };
+const GLANCE = `updatedAt state isDraft headRefOid baseRefName reviewDecision mergeable mergeStateStatus ${ROLLUP}
+	resolved: reviewThreads(last: 100) { nodes { isResolved } }`;
+
+const glanceOf = (you: string, pull: any): Glance => ({
+	you,
+	commit: pull.headRefOid,
+	base: pull.baseRefName,
+	updated: pull.updatedAt,
+	checks: JSON.stringify(pull.statusCheckRollup),
+	resolved: nodes(pull.resolved).map(({ isResolved }) => Number(isResolved)).join(""),
+	merge: [pull.state, pull.isDraft, pull.reviewDecision, pull.mergeable, pull.mergeStateStatus].join(),
+});
+
+/** One small question: what `show` would say, only to compare it. */
+export async function glance(kea: Kea, name: string): Promise<Glance> {
+	const { you, pull } = await ask(kea, place(name), GLANCE);
+	return glanceOf(you, pull);
+}
+
+export const show = async (kea: Kea, name: string): Promise<Pull> => (await showWithGlance(kea, name)).about;
+
+export async function showWithGlance(kea: Kea, name: string): Promise<{ about: Pull; glance: Glance }> {
 	const at = place(name);
-	const { you, repository, pull } = await ask(kea, at, SHOW, RULES);
-	return {
+	const { you, repository, pull } = await ask(kea, at, `${SHOW} ${GLANCE}`, RULES);
+	const about: Pull = {
 		pull: `${at.owner}/${at.repo}#${at.number}`,
 		id: pull.id,
 		url: pull.url,
@@ -300,9 +353,7 @@ export async function show(kea: Kea, name: string): Promise<Pull> {
 		removed: pull.deletions,
 		files: pull.changedFiles,
 		commits: pull.commits.totalCount,
-		comments: pull.totalCommentsCount ?? 0,
 		labels: labelsOf(pull.labels),
-		assignees: nodes(pull.assignees).map(nameOf),
 		closes: nodes(pull.closingIssuesReferences).map((issue) => ({
 			pull: `${issue.repository.nameWithOwner}#${issue.number}`,
 			title: issue.title,
@@ -316,6 +367,7 @@ export async function show(kea: Kea, name: string): Promise<Pull> {
 		can_close: pull.viewerCanClose,
 		can_reopen: pull.viewerCanReopen,
 	};
+	return { about, glance: glanceOf(you, pull) };
 }
 
 /** What a change needs to know: its ID, and the newest commit. */
@@ -326,46 +378,17 @@ export async function head(kea: Kea, name: string): Promise<{ id: string; commit
 
 // ---- The conversation ----
 
-const PEOPLE = `... on User { login } ... on Bot { login } ... on Mannequin { login }`;
-const EVENTS: Record<string, { fields: string; says: (event: any) => { what: string; names?: string[]; labels?: Label[] } }> = {
-	LabeledEvent: { fields: "label { name color }", says: ({ label }) => ({ what: "added", labels: labelsOf({ nodes: [label] }) }) },
-	UnlabeledEvent: { fields: "label { name color }", says: ({ label }) => ({ what: "removed", labels: labelsOf({ nodes: [label] }) }) },
-	AssignedEvent: { fields: `assignee { ${PEOPLE} }`, says: ({ assignee }) => ({ what: "assigned", names: [nameOf(assignee)] }) },
-	ReviewRequestedEvent: {
-		fields: `requestedReviewer { ${PEOPLE} ... on Team { slug } }`,
-		says: ({ requestedReviewer }) => ({ what: "asked for a review", names: [nameOf(requestedReviewer)] }),
-	},
-	HeadRefForcePushedEvent: {
-		fields: "afterCommit { abbreviatedOid }",
-		says: ({ afterCommit }) => ({ what: "force-pushed", names: afterCommit ? [afterCommit.abbreviatedOid] : [] }),
-	},
-	RenamedTitleEvent: { fields: "currentTitle", says: ({ currentTitle }) => ({ what: "changed the title to", names: [currentTitle] }) },
-	ReadyForReviewEvent: { fields: "", says: () => ({ what: "marked this as ready for review" }) },
-	ConvertToDraftEvent: { fields: "", says: () => ({ what: "made this a draft" }) },
-	MergedEvent: { fields: "mergeRefName", says: ({ mergeRefName }) => ({ what: "merged this into", names: [mergeRefName] }) },
-	ClosedEvent: { fields: "", says: () => ({ what: "closed this" }) },
-	ReopenedEvent: { fields: "", says: () => ({ what: "opened this again" }) },
-	AutoMergeEnabledEvent: { fields: "", says: () => ({ what: "switched auto-merge on" }) },
-	HeadRefDeletedEvent: { fields: "headRefName", says: ({ headRefName }) => ({ what: "deleted the branch", names: [headRefName] }) },
-};
-const KINDS = ["PullRequestCommit", "PullRequestReview", "IssueComment", ...Object.keys(EVENTS)];
-/** `LabeledEvent` is `LABELED_EVENT` as an argument. */
-const itemTypes = KINDS.map((kind) => kind.replace(/(?<=[a-z])(?=[A-Z])/g, "_").toUpperCase()).join(", ");
-
-const TIMELINE = `timelineItems(last: 50, before: $before, itemTypes: [${itemTypes}]) {
+const TIMELINE = `timelineItems(last: 50, before: $before, itemTypes: [PULL_REQUEST_REVIEW, ISSUE_COMMENT]) {
 	pageInfo { hasPreviousPage }
 	edges { cursor node { __typename
-		... on PullRequestCommit { commit { abbreviatedOid messageHeadline committedDate author { name user { login } } statusCheckRollup { state } } }
 		... on PullRequestReview { id state body submittedAt author { login } }
 		... on IssueComment { body createdAt author { login } }
-		${Object.entries(EVENTS)
-			.map(([kind, { fields }]) => `... on ${kind} { createdAt actor { login } ${fields} }`)
-			.join("\n\t\t")}
 	} }
 }`;
 const THREADS = `reviewThreads(last: 100) { nodes {
-	id isResolved isOutdated path line startLine diffSide
+	id isResolved isOutdated path line startLine originalLine originalStartLine diffSide
 	comments(first: 50) { nodes { body createdAt author { login } pullRequestReview { id } } }
+	first: comments(first: 1) { nodes { diffHunk } }
 } }`;
 
 const commitOf = ({ commit }: any): Commit => ({
@@ -373,36 +396,21 @@ const commitOf = ({ commit }: any): Commit => ({
 	title: commit.messageHeadline,
 	by: commit.author?.user?.login ?? commit.author?.name ?? "ghost",
 	at: commit.committedDate,
-	...(commit.statusCheckRollup && { checks: stateOf(commit.statusCheckRollup.state) }),
 });
 
 function entryOf(node: any): Entry | undefined {
-	const by = nameOf(node.author ?? node.actor);
-	switch (node.__typename) {
-		case "PullRequestCommit":
-			return { is: "commit", ...commitOf(node) };
-		case "IssueComment":
-			return { is: "comment", by, at: node.createdAt, text: node.body };
-		case "PullRequestReview":
-			// One that the person began at GitHub and did not submit has no time.
-			if (SAYS[node.state] === undefined) return undefined;
-			return { is: "review", id: node.id, by, at: node.submittedAt, says: SAYS[node.state], text: node.body };
-		default:
-			return { is: "event", by, at: node.createdAt, names: [], ...EVENTS[node.__typename].says(node) };
-	}
+	const by = nameOf(node.author);
+	if (node.__typename === "IssueComment") return { is: "comment", by, at: node.createdAt, text: node.body };
+	// One that the person began at GitHub and did not submit has no time.
+	if (SAYS[node.state] === undefined) return undefined;
+	return { is: "review", id: node.id, by, at: node.submittedAt, says: SAYS[node.state], text: node.body };
 }
 
-/** `mira added checkout` and `mira added tax` are one entry. */
-function joined(entries: Timeline["entries"]): Timeline["entries"] {
-	const all: Timeline["entries"] = [];
-	for (const entry of entries) {
-		const last = all.at(-1);
-		if (entry.is === "event" && last?.is === "event" && last.by === entry.by && last.what === entry.what) {
-			last.names.push(...entry.names);
-			last.labels?.push(...(entry.labels ?? []));
-		} else all.push(entry);
-	}
-	return all;
+/** GitHub gives the change up to the last line of the comment. Of many lines, the last ones say enough. */
+function codeOf({ first, originalLine, originalStartLine }: any): string {
+	const lines: string[] = (nodes(first)[0]?.diffHunk ?? "").split("\n").slice(1);
+	const count = Math.min(6, (originalLine ?? 0) - (originalStartLine ?? originalLine ?? 0) + 1);
+	return lines.slice(-Math.max(1, count)).map((line) => line.slice(1)).join("\n");
 }
 
 const threadOf = (thread: any): Thread => ({
@@ -411,6 +419,7 @@ const threadOf = (thread: any): Thread => ({
 	side: thread.diffSide === "LEFT" ? "old" : "new",
 	...(thread.line && { line: thread.line }),
 	...(thread.startLine && thread.startLine !== thread.line && { from: thread.startLine }),
+	code: codeOf(thread),
 	resolved: thread.isResolved,
 	outdated: thread.isOutdated,
 	...(thread.comments.nodes[0]?.pullRequestReview && { review: thread.comments.nodes[0].pullRequestReview.id }),
@@ -428,17 +437,14 @@ export async function timeline(kea: Kea, name: string, before?: string): Promise
 		const entry = node && entryOf(node);
 		return entry ? [{ ...entry, cursor }] : [];
 	});
-	// A merge closes it too, in the same moment.
-	const isMerged = entries.some((entry: Entry) => entry.is === "event" && entry.what === "merged this into");
-	const all = entries.filter((entry: Entry) => !(isMerged && entry.is === "event" && entry.what === "closed this"));
-	return { entries: joined(all), threads: nodes(pull.reviewThreads).map(threadOf), has_older: pageInfo.hasPreviousPage };
+	return { entries, threads: nodes(pull.reviewThreads).map(threadOf), has_older: pageInfo.hasPreviousPage };
 }
 
 // ---- Commits, checks, and files ----
 
 /** The newest one is the last. */
 export async function commits(kea: Kea, name: string): Promise<Commit[]> {
-	const fields = "abbreviatedOid messageHeadline committedDate author { name user { login } } statusCheckRollup { state }";
+	const fields = "abbreviatedOid messageHeadline committedDate author { name user { login } }";
 	const { pull } = await ask(kea, place(name), `commits(last: 100) { nodes { commit { ${fields} } } }`);
 	return nodes(pull.commits).map(commitOf);
 }
@@ -472,6 +478,7 @@ export async function checks(kea: Kea, name: string): Promise<Check[]> {
 			state,
 			says: title ?? (state === "failed" ? nodes(annotations)[0]?.message : undefined) ?? "",
 			seconds,
+			...(state === "running" && startedAt && { started: startedAt }),
 			url: detailsUrl ?? "",
 			has_log: checkSuite?.app?.slug === "github-actions" && status === "COMPLETED",
 		};
