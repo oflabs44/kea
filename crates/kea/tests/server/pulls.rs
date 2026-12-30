@@ -21,6 +21,7 @@ printf '%s\n' "$*" >> calls
 case "$*" in
 "config get user --host github.com") cat active; exit ;;
 "auth status --hostname github.com --json hosts --jq "*)
+    [ ! -e down ] || exit 1
     printf '[{"login":"grace","active":false},{"login":"you","active":true}]'; exit ;;
 "auth token --hostname github.com --user you" | "auth token --hostname github.com --user grace")
     printf 'secret-of-%s\n' "$6"; exit ;;
@@ -338,6 +339,15 @@ fn a_command_works_with_the_login_that_it_names_and_with_no_other_one() {
     let gone = home.fails(&["pr", "merge", PULL, "aaa", "--account", "eve"]);
     assert!(gone.2.contains("Not signed in to GitHub"), "{}", gone.2);
     assert_eq!(read("tokens").lines().count(), count);
+
+    // Nor one that was active before, when it does not say which ones there are.
+    fs::write(home.path.join("active"), "grace").unwrap();
+    fs::write(home.path.join("down"), "").unwrap();
+    let unknown = home.fails(&["pr", "comment", PULL, "Hi"]);
+    assert!(unknown.2.contains("which login is active"), "{}", unknown.2);
+    assert_eq!(read("tokens").lines().count(), count);
+    fs::write(home.path.join("active"), "you").unwrap();
+    fs::remove_file(home.path.join("down")).unwrap();
 
     // What waits for the review of one does not go with that of the other.
     let draft = ["pr", "draft", PULL, "total.ts", "3", "Of grace"];

@@ -23,13 +23,15 @@ const on = <T extends Of>(does: (args: T, kea: Kea) => Promise<void>) => async (
 
 export async function start(kea: Host) {
 	setInterval(() => sweep(kea), 60_000);
-	const names = await login.look(kea);
-	const all = names.length === 0 ? [await login.pageOf(kea)] : await Promise.all(names.map((name) => login.pageOf(kea, name)));
+	await login.look(kea);
+	const { names } = login;
+	const all = await Promise.all((names.length === 0 ? [""] : names).map((name) => login.pageOf(kea, name)));
 	await Promise.all(all.map(page.begin));
 }
 
 async function sweep(kea: Host) {
-	await page.sweep(await login.now(kea), (name) => login.pageOf(kea, name));
+	const names = await login.now(kea).catch(() => login.names);
+	await page.sweep(names, (name) => login.pageOf(kea, name));
 }
 
 /** The logins, not only of this computer. */

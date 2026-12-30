@@ -222,6 +222,8 @@ const TOO_LONG: &str = "one text has at most 20,000 letters. Show a part of it";
 const MOST_ALL_LETTERS: usize = 200_000;
 /// They move the keys in each view, or close it, so nobody would reach a part with them.
 const KEPT: &str = "jkqgG ";
+/// The name of the `<Key>` that goes back, where the head has no way back.
+pub const ESCAPE: char = '\u{1b}';
 /// What only the window itself could say of a place, such as words with no element around them.
 const NOWHERE: u64 = u64::MAX;
 
@@ -500,9 +502,13 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         }
         "Key" => {
             let press = does("onPress", takes("onPress"))?;
-            let (Some(key), Some(press)) = (shortcut(&tag, takes("name"))?, press) else {
+            let key = match takes("name") {
+                Some(Value::String(name)) if name == "Escape" => Some(ESCAPE),
+                name => shortcut(&tag, name)?,
+            };
+            let (Some(key), Some(press)) = (key, press) else {
                 return Err(format!(
-                    "<{tag}> needs 'name', one character, and 'onPress'"
+                    "<{tag}> needs 'name', one character or \"Escape\", and 'onPress'"
                 ));
             };
             (Part::Key { key, press }, "name, onPress, key")

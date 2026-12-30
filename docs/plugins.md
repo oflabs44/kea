@@ -66,7 +66,7 @@ kea pr show corner/shop#7 --account grace --on attic    with one of another comp
 
 The list has the pull requests that ask for your review, those that you opened, and those in the repositories of the projects on this computer. A search that names a place or a person finds everything.
 
-On the page: `1` to `3` for Summary, Code, and Activity, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
+On the page: `1` to `3` for Summary, Code, and Conversation, `/` to search, `r` to review, `u` to read all of it again. In the code: `v` marks one as viewed, and Enter writes on the line.
 
 - **The page is for one login,** and its name stands at the right end of the head, also where you review and merge. A click on it switches to another one, of this computer or of a connected one. A new window [begins with your own](#a-page-with-several-accounts).
 - **The computer that has the login does the work.** The token stays there: `gh` gives it to one call of `gh`, never in an argument or a file. Your active login in the terminal stays as it is, and a command never takes another login than the one that it names.
