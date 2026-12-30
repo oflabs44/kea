@@ -980,6 +980,9 @@ pub struct Changed {
     /// The order of the sidebar, always whole: see [`crate::state::State::order`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<ProjectKey>,
+    /// Those fixed to the top of the sidebar, always whole: see [`crate::state::State::top`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top: Vec<ProjectKey>,
     /// Those at the bottom of the sidebar, always whole: see [`crate::state::State::bottom`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bottom: Vec<ProjectKey>,

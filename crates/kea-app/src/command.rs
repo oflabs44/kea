@@ -69,7 +69,9 @@ pub enum Action {
     Fold,
     /// Moves the project in the sidebar, above the one before it.
     ProjectUp,
-    /// To the bottom of the sidebar, or back to the top of the list.
+    /// Fixes it to the top of the sidebar, or brings it back to the top of the list.
+    ProjectTop,
+    /// The same at the bottom.
     ProjectBottom,
     /// The same, below the next one.
     ProjectDown,
@@ -264,6 +266,11 @@ pub const COMMANDS: &[Command] = &[
         "project.down",
         "Move this project down",
         Action::ProjectDown,
+    ),
+    command(
+        "project.top",
+        "Fix this project to the top, or end that",
+        Action::ProjectTop,
     ),
     command(
         "project.bottom",

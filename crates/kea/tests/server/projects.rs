@@ -418,6 +418,36 @@ fn a_project_stays_at_the_bottom_until_the_person_brings_it_back() {
 }
 
 #[test]
+fn a_project_that_is_fixed_to_the_top_stays_above_all_others() {
+    let home = Home::new();
+    let server = home.serve();
+    for name in ["a", "b", "c", "d"] {
+        home.call(&["project", "new", "--local", name]);
+    }
+    home.call(&["project", "move", "c", "--fixed-top"]);
+    home.call(&["project", "move", "d", "--fixed-top"]);
+    // It is there already.
+    home.call(&["project", "move", "c", "--fixed-top"]);
+    // This is the top of the list, below them.
+    home.call(&["project", "move", "b", "--top"]);
+    assert_eq!(names(&home), ["c", "d", "b", "a"]);
+    let both = ["project", "move", "a", "--fixed-top", "--top"];
+    assert_eq!(home.fails(&both).1, "invalid_params");
+
+    server.kill();
+    let server = home.serve();
+    home.call(&["project", "new", "--local", "e"]);
+    assert_eq!(names(&home), ["c", "d", "b", "a", "e"]);
+
+    // From the one end to the other, and back into the list.
+    home.call(&["project", "move", "c", "--bottom"]);
+    home.call(&["project", "move", "d", "--after", "b"]);
+    assert_eq!(names(&home), ["b", "d", "a", "e", "c"]);
+    let state = server.client().state();
+    assert_eq!((state.top.len(), state.bottom.len()), (0, 1));
+}
+
+#[test]
 fn a_folded_project_is_folded_after_a_restart_too() {
     let home = Home::new();
     let server = home.serve();

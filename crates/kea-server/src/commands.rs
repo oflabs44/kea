@@ -22,7 +22,7 @@ use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
     After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
     Owner, Pane, PaneId, Place, PluginView, Project, ProjectId, RemoteControl, ScreenState,
-    Selection, Stage, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
+    Section, Selection, Stage, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -98,9 +98,10 @@ pub fn all() -> Registry {
     all.add("project.rename", "Rename a project", project_rename);
     all.add(
         "project.move",
-        "Give a project another place in the sidebar: before or after another one, or fixed to the bottom, where it is \
-         one row, and comes up while an agent of it works. With a key as `kea events` has it in `order` or `bottom`, also one of another computer. It is for the \
-         window of this computer, and `project list` has the same order",
+        "Give a project another place in the sidebar: before or after another one, to the top of the list, or fixed. \
+         Fixed to the top, it stands above all others. Fixed to the bottom, it is one row, and comes up while an agent of \
+         it works. With a key as `kea events` has it in `top`, `order`, or `bottom`, also one of another computer. It is \
+         for the window of this computer, and `project list` has the same order",
         project_move,
     );
     all.add(
@@ -647,10 +648,12 @@ fields! {
         before: Option<ProjectRef>,
         /// The one that comes before it then
         after: Option<ProjectRef>,
-        /// To the bottom of the sidebar. Beside a project of the list, or with `top`, it comes back up
-        bottom: Option<bool>,
-        /// To the top of the list
+        /// To the top of the list, below those that are fixed to the top. One that is fixed is not any more
         top: Option<bool>,
+        /// Fixed to the top of the sidebar: it stays above all others. Beside a project of the list, or with `top`, it is not fixed any more
+        fixed_top: Option<bool>,
+        /// Fixed to the bottom of the sidebar. Beside a project of the list, or with `top`, it comes back up
+        bottom: Option<bool>,
         /// For the window: the keys of all projects that it shows, in their order
         among: ProjectKeys,
     }
@@ -3078,7 +3081,7 @@ fn project_list(draft: &mut Draft, args: ProjectList) -> Result<Projects, Refusa
     let mut projects: Vec<_> = all.filter(|project| Hears::caller_of(project)).collect();
     projects.sort_by_key(|project| {
         let key = project.key(&draft.machine);
-        key.place(&draft.model.order, &draft.model.bottom)
+        draft.model.place(&key)
     });
     let projects = projects.into_iter().map(|p| shown((**p).clone()));
     Ok(Projects {
@@ -3152,21 +3155,24 @@ fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Ref
 }
 
 fn project_move(draft: &mut Draft, args: ProjectMove) -> Result<Nothing, Refusal> {
-    let is_set = |flag: Option<bool>| flag == Some(true);
-    let to = match (
-        &args.before,
-        &args.after,
-        is_set(args.bottom),
-        is_set(args.top),
-    ) {
-        (Some(other), None, false, false) => NewPlace::Beside(Side::Before, other),
-        (None, Some(other), false, false) => NewPlace::Beside(Side::After, other),
-        (None, None, true, false) => NewPlace::Bottom,
-        (None, None, false, true) => NewPlace::First,
-        _ => {
-            let why = "say one place: before another project, after one, the bottom, or the top";
-            return refuse(Reason::InvalidParams, why);
-        }
+    let into = |flag: Option<bool>, section| {
+        let is_set = flag == Some(true);
+        is_set.then_some(NewPlace::Into(section))
+    };
+    let before = args.before.as_ref();
+    let after = args.after.as_ref();
+    let mut all = [
+        before.map(|other| NewPlace::Beside(Side::Before, other)),
+        after.map(|other| NewPlace::Beside(Side::After, other)),
+        into(args.top, Section::List),
+        into(args.fixed_top, Section::Top),
+        into(args.bottom, Section::Bottom),
+    ]
+    .into_iter()
+    .flatten();
+    let (Some(to), None) = (all.next(), all.next()) else {
+        let why = "say one place: before or after another project, the top of the list, fixed to the top, or the bottom";
+        return refuse(Reason::InvalidParams, why);
     };
     let what = (&args.project, to);
     (draft.model).move_project(what, args.among.0, &draft.machine)?;

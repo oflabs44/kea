@@ -118,9 +118,11 @@ pub struct Work {
     pub archived: Vec<Project>,
     /// How the person ordered the projects. The window follows that of its own machine.
     pub order: Vec<ProjectKey>,
-    /// Those at the bottom of the sidebar, in their order there.
+    /// Those that are fixed to the top of the sidebar, in their order there.
+    pub top: Vec<ProjectKey>,
+    /// The same at the bottom.
     pub bottom: Vec<ProjectKey>,
-    /// Those that are folded in the list.
+    /// Those that are folded at the top and in the list.
     pub folded: Vec<ProjectKey>,
     pub statuses: Vec<PaneStatus>,
     /// Those that wait for the person.
@@ -682,6 +684,7 @@ impl Follower {
                         projects,
                         archived,
                         order: self.copy.order().to_vec(),
+                        top: self.copy.top().to_vec(),
                         bottom: self.copy.bottom().to_vec(),
                         folded: self.copy.folded().to_vec(),
                         statuses: self.copy.statuses().to_vec(),

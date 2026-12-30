@@ -118,16 +118,16 @@ It moves nothing for you. In the middle of a command, or at a question of Neovim
 
 ## Who leads the work
 
-One agent of a project can be its **orchestrator**: it leads the work, gives it to helpers, and owns the result. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
+One agent of a project can be its **orchestrator**: it leads the work, gives it to helpers, and owns the result. A project on several computers can have one on each, and they are equal. It stays the orchestrator when you talk to a helper. The agent that a new project starts is it from the start.
 
 **Where a helper opens:** in its own tab, in the background: `kea tab new --name prices --task 28 -- claude '…'`. In a pane of Kea, that is the project of the pane. Your view and your keys stay where they are, and in the sidebar the helper stands below the one that gave its task. Beside the orchestrator, with `split`, only when you should watch, or ask for it. Helpers that change code at the same time each get a worktree of their own, with `--folder`.
 
 ```sh
 kea pane orchestrator 7          # this one, in the place of the one before. In a pane without a number: your own
-kea pane orchestrator 7 --off    # the project has none
+kea pane orchestrator 7 --off    # the project has none on this computer
 ```
 
-In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. In the sidebar, a line goes from the orchestrator down to its agents. `kea project show` names its pane, and `kea agents` has the role of each agent.
+In the window, it is "Make this the orchestrator, or end that" in the command panel, for the pane with the keys. In the sidebar, a line goes from the orchestrator down to its agents. With one on each of two computers, both stand at the left edge, the one of the window's computer first, and each has its own agents below it. A key can go to it: `"1" = "project.orchestrator project=shop"` in `keys.toml` opens the one of this computer, or else the first one of another. `kea project show` names the pane of the one on its computer, and `kea agents` has the role of each agent.
 
 - **The pane has the role.** So `claude --resume` in the same pane has it again, also after a restart of Kea. It goes when the pane goes.
 - **Each agent hears its role at its start,** in a sentence or two, with the words of `kea guide claude` and `kea guide pi`. Claude Code asks for them at a start, a resume, `/clear`, a compaction, and a fork. Pi has them in its system prompt, and asks again at a new session, a resume, a fork, and a compaction. For the last one, run `kea guide pi` again after this update.
