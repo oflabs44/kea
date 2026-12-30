@@ -1773,7 +1773,6 @@ fn workers(workers: Vec<Worker>) -> String {
     columns(&rows, [Left, Right, Left, Right, Right])
 }
 
-/// One line for each pane whose program has a status.
 fn images(images: Vec<PaneImage>) -> String {
     if images.is_empty() {
         return "No images.\n".to_owned();
@@ -1786,6 +1785,7 @@ fn images(images: Vec<PaneImage>) -> String {
     columns(&rows, [Side::Right; 3])
 }
 
+/// One line for each pane whose program has a status.
 fn agents(agents: Vec<Agent>) -> String {
     if agents.is_empty() {
         return "No agents.\n".to_owned();

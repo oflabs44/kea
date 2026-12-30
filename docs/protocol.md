@@ -836,6 +836,7 @@ A program can show images with the [graphics protocol of Kitty](https://sw.kovid
 
 - **An image comes in the output.** A program cannot name a file or shared memory: that is refused, and nothing is read. Sixel, the protocol of iTerm2, and images that move are not there.
 - **`image.list` gives the images of a pane,** the oldest first: `number` (from 1), `image` (its [name](#images-of-a-picture)), `width`, and `height`, in pixels as the program sent it. It has each different image once, also when it scrolled away, as long as the terminal keeps it. Of more than 1000, it has the last ones.
+- **`larger` in the same answer has the images of the conversation** in the pane, in the same form and in their order: as large as the agent has them, and also those that the terminal lost. An agent often shows only small ones. It is empty when there is no conversation that Kea can read, and an older server does not have it. The server does not say which small one belongs to which: a client compares what they show.
 - **`image.open` and `image.close` change nothing in the state:** as `tab.focus` does, they reach the window where a person typed last, with `window.image`. `does` in it is `open` (with `pane` and `image`), `next`, `previous`, `first`, `last`, or `close`. To open one, the tab of the pane is shown first. The view is of the window alone, so the program hears nothing of it, and a window that shows a tab of another machine does nothing.
 - **An image goes with its text,** and when the program deletes it, or erases the cells or the screen under it. A text from `pane.capture` has blanks in its place.
 - **Limits:** 4096 pixels for each side and 8.8 million for one image (a display with 4K). A larger or a broken one is refused, and the program hears it. 64 MiB of pixels for a screen, and a full-screen program has a screen of its own. 256 MiB for all terminals of a server: those with images share it equally. Over a limit the oldest go.
@@ -1003,6 +1004,7 @@ The answer has `rows`, how many came; `output`, which writes them into an empty 
 
 **`stream.image`** gives the PNG of one that the client does not have. `stream` says where it was named, `name` is the name, and `from` how many bytes came already. The answer has `bytes`, the next ones in Base64, at most 64 KiB of the PNG, and `more`, how many come after them. The window asks when it draws the image, so one that nobody looks at is never sent.
 
+- **It also gives an image from `larger`** in [`image.list`](#images), as its file is in the conversation: a PNG or a JPEG. Its name is made of the bytes of that file. Only the conversation of the pane of this stream counts.
 - **`no_screen`** refuses it when the program took the image away, or when it had to go for a newer one.
 - **A client that does not know the names** shows nothing there: the text is no PNG. An older server names none, and refuses the method with `unknown_message`.
 - When a picture comes while a program sends an image, half of that is missing. So the server makes another picture when all of it is there.

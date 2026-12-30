@@ -613,6 +613,21 @@ impl Pane {
         self.wants.ask_large(names);
     }
 
+    /// As [`Wants::find`].
+    pub fn find_larger(&self, small: Name, among: Vec<Name>) {
+        self.wants.find(small, among);
+    }
+
+    /// As [`Wants::stop_finding`].
+    pub fn stop_finding(&self) {
+        self.wants.stop_finding();
+    }
+
+    /// As [`Wants::found`].
+    pub fn found_larger(&self) -> Option<Option<Name>> {
+        self.wants.found()
+    }
+
     pub fn shown(&self) -> MutexGuard<'_, Shown> {
         lock(&self.shown)
     }

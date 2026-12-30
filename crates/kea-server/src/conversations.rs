@@ -4,6 +4,7 @@
 //! These files hold secrets. So no error and no log has a text of them.
 
 mod claude;
+pub mod images;
 mod saver;
 mod store;
 
@@ -62,6 +63,7 @@ const MOST_KEPT: usize = 8;
 pub struct Reads {
     places: Arc<Semaphore>,
     kept: Arc<Mutex<Vec<Index>>>,
+    images: Arc<Mutex<Vec<Arc<images::Images>>>>,
 }
 
 impl Default for Reads {
@@ -69,6 +71,7 @@ impl Default for Reads {
         Reads {
             places: Arc::new(Semaphore::new(MOST_READERS)),
             kept: Arc::default(),
+            images: Arc::default(),
         }
     }
 }
