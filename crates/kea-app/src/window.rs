@@ -5954,6 +5954,12 @@ pub mod tests {
         assert_eq!(fake.typed_into(), [1]);
 
         holds(&mut fake, key);
+        // A link whose text says something else shows where it goes at once: a quick click comes before any rest.
+        let (x, y) = at(2.0);
+        fake.window.pointer_move(SIDE + x, y);
+        fake.waits_for(0.1);
+        let shows = fake.window.help_tooltip().map(|(says, _)| says);
+        assert_eq!(shows, Some("mailto:me@a.test"));
         for (nth, target) in [(0.0, &long[..]), (1.0, &long), (2.0, "mailto:me@a.test")] {
             fake.mouse(at(nth), at(nth));
             assert_eq!(fake.window.take_url_requests(), [target]);

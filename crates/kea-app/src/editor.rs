@@ -1126,7 +1126,8 @@ impl Editor {
             })
             .collect();
         let is_it = |letter: &Letter| letter.row == row as i64 && usize::from(letter.col) <= col;
-        links::Shown::find(&line, line.iter().rposition(is_it)?, base)
+        let link = links::Shown::find(&line, line.iter().rposition(is_it)?, base);
+        link.filter(links::Shown::is_in_editors)
     }
 
     /// The text of the pane, and its grid for the mouse.

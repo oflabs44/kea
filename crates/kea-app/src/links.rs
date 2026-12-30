@@ -21,6 +21,10 @@ use crate::theme::Theme;
 use crate::view::Where;
 use crate::window::{LINKS, Window};
 
+/// Whether a path in the text of an editor is a link. Neovim jumps to what it names with Ctrl+click, and on a Mac it
+/// never gets Cmd.
+const PATHS_IN_EDITORS: bool = cfg!(target_os = "macos");
+
 /// What opens in the browser and in the mail program. The rest of what looks like one can start a program.
 const ADDRESSES: [&str; 3] = ["https://", "http://", "mailto:"];
 
@@ -218,6 +222,11 @@ impl Shown {
         })
     }
 
+    /// Whether the text of an editor has it as a link.
+    pub fn is_in_editors(&self) -> bool {
+        PATHS_IN_EDITORS || is_address(&self.target)
+    }
+
     /// A line under it, and what makes the mouse a hand. `from`: where the row 0 is.
     pub fn view(self, (w, h): (f32, f32), from: (f32, f32), theme: &Theme) -> Vec<El> {
         let rows = self.rows.into_iter().map(|(row, cols)| {
@@ -227,7 +236,8 @@ impl Shown {
             let place = place.size(width, h).cursor(Cursor::Pointer);
             let place = place.child(line.fill(rgb(theme.active)));
             match self.is_other {
-                true => place.help(seen(&self.target)),
+                // At once: a quick click must not open what nobody saw.
+                true => place.help(seen(&self.target)).help_delay(0.0),
                 false => place,
             }
         });
@@ -916,6 +926,27 @@ mod tests {
         };
         let text = "~/x /etc and/or b/c.rs:2 main.rs";
         assert_eq!(found(text, &far), ["~/x", "/etc", "b/c.rs:2"]);
+    }
+
+    #[test]
+    fn in_the_text_of_an_editor_a_path_is_for_neovim_on_linux() {
+        let folder = folder("editor");
+        fs::write(folder.join("Button.svelte"), "x").unwrap();
+        let is_link = |text: &str| {
+            let letters = text.chars().zip(0..).map(|(c, col)| Letter {
+                row: 0,
+                col,
+                text: c.to_string(),
+            });
+            let letters: Vec<_> = letters.collect();
+            let nth = text.len() - 2;
+            Shown::find(&letters, nth, &base(&folder)).map(|link| link.is_in_editors())
+        };
+        let import = "import Button from './Button.svelte'";
+        assert_eq!(is_link(import), Some(cfg!(target_os = "macos")));
+        for address in ["see https://a.test/b", "to mailto:me@a.test"] {
+            assert_eq!(is_link(address), Some(true), "{address}");
+        }
     }
 
     #[test]

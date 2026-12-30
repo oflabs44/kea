@@ -28,7 +28,7 @@ A click on an image opens it large over the window, also in a full-screen progra
 
 Cmd+click on a Mac, and Ctrl+click on Linux, opens a link with the default app of the computer where you sit. While the key is held, the link under the mouse has a line, and where it goes shows when its text says something else. It is the same in a terminal, an editor, a Markdown page, a task, and a view of a plugin, and also when the program in the terminal takes the mouse. A click with the key on anything else is for that program.
 
-- **What is a link:** what a program marks as one (OSC 8), an address with `https://`, `http://`, or `mailto:` in the text, and the path of a file or a folder that is there, also with `:20` or `:20:5` behind it. The default app gets the file without the line.
+- **What is a link:** what a program marks as one (OSC 8), an address with `https://`, `http://`, or `mailto:` in the text, and the path of a file or a folder that is there, also with `:20` or `:20:5` behind it. The default app gets the file without the line. In the text of an editor on Linux only addresses are links: Ctrl+click on a path goes to Neovim, which jumps to what it names.
 - **Nothing runs.** The text of a terminal is from others. So for a program, a script, an installer, and the like, the folder with it opens.
 - **A file of another computer does not open here.** Kea says where it is. After an `ssh` in a pane it knows this only when the shell there reports its folder (OSC 7).
 - **From the command line,** also for an agent: `kea link open https://example.com` or `kea link open docs/plan.pdf`.
