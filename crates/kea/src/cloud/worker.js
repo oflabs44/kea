@@ -2,7 +2,8 @@
 // One Durable Object has the computers that joined and the list of the projects. The files of each project are a
 // repository on Artifacts, and this only makes it and gives a token for it. A task is one row, and a change of it counts
 // only when it was made on the newest one. What agents write in the thread of a task is one row each, which never
-// changes. A message stays until the other computer has it.
+// changes. A message stays until the other computer has it. A project that somebody removed goes with its tasks and its
+// repository, and only its ID stays, for the computers that were off.
 import { DurableObject } from "cloudflare:workers";
 
 // Kea compares it with its own. Raise it with each change of this file.
@@ -43,6 +44,7 @@ export class Kea extends DurableObject {
       CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
+      CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY NOT NULL, repository TEXT);
     `);
     this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
     this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
@@ -65,10 +67,40 @@ export class Kea extends DurableObject {
     // The place of a computer in this list never changes, so none is ever taken out.
     const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
     const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
-    return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, order: sidebar && JSON.parse(sidebar) });
+    // `repository`: why it is still there. Without it, nothing of the project is.
+    const removed = this.sql.exec("SELECT id, repository FROM removed ORDER BY rowid").toArray();
+    return JSON.stringify({ t: "projects", version: VERSION, account, all, computers, removed, order: sidebar && JSON.parse(sidebar) });
+  }
+
+  sendAll() {
+    for (const each of this.ctx.getWebSockets()) if (each.readyState === WebSocket.OPEN) each.send(this.projects());
+  }
+
+  isRemoved(id) {
+    return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", id).toArray().length > 0;
+  }
+
+  /** Takes a project out of the list, with its tasks and what was written in them. */
+  forget(id) {
+    this.sql.exec("DELETE FROM projects WHERE id = ?", id);
+    this.sql.exec("DELETE FROM entries WHERE task IN (SELECT id FROM tasks WHERE project = ?)", id);
+    this.sql.exec("DELETE FROM tasks WHERE project = ?", id);
+  }
+
+  /** The repository of a removed project. When Artifacts says no, the computer sends `remove` again later. */
+  async deleteRepository(id) {
+    let why = null;
+    try {
+      // `false`: there was none.
+      await this.env.PROJECTS.delete(id);
+    } catch (error) {
+      why = `${error.code ?? "error"}: ${error.message}`;
+    }
+    this.sql.exec("UPDATE removed SET repository = ? WHERE id = ?", why, id);
   }
 
   async access(id) {
+    if (this.isRemoved(id)) throw new Error("the project was removed");
     try {
       await this.env.PROJECTS.create(id, { setDefaultBranch: "main" });
     } catch (error) {
@@ -76,6 +108,11 @@ export class Kea extends DurableObject {
     }
     using repo = await this.env.PROJECTS.get(id);
     const [{ remote }, token] = [await repo.info(), await repo.createToken("write", TOKEN_LIVES)];
+    // Somebody removed it meanwhile, and `create` can have been later than that.
+    if (this.isRemoved(id)) {
+      await this.deleteRepository(id);
+      throw new Error("the project was removed");
+    }
     return { remote, token: token.plaintext, lives: TOKEN_LIVES };
   }
 
@@ -160,6 +197,8 @@ export class Kea extends DurableObject {
         this.sql.exec("UPDATE mail SET body = NULL WHERE seq = ? AND machine = ?", message.seq, ws.deserializeAttachment()?.machine);
         return;
       case "add":
+        // A computer that was off can still have it.
+        if (this.isRemoved(message.id)) break;
         // `origin`: which project of which computer it was before.
         this.sql.exec("INSERT OR IGNORE INTO projects VALUES (?, ?, NULL, ?)", message.id, message.name, message.origin ?? null);
         break;
@@ -169,14 +208,21 @@ export class Kea extends DurableObject {
       case "pushed":
         this.sql.exec("UPDATE projects SET head = ? WHERE id = ?", message.head, message.id);
         break;
+      // It is local now, on the computer that says so. Its repository stays.
       case "take":
-        this.sql.exec("DELETE FROM projects WHERE id = ?", message.id);
-        this.sql.exec("DELETE FROM entries WHERE task IN (SELECT id FROM tasks WHERE project = ?)", message.id);
-        this.sql.exec("DELETE FROM tasks WHERE project = ?", message.id);
+        this.forget(message.id);
+        break;
+      // All of it goes, for good.
+      case "remove":
+        this.sql.exec("INSERT OR IGNORE INTO removed VALUES (?, 'it is being deleted')", message.id);
+        this.forget(message.id);
+        // The other computers need not wait for Artifacts.
+        this.sendAll();
+        await this.deleteRepository(message.id);
         break;
       default:
         return;
     }
-    for (const each of this.ctx.getWebSockets()) if (each.readyState === WebSocket.OPEN) each.send(this.projects());
+    this.sendAll();
   }
 }
