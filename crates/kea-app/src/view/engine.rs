@@ -54,6 +54,8 @@ pub struct Did {
     pub set: Texts,
     /// The menu or the card that is open closes.
     pub closes: bool,
+    /// Goes into the clipboard of the person.
+    pub copies: Option<String>,
 }
 
 /// A command of its plugin that a press wants to run.
@@ -185,6 +187,10 @@ impl Engine {
             .map_err(|_| "the arguments of call() are an object".to_owned())?;
         if did.set.len() > super::MOST_FIELDS {
             return Err("one press changes at most 200 fields".to_owned());
+        }
+        // `kea.js` says it first, but the code of the view can change what that uses.
+        if did.copies.is_some() && !may {
+            return Err("copy() works only when somebody presses something".to_owned());
         }
         match did.calls.len() {
             0 => Ok(did),

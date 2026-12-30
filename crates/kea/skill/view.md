@@ -30,6 +30,8 @@ It needs "view": "view.tsx" in plugin.json, and that file:
 - call("show", { number }), or call("clear"), runs a command of this plugin, only in an onPress. It
   gives nothing back: let the command change the state. When the command throws, the pane shows why.
   Only the person presses, so try the same commands in your shell.
+- copy("git switch tax"), from "@kea/view", puts a text into the clipboard, only in an onPress. A view
+  cannot read the clipboard.
 - Did the person say how it should look? Then build that, with the elements in lower case, which are
   below: A FREE DESIGN. No wish? Then use only Kea's parts. Both can be in one view.
 - Kea's parts begin with a capital, have the look of Kea, and take only this: <Text color strong>,
