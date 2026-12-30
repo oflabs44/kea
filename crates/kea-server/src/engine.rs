@@ -170,11 +170,15 @@ pub struct Wanted {
     pub rows: usize,
 }
 
+/// All images of a terminal: [`Screen::named_images`].
+pub type Named = Result<Vec<(Name, u32, u32)>, String>;
+
 enum Reader {
     /// `None`: the terminal cannot say where that picture was.
     Earlier(Wanted, oneshot::Sender<Result<Option<Earlier>, String>>),
     /// The PNG of an image. `None`: it is gone.
     Image(Name, oneshot::Sender<Result<Option<Arc<Vec<u8>>>, String>>),
+    Images(oneshot::Sender<Named>),
     Capture(How, oneshot::Sender<Result<Capture, String>>),
     Encode(Typed, oneshot::Sender<Result<Vec<u8>, String>>),
     Leaves(oneshot::Sender<Result<Begins, String>>),
@@ -297,6 +301,12 @@ impl Engine {
     ) -> Result<Option<Arc<Vec<u8>>>, String> {
         let (tell, read) = oneshot::channel();
         self.give(terminal, Job::Read(Reader::Image(name, tell)));
+        read.await.unwrap_or_else(|_| gone())
+    }
+
+    pub async fn images(&self, terminal: Terminal) -> Named {
+        let (tell, read) = oneshot::channel();
+        self.give(terminal, Job::Read(Reader::Images(tell)));
         read.await.unwrap_or_else(|_| gone())
     }
 
@@ -793,7 +803,10 @@ impl Screens {
                     (Err(_), _) => state.lost = true,
                 }
             }
-            News::Cut { .. } => state.lose(&self.guard, terminal),
+            News::Cut { .. } => {
+                state.lose(&self.guard, terminal);
+                state.sending = Sending::default();
+            }
         }
         state.at = after;
         state.go_on(&self.guard, terminal, &mut self.buffer);
@@ -842,6 +855,7 @@ impl State {
             self.leave_behind(guard, terminal, buffer);
         }
         let first = to_skip(row);
+        self.pass(guard, terminal, at, &bytes[..first], row.skip);
         let mut done = first;
         let begin = sys::busy();
         let trap = done + guard.trap(&bytes[done..]);
@@ -865,11 +879,31 @@ impl State {
             row.skip = newest;
             row.pace.skipped();
             self.lose(guard, terminal);
+            let from = done;
             done = done.max(to_skip(row));
+            let place = Place(at.0 + from as u64);
+            self.pass(guard, terminal, place, &bytes[from..done], row.skip);
         }
         self.at = Place(at.0 + done as u64);
         self.go_on(guard, terminal, buffer);
         done
+    }
+
+    /// These are skipped, as all is before `until`. What comes after it can be the rest of an image, which is no text:
+    /// so it gets the start of a sequence that shows nothing.
+    fn pass(
+        &mut self,
+        guard: &Guard,
+        terminal: &Terminal,
+        at: Place,
+        skipped: &[u8],
+        until: Place,
+    ) {
+        self.sending.read(skipped);
+        let is_last = !skipped.is_empty() && at.0 + skipped.len() as u64 == until.0;
+        if is_last && self.sending.is_inside() {
+            guard.with(terminal, |_| self.screen.write(b"\x1b_"));
+        }
     }
 
     /// The output between two places is missing.
@@ -1112,6 +1146,10 @@ impl State {
                 let png = guard.with(terminal, |_| self.screen.png(name));
                 let _ = tell.send(png.map_err(|e| e.to_string()));
             }
+            Reader::Images(tell) => {
+                let images = guard.with(terminal, |_| self.screen.named_images());
+                let _ = tell.send(images.map_err(|e| e.to_string()));
+            }
             Reader::Encode(typed, tell) => {
                 let encoded = guard.with(terminal, |_| match typed {
                     Typed::Keys(keys) => self.screen.press(&keys),
@@ -1284,6 +1322,36 @@ mod tests {
         engine.tell(terminal(), output(100, b"b"), None);
         let Capture { shown, lost } = read(&engine);
         assert_eq!((shown.screen[0].as_str(), lost), ("ab", true));
+    }
+
+    #[test]
+    fn after_a_skip_the_rest_of_an_image_is_no_text() {
+        let mark = File::options().write(true).open("/dev/null").unwrap();
+        let mut screens = Screens::new(Guard::new(mark).unwrap());
+        let terminal = terminal();
+        screens.open(&terminal, None, Takes::Everything, Link::to_nobody().0);
+        let image = format!("\x1b_Ga=t,f=32,s=40,v=40,i=5;{}\x1b\\", "A".repeat(4000));
+        let bytes = [b"a", image.as_bytes(), b"b"].concat();
+        // Its output took too long before, so the next one is skipped, in two pieces.
+        let mut row = Row {
+            jobs: VecDeque::new(),
+            end: Place(bytes.len() as u64),
+            skip: Place(0),
+            pace: Pace::KeepsUp(PATIENCE * 10),
+        };
+        let state = screens.states.get_mut(&terminal).unwrap();
+        let (guard, buffer) = (&screens.guard, &mut screens.buffer);
+        let mut at = 0;
+        for end in [2000, bytes.len()] {
+            while at < end {
+                let output = (Place(at as u64), sys::now(), &bytes[at..end]);
+                let until = Instant::now() + TURN;
+                at += state.follow(guard, &terminal, &mut row, output, until, buffer);
+            }
+        }
+        assert!(row.skip > Place(2000), "it skipped");
+        let shown = state.screen.shown(0, Wrapped::Rows).unwrap();
+        assert_eq!(shown.screen[0], "ab");
     }
 
     #[test]

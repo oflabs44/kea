@@ -585,7 +585,7 @@ impl Shown {
             return None;
         }
         let below = self.below(diff, spots).into_iter();
-        let is_field = |nth: &usize| matches!(spots[*nth].does, Does::Types(_));
+        let is_field = |nth: &usize| matches!(spots[*nth].does, Does::Types { .. });
         // What was there before stands above what is new.
         let field = below.rev().find(is_field)?;
         self.opens = false;
@@ -1092,6 +1092,7 @@ fn under<S: Holds>(
         theme,
         pictures: &view.pictures,
         typing,
+        widths: &view.widths,
         count: *counts.get(nth)?,
         sides: EDGE,
         // There is one in a view, and this is in it.

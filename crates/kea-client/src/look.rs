@@ -115,6 +115,37 @@ impl Default for Pi {
     }
 }
 
+/// The conversation of the orchestrator of a project.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Orchestrator {
+    /// The plugin `refresh` asks for it with `kea settings get`.
+    pub refresh_at: RefreshAt,
+}
+
+/// How full a conversation gets before a fresh one takes its place.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "orchestrator.refresh_at must be a number from 5 to 95, or \"off\""
+)]
+pub enum RefreshAt {
+    Percent(f64),
+    Never(Never),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Never {
+    Off,
+}
+
+impl Default for RefreshAt {
+    fn default() -> RefreshAt {
+        RefreshAt::Percent(60.0)
+    }
+}
+
 /// What the box for a new project begins with: the last choice there. Only words, because a model can be gone, or come
 /// from another Kea: a word that the box does not know must not make the whole file wrong.
 #[derive(Serialize, Deserialize)]
@@ -213,10 +244,14 @@ pub enum Group {
     Window,
 }
 
+pub const OFF: &str = "off";
+
 /// What a setting can be.
 pub enum Takes {
     /// From the first number to the second. The third one is a step of a button.
     Number(f64, f64, f64),
+    /// The same in percent, or [`OFF`], which comes after the largest number.
+    PercentOrOff(f64, f64, f64),
     Switch,
     One(&'static [&'static str]),
     Fonts,
@@ -366,6 +401,13 @@ pub const ALL: &[Setting] = &[
         )
     },
     setting(
+        "orchestrator.refresh_at",
+        Group::Window,
+        "Refresh the orchestrator at",
+        Takes::PercentOrOff(5.0, 95.0, 5.0),
+        "How full the conversation of an orchestrator on this machine gets before a fresh one takes its place by itself. Needs the plugin 'refresh', and Claude Code",
+    ),
+    setting(
         "project_folder",
         Group::Window,
         "Folder for new projects",
@@ -400,6 +442,9 @@ impl fmt::Display for Takes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Takes::Number(least, most, _) => write!(f, "a number from {least} to {most}"),
+            Takes::PercentOrOff(least, most, _) => {
+                write!(f, "a number from {least} to {most}, or \"{OFF}\"")
+            }
             Takes::Switch => write!(f, "true or false"),
             Takes::One(names) => write!(f, "one of {}", names.join(", ")),
             Takes::Fonts => write!(f, "a font, or several with commas between them"),
@@ -419,6 +464,9 @@ impl Takes {
             Takes::Number(least, most, _) => {
                 (value.as_f64()).is_some_and(|n| (*least..=*most).contains(&n))
             }
+            Takes::PercentOrOff(least, most, _) => {
+                value == OFF || (value.as_f64()).is_some_and(|n| (*least..=*most).contains(&n))
+            }
             Takes::Fonts => value.as_str().is_some_and(|names| !names.trim().is_empty()),
             Takes::Theme => value.as_str().is_some_and(|name| check_name(name).is_ok()),
             Takes::Folder => (value.as_str())
@@ -431,7 +479,8 @@ impl Takes {
     /// What the word of a command means. `None`: it cannot be this.
     fn read(&self, word: &str) -> Option<Value> {
         let value = match self {
-            Takes::Number(..) => Value::from(word.parse::<f64>().ok()?),
+            Takes::PercentOrOff(..) if word == OFF => Value::from(OFF),
+            Takes::Number(..) | Takes::PercentOrOff(..) => Value::from(word.parse::<f64>().ok()?),
             Takes::Switch => Value::from(word.parse::<bool>().ok()?),
             Takes::One(names) => Value::from(*names.iter().find(|name| **name == word)?),
             Takes::Last(names) if !names.is_empty() && !names.contains(&word) => return None,

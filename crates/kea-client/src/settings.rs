@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Profile;
 use crate::look::{
-    self, Bar, Claude, CurrentLine, Cursor, Font, NewProject, Pi, ReduceMotion, Scroll, Setting,
-    Terminal, UiFont,
+    self, Bar, Claude, CurrentLine, Cursor, Font, NewProject, Orchestrator, Pi, ReduceMotion,
+    Scroll, Setting, Terminal, UiFont,
 };
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
@@ -44,6 +44,7 @@ pub struct Settings {
     pub scroll: Scroll,
     pub claude: Claude,
     pub pi: Pi,
+    pub orchestrator: Orchestrator,
     pub new_project: NewProject,
     /// Kea has none any more. A file that still names it stays right.
     #[serde(skip_serializing)]
@@ -74,6 +75,7 @@ impl Default for Settings {
             scroll: Scroll::default(),
             claude: Claude::default(),
             pi: Pi::default(),
+            orchestrator: Orchestrator::default(),
             new_project: NewProject::default(),
             machines: BTreeMap::new(),
             env: Table::new(),
@@ -573,6 +575,14 @@ mod tests {
             ("line_height = '2'", "line 1: expected a number"),
             ("font = 14", "line 1: expected a table"),
             (
+                "[orchestrator]\nrefresh_at = 4",
+                "line 2: orchestrator.refresh_at must be a number from 5 to 95, or \"off\"",
+            ),
+            (
+                "[orchestrator]\nrefresh_at = 'never'",
+                "line 2: orchestrator.refresh_at must be a number from 5 to 95, or \"off\"",
+            ),
+            (
                 "ui_font.size = 19",
                 "line 1: ui_font.size must be a number from 6 to 18",
             ),
@@ -582,6 +592,10 @@ mod tests {
             let why = read(text).err().unwrap_or_else(|| panic!("{text}"));
             assert!(why.starts_with(says), "{text}: {why}");
         }
+        let off = Setting::named("orchestrator.refresh_at")
+            .unwrap()
+            .put("", "off");
+        assert_eq!(off.unwrap(), "[orchestrator]\nrefresh_at = \"off\"\n");
         // A model that is gone is no fault of the file.
         let gone = "[new_project]\nagent = 'gone'\nclaude_model = 'gone'\npi_model = ''";
         assert_eq!(read(gone).unwrap().new_project.claude_model, "gone");

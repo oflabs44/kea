@@ -20,7 +20,7 @@ use kea_protocol::frame::{self, TooLong};
 use kea_protocol::hello::{Agreement, Hello, MachineId, Role};
 use kea_protocol::rpc::{Reason, Refused};
 use kea_protocol::state::{
-    Notification, PaneId, PaneStatus, Position, Project, ProjectId, TabId, Task, There,
+    Notification, PaneId, PaneStatus, Position, Project, ProjectId, Task, There,
 };
 use kea_protocol::worker::{Done, Size};
 use serde::Serialize;
@@ -96,8 +96,8 @@ struct Connection {
     stage: Stage,
     subscription: Subscription,
     revisions: watch::Receiver<u64>,
-    /// The tabs that windows go to, each with its client.
-    tabs: broadcast::Receiver<(u64, TabId)>,
+    /// What commands want of windows, each with its client.
+    tells: broadcast::Receiver<(u64, Event)>,
     turns: broadcast::Receiver<Turn>,
     slow: Slow,
     /// The commands that only wait. They end with this.
@@ -306,7 +306,7 @@ async fn run(core: Arc<Core>, stream: UnixStream, caller: Caller, unnamed: Optio
         },
         waits: JoinSet::new(),
         revisions: core.revisions(),
-        tabs: core.tabs_to_show(),
+        tells: core.told_windows(),
         turns: core.turns(),
         id: core.clients.fetch_add(1, Ordering::Relaxed),
         caller,
@@ -441,7 +441,7 @@ impl Connection {
             let Connection {
                 core,
                 id: own,
-                tabs,
+                tells,
                 turns,
                 reader,
                 buffer,
@@ -481,9 +481,9 @@ impl Connection {
                     self.tell_changes()?;
                     continue;
                 }
-                shown = tabs.recv() => {
-                    if let Ok((client, tab)) = shown && client == *own {
-                        self.write(Event::Shows { tab }.encode())?;
+                told = tells.recv() => {
+                    if let Ok((client, event)) = told && client == *own {
+                        self.write(event.encode())?;
                     }
                     continue;
                 }

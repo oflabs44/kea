@@ -50,6 +50,7 @@ use crate::editor::{Editor, Spot};
 use crate::folders::{self, Folders, PickedFor};
 use crate::follow::{self, Kept};
 use crate::footer::{self, Says};
+use crate::gallery::Gallery;
 use crate::ground;
 use crate::keys::{Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
@@ -72,7 +73,7 @@ use crate::shortcuts::{self, InList, Keys, Read, Runs};
 use crate::sidebar::{self, Block, HeldOver, Landing, Shimmer, Sidebar, Standing, Waiting};
 use crate::tasks::Tasks;
 use crate::team::{self, LEAD};
-use crate::terminal::{Mouse, Shows, Terminal};
+use crate::terminal::{Mouse, Shows, Terminal, Took};
 use crate::theme::{FONTS, Theme, look};
 use crate::tools::{self, Names, Tool};
 use crate::view::{View, Where, in_pane};
@@ -251,7 +252,7 @@ pub struct Window {
     moving: Moving,
     pub renamed: Renamed,
     /// The panes of the tab that have a terminal or an editor.
-    running: Vec<Running>,
+    pub running: Vec<Running>,
     /// Those that this window showed, also in other tabs.
     pub views: Vec<View>,
     /// For a view that has none any more.
@@ -465,6 +466,8 @@ pub enum Hears {
     NewProject(Box<NewProject>),
     /// The question before something closes for good, over the window too.
     Closing(Box<closing::Asks>),
+    /// An image of a pane, large over the window.
+    Gallery(Box<Gallery>),
 }
 
 /// The border that a person moves. The window draws it where it will be, and the server hears of it
@@ -717,6 +720,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         }
     }
     is_new |= s.goes(tx);
+    is_new |= s.look_at_gallery(now, tx);
     is_new |= s.peek.look(now, |row| about::read(&s.machines, row));
     is_new |= s.open_question(tx);
     is_new |= s.take_search(now, tx);
@@ -980,6 +984,13 @@ fn view(s: &Window, cx: &mut Cx<Window>) -> El {
         Hears::Panel(panel) => Some(panel.view((w, h), &theme.on(&theme.grounds.floats))),
         Hears::NewProject(dialog) => Some(dialog.view((w, h), s)),
         Hears::Closing(asks) => Some(asks.view((w, h), theme)),
+        Hears::Gallery(gallery) => {
+            let (scale, trailing) = (
+                s.size.map_or(1.0, |(_, scale)| scale),
+                cx.chrome_insets().trailing,
+            );
+            Some(gallery.view((w, h), scale, trailing, cx.is_reduced_motion(), theme))
+        }
     };
     let own = &s.said;
     // Not over the cards of the pane in the same corner.
@@ -1196,6 +1207,10 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         // The system still gets its own, such as Cmd+Q.
         return !event.mods.logo;
     }
+    if matches!(s.hears, Hears::Gallery(_)) {
+        s.key_in_gallery(event, tx);
+        return !event.mods.logo;
+    }
     let press = Press {
         event,
         is_repeat: tx.key_repeat(),
@@ -1222,7 +1237,8 @@ fn on_key(s: &mut Window, event: &KeyEvent, tx: &mut Tx) -> bool {
         | Hears::Comment(_)
         | Hears::Field(..)
         | Hears::NewProject(_)
-        | Hears::Closing(_) => Leader::Off,
+        | Hears::Closing(_)
+        | Hears::Gallery(_) => Leader::Off,
     };
     let (leader, then) = leader.press(press, &s.shortcuts.now);
     // Only the keys of the window close the panel. The others are for its text field, as for that of a name.
@@ -1382,7 +1398,7 @@ impl Window {
     }
 
     /// The same as its ID.
-    fn at(&self) -> Option<On<TabId>> {
+    pub fn at(&self) -> Option<On<TabId>> {
         self.tab().map(|tab| self.shown.machine().on(tab.id))
     }
 
@@ -2047,7 +2063,8 @@ impl Window {
             | Hears::Comment(_)
             | Hears::Field(..)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         };
         let colours = looks_at.unwrap_or(&self.colours.now);
         let is_new = *colours != self.theme.colours;
@@ -2187,7 +2204,8 @@ impl Window {
             | Hears::Comment(_)
             | Hears::Field(..)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => {}
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => {}
         }
     }
 
@@ -2709,8 +2727,10 @@ impl Window {
             return;
         }
         // What is typed while the box is open is for nobody else.
-        if matches!(self.hears, Hears::NewProject(_) | Hears::Closing(_))
-            && !matches!(did, Did::Chose(_))
+        if matches!(
+            self.hears,
+            Hears::NewProject(_) | Hears::Closing(_) | Hears::Gallery(_)
+        ) && !matches!(did, Did::Chose(_))
         {
             return;
         }
@@ -3118,6 +3138,7 @@ impl Window {
                 | Hears::Field(..)
                 | Hears::NewProject(_)
                 | Hears::Closing(_)
+                | Hears::Gallery(_)
         ) {
             return true;
         }
@@ -3255,7 +3276,8 @@ impl Window {
             | Hears::Comment(_)
             | Hears::Field(..)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -3325,7 +3347,8 @@ impl Window {
             | Hears::Comment(_)
             | Hears::Field(..)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -3475,7 +3498,8 @@ impl Window {
             | Hears::Comment(_)
             | Hears::Field(..)
             | Hears::NewProject(_)
-            | Hears::Closing(_) => None,
+            | Hears::Closing(_)
+            | Hears::Gallery(_) => None,
         }
     }
 
@@ -4637,11 +4661,15 @@ impl Window {
         let Some(What::Terminal(terminal)) = self.what(pane) else {
             return;
         };
-        let (step, text) = terminal.drag(&mouse, cell, now);
-        if let Some(text) = text {
-            tx.copy(text.clone());
-            // Where the system has such a clipboard, as on Linux. The middle button pastes it.
-            tx.offer_primary_selection(move |_: &Window| text.clone());
+        let (step, took) = terminal.drag(&mouse, cell, now);
+        match took {
+            Some(Took::Text(text)) => {
+                tx.copy(text.clone());
+                // Where the system has such a clipboard, as on Linux. The middle button pastes it.
+                tx.offer_primary_selection(move |_: &Window| text.clone());
+            }
+            Some(Took::Image(name)) if !drag.cancelled() => self.open_image(pane, name, now),
+            Some(Took::Image(_)) | None => {}
         }
         if let Some(next) = step.next {
             tx.wake_at(next);
@@ -5734,6 +5762,81 @@ pub mod tests {
     }
 
     #[test]
+    fn a_click_on_an_image_opens_it_and_a_drag_there_is_for_the_program() {
+        let mut fake = Fake::new(1, pane(1));
+        let one = HERE.on(PaneId(1));
+        let Some(What::Terminal(terminal)) = fake.window.state.what(one) else {
+            panic!("no terminal");
+        };
+        // The program has the mouse, and shows a red pixel over the whole pane.
+        terminal.has_cells();
+        terminal.writes(
+            "\x1b[?1002h\x1b[?1006h\x1b[H\x1b_Ga=T,q=2,f=32,s=1,v=1,c=60,r=20;/wAA/w==\x1b\\",
+        );
+        fake.frame();
+        fake.frame();
+        fake.heard();
+        let red = kea_term::Image {
+            width: 1,
+            height: 1,
+            rgba: vec![255, 0, 0, 255],
+        };
+        let red = red.name().to_string();
+        let says = |fake: &Fake| {
+            let all = fake.window.elements().into_iter();
+            let mut labels = all.filter(|one| !one.exiting).filter_map(|one| one.label);
+            labels.find(|label| label.starts_with("Image"))
+        };
+        let at = (150.0, 150.0);
+        fake.mouse(at, at);
+        assert_eq!(fake.called(), [("image.list", json!({ "pane": 1 }))]);
+        assert_eq!(says(&fake).as_deref(), Some("Image"));
+        let beside =
+            |n: u64, name: &str| json!({ "number": n, "image": name, "width": 1, "height": 1 });
+        let all = [
+            beside(1, &"1".repeat(32)),
+            beside(2, &red),
+            beside(3, &"3".repeat(32)),
+        ];
+        fake.did(json!({ "images": all }));
+        assert_eq!(says(&fake).as_deref(), Some("Image 2 of 3"));
+        // At the end, it stays there.
+        for (key, shown) in [
+            (rune::Key::Right, "Image 3 of 3"),
+            (rune::Key::Right, "Image 3 of 3"),
+            (rune::Key::Left, "Image 2 of 3"),
+        ] {
+            fake.system_key(key);
+            assert_eq!(says(&fake).as_deref(), Some(shown));
+        }
+        fake.press("Previous image");
+        assert_eq!(says(&fake).as_deref(), Some("Image 1 of 3"));
+        fake.writes("ls");
+        fake.types("ls");
+        fake.system_key(rune::Key::Escape);
+        assert_eq!(says(&fake), None);
+        assert_eq!(fake.typed_into(), [0; 0], "the program heard nothing");
+        // Beside the image, a click closes it too. Not the second half of a double click.
+        fake.mouse(at, at);
+        let corner = (10.0, 640.0);
+        fake.mouse(corner, corner);
+        assert!(says(&fake).is_some());
+        fake.waits_for(choice::UNREAD);
+        fake.mouse(corner, corner);
+        assert_eq!(says(&fake), None);
+        fake.types("a");
+        assert_eq!(fake.typed_into(), [1]);
+
+        fake.mouse(at, (300.0, 150.0));
+        assert_eq!(says(&fake), None);
+        let heard = fake.heard().remove(0).2;
+        let events: Vec<_> = heard.split('\x1b').skip(1).collect();
+        assert_eq!(events.len(), 3, "a press, a move, and a release: {heard:?}");
+        assert!(events[0].starts_with("[<0;") && events[0].ends_with('M'));
+        assert!(events[2].ends_with('m'));
+    }
+
+    #[test]
     fn shift_scrolls_a_terminal_back_as_fast_as_the_wheel_alone() {
         let mut fake = Fake::new(1, nested());
         fake.window.state.settings.now.scroll.sensitivity = 3.0;
@@ -6109,6 +6212,49 @@ export const render = () => <><Field name="find" onEnter={() => { call("add", { 
         fake.presses("j");
         assert_eq!(fake.window.state.views[0].spot(), 1);
         assert!(matches!(fake.window.state.hears, Hears::Leader(_)));
+    }
+
+    #[test]
+    fn a_text_area_in_a_view_takes_lines_and_submits_them_all() {
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        let code = r##"import { call, field, Markdown, TextArea } from "@kea/view";
+let open = false;
+export const save = () => ({ open });
+export const restore = (old) => { open = old.open; };
+export const render = () => <><box w={300} h={20} onPress={() => { open = true; }} />
+{open && <TextArea name="review" autoFocus onSubmit={() => call("send", { text: field("review") })} />}
+<Markdown>{"# Head\n\n- [x] done"}</Markdown></>;"##;
+        let gives = |load: u64| json!({"plugin": "pulls", "load": load, "kept": 0, "state": "null", "code": code});
+        fake.did(gives(7));
+        fake.frame();
+        fake.presses("k");
+        fake.gets(rune::Key::Enter, false);
+        // The press opened it, and it has the keys by itself.
+        fake.frame();
+        fake.writes("a");
+        fake.system_key(rune::Key::Enter);
+        fake.writes("b");
+        fake.frame();
+        let words = "review: [a\nb]\n# Head\n\n- [x] done";
+        assert_eq!(told_words(&mut fake).unwrap()["words"], words);
+
+        // A new version of the view takes nothing of it away.
+        has_view(&mut fake, 8, 0);
+        fake.did(gives(8));
+        fake.frame();
+        fake.writes("c");
+        fake.window.key(KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::NONE
+            },
+        });
+        fake.frame();
+        let called = fake.called();
+        let pressed = called.iter().find(|(name, _)| *name == "plugin.press");
+        assert_eq!(pressed.unwrap().1["args"], "{\"text\":\"a\\nbc\"}");
     }
 
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
@@ -8325,7 +8471,8 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
                 | Hears::Comment(_)
                 | Hears::Field(..)
                 | Hears::NewProject(_)
-                | Hears::Closing(_) => None,
+                | Hears::Closing(_)
+                | Hears::Gallery(_) => None,
             }
         }
     }

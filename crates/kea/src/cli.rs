@@ -15,9 +15,9 @@ use kea_client::words::{
 use kea_client::{
     Agent, AgentRole, Axis, Called, Command, Connection, Contact, Content, Diagnosis, Doubt,
     Editor, EditorView, Error, Exit, Field, Harness, Helps, Holds, Kind, Layout, Life, Link,
-    Machine, Need, Owner, Pane, PaneId, PaneName, PickRow, Places, Plugin, PluginState, Profile,
-    ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection, Severity,
-    Spot, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
+    Machine, Need, Owner, Pane, PaneId, PaneImage, PaneName, PickRow, Places, Plugin, PluginState,
+    Profile, ProgramStatus, Project, Reason, Refused, Role, ScreenState, Selected, Selection,
+    Severity, Spot, Start, Status, Terminal, Text, There, Truth, Worker, WorkerState,
 };
 use kea_server::{Begun, Outcome, turns_or_hides};
 use serde_json::{Map, Value, json};
@@ -1442,6 +1442,9 @@ fn show_result(text: &mut String, command: &Command, mut result: Map<String, Val
             (Kind::List(kind), Some(value)) if **kind == Kind::Conversation => {
                 (serde_json::from_value(value.clone()).ok()).map(crate::conversation::list)
             }
+            (Kind::List(kind), Some(value)) if **kind == Kind::Image => {
+                serde_json::from_value(value.clone()).ok().map(images)
+            }
             (Kind::Task, Some(value)) => {
                 let task = serde_json::from_value(value.clone()).ok();
                 let thread = crate::tasks::Thread {
@@ -1771,6 +1774,18 @@ fn workers(workers: Vec<Worker>) -> String {
 }
 
 /// One line for each pane whose program has a status.
+fn images(images: Vec<PaneImage>) -> String {
+    if images.is_empty() {
+        return "No images.\n".to_owned();
+    }
+    let mut rows = vec![["NUMBER", "WIDTH", "HEIGHT"].map(str::to_owned)];
+    let each = images.into_iter();
+    rows.extend(
+        each.map(|one| [one.number, one.width.into(), one.height.into()].map(|n| n.to_string())),
+    );
+    columns(&rows, [Side::Right; 3])
+}
+
 fn agents(agents: Vec<Agent>) -> String {
     if agents.is_empty() {
         return "No agents.\n".to_owned();

@@ -340,14 +340,18 @@ fn the_command_of_a_task_that_waits_has_the_level_of_its_pane() {
     assert!(said.contains(r#""reason":"not_allowed""#), "{said}");
 }
 
-/// A client as a pane of another machine is one, at the level `message`.
+/// A client as one of another machine, in no pane there.
 pub fn far_client(server: &Server) -> (Client, &'static str) {
+    far_client_in(server, None)
+}
+
+pub fn far_client_in(server: &Server, pane: Option<PaneId>) -> (Client, &'static str) {
     let id = "0123456789abcdef0123456789abcdef";
     let mut client = server.client();
     let there = There {
         machine: id.to_owned().try_into().unwrap(),
         host: "mac".to_owned(),
-        pane: None,
+        pane,
         name: None,
         app: None,
         project: None,

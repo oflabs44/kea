@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kea_protocol::rpc::Reason;
+use kea_protocol::state::PaneId;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, Way, copy_program, eventually};
@@ -858,28 +859,92 @@ fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
     assert_eq!(told, format!("No agent runs in pane {pane} any more"));
 }
 
+/// A shell that the system shows as `claude`, and that says it is one.
+fn claude(home: &Home) -> u64 {
+    let pane = tab(home, DOES);
+    for line in [
+        &*format!("exec /bin/bash -c 'exec -a claude /bin/bash -c \"$0\" claude' '{DOES}'"),
+        r"printf '\033]7501;state=idle:app=claude-code\033\\'",
+    ] {
+        home.run(&["pane", "send", &pane.to_string(), line, "--enter"]);
+    }
+    pane
+}
+
+/// It says which conversation it has.
+fn has(home: &Home, pane: &str, id: &str) {
+    let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": id});
+    let line = format!(r#"printf %s '{event}' | "$KEA_BIN" guide resumes"#);
+    home.run(&["pane", "send", pane, &line, "--enter"]);
+    eventually("Kea knows the conversation", || {
+        let again = home.run(&["pane", "again", pane])["command"].to_string();
+        again.contains(&format!("--resume {id}"))
+    });
+}
+
+/// By itself, it runs many times a day on the agent that leads the work. So one end must not be the next beginning.
+#[test]
+fn a_refresh_begins_by_itself_at_the_level_of_the_settings_and_only_the_seat_or_the_person_ends_it()
+{
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let (leads, helps) = (claude(&home), claude(&home));
+    let seat = leads.to_string();
+    has(&home, &seat, "one");
+    home.run(&["pane", "orchestrator", &seat]);
+    for (pane, tokens) in [(leads, "60"), (helps, "90")] {
+        let pane = pane.to_string();
+        home.run(&[
+            "agent", "context", &pane, "--tokens", tokens, "--window", "100",
+        ]);
+    }
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+    let says = || {
+        home.call(&["refresh", "show"])["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // It looks at once when it starts, and then every 20 seconds.
+    let looks_and_says = |what: &str| {
+        home.call(&["plugin", "load", "refresh"]);
+        eventually(what, || says().contains(what));
+    };
+    looks_and_says("waits for a calm moment");
+    assert_eq!(says().lines().count(), 1, "not the helper: {}", says());
+    let footer = || home.call(&["plugin", "list"])["plugins"][0]["footer"].to_string();
+    eventually("the window says it", || {
+        footer().contains("Refreshes when it rests")
+    });
+
+    // A higher level counts for it at once, and then the lower one again.
+    home.run(&["settings", "set", "orchestrator.refresh_at", "65"]);
+    looks_and_says("no refresh");
+    eventually("the window is quiet again", || {
+        !footer().contains("Refresh")
+    });
+    home.run(&["settings", "set", "orchestrator.refresh_at", "60"]);
+    looks_and_says("waits for a calm moment");
+
+    let stop = format!("refresh stop {seat}");
+    let no = asks(&home, helps, "stops", &stop)();
+    assert_eq!(no["error"]["reason"], "plugin", "{no}");
+    assert!(says().contains("waits for a calm moment"));
+    let yes = asks(&home, leads, "stops", &stop)();
+    assert!(yes["text"].as_str().unwrap().contains("stopped"), "{yes}");
+    home.call(&["plugin", "load", "refresh"]);
+    // Longer than its first look.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(says().contains("no refresh"), "{}", says());
+}
+
 /// The old conversation does not know what the other one did, so it must hear that before anybody asks it something.
 #[test]
 fn after_the_way_back_the_old_conversation_first_hears_that_another_one_worked() {
     let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
-    let pane = tab(&home, DOES);
+    let pane = claude(&home);
     let to = pane.to_string();
-    let types = |line: &str| home.run(&["pane", "send", &to, line, "--enter"]);
-    // The system shows it as `claude`.
-    types(&format!(
-        "exec /bin/bash -c 'exec -a claude /bin/bash -c \"$0\" claude' '{DOES}'"
-    ));
-    types(r"printf '\033]7501;state=idle:app=claude\033\\'");
-    let has = |id: &str| {
-        let event = json!({"hook_event_name": "UserPromptSubmit", "session_id": id});
-        types(&format!(
-            r#"printf %s '{event}' | "$KEA_BIN" guide resumes"#
-        ));
-        eventually("Kea knows the conversation", || {
-            let again = home.run(&["pane", "again", &to])["command"].to_string();
-            again.contains(&format!("--resume {id}"))
-        });
-    };
+    let has = |id: &str| has(&home, &to, id);
     has("new");
     asks(
         &home,
@@ -1990,6 +2055,46 @@ esac
         .fails(&["pane", "capture", &other, "--picture", "page.png"])
         .2;
     assert!(why.contains("only a view"), "{why}");
+}
+
+/// A plugin can ask who calls, and it does not depend on what the caller says.
+#[test]
+fn a_plugin_hears_the_pane_of_the_caller() {
+    let (home, server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let code = "export const who = (_, { from }) => from;";
+    home.call(&["plugin", "add", &write(&home, "tool", &["who"], code)]);
+    let is =
+        |answer: &Value| serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap();
+    assert_eq!(is(&home.call(&["tool", "who"])), json!({}));
+    let pane = tab(&home, DOES);
+    let own = asks(&home, pane, "who", "tool who")();
+    assert_eq!(is(&own), json!({"pane": pane}));
+    for (there, says) in [
+        (Some(PaneId(9)), json!({"pane": 9, "far": true})),
+        (None, json!({})),
+    ] {
+        let (mut client, _) = crate::machines::far_client_in(&server, there);
+        let said = client.call("tool.who", json!({})).unwrap().result;
+        assert_eq!(is(&json!(said)), says);
+    }
+}
+
+/// Such as by the system, when memory is short. One that is broken would only end again and again.
+#[test]
+fn a_plugin_that_ran_well_starts_again_when_its_process_ends() {
+    let home = home_with_node();
+    let _server = home.serve();
+    let code = "export const run = () => 'fine';\nexport const dies = () => process.exit(1);";
+    home.call(&[
+        "plugin",
+        "add",
+        &write(&home, "tool", &["run", "dies"], code),
+    ]);
+    std::thread::sleep(Duration::from_secs(61));
+    home.fails(&["tool", "dies"]);
+    assert_eq!(home.call(&["tool", "run"])["text"], "fine");
+    home.fails(&["tool", "dies"]);
+    assert_eq!(state(&home, "tool")["state"], "broken");
 }
 
 /// The machine of the test is also the other one.

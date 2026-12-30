@@ -87,6 +87,11 @@ link = true
 # start of Pi: one that runs goes on as before.
 link = true
 
+[orchestrator]
+# How full the conversation of an orchestrator gets, in percent (5 to 95), before a fresh one takes its place by itself,
+# or "off". For the orchestrators on this machine. It needs the plugin `refresh`: see docs/plugins.md.
+refresh_at = 60
+
 [new_project]
 # What the box "New project" begins with. The window writes your last choice here when the project is made: the agent
 # ("claude" or "pi"), and for each agent its own model. A word that the box does not know, such as a model

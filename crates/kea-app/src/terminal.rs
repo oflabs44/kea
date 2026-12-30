@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use kea_client::{PaneId, Size};
 use kea_term::{
-    Cell, Copied, CursorShape, MouseAction, MouseButton, MouseEvent, Piece, Rgb, WheelTo,
+    Cell, Copied, CursorShape, MouseAction, MouseButton, MouseEvent, Name, Piece, Rgb, WheelTo,
 };
 use rune::{
-    Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape, TextStyle, WheelEvent, el,
-    grid, text,
+    Cursor as Pointer, Drag, El, GesturePhase, GridRow, Mods, Phase, PointerButton, Shape,
+    TextStyle, WheelEvent, el, grid, text,
 };
 
 use crate::draw::{self, Cursor, Look, Selected, rgb};
@@ -55,12 +55,24 @@ pub struct Terminal {
 }
 
 /// A button of the mouse that went down in the pane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum Button {
     /// None, or it is for Kea, which selects with it ([`Shown::held`]).
     Kea,
     /// It is down, and the program heard of it. So it hears of all until it is up, also outside the pane.
     Program(MouseButton),
+    /// It went down on this image, and nobody heard of it. When the mouse moves, the press is given on, as if there were
+    /// no image. Else the image opens when the button is up.
+    Image(Name, Mouse),
+}
+
+/// What somebody took with the mouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Took {
+    /// They selected it.
+    Text(String),
+    /// They clicked on it.
+    Image(Name),
 }
 
 /// The wheel or the trackpad over the pane.
@@ -112,6 +124,8 @@ struct Drawn {
     glide: Glide<Row>,
     /// [`Shows::rest`]. The mouse is on what one sees.
     rest: f32,
+    /// The images, from the first cell of the grid: [`image::Drawn::places`].
+    images: Vec<(Name, [f32; 4])>,
 }
 
 #[derive(Clone)]
@@ -126,6 +140,7 @@ struct Row {
 type Marks = (Option<Cursor>, Option<Selected>);
 
 /// A button on the pane, in points from its corner.
+#[derive(Debug, Clone, Copy)]
 pub struct Mouse {
     pub phase: Phase,
     pub button: PointerButton,
@@ -249,7 +264,20 @@ impl Terminal {
         let mut shown = self.pane.shown();
         shown.contact = Contact::Showing;
         shown.read(output.as_bytes()).unwrap();
+        image::look(&shown.screen).unwrap();
         shown.is_new = true;
+    }
+
+    /// Its cells have 10 by 20 pixels. Without them, no image has a size.
+    #[cfg(test)]
+    pub fn has_cells(&self) {
+        let size = Size {
+            cols: 80.try_into().unwrap(),
+            rows: 24.try_into().unwrap(),
+            cell_width: 10,
+            cell_height: 20,
+        };
+        self.pane.shown().resize(size).unwrap();
     }
 
     /// What [`Screen::folder`] says.
@@ -329,6 +357,11 @@ impl Terminal {
     /// What is selected.
     pub fn selected(&self) -> Option<String> {
         self.pane.shown().selected().ok().flatten()
+    }
+
+    /// For the large view over the window: the images that it does not have.
+    pub fn ask_large(&self, names: Vec<Name>) {
+        self.pane.ask_large(names);
     }
 
     /// Takes what the program copied since the last time.
@@ -422,7 +455,7 @@ impl Terminal {
                 self.button = Button::Program(button);
                 MouseAction::Press(button)
             }
-            (_, Button::Kea) => return false,
+            (_, Button::Kea | Button::Image(..)) => return false,
             (Phase::Move, Button::Program(button)) => MouseAction::Move(Some(button)),
             (Phase::Up, Button::Program(button)) => {
                 self.button = Button::Kea;
@@ -433,9 +466,53 @@ impl Terminal {
         true
     }
 
-    /// A button. `cell`: the size of one. Also gives what somebody selected, when the button is up.
-    pub fn drag(&mut self, mouse: &Mouse, cell: (f32, f32), now: f64) -> (Step, Option<String>) {
+    /// A button. `cell`: the size of one. Also gives what somebody took with it, when it is up.
+    pub fn drag(&mut self, mouse: &Mouse, cell: (f32, f32), now: f64) -> (Step, Option<Took>) {
         self.cell = cell;
+        if mouse.phase == Phase::Down
+            && mouse.button == PointerButton::Primary
+            && !mouse.has_shift
+            && let Some(name) = self.image_at(mouse.at)
+        {
+            self.button = Button::Image(name, *mouse);
+            return (Step::default(), None);
+        }
+        if let Button::Image(name, press) = self.button {
+            let moved = (mouse.at.0 - press.at.0).hypot(mouse.at.1 - press.at.1);
+            match mouse.phase {
+                Phase::Move if moved < CLICK => return (Step::default(), None),
+                Phase::Up if moved < CLICK => {
+                    self.button = Button::Kea;
+                    self.pane.shown().unselect();
+                    let step = Step {
+                        changed: true,
+                        ..Step::default()
+                    };
+                    return (step, Some(Took::Image(name)));
+                }
+                Phase::Move | Phase::Up => _ = self.drag_text(&press, now),
+                Phase::Down => {}
+            }
+        }
+        let (step, text) = self.drag_text(mouse, now);
+        (step, text.map(Took::Text))
+    }
+
+    /// The image under the mouse, as it was drawn last.
+    fn image_at(&self, (x, y): (f32, f32)) -> Option<Name> {
+        let ((left, top), (w, h)) = (self.corner(), self.cell);
+        let drawn = self.drawn.borrow();
+        let (x, y) = ((x - left) / w, (y - top) / h - drawn.glide.behind() as f32);
+        let mut images = drawn.images.iter().rev();
+        images
+            .find(|(_, [left, top, wide, high])| {
+                (*left..left + wide).contains(&x) && (*top..top + high).contains(&y)
+            })
+            .map(|(name, _)| *name)
+    }
+
+    /// A button for the program, or for what somebody selects.
+    fn drag_text(&mut self, mouse: &Mouse, now: f64) -> (Step, Option<String>) {
         if self.give(mouse) {
             let changed = mouse.phase == Phase::Down;
             return (
@@ -726,8 +803,18 @@ impl Terminal {
         } = drawn.seen;
         let line = line - above.len() as i64;
         let pieces = above.iter().chain(&drawn.rows).chain(below.iter());
+        let left = ROOM[3];
         let images = image::draw(pieces.map(|row| &row.pieces[..]), look.cell);
         self.pane.ask_images(images.missing);
+        // For the mouse, from the grid and not from the rows above it.
+        let places = images.places.into_iter();
+        let places = places.map(|(name, [x, y, w, h])| (name, [x, y - f32::from(from), w, h]));
+        drawn.images = places.collect();
+        let pressable = drawn.images.iter().map(|(_, [x, y, wide, high])| {
+            let zone = el().size(wide * w, high * h).cursor(Pointer::Pointer);
+            zone.absolute(left + x * w, (y + first as f32) * h)
+        });
+        let pressable: Vec<_> = pressable.collect();
         let rows = above.iter_mut().chain(&mut drawn.rows).chain(below);
         let rows = rows.zip(0u16..).map(|(row, y)| {
             let cursor = cursor
@@ -758,7 +845,7 @@ impl Terminal {
             }
         });
         let mut cells = grid(cols, w, h, rows.collect()).color(rgb(theme.ink));
-        let (left, top) = (ROOM[3], ROOM[0] + shows.rest);
+        let top = ROOM[0] + shows.rest;
         let y = (first - i64::from(from)) as f32 * h;
         let mut composed = None;
         if let Some(c) = cursor.filter(|_| shows.has_keys) {
@@ -775,7 +862,8 @@ impl Terminal {
                         .live_offset(offset)
                         .children(layer(images.below, left, y))
                         .child(cells.absolute(left, y))
-                        .children(layer(images.above, left, y)),
+                        .children(layer(images.above, left, y))
+                        .children(pressable),
                 ),
             )
             .children(composed)
@@ -1193,7 +1281,10 @@ mod tests {
             clicks,
             has_shift: shift,
         };
-        back.terminal.drag(&mouse, (10.0, HEIGHT), back.now).1
+        match back.terminal.drag(&mouse, (10.0, HEIGHT), back.now).1? {
+            Took::Text(text) => Some(text),
+            Took::Image(name) => panic!("no image {name:?}"),
+        }
     }
 
     fn drags(

@@ -13,20 +13,21 @@ pub use process::run;
 use process::{Answer as Reply, Ask, Job, Runner, add};
 mod still;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use kea_client::{Content, Layout, PaneId, PluginView};
 use kea_term::harmless;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, memo, text};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use diff::{Holds, Keys};
 use draw::{Drawing, key_of};
 pub use engine::check;
 use engine::{Call, Engine};
 use hover::{Hovers, Over};
-use parts::{Does, Event, Part, Texts, any, spots, words};
+use parts::{Does, Event, Part, Texts, any, comes_for_keys, spots, words};
 use picture::{Picture, Pictures};
 pub use still::still;
 
@@ -46,6 +47,8 @@ use crate::window::{Hears, Which, Window};
 const MOST_WORDS: usize = 256 << 10;
 /// In one field, in characters.
 const MOST_TYPED: usize = 10_000;
+/// In a text area: as much as one text of a view, so that it can be shown.
+const MOST_WRITTEN: usize = 20_000;
 /// A view that gives new names to its fields again and again keeps only those that show.
 const MOST_FIELDS: usize = 200;
 /// So many programs of one load can end with no draw between. Then only a new load starts one.
@@ -94,8 +97,19 @@ pub struct View {
     diff: Option<diff::Shown>,
     /// The room of it, in points.
     diff_width: f32,
+    widths: Rc<Widths>,
+    /// A field that came with `autoFocus`, until the window looked at it.
+    wants_keys: Option<String>,
     /// What the server knows of it.
     told: Map<String, Value>,
+}
+
+/// The width that each Markdown got. Its text is laid out for one, which only the layout knows.
+#[derive(Default)]
+pub struct Widths {
+    of: RefCell<HashMap<String, f32>>,
+    /// Goes up with each new width, so that Rune draws again.
+    changes: Cell<u64>,
 }
 
 /// Whether one sees the spot that the keys are on. The first key only shows it, so that Enter does nothing unseen, and
@@ -188,6 +202,8 @@ impl View {
             pictures: Pictures::new(),
             diff: None,
             diff_width: 0.0,
+            widths: Rc::default(),
+            wants_keys: None,
             told: Map::new(),
         }
     }
@@ -439,6 +455,7 @@ impl View {
                 }
                 self.ends = 0;
                 *numbers += 1;
+                self.wants_keys = comes_for_keys(self.parts(), &parts);
                 self.shows = Shows::Drawn(Drawn {
                     parts,
                     number: *numbers,
@@ -468,7 +485,9 @@ impl View {
                             if typed.text != texts.get(&name).map_or("", String::as_str) {
                                 continue;
                             }
-                            let text: String = safe(&text).chars().take(MOST_TYPED).collect();
+                            // A field of one line that shows it takes the line breaks away (`keep_fields`).
+                            let text: String =
+                                safe_lines(&text).chars().take(MOST_WRITTEN).collect();
                             let end = text.len();
                             let focused = typed.focused;
                             *typed = TextEdit::new(&text);
@@ -486,16 +505,23 @@ impl View {
     fn keep_fields(&mut self) {
         let spots = spots(self.parts());
         let shown = spots.iter().filter_map(|spot| match spot.does {
-            Does::Types(name) => Some(name.to_owned()),
+            Does::Types { name, lines } => Some((name.to_owned(), lines)),
             Does::Nothing | Does::Press(_) => None,
         });
         let shown: Vec<_> = shown.collect();
         if self.fields.len() > MOST_FIELDS {
-            self.fields.retain(|name, _| shown.contains(name));
+            self.fields
+                .retain(|name, _| shown.iter().any(|(shown, _)| shown == name));
         }
-        for name in shown {
+        for (name, lines) in shown {
             self.texts.entry(name.clone()).or_default();
-            self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+            let typed = self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+            // `setField` can give a text before the view shows which kind of field it is.
+            if !lines && (typed.text.contains('\n') || typed.text.chars().count() > MOST_TYPED) {
+                let text: String = safe(&typed.text).chars().take(MOST_TYPED).collect();
+                *typed = TextEdit::new(&text);
+                typed.set_selection(text.len(), text.len());
+            }
         }
     }
 
@@ -615,7 +641,16 @@ impl View {
             self.writes.get()
         });
         let lines = diff.map(diff::Shown::changes);
-        let version = (drawn.number, at, font, &theme.colours, writes, lines);
+        let widths = self.widths.changes.get();
+        let version = (
+            drawn.number,
+            at,
+            font,
+            &theme.colours,
+            writes,
+            lines,
+            widths,
+        );
         let rows = || {
             let mut drawing = Drawing {
                 pane: self.id,
@@ -623,6 +658,7 @@ impl View {
                 theme,
                 pictures: &self.pictures,
                 typing,
+                widths: &self.widths,
                 count: 0,
                 sides: layout::INNER,
                 diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
@@ -671,6 +707,13 @@ fn key(of: On<Where>) -> String {
         Where::Pane(pane) => format!("view-{}-{}", of.machine.0, pane.0),
         Where::Page(page) => format!("view-{}-{page:?}", of.machine.0),
     }
+}
+
+/// A long one, with its lines, and nothing in it that a program could obey.
+fn safe_lines(text: &str) -> String {
+    let lines = text.split('\n');
+    let lines = lines.map(|line| harmless(&line.replace('\t', "    ")));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// A text of a plugin, on one line, that nothing obeys.
@@ -783,8 +826,28 @@ impl Window {
         }
         self.views = views;
         self.keep_typing();
+        // First, because it knows better where: below the lines that somebody pressed.
         self.open_field(tx);
+        self.give_keys();
         is_new
+    }
+
+    /// Never from somebody who writes, and not to a pane without the keys.
+    fn give_keys(&mut self) {
+        let focus = self.focused_view();
+        let free = matches!(self.hears, Hears::Leader(_));
+        let wants = self.views.iter_mut().find_map(|view| {
+            let name = view.wants_keys.take()?;
+            let is_its = free && focus == Some(view.id) && view.mark != Mark::Lost;
+            is_its.then_some((view.id, name))
+        });
+        let Some((pane, name)) = wants else {
+            return;
+        };
+        self.hear(Hears::Field(pane, name.clone()));
+        if let Some(typed) = self.field_of_view(pane, &name) {
+            typed.focused = true;
+        }
     }
 
     fn shown_views(&self) -> Vec<(On<Where>, String)> {
@@ -915,17 +978,20 @@ impl Window {
         view.goes_to_spot(nth);
         let (press, field) = match spots(view.parts()).get(view.at.0).map(|spot| spot.does) {
             Some(Does::Press(at)) => (Some(at), None),
-            Some(Does::Types(name)) => (None, Some(name.to_owned())),
+            Some(Does::Types { name, lines }) => (None, Some((name.to_owned(), lines))),
             Some(Does::Nothing) | None => (None, None),
         };
         self.click_place(pane, tx);
         if let Some(at) = press {
             self.view_event(pane, at, Value::Null, true, tx);
         }
-        if let Some(name) = field {
+        if let Some((name, lines)) = field {
             self.hear(Hears::Field(pane, name.clone()));
             if let Some(typed) = self.field_of_view(pane, &name) {
-                typed.set_selection(typed.text.len(), typed.text.len());
+                // In a long text, one goes on where one was.
+                if !lines {
+                    typed.set_selection(typed.text.len(), typed.text.len());
+                }
                 typed.focused = true;
             }
         }
@@ -964,7 +1030,8 @@ impl Window {
         let view = self.views.iter_mut().find(|view| view.id == *pane);
         let has_field = |view: &View| {
             let spots = spots(view.parts());
-            spots.iter().any(|spot| spot.does == Does::Types(name))
+            let is_it = |does| matches!(does, Does::Types { name: own, .. } if own == name);
+            spots.iter().any(|spot| is_it(spot.does))
         };
         match view {
             Some(view) if has_field(view) => {

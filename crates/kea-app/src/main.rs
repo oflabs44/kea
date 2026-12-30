@@ -17,6 +17,7 @@ mod files;
 mod folders;
 mod follow;
 mod footer;
+mod gallery;
 mod glide;
 mod ground;
 mod had;
