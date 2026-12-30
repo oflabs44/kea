@@ -627,7 +627,9 @@ impl View {
                             self.failed = None;
                         }
                         self.closes |= did.closes;
-                        self.copies = did.copies.or(self.copies.take());
+                        // It can have words of others, such as the name of a branch.
+                        let copies = did.copies.map(|text| safe_lines(&text));
+                        self.copies = copies.or(self.copies.take());
                         let empty = did.set.iter().filter(|(_, text)| text.is_empty());
                         let took: Texts = empty
                             .filter_map(|(name, _)| Some((name.clone(), texts.get(name)?.clone())))

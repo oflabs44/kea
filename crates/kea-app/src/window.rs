@@ -6440,11 +6440,11 @@ export const render = () => <TextArea name="say" autoFocus onSubmit={send} />;"#
         has(&mut fake, "say: [Two]");
     }
 
-    /// Only a press does it, and the mouse over a part is none.
+    /// Only a press does it, and the mouse over a part is none. Nothing hidden goes with it.
     #[test]
     fn a_press_in_a_view_puts_a_text_into_the_clipboard() {
         let code = r##"import { copy } from "@kea/view";
-export const render = () => <box w={200} h={40} onPress={() => copy("git switch tax")} onHover={() => copy("no")}><text>Copy</text></box>;"##;
+export const render = () => <box w={200} h={40} onPress={() => copy("git switch\u202e tax\x1b")} onHover={() => copy("no")}><text>Copy</text></box>;"##;
         let mut fake = shows_view(code, "null");
         let copied = |fake: &mut Fake| {
             fake.frame();
