@@ -293,9 +293,11 @@ async function load(kea: Kea, pull: string, wants: Part[] | "new", takes = false
 		// Meanwhile a later one can be done, or all is forgotten.
 		if (pulls.get(pull) !== open || number < open.readings.taken) return;
 		open.readings.taken = number;
-		// It goes into another branch now, so its change is another one, also with the same commit.
+		// It can go into another branch now, and then its change is another one, also with the same commit. After the page forgot
+		// the rest, it does not know the branch from before.
 		const own = seen.get(pull);
-		if (own && about && open.about && about.base !== open.about.base) own.base = about.base_commit;
+		const isOther = open.about ? about?.base !== open.about.base : about?.commit === own?.commit;
+		if (own && about && isOther) own.base = about.base_commit;
 		Object.assign(open, {
 			load: { is: "ready" },
 			about,
