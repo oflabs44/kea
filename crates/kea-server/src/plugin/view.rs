@@ -277,20 +277,17 @@ async fn view(core: Arc<Core>, asks: Which) -> Result<Answer<View>, Refusal> {
 
 /// What the plugin keeps in memory only, for whoever asks now. It never goes to another computer.
 fn in_memory(core: &Core, plugin: &str) -> Option<Arc<str>> {
-    let all = core.plugins.all.borrow();
-    let memory = all.get(plugin)?.memory.clone();
-    memory.filter(|_| Caller::there().is_none())
+    memory_of(core, plugin).filter(|_| Caller::is_here())
 }
 
 /// Whether the words of a window can have something that the caller must not get.
 fn hides_memory(core: &Core, plugin: &str) -> bool {
-    Caller::there().is_some() && has_memory(core, plugin)
+    !Caller::is_here() && memory_of(core, plugin).is_some()
 }
 
-fn has_memory(core: &Core, plugin: &str) -> bool {
-    let all = core.plugins.all.borrow();
-    all.get(plugin)
-        .is_some_and(|plugin| plugin.memory.is_some())
+/// Only for the server itself.
+fn memory_of(core: &Core, plugin: &str) -> Option<Arc<str>> {
+    core.plugins.all.borrow().get(plugin)?.memory.clone()
 }
 
 /// What the server says of a view that cannot be drawn with what is in memory. The words of the error can have a part of
@@ -411,14 +408,14 @@ async fn shows(core: Arc<Core>, args: Showed) -> Result<Answer<Nothing>, Refusal
         }
     };
     if let Says::Wrong(why) = &says {
-        let why = match has_memory(&core, &plugin) {
+        let why = match memory_of(&core, &plugin).is_some() {
             true => only_place(why),
             false => harmless(why),
         };
         core.plugins.fails_by_itself(&plugin, args.load, why);
     }
-    // Only panes are captured.
-    let Some(pane) = pane else {
+    // Only panes are captured. The words of a window on another computer are without the memory.
+    let Some(pane) = pane.filter(|_| !hides_memory(&core, &plugin)) else {
         return Ok(Nothing {}.into());
     };
     let (load, kept) = (args.load, args.kept);
@@ -564,7 +561,7 @@ pub async fn check_new(
     folder: &Path,
 ) -> Result<Vec<String>, String> {
     let nothing = "null".to_owned();
-    let memory = in_memory(core, name);
+    let memory = memory_of(core, name);
     let mut states = vec![nothing.clone()];
     let state = Some(now(core, name).await?);
     states.extend(state.filter(|state| *state != nothing || memory.is_some()));

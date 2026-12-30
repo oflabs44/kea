@@ -473,14 +473,22 @@ impl Machine {
             .await
             .map_err(|_| Error::NoServer)?;
         let mut buffer = Vec::new();
-        greet(&mut stream, &mut buffer, role.clone(), Expects::Hello).await?;
+        greet(
+            &mut stream,
+            &mut buffer,
+            role.clone(),
+            Expects::Hello,
+            false,
+        )
+        .await?;
         let ask = Ask::Join {
             name: self.name.clone(),
             machine: expected.cloned(),
         };
         request(&mut stream, &mut buffer, ask).await?;
         // The server there says nothing before our hello.
-        let Hello { machine, .. } = greet(&mut stream, &mut buffer, role, Expects::Hello).await?;
+        let Hello { machine, .. } =
+            greet(&mut stream, &mut buffer, role, Expects::Hello, false).await?;
         if expected.is_some_and(|right| machine != *right) {
             return Err(Error::Unreachable("it is another Kea".to_owned()));
         }
@@ -531,7 +539,7 @@ impl Machine {
             Start::Never => LIMIT,
             Start::IfNone => LIMIT_WITH_START,
         };
-        let greeted = greet(&mut stream, &mut buffer, role, Expects::Noise);
+        let greeted = greet(&mut stream, &mut buffer, role, Expects::Noise, false);
         let Hello { machine, .. } = match timeout(limit, greeted).await {
             Ok(Ok(hello)) => hello,
             Ok(Err(Error::Ended(_))) => {
@@ -663,7 +671,14 @@ impl AtHome {
         let says = async {
             let mut stream = UnixStream::connect(&self.server).await?;
             let mut buffer = Vec::new();
-            greet(&mut stream, &mut buffer, Role::CommandLine, Expects::Hello).await?;
+            greet(
+                &mut stream,
+                &mut buffer,
+                Role::CommandLine,
+                Expects::Hello,
+                false,
+            )
+            .await?;
             let reached = Some(self.name.clone());
             request(&mut stream, &mut buffer, Ask::Connections { reached }).await
         };

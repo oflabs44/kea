@@ -54,7 +54,7 @@ scratch files and not into the project:
 OPEN each picture with your tool that reads images, and compare it with the wish, part by part. Is
 text cut off or hard to read? Does something overlap, or stick to an edge? Is the chart there? Do the
 parts go below each other when narrow? Look also at it before there is data, with one more picture:
-`--picture /tmp/NAME-empty.png --state null`.
+`--picture /tmp/NAME-empty.png --state null`. With `--state`, `memory` is `null` too.
 When you cannot see pictures, say so, and do not say how it looks.
 
 ## 5. Mend it

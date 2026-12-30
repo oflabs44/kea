@@ -80,6 +80,9 @@ pub enum Caller {
         process: u32,
         /// When it connected, as [`sys::starts_now`].
         came: u64,
+        /// It says that a person or a program of this machine runs it. The system cannot: for another machine, the
+        /// process is a `kea connect` here.
+        is_here: bool,
     },
     /// A program in a pane of another machine, as that machine says it, and what it may do here now.
     Machine(There, Level),
@@ -90,6 +93,13 @@ impl Caller {
     pub fn is_known() -> bool {
         CALLER
             .try_with(|caller| matches!(caller, Caller::Process { .. }))
+            .unwrap_or(false)
+    }
+
+    /// Whether what must stay on this machine can go to the caller. Who does not say where it runs is not here.
+    pub fn is_here() -> bool {
+        CALLER
+            .try_with(|caller| matches!(caller, Caller::Process { is_here: true, .. }))
             .unwrap_or(false)
     }
 
@@ -138,7 +148,7 @@ impl Caller {
     /// tells the pane of a command in the background whose shell has ended.
     pub fn chain() -> Vec<u32> {
         let Ok(Some((process, came))) = CALLER.try_with(|caller| match *caller {
-            Caller::Process { process, came } => Some((process, came)),
+            Caller::Process { process, came, .. } => Some((process, came)),
             Caller::Unknown | Caller::Machine(..) => None,
         }) else {
             return Vec::new();

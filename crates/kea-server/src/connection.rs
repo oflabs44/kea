@@ -275,6 +275,7 @@ pub async fn serve(core: Arc<Core>, stream: UnixStream) {
     let caller = process.map_or(Caller::Unknown, |process| Caller::Process {
         process,
         came: sys::starts_now(),
+        is_here: false,
     });
     run(core, stream, caller, None).await;
 }
@@ -392,6 +393,9 @@ impl Connection {
         self.agreement = client::VERSIONS.agree(hello.versions);
         // A window is where the person sits, and this caller is on another machine.
         self.is_window = hello.role == client::Role::App && self.unnamed.is_none();
+        if let Caller::Process { is_here, .. } = &mut self.caller {
+            *is_here = hello.here;
+        }
         let hello = Hello {
             versions: client::VERSIONS,
             role: Role::Server,

@@ -230,7 +230,7 @@ export const render = (state: Kept | null, memory: Pull | null) => <Text strong>
 
 - **The server has it in its own memory, and nowhere else.** It stays over a load and a crash of the plugin. It is gone after a new start of the server, with `kea plugin remove`, and with `memory.set(null)`. So a plugin must be able to read it again, as with [`fresh`](#a-view-that-stays-fresh).
 - **It has about 1 MB,** as one answer of a plugin. The view reads it again only when it changed, so that a long one does not slow down what somebody types. A patch does not belong in it: [`<Diff>`](#a-patch-line-by-line) asks a command for it, and that answer is never on the disk either.
-- **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does `kea capture 7 --on pc` from an agent. So the view must draw something useful without it.
+- **It never goes to the account or to another computer.** A pane there that shows this view gets `null` for it, and so does each `kea capture 7 --on pc`. So the view must draw something useful without it.
 - **Do not change it in the view:** it is the same object at each draw.
 - **An error of the view has only its place** in `kea plugin list` and `kea plugin load` while something is in memory, because its words can have a part of that. The pane shows them.
 - **What you do with it yourself is not guarded.** So put none of it into an error, a notification, the footer, or the `state`. An agent that captures the pane on this computer reads its words.
@@ -244,7 +244,7 @@ kea pane capture 7              its words, as the pane has them now, or why it c
 kea capture 7 --picture p.png   how it looks, as a PNG
 ```
 
-**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
+**The picture** needs no window, no screen, and no graphics card: `kea-app`, beside `kea` on the machine of the pane, draws it with the code of the window. `--theme light`, `dark`, or a name takes other colours than those of the settings there. `--width` is that of the pane (640), `--height` cuts it (else the whole page, at most 3000), and `--state '<json>'` shows other data: `memory` is then `null`, so that nothing private is beside an example. It shows a fresh view: what the code of a view remembers in a window, and what somebody typed, is not in it. `kea` writes the file where you call it, also with `--on`. It replaces a PNG, and never another file.
 
 `plugin.json` says `"view": "view.tsx"`, which is always the name of the file:
 

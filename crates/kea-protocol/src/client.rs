@@ -209,6 +209,9 @@ pub struct Hello {
     pub role: Role,
     /// The version of the program, only to show it.
     pub build: String,
+    /// It opened the socket of the server of its own machine. Without it, nobody knows where the program runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
