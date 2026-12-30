@@ -392,7 +392,7 @@ What belongs to no project, such as all your pull requests, gets a page in the p
 - **It is the same view as in a pane,** with all its parts. Kea draws the head with the icon, the title, and the cross, and a `<Head>` of yours takes the place of the first two. `kea split --view pulls` shows it in a pane too, and so an agent takes its picture.
 - **It goes on while it is closed:** what the view remembers and what is typed in its fields stay as long as the window is open.
 - **A page has no project and no pane.** So `kea plugin off` in a project does not change it, and a line in `run` starts in your home. One that needs a project or a pane must name it, such as `kea tab new {project}`.
-- **The window shows the page of its own computer.** When the plugin is not there, it shows that of the first computer in your settings that has it, and never two. A computer that is only in your account shows none: its window hears only of the projects of the account.
+- **A window shows only the pages of its own computer.** A page can show what is private on a computer, and act with the logins there. When the plugin is not on the computer of the window, there is no icon and no title in the command panel, and `kea page show pulls` says so. To see the view of another computer, open it in a pane of a project there.
 
 ## A view that stays fresh
 

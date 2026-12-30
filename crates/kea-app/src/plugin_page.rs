@@ -1,5 +1,5 @@
 //! The page of a plugin: its view in the place of the Board, for what belongs to no project. The view itself is the same
-//! as in a pane (`view.rs`). Here is which plugins have one, on which computer, and what stands around it.
+//! as in a pane (`view.rs`). Here is which plugins have one, and what stands around it.
 
 use kea_client::{PAGE_ICONS, PluginView};
 use kea_term::Key;
@@ -9,7 +9,7 @@ use crate::call::Call;
 use crate::draw::rgb;
 use crate::ground;
 use crate::layout::{self, OVER, Rect, STEP};
-use crate::machine::{At, Machine, On};
+use crate::machine::{HERE, Machine, On};
 use crate::order::Did;
 use crate::shortcuts::InList;
 use crate::sidebar;
@@ -28,14 +28,12 @@ pub const KEY: &str = "plugin-page";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageId(usize);
 
-/// One that a server has, or had while this window was open.
+/// One that the server here has, or had while this window was open.
 #[derive(Debug, Clone, PartialEq, Hash)]
 pub struct PluginPage {
     pub plugin: String,
     pub title: String,
     pub icon: String,
-    /// Whose plugin it shows. When no server has it any more, the last one.
-    pub machine: At,
     pub is_there: bool,
 }
 
@@ -89,36 +87,27 @@ pub fn sign(icon: &str) -> &'static Icon {
     &ICONS[at.unwrap_or(PAGE_ICONS.len() - 1)]
 }
 
-/// The plugins with a page, by their names. Each one is there once: from the computer of the window, or else from the
-/// first one that has it.
+/// The plugins with a page, by their names. Only those of the computer of the window: one of another computer would show
+/// what is private there, and act with the logins there.
 pub fn pages(machines: &[Machine]) -> Vec<PluginPage> {
-    let mut pages: Vec<PluginPage> = Vec::new();
-    for (at, machine) in machines.iter().enumerate() {
-        let views = machine
-            .server
-            .last()
-            .into_iter()
-            .flat_map(|work| &work.views);
-        for PluginView { plugin, page, .. } in views {
-            if let Some(page) = page
-                && !pages.iter().any(|one| one.plugin == *plugin)
-            {
-                pages.push(PluginPage {
-                    plugin: plugin.clone(),
-                    title: page.title.clone(),
-                    icon: page.icon.clone(),
-                    machine: At(at),
-                    is_there: true,
-                });
-            }
-        }
-    }
+    let work = machines[HERE.0].server.last();
+    let views = work.into_iter().flat_map(|work| &work.views);
+    let pages = views.filter_map(|PluginView { plugin, page, .. }| {
+        let page = page.as_ref()?;
+        Some(PluginPage {
+            plugin: plugin.clone(),
+            title: page.title.clone(),
+            icon: page.icon.clone(),
+            is_there: true,
+        })
+    });
+    let mut pages: Vec<_> = pages.collect();
     pages.sort_by(|a, b| a.plugin.cmp(&b.plugin));
     pages
 }
 
 impl Window {
-    /// Follows what the servers have now.
+    /// Follows what the server here has now.
     pub fn take_pages(&mut self) -> bool {
         let now = pages(&self.machines);
         let mut all = self.plugin_pages.clone();
@@ -140,11 +129,6 @@ impl Window {
 
     pub fn plugin_page(&self, page: PageId) -> &PluginPage {
         &self.plugin_pages[page.0]
-    }
-
-    /// The view of a page, on the computer whose plugin it shows.
-    pub fn on_page(&self, page: PageId) -> On<Where> {
-        self.plugin_page(page).machine.on(Where::Page(page))
     }
 
     /// Those with an icon beside the Board.
@@ -173,7 +157,7 @@ impl Window {
         self.take_pages();
         let mut all = self.plugin_pages.iter();
         let Some(at) = all.position(|page| page.plugin == plugin && page.is_there) else {
-            let why = format!("No plugin '{plugin}' with a page is here.");
+            let why = format!("No plugin '{plugin}' with a page is on this computer.");
             return self.complain(&why, tx.clock());
         };
         self.show_page(Which::Plugin(PageId(at)), tx.clock());
@@ -181,7 +165,7 @@ impl Window {
 
     /// A key while the page shows.
     pub fn plugin_page_hears(&mut self, page: PageId, did: &Did, tx: &mut Tx) {
-        let place = self.on_page(page);
+        let place = on_page(page);
         let does = match did {
             Did::Key(key) => self.shortcuts.now.in_card(key),
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
@@ -206,7 +190,7 @@ impl Window {
         let PluginPage { title, icon, .. } = self.plugin_page(page);
         let close = cross(format!("Close {title}"), true, theme);
         let close = close.on_press(|s: &mut Window, tx: &mut Tx| s.close_page(tx));
-        let place = self.on_page(page);
+        let place = on_page(page);
         let view = self.view_in(place);
         let typing = match &self.hears {
             Hears::Field(of, name) if *of == place => Some(&name[..]),
@@ -239,6 +223,11 @@ impl Window {
             .child(body)
             .children(notice.map(|says| below(says, theme)))
     }
+}
+
+/// The view of a page.
+pub fn on_page(page: PageId) -> On<Where> {
+    HERE.on(Where::Page(page))
 }
 
 /// What is wrong with the view, as at the bottom of a pane.
