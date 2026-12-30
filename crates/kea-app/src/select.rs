@@ -6,6 +6,10 @@
 use kea_term::{Error, Screen, Tracked};
 
 use crate::earlier::Earlier;
+use crate::links::Letter;
+
+/// So many rows above and below the mouse can belong to its line. An address is not longer.
+const NEAR: i64 = 20;
 
 /// Between two characters. The row counts from the first one that the terminal of the screen has: the earlier
 /// ones are negative. The column is the left edge of a cell.
@@ -247,6 +251,44 @@ impl<'a> Text<'a> {
         }
         range.last = [self.spot(to[0])?, self.spot(to[1])?];
         Ok(true)
+    }
+
+    /// The characters of the line in this row, each with its place. A line can go over many rows, and only those near
+    /// this one come.
+    pub fn line(self, row: i64) -> Result<Vec<Letter>, Error> {
+        let blocks = self.blocks()?;
+        let block_of = |row: i64| {
+            let mut blocks = blocks.iter();
+            blocks.find(|block| (block.rows.0..block.rows.1).contains(&row))
+        };
+        let goes_on = |row: i64| match block_of(row) {
+            Some(block) if row + 1 == block.rows.1 => Ok(block.goes_on),
+            Some(block) => block.screen.goes_on(block.inside(Place { row, col: 0 }).1),
+            None => Ok(false),
+        };
+        let (mut first, mut last) = (row, row);
+        while row - first < NEAR && goes_on(first - 1)? {
+            first -= 1;
+        }
+        while last - row < NEAR && goes_on(last)? {
+            last += 1;
+        }
+        let mut all = Vec::new();
+        for row in first..=last {
+            if let Some(block) = block_of(row) {
+                let (_, inside) = block.inside(Place { row, col: 0 });
+                let letters = block.screen.characters(inside)?.into_iter();
+                all.extend(letters.map(|(col, text)| Letter { row, col, text }));
+            }
+        }
+        Ok(all)
+    }
+
+    /// See [`Screen::link`].
+    pub fn link(self, place: Place) -> Result<Option<String>, Error> {
+        let blocks = self.blocks()?;
+        let block = blocks.iter().find(|block| place.row < block.rows.1);
+        block.map_or(Ok(None), |block| block.screen.link(block.inside(place)))
     }
 
     /// The text between two places, as one copies it. Without empty lines at the end, so that a paste into a shell

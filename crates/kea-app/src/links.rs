@@ -1,0 +1,857 @@
+//! Links in a text, for a click with the key held: Cmd on a Mac, Ctrl elsewhere. Which there are, and what may open.
+//!
+//! The text of a terminal is from others. So only an address of a page or of mail opens, or a file that is no program,
+//! and always with the default app of the system.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Read;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use kea_client::{Content, PaneId, Task, Text};
+use rune::{Cursor, Drag, El, Link, LinkPaint, Mods, Phase, PointerButton, Tx, el};
+
+use crate::draw::rgb;
+use crate::footer::{self, Reports};
+use crate::machine::{At, HERE, On};
+use crate::running::What;
+use crate::team;
+use crate::theme::Theme;
+use crate::view::Where;
+use crate::window::Window;
+
+/// What opens in the browser and in the mail program. The rest of what looks like one can start a program.
+const ADDRESSES: [&str; 3] = ["https://", "http://", "mailto:"];
+
+const FILE: &str = "file://";
+
+/// Not in an address, though the standard allows one of them: `'` is mostly around it.
+const AROUND: &str = "<>\"'`{}|\\^";
+
+/// These begin and end a path, besides blanks.
+const BETWEEN_PATHS: &str = "<>\"'`|";
+
+/// Where a path can begin or end when all of it is no file: `(src/main.rs)`, `--file=a.txt`.
+const IN_PATHS: &str = "()[]{},;=";
+
+/// More words than this are not one name of a file.
+const WORDS: usize = 10;
+
+/// A press that moves less than this, in points, is a click.
+const CLICK: f32 = 4.0;
+
+/// A longer text is no text that somebody reads.
+const LONG: usize = 32 << 10;
+
+/// These run something when they open, or install it. All others go by what is in them: see [`is_program`].
+const PROGRAMS: &[&str] = &[
+    // Linux.
+    "appimage",
+    "deb",
+    "desktop",
+    "flatpak",
+    "flatpakref",
+    "flatpakrepo",
+    "rpm",
+    "run",
+    "snap",
+    // Mac.
+    "action",
+    "app",
+    "applescript",
+    "command",
+    "dmg",
+    "fileloc",
+    "inetloc",
+    "kext",
+    "mobileconfig",
+    "mpkg",
+    "osax",
+    "pkg",
+    "prefpane",
+    "qlgenerator",
+    "saver",
+    "scpt",
+    "scptd",
+    "service",
+    "shortcut",
+    "terminal",
+    "tool",
+    "webloc",
+    "workflow",
+    "xpc",
+    // Windows, where Wine runs them, and Java.
+    "bat",
+    "cmd",
+    "com",
+    "exe",
+    "hta",
+    "jar",
+    "jnlp",
+    "lnk",
+    "msi",
+    "ps1",
+    "scr",
+    "url",
+    "vbs",
+    // Shells.
+    "bash",
+    "csh",
+    "fish",
+    "ksh",
+    "sh",
+    "zsh",
+];
+
+/// The app that Python installs on a Mac runs these.
+const PYTHON: &[&str] = &["py", "pyc", "pyw"];
+
+/// The key of a link is held, and nothing else with it.
+pub fn is_key(held: Mods) -> bool {
+    held.cmd && !held.shift && !held.alt
+}
+
+/// The key and the mouse over one pane.
+#[derive(Default)]
+pub struct Hand {
+    /// While the key is held.
+    pub base: Option<Base>,
+    /// Where the mouse is, in points from the corner of the pane.
+    pub at: Option<(f32, f32)>,
+}
+
+impl Hand {
+    pub fn looks(&self) -> Option<(&Base, (f32, f32))> {
+        self.base.as_ref().zip(self.at)
+    }
+}
+
+/// A character of a grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Letter {
+    pub row: i64,
+    pub col: u16,
+    pub text: String,
+}
+
+/// The link under the mouse, in a grid.
+#[derive(Debug, PartialEq)]
+pub struct Shown {
+    pub target: String,
+    /// The columns that it has in each of its rows.
+    rows: Vec<(i64, Range<u16>)>,
+    /// Its text says something else.
+    is_other: bool,
+}
+
+impl Shown {
+    pub fn new(letters: &[Letter], target: String) -> Shown {
+        let rows = letters.chunk_by(|a, b| a.row == b.row);
+        let rows = rows.map(|row| (row[0].row, row[0].col..row[row.len() - 1].col + 1));
+        let says: String = letters.iter().map(|letter| &letter.text[..]).collect();
+        Shown {
+            is_other: says.trim() != target,
+            rows: rows.collect(),
+            target,
+        }
+    }
+
+    /// The one in the text of a line that has this letter.
+    pub fn find(line: &[Letter], nth: usize, base: &Base) -> Option<Shown> {
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(line.len());
+        for letter in line {
+            starts.push(text.len());
+            text += &letter.text;
+        }
+        let at = *starts.get(nth)?;
+        let mut found = find(&text, base).into_iter();
+        let found = found.find(|found| found.at.contains(&at))?;
+        let nth_of = |byte| starts.partition_point(|start| *start < byte);
+        let own = &line[nth_of(found.at.start)..nth_of(found.at.end)];
+        Some(Shown {
+            // It is what one sees.
+            is_other: false,
+            ..Shown::new(own, found.target)
+        })
+    }
+
+    /// A line under it, and what makes the mouse a hand. `from`: where the row 0 is.
+    pub fn view(self, (w, h): (f32, f32), from: (f32, f32), theme: &Theme) -> Vec<El> {
+        let rows = self.rows.into_iter().map(|(row, cols)| {
+            let width = f32::from(cols.end - cols.start) * w;
+            let line = el().absolute(0.0, h - 2.0).size(width, 1.0);
+            let place = el().absolute(from.0 + f32::from(cols.start) * w, from.1 + row as f32 * h);
+            let place = place.size(width, h).cursor(Cursor::Pointer);
+            let place = place.child(line.fill(rgb(theme.active)));
+            match self.is_other {
+                true => place.help(self.target.clone()),
+                false => place,
+            }
+        });
+        rows.collect()
+    }
+}
+
+/// What words count as a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Words {
+    /// All that are the name of a file: nobody else wants this click.
+    All,
+    /// Only those with a `/` or a `.` in them. The program or the editor has its own use for the others.
+    Paths,
+}
+
+/// Where a text is, for the links in it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Base {
+    pub machine: At,
+    /// Another computer than that of the pane, where its shell went over SSH.
+    pub is_away: bool,
+    /// A path can be from each of these.
+    pub folders: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub words: Words,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// The bytes of the text.
+    pub at: Range<usize>,
+    /// An address, or a whole path.
+    pub target: String,
+}
+
+impl Base {
+    fn is_here(&self) -> bool {
+        self.machine == HERE && !self.is_away
+    }
+
+    /// Where a link of a page goes: an address, or a file with a part of it.
+    fn named(&self, url: &str) -> Option<String> {
+        if is_address(url) {
+            return Some(url.to_owned());
+        }
+        let path = url.split(['#', '?']).next().unwrap_or_default();
+        self.path(&footer::decoded(path)?)
+    }
+
+    /// The whole path, when there is such a file. Of another computer nobody knows it, so there it only looks like one.
+    fn path(&self, says: &str) -> Option<String> {
+        if !says.contains(char::is_alphanumeric) || says.contains(char::is_control) {
+            return None;
+        }
+        let own = says.strip_prefix("~/");
+        let is_whole = own.is_some() || says.starts_with('/');
+        if self.words == Words::Paths && !is_whole && !says.contains(['/', '.']) {
+            return None;
+        }
+        if !self.is_here() {
+            let begins = is_whole || says.starts_with("./") || says.starts_with("../");
+            let (folder, name) = says.rsplit_once('/')?;
+            let has_end = name
+                .rsplit_once('.')
+                .is_some_and(|(_, end)| !end.is_empty());
+            return (begins || (has_end && !folder.is_empty())).then(|| says.to_owned());
+        }
+        let is_there = |path: &PathBuf| fs::metadata(path).is_ok();
+        let path = match own {
+            Some(own) => Some(self.home.as_ref()?.join(own)).filter(is_there),
+            None if is_whole => Some(PathBuf::from(says)).filter(is_there),
+            None => self
+                .folders
+                .iter()
+                .map(|folder| folder.join(says))
+                .find(is_there),
+        };
+        path?.into_os_string().into_string().ok()
+    }
+}
+
+/// All links in a text of one line or more.
+pub fn find(text: &str, base: &Base) -> Vec<Found> {
+    let mut all = Vec::new();
+    if text.len() > LONG {
+        return all;
+    }
+    let mut begin = 0;
+    for line in text.split_inclusive('\n') {
+        addresses(line, begin, &mut all);
+        // What is between the addresses.
+        let mut from = begin;
+        let own: Vec<_> = (all.iter())
+            .filter(|found| found.at.start >= begin)
+            .map(|found| found.at.clone())
+            .collect();
+        for at in own {
+            paths(&text[from..at.start], from, base, &mut all);
+            from = at.end;
+        }
+        begin += line.len();
+        paths(&text[from..begin], from, base, &mut all);
+    }
+    all
+}
+
+fn starts(text: &str, with: &str) -> bool {
+    (text.get(..with.len())).is_some_and(|start| start.eq_ignore_ascii_case(with))
+}
+
+pub fn is_address(target: &str) -> bool {
+    ADDRESSES.iter().any(|start| starts(target, start))
+}
+
+fn addresses(line: &str, begin: usize, all: &mut Vec<Found>) {
+    let mut from = 0;
+    while let Some(next) = line[from..].find(':') {
+        let colon = from + next;
+        from = colon + 1;
+        let letters = line[..colon].bytes().rev();
+        let start = colon - letters.take_while(u8::is_ascii_alphanumeric).count();
+        let own = &line[start..];
+        let Some(scheme) = ADDRESSES.iter().find(|scheme| starts(own, scheme)) else {
+            continue;
+        };
+        let is_in = |c: char| match c.is_ascii() {
+            true => c.is_ascii_graphic() && !AROUND.contains(c),
+            false => c.is_alphanumeric(),
+        };
+        let end = own.find(|c| !is_in(c)).unwrap_or(own.len());
+        // A program cut the rest of it.
+        let is_cut = own[end..].starts_with('…');
+        let own = trimmed(&own[..end]);
+        let rest = &own[scheme.len().min(own.len())..];
+        let is_whole = match *scheme {
+            "mailto:" => rest.contains('@'),
+            _ => rest.starts_with(|c: char| c.is_alphanumeric() || c == '['),
+        };
+        if is_whole && !is_cut {
+            let at = begin + start..begin + start + own.len();
+            from = start + own.len();
+            let target = own.to_owned();
+            all.push(Found { at, target });
+        }
+    }
+}
+
+/// Without what belongs to the sentence around it: a full stop, or a bracket that does not begin in it.
+fn trimmed(mut own: &str) -> &str {
+    while let Some(last) = own.chars().next_back() {
+        let begins = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '*' => None,
+            ')' => Some('('),
+            ']' => Some('['),
+            _ => break,
+        };
+        if let Some(begins) = begins
+            && own.matches(begins).count() >= own.matches(last).count()
+        {
+            break;
+        }
+        own = &own[..own.len() - last.len_utf8()];
+    }
+    own
+}
+
+/// Files that are in this part of a line.
+fn paths(part: &str, begin: usize, base: &Base, all: &mut Vec<Found>) {
+    let mut add = |at: Range<usize>, target| {
+        let at = begin + at.start..begin + at.end;
+        all.push(Found { at, target });
+        at_end(begin, all)
+    };
+    let mut from = 0;
+    while let Some(start) = part[from..].find(|c| !is_between(c)).map(|at| from + at) {
+        let quote = part[..start].chars().next_back();
+        // A name in quotes can have blanks.
+        if let Some(quote) = quote.filter(|c| matches!(c, '\'' | '"' | '`'))
+            && let Some(len) = part[start..].find(quote)
+            && let Some(target) = base.path(&part[start..start + len])
+        {
+            from = add(start..start + len, target);
+            continue;
+        }
+        let end = part[start..].find(is_between);
+        let end = end.map_or(part.len(), |len| start + len);
+        let word = start..end;
+        if let Some((at, target)) =
+            with_blanks(part, &word, base).or_else(|| word_of(part, &word, base))
+        {
+            from = add(at, target).max(end);
+            continue;
+        }
+        let mut piece = start;
+        for own in part[word].split_inclusive(|c| IN_PATHS.contains(c)) {
+            let whole = own.trim_end_matches(|c| IN_PATHS.contains(c));
+            if let Some((at, target)) = word_of(part, &(piece..piece + whole.len()), base) {
+                add(at, target);
+            }
+            piece += own.len();
+        }
+        from = end;
+    }
+}
+
+/// Where the last one ends, in the part that begins there.
+fn at_end(begin: usize, all: &[Found]) -> usize {
+    all.last().map_or(0, |found| found.at.end - begin)
+}
+
+fn is_between(c: char) -> bool {
+    c.is_whitespace() || BETWEEN_PATHS.contains(c)
+}
+
+/// A whole path with blanks in its name, as the picture of a screen on a Mac has it. The longest one that there is.
+fn with_blanks(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<usize>, String)> {
+    let own = &part[word.start..];
+    if !base.is_here() || !(own.starts_with('/') || own.starts_with("~/")) {
+        return None;
+    }
+    let line = own.find(|c| BETWEEN_PATHS.contains(c)).unwrap_or(own.len());
+    let blanks = own[..line].match_indices(' ').map(|(at, _)| at);
+    let ends: Vec<_> = blanks.chain([line]).skip(1).take(WORDS).collect();
+    ends.into_iter().rev().find_map(|end| {
+        let at = word.start..word.start + end;
+        (!own[..end].ends_with(' ')).then(|| word_of(part, &at, base))?
+    })
+}
+
+/// The file in this word: as it is, or without what is around it and the line behind it.
+fn word_of(part: &str, word: &Range<usize>, base: &Base) -> Option<(Range<usize>, String)> {
+    let whole = &part[word.clone()];
+    if let Some(target) = base.path(whole) {
+        return Some((word.clone(), target));
+    }
+    let own = whole.trim_start_matches(['(', '[', '{', '*']);
+    let start = word.start + whole.len() - own.len();
+    let own = trimmed(own);
+    let mut path = own;
+    // `:20`, or `:20:5`.
+    for _ in 0..3 {
+        if let Some(target) = base.path(path) {
+            return Some((start..start + own.len(), target));
+        }
+        let (before, number) = path.rsplit_once(':')?;
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        path = before;
+    }
+    None
+}
+
+/// Where a click goes.
+#[derive(Debug, PartialEq)]
+pub enum Opens {
+    Address(String),
+    /// A file or a folder, in the app of the system for it.
+    Path(PathBuf),
+    /// The folder that has it.
+    Around(PathBuf),
+    /// It is on the computer with this name.
+    There(String),
+}
+
+/// What a click on this target does. `hosts`: the names of this computer.
+pub fn opens(target: &str, hosts: &[String]) -> Result<Opens, String> {
+    if target.contains(char::is_control) {
+        return Err("This link has characters that no link has.".to_owned());
+    }
+    if is_address(target) {
+        return Ok(Opens::Address(target.to_owned()));
+    }
+    let path = match starts(target, FILE) {
+        false if target.starts_with('/') => target.to_owned(),
+        false => return Err("Kea opens pages, mail, and files, and no other link.".to_owned()),
+        true => {
+            let own = format!("{FILE}{}", &target[FILE.len()..]);
+            match footer::here(&own, hosts) {
+                Reports::Here(path) => path,
+                Reports::Nothing => return Err("This link is not whole.".to_owned()),
+                Reports::Elsewhere => {
+                    let host = own[FILE.len()..].split('/').next().unwrap_or_default();
+                    return Ok(Opens::There(host.to_owned()));
+                }
+            }
+        }
+    };
+    // What it leads to counts, and not the name of a link to it.
+    let path = fs::canonicalize(&path).map_err(|_| format!("There is no {path}."))?;
+    Ok(match is_program(&path) {
+        true => Opens::Around(path),
+        false => Opens::Path(path),
+    })
+}
+
+/// Whether to open it could run something. What nobody can read counts as one.
+fn is_program(path: &Path) -> bool {
+    let end = path.extension().and_then(|end| end.to_str());
+    let end = end.unwrap_or_default().to_ascii_lowercase();
+    if PROGRAMS.contains(&&end[..]) || (cfg!(target_os = "macos") && PYTHON.contains(&&end[..])) {
+        return true;
+    }
+    let Ok(about) = fs::metadata(path) else {
+        return true;
+    };
+    if about.is_dir() {
+        // On a Mac, some folders are apps, whatever their name.
+        return path.join("Contents/MacOS").is_dir();
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if !about.is_file() || about.permissions().mode() & 0o111 != 0 {
+        return true;
+    }
+    let mut start = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
+    let is_binary = [
+        &b"\x7fELF"[..],
+        b"\xcf\xfa\xed\xfe",
+        b"\xce\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"MZ",
+        b"#!",
+    ];
+    read.is_err() || is_binary.iter().any(|with| start.starts_with(with))
+}
+
+/// The links in a text of the window, while the key is held. `own`: those that it has already. `quiet`: those that work
+/// only now.
+pub fn mark<'a>(
+    mut says: El,
+    text: &str,
+    own: &[(Range<usize>, String)],
+    quiet: impl Iterator<Item = &'a (Range<usize>, String)>,
+    base: &Base,
+    theme: &Theme,
+) -> El {
+    let paint = LinkPaint::new().underline(rgb(theme.active));
+    let mut taken: Vec<_> = own.iter().map(|(at, _)| at.clone()).collect();
+    for (at, url) in quiet {
+        if let Some(target) = base.named(url) {
+            let link = Link::new(at.clone(), target.clone());
+            says = says.link(link.help(target).hover(paint));
+            taken.push(at.clone());
+        }
+    }
+    for Found { at, target } in find(text, base) {
+        let is_free = |own: &Range<usize>| own.end <= at.start || at.end <= own.start;
+        if taken.iter().all(is_free) {
+            says = says.link(Link::new(at, target).hover(paint));
+        }
+    }
+    let machine = base.machine;
+    says.on_link(move |s: &mut Window, target, tx: &mut Tx| s.open_target(machine, target, tx))
+}
+
+fn path_of(own: &Text) -> PathBuf {
+    PathBuf::from(OsString::from(own.clone()))
+}
+
+impl Window {
+    /// The keys that are held changed.
+    pub fn holds(&mut self, held: Mods, tx: &mut Tx) {
+        let is_held = is_key(held);
+        if is_held == self.holds_link {
+            return tx.live_only();
+        }
+        self.holds_link = is_held;
+        let bases = self.running.iter().map(|one| self.links_of(one.id));
+        let bases: Vec<_> = bases.map(|base| base.filter(|_| is_held)).collect();
+        for (running, base) in self.running.iter_mut().zip(bases) {
+            running.links().base = base;
+        }
+        let bases = self.views.iter().map(|view| match view.id.id {
+            Where::Pane(pane) => self.links_of(view.id.machine.on(pane)),
+            Where::Page(_) => Some(self.base(view.id.machine, Vec::new())),
+        });
+        let bases: Vec<_> = bases.map(|base| base.filter(|_| is_held)).collect();
+        for (view, base) in self.views.iter_mut().zip(bases) {
+            view.links = base;
+        }
+    }
+
+    fn base(&self, machine: At, folders: Vec<PathBuf>) -> Base {
+        Base {
+            machine,
+            is_away: false,
+            folders,
+            home: self.home_of(machine),
+            words: Words::Paths,
+        }
+    }
+
+    /// Of a pane that shows.
+    fn links_of(&self, id: On<PaneId>) -> Option<Base> {
+        let pane = self.shown_pane(id)?;
+        let mut base = self.base(id.machine, vec![path_of(&pane.folder)]);
+        if let Content::Editor(editor) = &pane.content {
+            let file = path_of(&editor.file);
+            let near = file.parent().map(Path::to_owned);
+            let root = editor.root.as_ref().map(path_of);
+            base.folders = near.into_iter().chain(root).collect();
+        }
+        let running = self.running.iter().find(|running| running.id == id);
+        if let Some(What::Terminal(terminal)) = running.map(|running| &running.what) {
+            match footer::here(terminal.folder(), &self.machines[id.machine.0].hosts) {
+                Reports::Here(folder) => base.folders = vec![folder.into()],
+                Reports::Nothing => {}
+                Reports::Elsewhere => base.is_away = true,
+            }
+            if !terminal.gives_mouse(false) {
+                base.words = Words::All;
+            }
+        }
+        Some(base)
+    }
+
+    /// Of what somebody wrote about a task, while the key is held. A path there is mostly from the folder of who does it.
+    pub fn links_of_task(&self, id: On<u64>, task: &Task) -> Option<Base> {
+        if !self.holds_link {
+            return None;
+        }
+        let doer = team::doer(&self.machines, id.machine, task);
+        let machine = doer.map_or(id.machine, |doer| doer.machine);
+        let work = self.machines[machine.0].server.last();
+        let projects = work.into_iter().flat_map(|work| &work.projects);
+        let mut folders = Vec::new();
+        for project in projects {
+            let mut panes = project.panes();
+            let pane = panes.find(|pane| doer.is_some_and(|doer| doer.id == pane.id));
+            folders.extend(pane.map(|pane| path_of(&pane.folder)));
+            if machine == id.machine && project.id == task.project {
+                folders.extend(project.folders.iter().map(path_of));
+            }
+        }
+        Some(self.base(machine, folders))
+    }
+
+    /// The button, when it went down on a link with its key held. False: it is for somebody else.
+    pub fn follows(&mut self, pane: On<PaneId>, drag: &Drag, tx: &mut Tx) -> bool {
+        if drag.phase == Phase::Down {
+            self.on_link = None;
+            if tx.button() != PointerButton::Primary || !is_key(tx.mods()) {
+                return false;
+            }
+            let running = self.running.iter_mut().find(|running| running.id == pane);
+            let link = running.and_then(|running| {
+                running.links().at = Some((drag.x, drag.y));
+                match &running.what {
+                    What::Terminal(terminal) => terminal.link(),
+                    What::Editor(editor) => editor.link(),
+                }
+            });
+            let Some(link) = link else {
+                return false;
+            };
+            self.click_pane(pane, tx);
+            self.on_link = Some(link.target);
+            return true;
+        }
+        let Some(target) = self.on_link.clone() else {
+            return false;
+        };
+        if drag.phase == Phase::Up {
+            self.on_link = None;
+            if drag.dx.hypot(drag.dy) < CLICK && !drag.cancelled() {
+                self.open_target(pane.machine, &target, tx);
+            }
+        }
+        true
+    }
+
+    /// Opens what commands asked for, on whatever machine they ran.
+    pub fn open_asked(&mut self, tx: &mut Tx) {
+        for at in (0..self.machines.len()).map(At) {
+            while let Ok(target) = self.machines[at.0].link.links.try_recv() {
+                self.open_target(at, &target, tx);
+            }
+        }
+    }
+
+    /// Opens an address or a file with the default app of the system. `machine`: where the text with it is.
+    pub fn open_target(&mut self, machine: At, target: &str, tx: &mut Tx) {
+        let opens = match machine {
+            At(at) if machine != HERE && !is_address(target) => {
+                Ok(Opens::There(self.machines[at].name.clone()))
+            }
+            _ => opens(target, &self.machines[HERE.0].hosts),
+        };
+        let failed = match opens {
+            Ok(Opens::Address(url)) => tx.open_url(&url).err().map(|why| why.to_string()),
+            Ok(Opens::Path(path)) => tx.open_path(path).err().map(|why| why.to_string()),
+            Ok(Opens::Around(path)) => tx.reveal_path(path).err().map(|why| why.to_string()),
+            Ok(Opens::There(name)) => {
+                Some(format!("This file is on {name}, and not on this computer."))
+            }
+            Err(why) => Some(why),
+        };
+        if let Some(why) = failed {
+            self.complain(&why, tx.clock());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(folder: &Path) -> Base {
+        Base {
+            machine: HERE,
+            is_away: false,
+            folders: vec![folder.to_owned()],
+            home: Some(folder.to_owned()),
+            words: Words::Paths,
+        }
+    }
+
+    /// A folder of its own, which stays: the system clears it.
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("kea-links-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::canonicalize(folder).unwrap()
+    }
+
+    fn found<'a>(text: &'a str, base: &Base) -> Vec<&'a str> {
+        let mut all = find(text, base);
+        all.sort_by_key(|found| found.at.start);
+        all.into_iter().map(|found| &text[found.at]).collect()
+    }
+
+    #[test]
+    fn an_address_ends_where_the_sentence_goes_on() {
+        let base = base(Path::new("/nowhere"));
+        for (text, is) in [
+            ("see https://a.b/c.", vec!["https://a.b/c"]),
+            ("(https://a.b/c), or", vec!["https://a.b/c"]),
+            ("https://a.b/Rust_(game) x", vec!["https://a.b/Rust_(game)"]),
+            (
+                "[x](http://a.b:80/?q=1&r=%20#z)",
+                vec!["http://a.b:80/?q=1&r=%20#z"],
+            ),
+            (
+                "'https://a.b' <HTTPS://c.d>",
+                vec!["https://a.b", "HTTPS://c.d"],
+            ),
+            ("mail mailto:me@a.b, please", vec!["mailto:me@a.b"]),
+            ("https://a.b/é│", vec!["https://a.b/é"]),
+            ("https://a.b/so-lo… x", vec![]),
+            ("https:// mailto:x javascript:alert(1) ssh://a.b", vec![]),
+        ] {
+            assert_eq!(found(text, &base), is, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_a_link_when_the_file_is_there() {
+        let folder = folder("paths");
+        let base = base(&folder);
+        fs::create_dir_all(folder.join("src/(app)/[slug]")).unwrap();
+        for name in [
+            "src/main.rs",
+            "src/(app)/[slug]/page.svelte",
+            "a b.png",
+            "Makefile",
+        ] {
+            fs::write(folder.join(name), "x").unwrap();
+        }
+        let whole = folder.join("a b.png").display().to_string();
+        for (text, is) in [
+            ("error in src/main.rs:20:5: no", vec!["src/main.rs:20:5"]),
+            (
+                "(src/main.rs:20), ./src/main.rs.",
+                vec!["src/main.rs:20", "./src/main.rs"],
+            ),
+            ("--file=src/main.rs,Makefile", vec!["src/main.rs"]),
+            (
+                "src/(app)/[slug]/page.svelte:3",
+                vec!["src/(app)/[slug]/page.svelte:3"],
+            ),
+            (
+                "'a b.png' ~/src and/or src gone.rs",
+                vec!["a b.png", "~/src"],
+            ),
+            (&format!("at {whole} now"), vec![&whole[..]]),
+            (
+                "https://a.b/src/main.rs src/main.rs",
+                vec!["https://a.b/src/main.rs", "src/main.rs"],
+            ),
+            ("a // b .. ../", vec![]),
+        ] {
+            assert_eq!(found(text, &base), is, "{text}");
+        }
+        let all = Base {
+            words: Words::All,
+            ..base.clone()
+        };
+        assert_eq!(found("Makefile src gone", &all), ["Makefile", "src"]);
+        // Nobody looks on another computer.
+        let far = Base {
+            machine: At(1),
+            ..base
+        };
+        let text = "~/x /etc and/or b/c.rs:2 main.rs";
+        assert_eq!(found(text, &far), ["~/x", "/etc", "b/c.rs:2"]);
+    }
+
+    #[test]
+    fn a_click_runs_no_program() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = folder("programs");
+        let file = |name: &str, says: &str, mode: u32| {
+            let path = folder.join(name);
+            fs::write(&path, says).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let does = |path: &Path| opens(path.to_str().unwrap(), &[]).unwrap();
+        for path in [
+            file("a.txt", "x", 0o644),
+            file("a.pdf", "%PDF", 0o644),
+            file("a.rs", "x", 0o644),
+        ] {
+            assert_eq!(does(&path), Opens::Path(path));
+        }
+        assert_eq!(does(&folder), Opens::Path(folder.clone()));
+        let app = folder.join("Some.app");
+        fs::create_dir_all(&app).unwrap();
+        let script = file("run", "#!/bin/sh\n", 0o644);
+        for path in [
+            file("b.txt", "x", 0o755),
+            file("b.desktop", "x", 0o644),
+            file("b.COMMAND", "x", 0o644),
+            file("binary", "\x7fELF", 0o644),
+            app,
+            script.clone(),
+        ] {
+            assert_eq!(does(&path), Opens::Around(path));
+        }
+        // A name says nothing about what it leads to.
+        let link = folder.join("photo.png");
+        let _ = symlink(&script, &link);
+        assert_eq!(does(&link), Opens::Around(script));
+    }
+
+    #[test]
+    fn only_a_page_mail_and_a_file_of_this_computer_open() {
+        let hosts = ["pc".to_owned()];
+        let does = |target: &str| opens(target, &hosts);
+        assert_eq!(
+            does("mailto:a@b.c"),
+            Ok(Opens::Address("mailto:a@b.c".into()))
+        );
+        assert_eq!(does("file://pc.lan/"), Ok(Opens::Path("/".into())));
+        assert_eq!(does("file:///"), Ok(Opens::Path("/".into())));
+        assert_eq!(does("file://mac/a.txt"), Ok(Opens::There("mac".into())));
+        for bad in [
+            "javascript:x",
+            "vscode://x",
+            "a.txt",
+            "https://a.b/\u{1b}[2J",
+            "/gone/file",
+        ] {
+            assert!(does(bad).is_err(), "{bad}");
+        }
+    }
+}

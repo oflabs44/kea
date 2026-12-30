@@ -279,6 +279,11 @@ impl Connection {
         self.shared.images.0.subscribe()
     }
 
+    /// What commands want to open on the computer of the window, from now on: addresses and whole paths.
+    pub fn links(&self) -> broadcast::Receiver<String> {
+        self.shared.links.0.subscribe()
+    }
+
     /// Which machines are connected with the server.
     pub async fn connections(&self) -> Result<Connections, Error> {
         self.ask(Ask::Connections { reached: None }).await

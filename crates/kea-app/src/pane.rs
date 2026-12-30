@@ -149,7 +149,7 @@ impl Shown {
         Ok(())
     }
 
-    fn text(&self) -> Text<'_> {
+    pub fn text(&self) -> Text<'_> {
         Text {
             screen: &self.screen,
             earlier: &self.earlier,

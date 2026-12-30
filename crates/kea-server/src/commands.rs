@@ -128,6 +128,12 @@ pub fn all() -> Registry {
         tab_focus,
     );
     all.add_wait(
+        "link.open",
+        "Open an address or a file with the default app of the computer where the person sits, as a click on it with Cmd \
+         or Ctrl does. Of a program or a script, only its folder opens. A file of another computer does not open",
+        link_open,
+    );
+    all.add_wait(
         "page.show",
         "Show a page in the window where the person typed last: `board`, `settings`, or the page of a plugin, by the name \
          of the plugin. 'kea plugin list' has the plugins",
@@ -742,6 +748,11 @@ fields! {
         count: Option<u64>,
         /// A pane of the tab where `to` begins. In a pane of Kea, it is that one
         from: Option<PaneRef>,
+    }
+
+    struct LinkOpen {
+        /// An address with `https://`, `http://`, or `mailto:`, or the path of a file or a folder
+        target: String,
     }
 
     struct PageShow {
@@ -4966,6 +4977,31 @@ async fn tab_focus(core: Arc<Core>, args: TabFocus) -> Result<Answer<ShownPane>,
     })?;
     core.shows_tab(tab);
     Ok(ShownPane { tab }.into())
+}
+
+async fn link_open(core: Arc<Core>, args: LinkOpen) -> Result<Answer<Nothing>, Refusal> {
+    let target = args.target;
+    let wrong = |why: String| refuse(Reason::InvalidParams, why);
+    if target.contains(char::is_control) {
+        return wrong("`target` has characters that no link has".to_owned());
+    }
+    let start = target.split_once(':').map(|(start, _)| start);
+    let start = start.unwrap_or_default().to_ascii_lowercase();
+    if !matches!(&start[..], "https" | "http" | "mailto") {
+        if !Path::new(&target).is_absolute() {
+            return wrong(
+                "`target` must be an address with https://, http://, or mailto:, or a whole path"
+                    .to_owned(),
+            );
+        }
+        let path = target.clone();
+        let is_there = tokio::task::spawn_blocking(move || std::fs::metadata(path)).await;
+        if let Ok(Err(e)) = is_there {
+            return wrong(format!("{target}: {e}"));
+        }
+    }
+    core.tell_window(client::Event::Opens { target });
+    Ok(Nothing {}.into())
 }
 
 async fn page_show(core: Arc<Core>, args: PageShow) -> Result<Answer<Nothing>, Refusal> {

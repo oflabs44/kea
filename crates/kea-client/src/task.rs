@@ -102,6 +102,14 @@ impl Default for ImageSteps {
     }
 }
 
+pub struct Links(pub broadcast::Sender<String>);
+
+impl Default for Links {
+    fn default() -> Links {
+        Links(broadcast::Sender::new(16))
+    }
+}
+
 /// What the task and the handles share.
 #[derive(Default)]
 pub struct Shared {
@@ -114,6 +122,8 @@ pub struct Shared {
     pub shows: watch::Sender<Option<Goes>>,
     /// What a command wants of the large image in the window.
     pub images: ImageSteps,
+    /// What a command wants to open on the computer of the window.
+    pub links: Links,
     /// Why the connection ended.
     end: OnceLock<End>,
 }
@@ -533,6 +543,7 @@ impl Task {
             Event::Turn(turn) => drop(self.shared.turns.0.send(turn)),
             // An error: no window follows them.
             Event::ShowsImage(step) => drop(self.shared.images.0.send(step)),
+            Event::Opens { target } => drop(self.shared.links.0.send(target)),
             Event::Shows { tab } => drop(self.shared.shows.send_replace(Some(Goes::Tab(tab)))),
             Event::Page { page } => drop(self.shared.shows.send_replace(Some(Goes::Page(page)))),
             Event::Over {

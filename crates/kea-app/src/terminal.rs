@@ -17,6 +17,7 @@ use crate::editor::talk::Said;
 use crate::glide::{Glide, NOTCH, Step};
 use crate::image;
 use crate::layout::{ROOM, Rect, TITLE};
+use crate::links::{self, Hand, Letter};
 use crate::machine::On;
 use crate::order::Did;
 use crate::pane::{Contact, Encode, Pane, Seen, Shown, Tell};
@@ -52,6 +53,7 @@ pub struct Terminal {
     cell: (f32, f32),
     drawn: RefCell<Drawn>,
     bar: ScrollBar,
+    pub links: Hand,
 }
 
 /// A button of the mouse that went down in the pane.
@@ -217,6 +219,7 @@ impl Terminal {
             cell: (1.0, 1.0),
             drawn: RefCell::default(),
             bar: ScrollBar::default(),
+            links: Hand::default(),
         }
     }
 
@@ -437,6 +440,7 @@ impl Terminal {
     /// The mouse moved here without a button.
     pub fn hover(&mut self, at: (f32, f32), held: Mods, cell: (f32, f32)) {
         self.cell = cell;
+        self.links.at = Some(at);
         if self.gives_mouse(held.shift) {
             self.report(vec![MouseAction::Move(None)], at, held);
         }
@@ -524,6 +528,40 @@ impl Terminal {
                 (*left..left + wide).contains(&x) && (*top..top + high).contains(&y)
             })
             .map(|(name, _)| *name)
+    }
+
+    /// The link under the mouse, while its key is held.
+    pub fn link(&self) -> Option<links::Shown> {
+        let (base, at) = self.links.looks()?;
+        if self.image_at(at).is_some() {
+            return None;
+        }
+        let ((left, top), (w, h)) = (self.corner(), self.cell);
+        let (cols, rows) = (self.drawn.borrow().size.0, self.drawn.borrow().rows.len());
+        let (x, y) = (at.0 - left, at.1 - top);
+        if x < 0.0 || y < 0.0 || x >= f32::from(cols) * w || y >= rows as f32 * h {
+            return None;
+        }
+        let (row, col) = self.under((x, y));
+        let (row, col) = (row, col as u16);
+        let shown = self.pane.shown();
+        let text = shown.text();
+        let line = text.line(row).ok()?;
+        let nth = (line.iter()).rposition(|letter| letter.row == row && letter.col <= col)?;
+        let link_at = |letter: &Letter| {
+            let place = Place {
+                row: letter.row,
+                col: letter.col,
+            };
+            text.link(place).ok().flatten()
+        };
+        let Some(own) = link_at(&line[nth]) else {
+            return links::Shown::find(&line, nth, base);
+        };
+        let is_own = |letter: &&Letter| link_at(letter).as_ref() == Some(&own);
+        let first = nth - line[..nth].iter().rev().take_while(is_own).count();
+        let last = nth + line[nth..].iter().take_while(is_own).count();
+        Some(links::Shown::new(&line[first..last], own))
     }
 
     /// A button for the program, or for what somebody selects.
@@ -792,6 +830,7 @@ impl Terminal {
     /// The rows, in a pane whose title is above them.
     pub fn view(&self, shows: &Shows) -> El {
         let theme = shows.theme;
+        let link = self.link();
         let mut drawn = self.drawn.borrow_mut();
         let drawn = &mut *drawn;
         drawn.rest = shows.rest;
@@ -829,7 +868,11 @@ impl Terminal {
             let zone = el().size(wide * w, high * h).cursor(Pointer::Pointer);
             zone.absolute(left + x * w, (y + first as f32) * h)
         });
-        let pressable: Vec<_> = pressable.collect();
+        let mut pressable: Vec<_> = pressable.collect();
+        if let Some(link) = link {
+            let top = first as f32 * h - (line as f32) * h;
+            pressable.extend(link.view(look.cell, (left, top), theme));
+        }
         let rows = above.iter_mut().chain(&mut drawn.rows).chain(below);
         let rows = rows.zip(0u16..).map(|(row, y)| {
             let cursor = cursor

@@ -15,6 +15,7 @@ use crate::editor::page;
 use crate::ground;
 use crate::layout::{self, EDGE, LINE, ROW, SMALL_BUTTON, STEP, round};
 use crate::leader::Leader;
+use crate::links::Base;
 use crate::machine::On;
 use crate::sidebar;
 use crate::tasks;
@@ -46,6 +47,8 @@ pub struct Drawing<'a> {
     /// The spot whose menu or card is open.
     pub opener: Option<usize>,
     pub theme: &'a Theme,
+    /// While the key of a link is held.
+    pub links: Option<&'a Base>,
     pub pictures: &'a Pictures,
     /// The field that somebody writes in now, and what is in it.
     pub typing: Option<(&'a str, &'a TextEdit)>,
@@ -338,9 +341,15 @@ impl Drawing<'_> {
         let width = self.widths.of.borrow().get(&key).copied();
         let page = width.map(|width| {
             let font = (self.theme.font.size.to_bits(), self.theme.font.family);
-            let version = (source, width.to_bits(), font, &self.theme.colours);
+            let version = (
+                source,
+                width.to_bits(),
+                font,
+                &self.theme.colours,
+                self.links,
+            );
             memo(format!("{key}-page"), version, || {
-                page::part(source, width, self.theme)
+                page::part(source, width, self.links, self.theme)
             })
         });
         let (widths, own) = (self.widths.clone(), key.clone());
@@ -525,7 +534,14 @@ impl Drawing<'_> {
         if own.kind.is_text() {
             return match own.hears(Event::Link) {
                 Some(_) => e,
-                None => e.on_link(|s: &mut Window, href: &str, tx: &mut Tx| s.open_link(href, tx)),
+                None => {
+                    let e =
+                        e.on_link(|s: &mut Window, href: &str, tx: &mut Tx| s.open_link(href, tx));
+                    match self.links {
+                        Some(base) => super::look::mark(e, own, base, self.theme),
+                        None => e,
+                    }
+                }
             };
         }
         let is_moving = own.moves();

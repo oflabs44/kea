@@ -1268,6 +1268,17 @@ fn read<'a>(
             let folder = Text::from(folder.into_os_string());
             args.entry("folder").or_insert(json!(folder));
         }
+        // An address is not a path, so the target is a text, and only this makes a path of it whole.
+        if command.name == "link.open"
+            && !is_far
+            && let Parsed::Args(args) = &mut parsed
+            && let Some(Value::String(target)) = args.get_mut("target")
+            && !target.contains(':')
+            && let Ok(folder) = std::env::current_dir()
+            && let Ok(whole) = folder.join(&*target).into_os_string().into_string()
+        {
+            *target = whole;
+        }
         if command.name == "pick.show"
             && let Parsed::Args(args) = &mut parsed
         {

@@ -287,6 +287,15 @@ fn a_command_opens_an_image_in_the_window_where_the_person_typed_last() {
             came.expect("it comes").unwrap();
             assert_eq!(*tabs.borrow_and_update(), Some(Goes::Page(page)));
         }
+        let mut links = window.links();
+        for target in ["https://a.test/x", "mailto:me@a.test", "/"] {
+            home.run(&["link", "open", target]);
+            let came = timeout(LIMIT, links.recv()).await;
+            assert_eq!(came.expect("it comes").unwrap(), target);
+        }
+        for wrong in ["vscode://x", "javascript:x", "/no/such/file"] {
+            home.fails(&["link", "open", wrong]);
+        }
         let (_, _, why) = home.fails(&["page", "show", "pulls"]);
         assert!(
             why.contains("no plugin 'pulls' with a page is on this computer"),

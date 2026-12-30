@@ -43,6 +43,7 @@ use crate::ground;
 use crate::layout::{self, EDGE, INNER, TITLE, place};
 use crate::leader::Leader;
 use crate::link::{Answer, Ended, Wake, about, clean};
+use crate::links::Base;
 use crate::machine::{HERE, On};
 use crate::order::Did;
 use crate::panel::step;
@@ -123,6 +124,8 @@ pub struct View {
     told: Map<String, Value>,
     /// When it asked for fresh data, on the clock of the window.
     refreshed: Option<f64>,
+    /// While the key of a link is held.
+    pub links: Option<Base>,
 }
 
 /// Where a part stands.
@@ -257,6 +260,7 @@ impl View {
             wants_keys: None,
             told: Map::new(),
             refreshed: None,
+            links: None,
         }
     }
 
@@ -919,7 +923,17 @@ impl View {
         let at = (at, self.opener());
         let lines = self.diff.as_ref().map(diff::Shown::changes);
         let widths = self.widths.changes.get();
-        (number, at, font, &theme.colours, writes, lines, widths)
+        let links = self.links.clone();
+        (
+            number,
+            at,
+            font,
+            &theme.colours,
+            writes,
+            lines,
+            widths,
+            links,
+        )
     }
 
     fn drawing<'a>(
@@ -936,6 +950,7 @@ impl View {
             at,
             opener: self.opener().filter(|_| layer == Layer::View),
             theme,
+            links: self.links.as_ref(),
             pictures: &self.pictures,
             typing: typing.and_then(|name| Some((name, self.fields.get(name)?))),
             widths: &self.widths,
