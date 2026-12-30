@@ -10,6 +10,7 @@ mod clock;
 mod closing;
 mod command;
 mod comment;
+mod copied;
 mod draw;
 mod earlier;
 mod editor;
