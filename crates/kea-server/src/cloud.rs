@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{self, Owner, Place, ProjectId};
+use kea_protocol::state::{self, Owner, Place, ProjectId, Stage};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,9 +39,11 @@ use crate::tasks;
 
 const NAME: &str = "cloud.json";
 /// Of `worker.js`, which says the same. Raise both when that file changes.
-pub const VERSION: u64 = 4;
+pub const VERSION: u64 = 5;
 /// The first one that takes the entries of threads.
 const HAS_THREADS: u64 = 4;
+/// The first one that knows of projects that are archived.
+const HAS_ARCHIVE: u64 = 5;
 /// The pause before the next try: it grows from the first to the second.
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 /// Without an answer for two of them, the connection is lost, such as after a sleep of the computer.
@@ -59,6 +61,9 @@ struct Account {
     /// Each project that is there or can be, by its ID. `None`: this computer did not see the list of the account yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     known: Option<BTreeMap<String, Known>>,
+    /// Those of them that are archived, as the account said it last.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    archived: BTreeSet<String>,
 }
 
 /// What this computer knows of a project in the account, with its name there. It is forgotten only when the account
@@ -145,6 +150,9 @@ struct Listed {
     head: Option<String>,
     /// Which project it was before, on the computer that brought it: `<machine>:<number>`.
     origin: Option<String>,
+    /// Not there: it is active, or the Worker is from before.
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -256,6 +264,13 @@ impl Cloud {
         self.lock()
             .worker
             .is_some_and(|version| version < HAS_THREADS)
+    }
+
+    /// The Worker in the account is from before projects could be archived.
+    fn has_no_archive(&self) -> bool {
+        self.lock()
+            .worker
+            .is_some_and(|version| version < HAS_ARCHIVE)
     }
 
     fn answers(&self, answer: FromAccount) {
@@ -545,10 +560,10 @@ async fn agree(
     };
     let is_member = account.known.is_some();
     let mut known = account.known.clone().unwrap_or_default();
-    let mine: BTreeMap<String, (ProjectId, String)> = core.look(|model| {
+    let mine: BTreeMap<String, (ProjectId, String, Stage)> = core.look(|model| {
         let mine = model.projects.iter().filter_map(|project| {
             let id = project.place.id()?.to_owned();
-            Some((id, (project.id, project.name.clone())))
+            Some((id, (project.id, project.name.clone(), project.stage)))
         });
         mine.collect()
     });
@@ -560,6 +575,14 @@ async fn agree(
             Known::Told { .. } => is_there(id) || news == News::Later,
         });
     }
+    let knows_archive = !core.cloud.has_no_archive();
+    let archived: BTreeSet<_> = match news != News::Here && knows_archive {
+        true => {
+            let archived = list.iter().filter(|one| one.archived);
+            archived.map(|one| one.id.clone()).collect()
+        }
+        false => account.archived.clone(),
+    };
     let mut kept = Vec::new();
     for mut one in list.drain(..) {
         let last = known.get(&one.id).cloned();
@@ -572,13 +595,13 @@ async fn agree(
                 continue;
             }
             None => arrive(core, &one, is_member).await?,
-            Some((_, name)) if *name == one.name => {}
-            Some((_, name)) if last.is_some_and(|last| last.name() != name) => {
+            Some((_, name, _)) if *name == one.name => {}
+            Some((_, name, _)) if last.is_some_and(|last| last.name() != name) => {
                 core.cloud
                     .tell(&json!({ "t": "rename", "id": one.id, "name": name }));
                 one.name = name.clone();
             }
-            Some((id, _)) => {
+            Some((id, ..)) => {
                 let done = core.act(|draft| {
                     let name = draft.model.free_name(&one.name);
                     draft.model.project(&ProjectRef::Id(*id))?.name = name;
@@ -587,11 +610,39 @@ async fn agree(
                 done.map_err(|refusal| refusal.why)?;
             }
         }
+        if let Some((id, _, stage)) = mine.get(&one.id)
+            && knows_archive
+        {
+            let before = account.archived.contains(&one.id);
+            let is_archived = match stage {
+                Stage::Active => false,
+                Stage::Archived => true,
+                // What this computer began is told when it is done, because it can still fail.
+                Stage::Archiving => before,
+            };
+            if is_archived != one.archived {
+                if news == News::Here || is_archived != before {
+                    core.cloud
+                        .tell(&json!({ "t": "archive", "id": one.id, "archived": is_archived }));
+                    one.archived = is_archived;
+                } else {
+                    let done = core.act(|draft| {
+                        let it = ProjectRef::Id(*id);
+                        match one.archived {
+                            true => drop(draft.model.put_away(&it)?),
+                            false => draft.model.project(&it)?.stage = Stage::Active,
+                        }
+                        Ok(())
+                    });
+                    done.map_err(|refusal| refusal.why)?;
+                }
+            }
+        }
         kept.push(one);
     }
     *list = kept;
     let mut new = Vec::new();
-    for (id, (project, name)) in mine {
+    for (id, (project, name, _)) in mine {
         if list.iter().any(|one| one.id == id) {
             continue;
         }
@@ -609,6 +660,7 @@ async fn agree(
             name,
             head: None,
             origin: Some(origin),
+            archived: false,
         });
     }
     let made = core.look(|model| {
@@ -628,12 +680,12 @@ async fn agree(
     // Only the account knows where a project was made.
     conversations::name(core, made, true).await;
     let known = Some(known);
-    if account.known != known {
+    if account.known != known || account.archived != archived {
         // A project that is known and not here counts as removed here. So it must be on the disk first.
         if !core.settled().await {
             return Err("the state cannot be written to the disk".to_owned());
         }
-        account.known = known;
+        (account.known, account.archived) = (known, archived);
         save(core, account).await?;
     }
     for one in new {
@@ -696,6 +748,9 @@ async fn arrive(core: &Arc<Core>, one: &Listed, is_new: bool) -> Result<(), Stri
         (project.name, project.owner) = (name, Owner::Here {});
         project.notes_folder = Some(Text::from(made.clone().into_os_string()));
         project.place = Place::Cloud { id: one.id.clone() };
+        if one.archived {
+            draft.model.put_away(&ProjectRef::Id(id))?;
+        }
         Ok(())
     });
     new.map_err(|refusal| {
@@ -799,6 +854,7 @@ pub fn add(all: &mut Registry) {
 async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Nothing>, Refusal> {
     let (is_guest, is_local) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
+        model.is_active(project.id)?;
         Ok::<_, Refusal>((project.owner != Owner::Here {}, project.place.is_local()))
     })?;
     if is_guest {
@@ -824,20 +880,88 @@ async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Not
     drop(agrees);
     // It can also be local already, and still be leaving.
     let is_it = |(one, own): (&String, &String)| Some(one) == id.as_ref() || *own == name;
+    let has_left = || !goes || !leaving(&core).iter().any(is_it);
+    let why = "it is local here now, but still in your Cloudflare account, which does not answer. Kea takes it out as \
+               soon as it is connected: see 'kea cloud show'";
+    let notices = match account_agrees(&core, has_left).await {
+        true => Vec::new(),
+        false => vec![why.to_owned()],
+    };
+    Ok(Answer {
+        result: Nothing {},
+        notices,
+    })
+}
+
+/// Waits until the account said so. `false`: it does not answer now.
+async fn account_agrees(core: &Core, is_so: impl Fn() -> bool) -> bool {
     let begin = Instant::now();
-    while goes && leaving(&core).iter().any(is_it) {
+    while !is_so() {
         let is_connected = matches!(core.cloud.lock().link, Link::Connected(_));
         if !is_connected || begin.elapsed() >= PATIENCE {
-            let why = "it is local here now, but still in your Cloudflare account, which does not answer. Kea takes it \
-                       out as soon as it is connected: see 'kea cloud show'";
-            return Ok(Answer {
-                result: Nothing {},
-                notices: vec![why.to_owned()],
-            });
+            return false;
         }
         sleep(Duration::from_millis(50)).await;
     }
-    Ok(Nothing {}.into())
+    true
+}
+
+/// A project of the account is archived on all computers or on none, so an old Worker, which cannot say it to them, is
+/// refused. Without a connection nobody knows how old it is: then the word waits here.
+pub fn can_archive(core: &Core, project: ProjectId) -> Result<(), Refusal> {
+    let is_local = core.look(|model| {
+        let at = model.position(&ProjectRef::Id(project))?;
+        Ok::<_, Refusal>(model.projects[at].place.is_local())
+    })?;
+    if !is_local && core.cloud.has_no_archive() {
+        let why = "the Worker in your Cloudflare account is older than this Kea, and cannot tell your other computers \
+                   that a project is archived. Update it with 'kea cloud login'";
+        return refuse(Reason::System, why);
+    }
+    Ok(())
+}
+
+/// Waits until the account knows that a project was archived or came back, and gives what a person must know when it
+/// does not.
+pub async fn hears_of_archive(core: &Core, project: ProjectId) -> Vec<String> {
+    let id = core.look(|model| {
+        let mut all = model.projects.iter();
+        all.find(|one| one.id == project)?
+            .place
+            .id()
+            .map(str::to_owned)
+    });
+    let Some(id) = id else {
+        return Vec::new();
+    };
+    let knows = || !unsaid(core).contains_key(&id);
+    if !core.cloud.has_no_archive() && account_agrees(core, knows).await {
+        return Vec::new();
+    }
+    let why = "your other computers do not know it yet. Kea tells them as soon as your Cloudflare account can take it: \
+               see 'kea cloud show'";
+    vec![why.to_owned()]
+}
+
+/// The projects that were archived or brought back here, and the account does not know it: what it does not know, by
+/// their ID.
+fn unsaid(core: &Core) -> BTreeMap<String, String> {
+    let account = core.cloud.lock().account.clone();
+    let archived = account.map(|account| account.archived).unwrap_or_default();
+    core.look(|model| {
+        let all = model.projects.iter().filter_map(|project| {
+            let id = project.place.id()?;
+            let what = match (project.stage, archived.contains(id)) {
+                (Stage::Archived, false) => "is archived",
+                (Stage::Active, true) => "is back",
+                (Stage::Archived | Stage::Archiving, _) | (Stage::Active, false) => return None,
+            };
+            let name = &project.name;
+            let says = format!("{name}: your Cloudflare account does not know yet that it {what}");
+            Some((id.to_owned(), says))
+        });
+        all.collect()
+    })
 }
 
 async fn join(core: Arc<Core>, args: Join) -> Result<Answer<Shown>, Refusal> {
@@ -855,6 +979,9 @@ async fn join(core: Arc<Core>, args: Join) -> Result<Answer<Shown>, Refusal> {
     let account = Account {
         address: address.to_owned(),
         secret: secret.to_owned(),
+        archived: (same.as_ref())
+            .map(|before| before.archived.clone())
+            .unwrap_or_default(),
         known: same.and_then(|before| before.known),
     };
     let saved = save(&core, account).await;
@@ -908,6 +1035,7 @@ fn shown(core: &Core) -> Shown {
     });
     let leaving = leaving(core).into_values();
     let leaving = leaving.map(|name| format!("{name}: it is still in your Cloudflare account"));
+    let unsaid = unsaid(core).into_values();
     let inner = core.cloud.lock();
     let (connection, why) = match &inner.link {
         Link::None => (Connection::None, None),
@@ -927,7 +1055,7 @@ fn shown(core: &Core) -> Shown {
         connection,
         why,
         update: is_old.then(|| update.to_owned()),
-        waits: waits.chain(leaving).collect(),
+        waits: waits.chain(leaving).chain(unsaid).collect(),
     }
 }
 
