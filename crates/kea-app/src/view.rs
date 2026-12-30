@@ -1302,7 +1302,7 @@ impl Window {
         tx.blur();
     }
 
-    /// What is open closes, or else the head goes back. Whether there was something to do.
+    /// What is open closes, or else the head or the `<Key>` for Escape goes back. Whether there was something to do.
     pub fn view_closes(&mut self, pane: On<Where>, tx: &mut Tx) -> bool {
         let Some(view) = self.view_in(pane) else {
             return false;
@@ -1313,7 +1313,9 @@ impl Window {
         }
         // One that does not work any more has no way back, and must not keep one in its page.
         let works = matches!(view.runner, Runner::Idle(_) | Runner::Busy(..));
-        let back = view.head().and_then(|head| head.back).filter(|_| works);
+        let back = view.head().and_then(|head| head.back);
+        let back = back.or_else(|| parts::key_alone(view.parts(), parts::ESCAPE));
+        let back = back.filter(|_| works);
         if let Some(at) = back {
             self.view_event(pane, at, Value::Null, true, tx);
         }
