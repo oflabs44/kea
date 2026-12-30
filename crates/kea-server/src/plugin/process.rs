@@ -265,7 +265,12 @@ impl Process {
                         continue;
                     }
                     last += 1;
-                    let line = json!({ "id": last, "command": call.command, "args": call.args });
+                    let from = match (call.from, call.far) {
+                        (Some(pane), _) => json!({ "pane": pane }),
+                        (None, Some(pane)) => json!({ "pane": pane, "far": true }),
+                        (None, None) => json!({}),
+                    };
+                    let line = json!({ "id": last, "command": call.command, "args": call.args, "from": from });
                     unsent.extend(format!("{line}\n").into_bytes());
                     let until = Instant::now() + ANSWERS_IN;
                     let runs = JoinSet::new();

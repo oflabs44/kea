@@ -136,7 +136,7 @@ In the window, it is "Make this the orchestrator, or end that" in the command pa
 - **It is refused** while the agent works or asks you something, after an Esc until somebody types there, for an ID that Claude Code does not find in this folder, and for a conversation that is open in another pane: two agents would go on with it, and none would see the other.
 - **Kea does not see** a conversation that is open outside of its panes, in another profile, or on another machine. And what you open yourself with `/resume` is not checked.
 - It needs `kea guide claude` again after this update, and a new start of the agent. Pi and Codex cannot do it yet.
-- **When the conversation of an orchestrator gets full,** the plugin [`refresh`](plugins.md#a-fresh-conversation-for-the-orchestrator) does all of this: `kea refresh now 7`.
+- **When the conversation of an orchestrator gets full,** the plugin [`refresh`](plugins.md#a-fresh-conversation-for-the-orchestrator) does all of this, by itself at 60% ([a setting](settings.md#all-of-them-with-their-defaults)), or at once with `kea refresh now 7`.
 
 ## Follow the orchestrator from your phone
 

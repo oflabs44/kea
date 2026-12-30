@@ -44,7 +44,9 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   shows a small ring in the foot of the sidebar in the place of the words, so much of it full.
   'share' is from 0 to 1. 'about' shows under the mouse: at most 4 lines of 40 characters,
   the first one strong and the others quiet. Few words. Without it, 'text' does. No ring shows while the sidebar is hidden.
-- These four end with the call that got them. So a timer belongs in 'start'.
+- from is { pane: 7 } when a pane called, { pane: 7, far: true } when it is on another computer, and {}
+  for no pane, such as the person in the window. 'start' has {}.
+- These end with the call that got them. So a timer belongs in 'start'.
 - It is TypeScript that Node 26 runs by itself: no enum, and an import of your own file ends
   in .ts. No types of Kea exist to import: write your own, or none. There are no other files,
   programs, or variables. console.log goes nowhere.

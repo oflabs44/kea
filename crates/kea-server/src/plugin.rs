@@ -61,6 +61,8 @@ const MOST_LINES: usize = 4;
 const LONGEST_LINE: usize = 40;
 /// Windows hear of new words only so often, and then of the last ones.
 const WORDS_EACH: Duration = Duration::from_secs(1);
+/// A version that ran so long is started again when its process ends. One that ends sooner would only end again.
+const RUNS_WELL: Duration = Duration::from_secs(60);
 /// So long after the end of a program, a command that it sent just before still has the name of its plugin. Later, the
 /// system can have given its number to another one.
 const COUNTS_FOR: Duration = Duration::from_secs(5);
@@ -144,7 +146,7 @@ struct Plugin {
 /// its process ends: Running | LastGood -> Broken,    Swapping -> Starting
 /// ```
 ///
-/// Nothing but `load` starts one again.
+/// Kea itself does the `load` only when the server starts, and when a process ends that ran for [`RUNS_WELL`].
 enum State {
     /// Nothing answers yet, and calls wait.
     Starting,
@@ -160,6 +162,7 @@ enum State {
 struct Version {
     /// The load that started it.
     turn: u64,
+    since: Instant,
     calls: mpsc::UnboundedSender<Call>,
     by_itself: ByItself,
     /// What it says in the footer: for the machine, and for projects. The next version goes on with it.
@@ -229,6 +232,8 @@ struct Call {
     args: Object,
     /// The pane that the caller is in.
     from: Option<PaneId>,
+    /// The same, of a caller on another machine.
+    far: Option<PaneId>,
     answer: oneshot::Sender<Result<String, Refusal>>,
 }
 
@@ -957,17 +962,29 @@ async fn load(
             }
         };
         let ends = process.answer(weak.clone(), take, &mut waits, fault);
+        let mut again = None;
         if let Some(why) = ends.await
             && let Some(core) = weak.upgrade()
         {
             core.plugins.all.send_modify(|all| {
-                if let Some(plugin) = all.get_mut(&own) {
-                    plugin.change(|state| state.ends(turn, why));
+                let Some(plugin) = all.get_mut(&own) else {
+                    return;
+                };
+                let version = plugin.state.version(turn);
+                let ran_well = version.is_some_and(|one| one.since.elapsed() >= RUNS_WELL);
+                plugin.change(|state| state.ends(turn, why));
+                if ran_well && matches!(plugin.state, State::Broken(_)) {
+                    again = Some((plugin.folder.clone(), plugin.needs.clone()));
                 }
             });
         }
         // Now, so that those who wait find out why.
         drop(waits);
+        if let Some((folder, needs)) = again
+            && let Some(core) = weak.upgrade()
+        {
+            starts_again(core, own, folder, needs);
+        }
     };
     // If a newer load began, this is dropped, and the process ends.
     (core.plugins).when(name, turn, |plugin| {
@@ -979,6 +996,7 @@ async fn load(
         let words = before.map_or(BTreeMap::new(), |before| before.words.clone());
         plugin.state = State::Running(Version {
             turn,
+            since: Instant::now(),
             calls,
             by_itself,
             words,
@@ -989,6 +1007,11 @@ async fn load(
     let name = name.to_owned();
     let result = Runs { name, folder, may };
     Ok(Answer { result, notices })
+}
+
+/// As when the server starts. A function of its own, because this is a part of `load`.
+fn starts_again(core: Arc<Core>, name: String, folder: Text, needs: Needs) {
+    tokio::spawn(async move { load(&core, &name, folder, Some(needs)).await.map(drop) });
 }
 
 impl Plugin {
@@ -1122,6 +1145,7 @@ impl Plugins {
             command,
             args,
             from,
+            far: Caller::there().and_then(|there| there.pane),
             answer,
         };
         let mut all = self.all.subscribe();

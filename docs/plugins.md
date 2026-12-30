@@ -19,7 +19,8 @@ Each Claude Code that starts in a new pane then tells it how much of the week is
 
 ```text
 kea plugin add plugins/refresh     once on each machine
-kea refresh now 7                  begins, as soon as the orchestrator in pane 7 rests
+kea settings set orchestrator.refresh_at 70     begins by itself when it is so full, in percent. 60 at first, or "off"
+kea refresh now 7                  begins now, as soon as the orchestrator in pane 7 rests
 kea refresh show                   what happens now, and how the last one went
 kea refresh stop 7                 ends it. The old conversation goes on
 kea refresh back 7                 opens the conversation from before the last refresh again
@@ -30,14 +31,16 @@ kea refresh back 7                 opens the conversation from before the last r
 3. **It takes the place of the old one** in pane 7. The role, the tasks, and what is half typed there stay, and the messages arrive.
 
 - **Say in your [rules for an orchestrator](agents.md#who-leads-the-work) that you want it,** such as: `The plugin "refresh" of Kea asks you to write down what is open, and a fresh conversation takes over your pane. Do it each time, without asking me.` The request comes from a plugin and not from you, so a careful agent can refuse it otherwise. Then the old conversation goes on.
+- **By itself,** it begins when the conversation is 60% full, or as full as [the settings](settings.md) of the computer say where the orchestrator runs. It looks every 20 seconds, so a change counts at once. After one that ended, in whatever way, also after `stop` and `back`, no other one begins by itself until the conversation was less full than that. Pi has none yet.
+- **You see it** in the header of the window while its project is in front: "Refreshes when it rests", and then "Refreshing".
 - **Until the third step nothing of the old one changes.** When something fails, it goes on, you get a notification that says why, and the messages arrive there. You get none when it worked.
 - **What you type goes to the old one,** which answers. Then the round begins again when it rests, so that the new one knows of it.
 - **After `back`,** the old conversation first gets a message that another one worked meanwhile, and that it must read the README and the tasks again. Messages that waited already go to the conversation that is there, before the change.
 - **Your phone stays connected.** Claude Code keeps its remote control when another conversation opens. If it ends, and [the project wants it](agents.md#follow-the-orchestrator-from-your-phone), Kea switches it on again, also after `back`, and says in the pane when it could not.
 - **It waits as long as the agent does not rest for 20 seconds.** A command in its background counts as work. After an Esc, Claude Code hears nothing until somebody types to it, and so the refresh waits too.
 - **A new start of the server ends nothing.** After a restart of the computer, the pane has the conversation that it had last.
-- **When the plugin itself is killed,** Kea does not start it again. Then messages wait for 10 minutes at most, and the hidden pane stays, until `kea plugin load refresh`: the refresh goes on from there.
-- **Any agent here can run these commands** for any orchestrator, as it can type into its pane. A plugin does not see who asks. So what it writes to the old conversation says which command somebody ran.
+- **When the plugin itself is killed,** Kea [starts it again](#when-it-is-broken), and the refresh goes on from there.
+- **Only the orchestrator itself and you** can begin, stop, or take back a refresh: you from outside of Kea, or in a pane without an agent. Another agent is refused. It is a guard against mistakes, because an agent can also type into panes.
 - **The plugin reads the file of the old conversation** in the folder of Claude Code, only to count its prompts. So it sees that something came after `ready`.
 
 ## Make one
@@ -125,6 +128,7 @@ type Kea = {
 		word?: { text: string; level?: "info" | "warning" | "error"; share?: number; about?: string },
 		of?: { project: number | string },
 	) => Promise<void>;
+	from: { pane?: number; far?: true };
 };
 
 export async function list({ repo }: { repo: string }, { run }: Kea) {
@@ -134,6 +138,7 @@ export async function list({ repo }: { repo: string }, { run }: Kea) {
 }
 ```
 
+- **`from` is who called:** the number of the pane, with `far` when it is on another computer. It is `{}` for no pane, such as for you in the window or in a terminal outside of Kea. The system says it, not the caller.
 - **The line is the same text as in `plugin.json`.** When it is not there, the error has the line to paste.
 - **A word in `{ }` is what the plugin fills in:** one argument, not empty, and not with a `-` at its start. It must be a whole word: `--repo {repo}`, and not `--repo={repo}`. There is no shell, so `|` and `$HOME` mean nothing. Quotes keep words together.
 - **It runs outside the sandbox, as you,** with your login and the variables of a new pane. It starts in the folder of the pane that called, or else in your home. The plugin itself sees none of the variables, but all that the program prints. So a line that prints them shows them to it.
@@ -305,7 +310,7 @@ kea: hello does not start: background.ts:2:19: SyntaxError [ERR_INVALID_TYPESCRI
 ```
 
 - **When a command throws,** only that call fails, and the caller gets the message with its place.
-- **When the process ends or hangs,** the plugin is broken until the next `plugin load`. Kea never starts it again by itself.
+- **When the process ends or hangs,** Kea starts the plugin again, if it ran for a minute before. One that ends sooner is broken until the next `plugin load`.
 - **Right after a start of the server,** `kea hello greet` waits until the commands of all plugins are known, for at most 2 seconds. When a disk is slower, the answer is that there is no such command. Windows do not wait.
 - **To look at a value,** return it or throw it. What `console.log` prints goes nowhere.
 
