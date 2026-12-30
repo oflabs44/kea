@@ -39,7 +39,7 @@ use crate::machine::On;
 use crate::order::Did;
 use crate::panel::step;
 use crate::plugin_page::PageId;
-use crate::shortcuts::InList;
+use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
 use crate::window::{Hears, Which, Window};
 
@@ -903,7 +903,13 @@ impl Window {
         if view.mark == Mark::Lost {
             // Somebody can still be writing. Of the letters, only those that go one further, such as j, end this.
             let types = matches!(did, Did::Key(key) if key.types().is_some());
+            let jumps = match did {
+                Did::Key(key) if view.diff.is_some() => self.shortcuts.now.in_diff(key),
+                _ => None,
+            };
+            let jumps = jumps.is_some_and(InDiff::is_jump);
             match does {
+                _ if jumps => view.mark = Mark::Hidden,
                 Some(InList::Next | InList::Previous) => view.mark = Mark::Hidden,
                 Some(does)
                     if !types

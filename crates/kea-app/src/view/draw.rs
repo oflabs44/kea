@@ -50,6 +50,11 @@ pub struct Drawing<'a> {
     pub diffs: &'a dyn Fn(&Diff, &Drawing, usize) -> El,
 }
 
+/// Of the field that somebody writes in.
+pub fn key_of_typed(pane: On<Where>) -> String {
+    format!("{}-typed", super::key(pane))
+}
+
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
 pub fn key_of(pane: On<Where>, spot: usize, id: Option<&str>) -> String {
     let own = super::key(pane);
@@ -326,7 +331,7 @@ impl Drawing<'_> {
         let (pane, theme) = (self.pane, self.theme);
         let own = name.to_owned();
         let field = text_input(typed, theme.font)
-            .key(format!("{}-typed", super::key(pane)))
+            .key(key_of_typed(pane))
             .label(name.to_owned());
         let field = match lines {
             true => field
