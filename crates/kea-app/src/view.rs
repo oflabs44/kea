@@ -1051,6 +1051,7 @@ impl Window {
         let mut is_new = false;
         let mut wakes: Option<f64> = None;
         let mut closing = Vec::new();
+        let mut copies = None;
         let focus = self.focused_view();
         for nth in 0..views.len() {
             let pictures = views.iter().map(|view| picture::size(&view.pictures)).sum();
@@ -1081,7 +1082,11 @@ impl Window {
                 closing.push(view.id);
             }
             if let Some(text) = view.copies.take() {
-                tx.copy(text);
+                let of = match view.id.id {
+                    Where::Pane(pane) => Some(view.id.machine.on(pane)),
+                    Where::Page(_) => None,
+                };
+                copies = Some((of, text));
             }
             // Rune moves only what an input changed, and this came from the server.
             if changed && (moved || view.moves()) {
@@ -1137,6 +1142,9 @@ impl Window {
             }
         }
         self.views = views;
+        if let Some((of, text)) = copies {
+            self.copy_and_say(text, of, None, tx);
+        }
         if let Some(next) = wakes {
             tx.wake_at_key(FRESH, next);
         }

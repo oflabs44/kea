@@ -357,6 +357,15 @@ impl Terminal {
         self.pane.tell(Tell::Input(input));
     }
 
+    /// Where what is selected ends on the screen, from the corner of the pane.
+    pub fn selection_end(&self, (w, h): (f32, f32)) -> Option<(f32, f32)> {
+        let (left, top) = self.corner();
+        let drawn = self.drawn.borrow();
+        let (_, end) = drawn.seen.selected?;
+        let row = (end.row - drawn.seen.top) as f32 + drawn.glide.behind() as f32;
+        Some((left + f32::from(end.col) * w, top + row * h))
+    }
+
     /// What is selected.
     pub fn selected(&self) -> Option<String> {
         self.pane.shown().selected().ok().flatten()
