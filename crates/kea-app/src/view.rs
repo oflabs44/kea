@@ -837,6 +837,10 @@ impl View {
         all.child(if hears { hovered(body, pane) } else { body })
     }
 
+    pub fn has_accounts(&self) -> bool {
+        parts::has_accounts(self.parts())
+    }
+
     /// As high as all of it, for a picture.
     fn whole<S: Holds>(&self, s: &S, theme: &Theme) -> El {
         let all = col().key(format!("{}-whole", key(self.id))).w_full();
@@ -860,8 +864,10 @@ impl View {
             return None;
         };
         let at = self.at_in_view(is_active);
+        let switch = (self.has_accounts().then(|| s.switch(self.id))).flatten();
         let rows = || {
             let mut drawing = Drawing {
+                switch: switch.clone(),
                 diffs: &|own, drawing, first| diff::draw(s, own, drawing, first),
                 ..self.drawing(Layer::View, at, typing, theme)
             };
@@ -874,7 +880,7 @@ impl View {
             rows.children(drawing.all(&drawn.parts))
         };
         // Always in a memo: without one, each element would be another one for Rune, and a drag would end.
-        let version = self.version(at, typing, theme);
+        let version = (self.version(at, typing, theme), switch.clone());
         Some(memo(format!("{}-rows", key(self.id)), version, rows))
     }
 
@@ -966,6 +972,8 @@ impl View {
             widths: &self.widths,
             count: 0,
             sides: INNER,
+            // As the diffs.
+            switch: None,
             // Only the view itself has one.
             diffs: &|_, _, _| el(),
         }

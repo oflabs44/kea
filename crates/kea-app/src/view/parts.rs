@@ -103,6 +103,8 @@ pub enum Part {
         press: u64,
     },
     Head(Head),
+    /// Where the name of the account stands, which Kea draws.
+    Accounts,
     Float(Float),
     Diff(Box<Diff>),
     /// Only in a diff.
@@ -286,6 +288,7 @@ pub struct Seen {
     /// Which of them a part opens, and the number of that part.
     opens: RefCell<Vec<(String, u64)>>,
     diff: Cell<bool>,
+    accounts: Cell<bool>,
 }
 
 impl Seen {
@@ -428,6 +431,10 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
     // It takes the room that is left in the view, and there is none in these.
     if matches!(&tag[..], "Head" | "Menu" | "Card") && self::diff(&children).is_some() {
         return Err(format!("<Diff> cannot stand in a <{tag}>"));
+    }
+    // There it can be hidden while the page acts.
+    if matches!(&tag[..], "Head" | "Menu" | "Card" | "Under") && has_accounts(&children) {
+        return Err(format!("<Accounts> cannot stand in a <{tag}>"));
     }
     let (part, has) = match &tag[..] {
         "Text" => {
@@ -607,6 +614,10 @@ fn part(raw: Raw, id: Option<String>, children: Vec<Part>, with: &With) -> Resul
         "Diff" if with.seen.diff.replace(true) => {
             return Err("a view has one <Diff>, which can have many files".to_owned());
         }
+        "Accounts" if with.seen.accounts.replace(true) => {
+            return Err("a view has one <Accounts>".to_owned());
+        }
+        "Accounts" => (Part::Accounts, "key"),
         "Diff" => (diff::read(&mut props, children)?, diff::HAS),
         "Under" => (diff::read_under(&mut props, id, children)?, diff::UNDER_HAS),
         _ => return Err(format!("Kea has no <{tag}>")),
@@ -797,7 +808,7 @@ fn write(part: &Part, lines: &mut Vec<String>) {
             lines.extend(all);
         }
         // Those who read it hear of the one that is open (`View::says`).
-        Part::Space | Part::Key { .. } | Part::Float(_) => {}
+        Part::Space | Part::Key { .. } | Part::Float(_) | Part::Accounts => {}
         Part::Diff(diff) => {
             lines.push(diff.says());
             inside(&diff.under, lines);
@@ -1170,6 +1181,12 @@ pub fn diff(parts: &[Part]) -> Option<&Diff> {
         Part::Diff(own) => Some(&**own),
         _ => diff(part.inside(false)),
     })
+}
+
+/// Whether the view says where the name of the account stands.
+pub fn has_accounts(parts: &[Part]) -> bool {
+    let is = |part: &Part| matches!(part, Part::Accounts) || has_accounts(part.inside(false));
+    parts.iter().any(is)
 }
 
 /// Whether one of Rune's elements in it is so.

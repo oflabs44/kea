@@ -26,6 +26,7 @@ use super::{Drawn, Engine, Shows, View, Where, key};
 use crate::draw::rgb;
 use crate::link::Wake;
 use crate::machine::{HERE, On};
+use crate::plugin_page::Switch;
 use crate::theme::{FONTS, Theme};
 
 /// The pane of a usual window, in points.
@@ -188,6 +189,10 @@ struct Still {
 impl Holds for Still {
     fn view(&self, _: On<Where>) -> Option<&View> {
         Some(&self.view)
+    }
+
+    fn switch(&self, _: On<Where>) -> Option<Switch> {
+        None
     }
 
     fn diff(&self, _: On<Where>) -> &DiffState {
