@@ -62,6 +62,19 @@ impl HeardFolders {
         nearest.peek().is_some() && nearest.all(|folder| !folder.is_heard_of)
     }
 
+    /// The same, also when `..` or a link on the disk leads there. It reads the disk.
+    pub fn hide_on_disk(&self, path: &Path) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let folders = self.0.iter().map(|folder| Folder {
+            path: real(&folder.path),
+            ..*folder
+        });
+        self.hide(path) || HeardFolders(folders.collect()).hide(&real(path))
+    }
+
     /// Those that a list leaves out.
     pub fn hidden(&self) -> Vec<PathBuf> {
         let hidden = self.0.iter().filter(|folder| self.hide(&folder.path));
@@ -74,7 +87,7 @@ impl Hears {
         HEARS.try_with(Hears::clone).unwrap_or(Hears::All)
     }
 
-    fn folders(&self, model: &Model) -> HeardFolders {
+    pub fn folders(&self, model: &Model) -> HeardFolders {
         if *self == Hears::All {
             return HeardFolders::default();
         }
@@ -169,9 +182,10 @@ impl Hears {
             | Ask::Join { .. }
             | Ask::Earlier { .. }
             | Ask::Image { .. }
-            | Ask::LinkPiece { .. }
             | Ask::SendDrop { .. }
             | Ask::Unknown => Ok(()),
+            // `links::piece` looks at its file, on the disk.
+            Ask::LinkPiece { .. } => Ok(()),
             Ask::GetState {} | Ask::Subscribe { .. } => not_here(),
             // The machines of the settings here, and each question tries to reach them.
             Ask::Connections { .. } | Ask::Peek { .. } | Ask::Connect { .. } => not_here(),
@@ -387,7 +401,7 @@ impl Hears {
     }
 }
 
-fn not_here<T>() -> Result<T, Refusal> {
+pub fn not_here<T>() -> Result<T, Refusal> {
     let why = "a window that knows this computer only from the account hears nothing of its local projects, so it \
                cannot ask this";
     refuse(Reason::NotAllowed, why)

@@ -17,6 +17,7 @@ use tokio::task::spawn_blocking;
 
 use crate::commands::edit_beside;
 use crate::core::Core;
+use crate::hears::{HeardFolders, not_here};
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::pick::preview;
 use crate::registry::{Answer, Files, Registry, choices, fields};
@@ -90,8 +91,12 @@ async fn link_open(core: Arc<Core>, args: LinkOpen) -> Result<Answer<Linked>, Re
         let why = "`target` must be an address with https://, http://, or mailto:, or a whole path";
         return wrong(why.to_owned());
     };
+    let heard_of = core.look(HeardFolders::for_caller);
     let looked = spawn_blocking(move || {
-        let spot = paths.iter().find_map(|path| spot(path))?;
+        // A hidden one is as one that is not there.
+        let is_heard_of = |spot: &Spot| !heard_of.hide_on_disk(&spot.file);
+        let mut spots = paths.iter().filter_map(|path| spot(path));
+        let spot = spots.find(is_heard_of)?;
         let is = what(&spot.file);
         Some((spot, is))
     });
@@ -199,10 +204,10 @@ fn what(file: &Path) -> io::Result<LinkIs> {
     })
 }
 
-/// The next bytes of a file.
-pub async fn piece(file: Text, from: u64) -> Result<ImagePiece, Refusal> {
-    let read = spawn_blocking(move || {
-        let path = PathBuf::from(OsString::from(file));
+/// The next bytes of a file, when it is not hidden.
+pub async fn piece(heard_of: HeardFolders, file: Text, from: u64) -> Result<ImagePiece, Refusal> {
+    let path = PathBuf::from(OsString::from(file));
+    let read = move |path: &Path| {
         // To open a pipe would wait for its other end.
         if !path.metadata()?.is_file() {
             return Err(io::Error::other("it is not a file"));
@@ -217,9 +222,13 @@ pub async fn piece(file: Text, from: u64) -> Result<ImagePiece, Refusal> {
             bytes: BASE64_STANDARD.encode(bytes),
             more,
         })
+    };
+    let read = spawn_blocking(move || match heard_of.hide_on_disk(&path) {
+        true => not_here(),
+        false => read(&path).or_else(|e| refuse(Reason::System, format!("cannot read it: {e}"))),
     });
     match read.await {
-        Ok(read) => read.or_else(|e| refuse(Reason::System, format!("cannot read it: {e}"))),
+        Ok(read) => read,
         Err(_) => refuse(Reason::System, "reading the file failed"),
     }
 }

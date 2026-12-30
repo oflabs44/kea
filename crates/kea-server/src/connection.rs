@@ -1266,10 +1266,11 @@ impl Connection {
                 Ok(())
             }
             Ask::LinkPiece { file, from } => {
+                let heard_of = core.look(|model| self.hears.folders(model));
                 let tell = self.slow.tell.clone();
                 self.slow.open += 1;
                 tokio::spawn(async move {
-                    let piece = links::piece(file, from).await;
+                    let piece = links::piece(heard_of, file, from).await;
                     let _ = tell.send(Finished::LinkPiece(id, piece)).await;
                 });
                 Ok(())

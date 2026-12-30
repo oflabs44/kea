@@ -2077,12 +2077,8 @@ fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a
             window.changed();
             window
         };
-        let ask = |command: &str, args: &Value| {
+        let answer = |ask: Ask| {
             let (mut window, id) = (window(), RequestId::Number(1000));
-            let ask = Ask::CallCommand {
-                command: command.to_owned(),
-                args: args.as_object().unwrap().clone(),
-            };
             window.send(&ask.encode(&id).unwrap());
             loop {
                 match window.next().unwrap() {
@@ -2091,6 +2087,12 @@ fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a
                     _ => {}
                 }
             }
+        };
+        let ask = |command: &str, args: &Value| {
+            answer(Ask::CallCommand {
+                command: command.to_owned(),
+                args: args.as_object().unwrap().clone(),
+            })
         };
         let picks = |source| {
             let mut window = window();
@@ -2122,6 +2124,46 @@ fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a
         for (command, args) in of_file(&file).into_iter().chain(folders) {
             if let Ok(said) = ask(command, &args) {
                 open.push(format!("{command}: {said}"));
+            }
+        }
+        // A click, `kea link open`, and the bytes of an image or a document.
+        let by_link = |file: &Path| {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let folder = file.parent().unwrap();
+            let click = json!({ "target": file, "from": pane, "ask": true });
+            let near = json!({ "target": name, "folders": [folder], "from": pane, "ask": true });
+            let piece = Ask::LinkPiece {
+                file: file.to_path_buf().into_os_string().into(),
+                from: 0,
+            };
+            [
+                ("a click", ask("link.open", &click)),
+                ("a click on a name", ask("link.open", &near)),
+                (
+                    "kea link open",
+                    ask("link.open", &json!({ "target": file, "from": pane })),
+                ),
+                ("link.piece", answer(piece)),
+            ]
+        };
+        for (way, said) in by_link(&shop.join("prices.pull")) {
+            assert!(said.is_ok(), "{way}: {said:?}");
+        }
+        fs::write(secret.join("plan.pdf"), "%PDF-1.7\n").unwrap();
+        fs::create_dir(shop.join("below")).unwrap();
+        std::os::unix::fs::symlink(&secret, shop.join("link")).unwrap();
+        for folder in ["secret", "below/../secret", "link"] {
+            for name in ["file.pull", "plan.pdf"] {
+                let file = shop.join(folder).join(name);
+                for (way, said) in by_link(&file) {
+                    // For this reason, and not because a pane is too small.
+                    let is_hidden = |why: &String| {
+                        why.starts_with("there is no ") || why.contains("hears nothing of")
+                    };
+                    if !said.as_ref().is_err_and(is_hidden) {
+                        open.push(format!("{way} of {}: {said:?}", file.display()));
+                    }
+                }
             }
         }
         let listed = [
