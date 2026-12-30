@@ -914,7 +914,7 @@ impl Window {
         let body = body.children(self.texts(page, id, (room, side), is_24));
         // What does not go away with the text: the edge of the bar, and what the person has to know or answer first.
         let line = || between(1.0, theme).w_full();
-        let first = self.first(page, (id, task)).map(|first| {
+        let first = self.to_answer(page, (id, task)).map(|first| {
             let first = row().w_full().px(side).py(STEP).child(first);
             col().w_full().child(first).child(line())
         });
@@ -1045,7 +1045,7 @@ impl Window {
     }
 
     /// What the person has to know or answer before all else: that its machine is away, or whether it goes for ever.
-    fn first(&self, page: &Tasks, (id, task): Item) -> Option<El> {
+    fn to_answer(&self, page: &Tasks, (id, task): Item) -> Option<El> {
         let theme = &self.theme.on(&self.theme.grounds.page);
         let line = row().w_full().flex_wrap().gap(STEP).items_center();
         let machine = &self.machines[id.machine.0];
