@@ -3,6 +3,7 @@
 const runes = ["row", "col", "box", "spacer", "text", "rich", "shape", "picture"];
 const keas = [
   "Section", "List", "Item", "Button", "Row", "Text", "Space", "Field", "TextArea", "Markdown", "Diff", "Under",
+  "Head", "Key", "Menu", "Card",
 ];
 const known = new Set([...runes, ...keas]);
 
@@ -18,6 +19,8 @@ let calls = null;
 /** The text of each field, which the app has, and what a press changes in them. */
 let fields = {};
 let set = {};
+/** A press wants the open menu or card to close. */
+let closes = false;
 /** Elements are counted, so that Rust can say which one is wrong: `fault` is `{ nth, why }`. */
 let count = 0;
 let loaded = 0;
@@ -104,6 +107,11 @@ module_.setField = (name, text) => {
 	fields[name] = set[name] = text;
 };
 
+module_.close = () => {
+	if (calls === null) throw new Error("close() works only in an 'onPress', before any 'await'");
+	closes = true;
+};
+
 module.exports = {
 	jsx,
 	styled: (tag, style, props, ...children) => jsx(tag, { ...style, ...props }, ...children),
@@ -133,9 +141,10 @@ module.exports = {
 		calls = may ? [] : null;
 		fields = texts;
 		set = {};
+		closes = false;
 		try {
 			if (handlers[at](arg) instanceof Promise) throw new TypeError("a function for an event is not async: nobody waits for it");
-			return JSON.stringify({ calls: calls ?? [], set });
+			return JSON.stringify({ calls: calls ?? [], set, closes });
 		} finally {
 			calls = null;
 		}
