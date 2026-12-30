@@ -49,7 +49,7 @@ pub use kea_protocol::state::{
     FooterWord, Giver, Guest, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need,
     Notification, NotificationState, Owner, PAGE_ICONS, Pane, PaneId, PaneStatus, Part, Place,
     Places, PluginPage, PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId,
-    Reported, Ring, ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot,
+    Reported, Ring, ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot, Stage,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Wanted, Watch, Who, Worker, WorkerState, with_worker,
 };

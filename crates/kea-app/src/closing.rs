@@ -39,6 +39,31 @@ pub enum Closes {
     Agent(On<PaneId>),
     /// On each machine of the window that has it.
     Project(On<ProjectId>),
+    /// The same, but the project is only put away.
+    Archive(On<ProjectId>),
+}
+
+/// How a project goes from the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Goes {
+    Archived,
+    Removed,
+}
+
+impl Goes {
+    fn command(self) -> &'static str {
+        match self {
+            Goes::Archived => "project.archive",
+            Goes::Removed => "project.remove",
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Goes::Archived => "archive",
+            Goes::Removed => "remove",
+        }
+    }
 }
 
 /// What it is about, in words from before anything closed.
@@ -54,6 +79,7 @@ enum What {
         is_hidden: bool,
     },
     Project {
+        goes: Goes,
         /// Those that are not done.
         tasks: usize,
         /// It is not local.
@@ -89,6 +115,8 @@ pub struct Closing {
 enum Spot {
     Cancel,
     Keep,
+    /// The other way for a project that somebody removes.
+    Archive,
     End,
 }
 
@@ -114,6 +142,10 @@ impl Asks {
             What::Panes {
                 is_hidden: false, ..
             } => &[Spot::Cancel, Spot::Keep, Spot::End],
+            What::Project {
+                goes: Goes::Removed,
+                ..
+            } => &[Spot::Cancel, Spot::Archive, Spot::End],
             What::Panes { .. } | What::Project { .. } => &[Spot::Cancel, Spot::End],
         }
     }
@@ -141,7 +173,11 @@ impl Asks {
                 (Spot::Cancel, _) => ("Cancel", Rank::Other),
                 (Spot::Keep, _) => ("Keep it running, hidden", Rank::Main),
                 (Spot::End, What::Panes { .. }) => ("End it", Rank::Danger),
-                (Spot::End, What::Project { .. }) => ("Close and remove", Rank::Danger),
+                (Spot::Archive, _) => ("Archive", Rank::Other),
+                (Spot::End, What::Project { goes, .. }) => match goes {
+                    Goes::Archived => ("Archive", Rank::Main),
+                    Goes::Removed => ("Remove", Rank::Danger),
+                },
             };
             let is = if self.at == spot {
                 Is::Chosen
@@ -200,7 +236,8 @@ impl Window {
     /// The person closes this. What rests ends at once.
     pub fn close_for_good(&mut self, what: Closes, tx: &mut Tx) {
         let made = match what {
-            Closes::Project(project) => self.closes_project(project),
+            Closes::Project(project) => self.closes_project(project, Goes::Removed),
+            Closes::Archive(project) => self.closes_project(project, Goes::Archived),
             Closes::Row(_) | Closes::Tab(_) | Closes::Agent(_) => self.closes_panes(what),
         };
         if let Some((about, calls)) = made {
@@ -231,7 +268,7 @@ impl Window {
                 };
                 (id.machine, panes, name)
             }
-            Closes::Project(_) => return None,
+            Closes::Project(_) | Closes::Archive(_) => return None,
         };
         self.machines[machine.0].server.now()?;
         let is_hidden = match (&panes[..], what) {
@@ -249,7 +286,7 @@ impl Window {
         Some((about, vec![(machine, "pane.close", args)]))
     }
 
-    fn closes_project(&self, id: On<ProjectId>) -> Option<(About, Vec<Call>)> {
+    fn closes_project(&self, id: On<ProjectId>, goes: Goes) -> Option<(About, Vec<Call>)> {
         let blocks = blocks(&self.machines);
         let block = blocks.iter().find(|block| block.has(id))?;
         if matches!(block.owner, Owned::Away(_)) {
@@ -282,13 +319,19 @@ impl Window {
         let open = [(tabs, "tab"), (hidden, "hidden pane")];
         let open = open.into_iter().filter(|(count, _)| *count > 0);
         let open: Vec<_> = open.map(|(count, one)| counted(count, one)).collect();
-        let is_asked = !open.is_empty() || !tasks.is_empty() || !away.is_empty();
+        // One that is archived comes back, so with nothing open it goes at once.
+        let is_asked = goes == Goes::Removed || !open.is_empty();
         let about = About {
             title: match open.is_empty() {
+                true if goes == Goes::Archived => format!("Archive {name}?"),
                 true => format!("Remove {name}?"),
-                false => format!("Close {} and remove {name}?", open.join(" and ")),
+                false => {
+                    let open = open.join(" and ");
+                    format!("Close {open} and {} {name}?", goes.word())
+                }
             },
             is: What::Project {
+                goes,
                 tasks: tasks.len(),
                 is_shared: !project.place.is_local(),
                 away,
@@ -296,12 +339,12 @@ impl Window {
         };
         let args = |project: ProjectId| Map::from_iter([("project".to_owned(), json!(project))]);
         if !is_asked {
-            return Some((about, vec![(*first, "project.remove", args(project.id))]));
+            return Some((about, vec![(*first, goes.command(), args(project.id))]));
         }
         let calls = members.map(|(at, _, project)| {
             let mut args = args(project.id);
             args.insert("open".to_owned(), json!("ask"));
-            (*at, "project.remove", args)
+            (*at, goes.command(), args)
         });
         Some((about, calls.collect()))
     }
@@ -309,7 +352,10 @@ impl Window {
     fn send_closing(&mut self, about: About, calls: Vec<Call>, tx: &mut Tx) {
         let is_old = |(at, command, args): &&Call| {
             let mut new = ["busy", "open"].into_iter();
-            new.any(|name| args.contains_key(name) && !self.takes(*at, command, name))
+            // The whole command can be new there.
+            let is_archive = |name| *command == Goes::Archived.command() && name == "open";
+            let is_sent = |name| args.contains_key(name) || is_archive(name);
+            new.any(|name| is_sent(name) && !self.takes(*at, command, name))
         };
         if let Some((at, ..)) = calls.iter().find(is_old) {
             let on = match *at {
@@ -441,9 +487,9 @@ impl Window {
 
     fn asks_closing(&self, mut closing: Closing, now: f64) -> Asks {
         // It can have more tabs and tasks than when the person last saw it.
-        if let (What::Project { .. }, [part, ..]) = (&closing.about.is, &closing.parts[..])
+        if let (What::Project { goes, .. }, [part, ..]) = (&closing.about.is, &closing.parts[..])
             && let Some(id) = part.args["project"].as_u64()
-            && let Some((about, _)) = self.closes_project(part.machine.on(ProjectId(id)))
+            && let Some((about, _)) = self.closes_project(part.machine.on(ProjectId(id)), *goes)
         {
             closing.about = about;
         }
@@ -481,6 +527,7 @@ impl Window {
             } => Spot::Keep,
             What::Panes { .. } => Spot::Cancel,
             What::Project {
+                goes,
                 tasks,
                 is_shared,
                 away,
@@ -491,11 +538,15 @@ impl Window {
                     ));
                 }
                 match tasks {
+                    _ if *goes == Goes::Archived => {}
                     0 => {}
                     1 => lines.push("Its open task is cancelled.".to_owned()),
                     count => lines.push(format!("Its {count} open tasks are cancelled.")),
                 }
-                let stay = "Its folders stay on the disk.";
+                let stay = match goes {
+                    Goes::Archived => "Its notes, tasks, and conversations stay.",
+                    Goes::Removed => "Its folders stay on the disk.",
+                };
                 lines.push(match is_shared {
                     true => format!("It goes from your other computers too. {stay}"),
                     false => stay.to_owned(),
@@ -556,6 +607,9 @@ impl Window {
         if spot == Spot::Cancel {
             return;
         }
+        if let (Spot::Archive, What::Project { goes, .. }) = (spot, &mut about.is) {
+            *goes = Goes::Archived;
+        }
         let is_there = |pane: &On<PaneId>| find(&self.machines, *pane).is_some();
         if let What::Panes { panes, .. } = &mut about.is {
             // One can have ended by itself.
@@ -569,7 +623,11 @@ impl Window {
                 What::Panes { panes, .. } => these(panes),
                 What::Project { .. } => part.args,
             };
-            if spot == Spot::End {
+            let command = match about.is {
+                What::Project { goes, .. } => goes.command(),
+                What::Panes { .. } => part.command,
+            };
+            if matches!(spot, Spot::End | Spot::Archive) {
                 let is_project = matches!(about.is, What::Project { .. });
                 let name = if is_project { "open" } else { "busy" };
                 args.insert(name.to_owned(), json!("end"));
@@ -587,7 +645,7 @@ impl Window {
                     }
                 }
             }
-            (part.machine, part.command, args)
+            (part.machine, command, args)
         });
         let calls = calls.collect();
         self.send_closing(about, calls, tx);

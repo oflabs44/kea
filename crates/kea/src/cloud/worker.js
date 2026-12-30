@@ -6,7 +6,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 // Kea compares it with its own. Raise it with each change of this file.
-const VERSION = 4;
+const VERSION = 5;
 const TOKEN_LIVES = 30 * 24 * 60 * 60;
 
 async function hash(text) {
@@ -43,6 +43,7 @@ export class Kea extends DurableObject {
       CREATE TABLE IF NOT EXISTS last (seq INTEGER NOT NULL, account TEXT NOT NULL, sidebar TEXT);
       CREATE TABLE IF NOT EXISTS mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, machine TEXT NOT NULL, body TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, head TEXT, origin TEXT);
+      CREATE TABLE IF NOT EXISTS archived (project TEXT PRIMARY KEY NOT NULL);
     `);
     this.sql.exec("INSERT OR IGNORE INTO computers VALUES (?)", env.FIRST);
     this.sql.exec("INSERT INTO last SELECT 0, ?, NULL WHERE NOT EXISTS (SELECT 1 FROM last)", crypto.randomUUID());
@@ -61,7 +62,8 @@ export class Kea extends DurableObject {
 
   /** The whole list, each time: a computer that missed something needs nothing else. */
   projects() {
-    const all = this.sql.exec("SELECT id, name, head, origin FROM projects ORDER BY rowid").toArray();
+    const rows = this.sql.exec("SELECT *, id IN (SELECT project FROM archived) AS archived FROM projects ORDER BY rowid").toArray();
+    const all = rows.map((one) => ({ ...one, archived: one.archived === 1 }));
     // The place of a computer in this list never changes, so none is ever taken out.
     const computers = this.sql.exec("SELECT machine, host FROM machines ORDER BY rowid").toArray();
     const { account, sidebar } = this.sql.exec("SELECT account, sidebar FROM last").one();
@@ -165,6 +167,10 @@ export class Kea extends DurableObject {
         break;
       case "rename":
         this.sql.exec("UPDATE projects SET name = ? WHERE id = ?", message.name, message.id);
+        break;
+      // Nothing of it goes: its rows, its repository, and what the computers send of it stay as they are.
+      case "archive":
+        this.sql.exec(message.archived ? "INSERT OR IGNORE INTO archived VALUES (?)" : "DELETE FROM archived WHERE project = ?", message.id);
         break;
       case "pushed":
         this.sql.exec("UPDATE projects SET head = ? WHERE id = ?", message.head, message.id);

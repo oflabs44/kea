@@ -3,6 +3,7 @@
 mod agent;
 mod agents;
 mod alone;
+mod archive;
 mod arrange;
 mod attach;
 mod call;
