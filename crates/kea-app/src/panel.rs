@@ -76,6 +76,8 @@ pub enum Lists {
     Everything,
     /// The hidden panes of a project.
     Hidden(On<ProjectId>),
+    /// The projects that are put away, on all machines.
+    Archived,
     /// The helpers of this pane that are done.
     Done(On<PaneId>),
     Themes,
@@ -113,6 +115,8 @@ pub enum Choice {
     /// The pane gets the keys. Without one, it is the pane that had them there.
     Show(On<TabId>, Option<On<PaneId>>),
     BringBack(On<PaneId>),
+    /// A project that is put away.
+    Unarchive(On<ProjectId>),
     /// The cross of this pane.
     Close(On<PaneId>),
     /// The cross of a row in the sidebar.
@@ -208,6 +212,31 @@ fn listed(machines: &[Machine], lists: &Lists, keys: &Keys) -> Vec<Line> {
                 line(work, &hidden.pane, String::new(), "", does)
             })
             .collect();
+    }
+    if *lists == Lists::Archived {
+        let mut all: Vec<Line> = Vec::new();
+        let mut shared = HashSet::new();
+        for (at, machine, work) in works(machines) {
+            for project in &work.archived {
+                // One of the account is on each machine, and comes back on all of them.
+                if project.place.id().is_some_and(|id| !shared.insert(id)) {
+                    continue;
+                }
+                let place = match (at, project.place.is_local()) {
+                    (HERE, _) | (_, false) => String::new(),
+                    _ => machine.name.clone(),
+                };
+                all.push(Line {
+                    sign: None,
+                    name: project.name.clone(),
+                    status: None,
+                    finds: format!("{} {place}", project.name),
+                    place,
+                    does: Choice::Unarchive(at.on(project.id)),
+                });
+            }
+        }
+        return all;
     }
     if let Lists::Done(lead) = *lists {
         let teams = Teams::new(machines);
@@ -469,11 +498,13 @@ impl Lines {
         if found.is_empty() {
             let says = match &self.lists {
                 Lists::Hidden(_) if self.all.is_empty() => "This project has no hidden pane.",
+                Lists::Archived if self.all.is_empty() => "No project is archived.",
                 Lists::Everything => {
                     "Nothing has this name. Try a project, a tab, or a word such as split."
                 }
                 Lists::Notices if self.all.is_empty() => "Nobody said anything yet.",
                 Lists::Hidden(_)
+                | Lists::Archived
                 | Lists::Done(_)
                 | Lists::Notices
                 | Lists::Pane
@@ -808,6 +839,7 @@ impl Panel {
             Has::Lines(lines) => match &lines.lists {
                 Lists::Everything => "Find an agent, a tab, or a command".to_owned(),
                 Lists::Hidden(_) => "Bring back a hidden pane".to_owned(),
+                Lists::Archived => "Bring back an archived project".to_owned(),
                 Lists::Done(_) => "Go to a helper that is done".to_owned(),
                 Lists::Themes => "Change the theme".to_owned(),
                 Lists::Fonts => "Change the font".to_owned(),

@@ -13,7 +13,7 @@ use kea_client::dropped::What;
 use kea_client::{
     Command, Computer, Connection, Error, FooterWord, Goes, ImageStep, LinkIs, Look, Machine,
     MachineId, Notification, PaneId, PaneName, PaneStatus, PluginView, ProgramId, Project,
-    ProjectKey, Question, Reason, Refused, Role, StateCopy, Status, Task, Text,
+    ProjectKey, Question, Reason, Refused, Role, Stage, StateCopy, Status, Task, Text,
 };
 use kea_term::Name;
 use serde_json::{Map, Value};
@@ -100,9 +100,10 @@ pub enum End {
 }
 
 /// Without the places for guests that have no pane: they are there only for the reports of their tasks.
-fn shown(projects: &[Project]) -> Vec<Project> {
+/// Those that the person sees, and those that they put away.
+fn shown(projects: &[Project]) -> (Vec<Project>, Vec<Project>) {
     let shown = projects.iter().filter(|one| !one.is_empty_guest_place());
-    shown.cloned().collect()
+    shown.cloned().partition(|one| one.stage != Stage::Archived)
 }
 
 /// What there is on the machine.
@@ -111,6 +112,8 @@ pub struct Work {
     /// Which Kea it is. A place for guests elsewhere names it.
     pub machine: Option<MachineId>,
     pub projects: Vec<Project>,
+    /// Those that are put away. Nothing else here is about them.
+    pub archived: Vec<Project>,
     /// How the person ordered the projects. The window follows that of its own machine.
     pub order: Vec<ProjectKey>,
     /// Those at the bottom of the sidebar, in their order there.
@@ -666,15 +669,20 @@ impl Follower {
                         self.copy = StateCopy::default();
                         return Ok(error);
                     }
+                    let (projects, archived) = shown(self.copy.projects());
+                    let tasks = self.copy.tasks().iter();
+                    let is_seen = |task: &&Task| archived.iter().all(|one| one.id != task.project);
+                    let tasks = tasks.filter(is_seen).cloned().collect();
                     let work = Arc::new(Work {
                         machine: Some(connection.identity().clone()),
-                        projects: shown(self.copy.projects()),
+                        projects,
+                        archived,
                         order: self.copy.order().to_vec(),
                         bottom: self.copy.bottom().to_vec(),
                         folded: self.copy.folded().to_vec(),
                         statuses: self.copy.statuses().to_vec(),
                         questions: self.copy.questions().to_vec(),
-                        tasks: self.copy.tasks().to_vec(),
+                        tasks,
                         notifications: self.copy.notifications().to_vec(),
                         footer: self.copy.footer().to_vec(),
                         views: self.copy.views().to_vec(),
