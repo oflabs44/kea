@@ -488,6 +488,38 @@ impl Store {
         Ok(())
     }
 
+    /// How many of this project are saved.
+    pub fn count(&self, project: &Named) -> usize {
+        self.all(Some(project)).len()
+    }
+
+    /// Deletes all that is saved of a project that goes, also what it had with another number. What another project has
+    /// of the same conversation stays there. After an error, the next time goes on.
+    pub fn delete(&self, project: &Named) -> Result<(), Trouble> {
+        let _alone = self.alone.lock().unwrap_or_else(PoisonError::into_inner);
+        for folder in self.folders_of(project) {
+            if !folder.exists() {
+                continue;
+            }
+            // A newer Kea can have more there than this one knows.
+            if let Err(why @ Trouble::Newer) = json::<OfProject>(&folder.join(PROJECT)) {
+                return Err(why);
+            }
+            // Last, because it says whose the rest is.
+            for one in fs::read_dir(&folder)? {
+                let one = one?;
+                if one.file_name() != PROJECT {
+                    match one.file_type()?.is_dir() {
+                        true => fs::remove_dir_all(one.path())?,
+                        false => fs::remove_file(one.path())?,
+                    }
+                }
+            }
+            fs::remove_dir_all(&folder)?;
+        }
+        Ok(())
+    }
+
     /// The one of these projects that a saved conversation belongs to.
     pub fn project_with(&self, saved: &Saved, all: &[Named]) -> Option<ProjectId> {
         let folder = saved.place.parent()?;
@@ -1855,5 +1887,37 @@ mod tests {
         assert_eq!(saved_file(&store), newer);
         let now = store.find(None, "own").unwrap().unwrap();
         assert!(now.files[&now.file].parts[0].part >= saved.next);
+    }
+
+    #[test]
+    fn all_of_a_project_goes_and_nothing_of_another_one() {
+        let place = Place::new("delete");
+        place.write(&said("p1", "", "First"));
+        place.save();
+        let store = place.store();
+        let own = store.own(ProjectId(7));
+        // With another number before, in a project of the same name, and in the copy of it in the account.
+        let (old, other, remote) = (
+            named(3, account("a", None), &[3]),
+            named(4, local(4), &[4]),
+            named(5, account("b", None), &[5]),
+        );
+        for project in [&old, &other, &remote] {
+            copy(&own, &store.own(project.id));
+            fs::remove_file(store.own(project.id).join(PROJECT)).unwrap();
+            store.name(project).unwrap();
+        }
+        let shop = named(7, account("a", None), &[4, 5, 7]);
+        store.name(&shop).unwrap();
+        assert_eq!(store.count(&shop), 2);
+        store.delete(&shop).unwrap();
+        assert!(!own.exists() && !store.own(old.id).exists());
+        assert!(finds(&store, &other) && finds(&store, &remote));
+        assert!(place.file().exists(), "the agent keeps its own file");
+        store.delete(&shop).unwrap();
+
+        fs::write(store.own(other.id).join(PROJECT), "{\"saved\":2}").unwrap();
+        assert!(matches!(store.delete(&other), Err(Trouble::Newer)));
+        assert!(finds(&store, &other));
     }
 }
