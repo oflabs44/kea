@@ -2393,11 +2393,14 @@ fn only_the_person_switches_the_account_of_a_page() {
     let server = home.serve();
     let added = home.kea(&["plugin", "add", &two_accounts(&home)]);
     assert!(added.status.success(), "{added:?}");
-    home.call(&["page", "show", "shop", "--account", "grace"]);
-    // Also behind a shell of its own.
+    eventually("the person switches", || {
+        let switched = home.kea(&["page", "show", "shop", "--account", "grace"]);
+        switched.status.success()
+    });
+    // Also behind a shell of its own. The server hears a moment later that it is one.
     let kea = env!("CARGO_BIN_EXE_kea");
     let does = format!(
-        r"printf '\033]7501;state=working:app=claude\033\'; sleep 1; sh -c '{kea} page show shop && echo shown; {kea} page show shop --account grace; :'; exec sleep 1000"
+        r#"printf '\033]7501;state=working:app=claude\033\'; sh -c '{kea} page show shop && echo shown; until {kea} page show shop --account grace 2>&1 | grep "only the person"; do sleep 0.1; done'; exec sleep 1000"#
     );
     home.call(&["project", "new", "--local", "own"]);
     let pane = home.run(&["tab", "new", "own", "--", "sh", "-c", &does])["pane"].to_string();
