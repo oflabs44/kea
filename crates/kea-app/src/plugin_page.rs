@@ -90,7 +90,8 @@ pub fn sign(icon: &str) -> &'static Icon {
 /// The plugins with a page, by their names. Only those of the computer of the window: one of another computer would show
 /// what is private there, and act with the logins there.
 pub fn pages(machines: &[Machine]) -> Vec<PluginPage> {
-    let work = machines[HERE.0].server.last();
+    let here = machines.get(HERE.0);
+    let work = here.and_then(|machine| machine.server.last());
     let views = work.into_iter().flat_map(|work| &work.views);
     let pages = views.filter_map(|PluginView { plugin, page, .. }| {
         let page = page.as_ref()?;
