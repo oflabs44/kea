@@ -6135,6 +6135,40 @@ export const render = (viewed) => <><Text>{shown}</Text><Button onPress={() => {
         );
     }
 
+    /// Else a comment goes out as a reply, and letters do what the keys of the diff do.
+    #[test]
+    fn a_field_below_a_line_gets_the_keys_only_when_it_is_the_new_one_and_keeps_them() {
+        let code = r#"import { Diff, Field, Under } from "@kea/view";
+let writes = null;
+export const render = () => <Diff unified from="patch" onLines={(lines) => { writes = lines; }}>
+  <Under file="a.ts" line={1}><Field name="reply" /></Under>
+  {writes && <Under file={writes.file} side={writes.side} line={writes.to}><Field name="say" /></Under>}</Diff>;"#;
+        let mut fake = Fake::new(1, pane(1));
+        has_view(&mut fake, 7, 0);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        fake.did(json!({ "text": PATCH }));
+        fake.frame();
+        fake.frame();
+        let writes_in = |fake: &Fake| match &fake.window.state.hears {
+            Hears::Field(_, name) => name.clone(),
+            _ => String::new(),
+        };
+        fake.presses("n");
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        assert_eq!(writes_in(&fake), "say");
+
+        fake.writes("One");
+        fake.press("view-0-1-typed");
+        assert_eq!(writes_in(&fake), "say");
+        // Beside it, the keys go back to the lines.
+        let [x, y, w, h] = drawn(&fake, "removed line 2: two")[0].0;
+        let at = (x + w / 2.0 - SIDE, y + h / 2.0);
+        fake.mouse(at, at);
+        assert_eq!(writes_in(&fake), "");
+    }
+
     #[test]
     fn a_page_shows_a_patch_and_escape_first_goes_back_in_it() {
         let mut fake = Fake::new(1, pane(1));
@@ -6154,7 +6188,20 @@ export const render = (viewed) => <><Text>{shown}</Text><Button onPress={() => {
         fake.frame();
         assert_eq!(drawn(&fake, "removed line 2: two").len(), 1);
 
-        fake.presses("jJ");
+        // A jump takes the cursor along, also the first one, and the one after a comment.
+        let place = fake.window.state.focused_view().unwrap();
+        fake.presses("n");
+        let first = fake.window.state.diff(place).cursor().unwrap();
+        assert_eq!((first.file, first.at), (0, LineRef::new(Side::New, 1)));
+        fake.gets(rune::Key::Enter, false);
+        fake.frame();
+        fake.writes("Why?");
+        fake.system_key(rune::Key::Enter);
+        fake.frame();
+        fake.presses("]");
+        assert_eq!(fake.window.state.diff(place).cursor().unwrap().file, 1);
+
+        fake.presses("J");
         fake.system_key(rune::Key::Escape);
         assert!(matches!(fake.window.state.shown, Shown::Page(..)));
         fake.system_key(rune::Key::Escape);

@@ -46,7 +46,7 @@ use crate::machine::On;
 use crate::order::Did;
 use crate::panel::step;
 use crate::plugin_page::PageId;
-use crate::shortcuts::InList;
+use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
 use crate::window::{Hears, Which, Window};
 
@@ -1122,7 +1122,7 @@ impl Window {
             Did::Text(_) | Did::Paste(_) | Did::Chose(_) => None,
         };
         let does = key.and_then(|key| self.shortcuts.now.in_card(key));
-        let is_of_diff = key.is_some_and(|key| self.shortcuts.now.in_diff(key).is_some());
+        let of_diff = key.and_then(|key| self.shortcuts.now.in_diff(key));
         let types = key.and_then(kea_term::Key::types);
         let line = f64::from(self.theme.font.line_height);
         let is_held = tx.key_repeat();
@@ -1131,7 +1131,10 @@ impl Window {
         };
         if view.mark == Mark::Lost {
             // Somebody can still be writing. Of the letters, only those that go one further, such as j, end this.
+            let jumps = of_diff.is_some_and(InDiff::is_jump);
+            let jumps = jumps && view.diff.is_some() && view.open.is_none();
             match does {
+                _ if jumps => view.mark = Mark::Hidden,
                 Some(InList::Next | InList::Previous) => view.mark = Mark::Hidden,
                 Some(does)
                     if types.is_none()
@@ -1156,7 +1159,7 @@ impl Window {
         };
         // The keys of the person and of Kea go first.
         if does.is_none()
-            && !(has_diff && is_of_diff)
+            && !(has_diff && of_diff.is_some())
             && !is_held
             && let Some(keyed) = types.and_then(|typed| view.keyed(typed))
         {

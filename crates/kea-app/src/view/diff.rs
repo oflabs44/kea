@@ -20,7 +20,7 @@ use rune_kit_core::{Kit, PaletteSeed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::draw::Drawing;
+use super::draw::{Drawing, key_of_typed};
 use super::parts::{self, Does, Part, Spot, spots};
 use super::process::Job;
 use super::{Layer, Mark, View, Where, all_spots};
@@ -261,8 +261,11 @@ pub struct Shown {
     viewed: BTreeSet<String>,
     /// The file that the view heard of last.
     file: Option<String>,
-    /// Somebody pressed a line, so a field that comes below one gets the keys.
-    opens: bool,
+    /// Somebody pressed a line, so a field that comes below it gets the keys. These were there before, such as that for
+    /// a reply, and the view has not drawn the new one yet.
+    opens: Option<Vec<String>>,
+    /// The field that came last after such a press. One can press again to go on in it.
+    wrote: Option<String>,
     /// So that Rune draws again. Each change of `state` goes through [`Shown::change`].
     changes: u64,
 }
@@ -307,7 +310,8 @@ impl Shown {
             at: None,
             viewed: BTreeSet::new(),
             file: None,
-            opens: false,
+            opens: None,
+            wrote: None,
             changes: 0,
         }
     }
@@ -535,7 +539,7 @@ impl Shown {
     }
 
     /// The same for lines, from the upper to the lower one.
-    pub fn says_lines(&mut self, lines: LineRange) -> Value {
+    pub fn says_lines(&mut self, lines: LineRange, diff: &Diff, spots: &[Spot]) -> Value {
         let row = |at: LineRef| self.state.row_of_line(lines.file, at.side, at.line);
         let (from, to) = match row(lines.start) > row(lines.end) {
             true => (lines.end, lines.start),
@@ -554,7 +558,9 @@ impl Shown {
             at: to,
         };
         self.change().set_cursor(Some(to));
-        self.opens = true;
+        let there = self.below(diff, spots).into_iter();
+        let there = there.filter_map(|nth| field_of(&spots[nth]));
+        self.opens = Some(there.map(str::to_owned).collect());
         says
     }
 
@@ -581,14 +587,15 @@ impl Shown {
 
     /// The field that somebody can write in now, because it came below the lines that they pressed.
     fn field(&mut self, diff: &Diff, spots: &[Spot]) -> Option<usize> {
-        if !self.opens {
-            return None;
-        }
+        let before = self.opens.as_ref()?;
+        let is_it = |name: &str| {
+            !before.iter().any(|own| own == name) || self.wrote.as_deref() == Some(name)
+        };
         let below = self.below(diff, spots).into_iter();
-        let is_field = |nth: &usize| matches!(spots[*nth].does, Does::Types { .. });
-        // What was there before stands above what is new.
-        let field = below.rev().find(is_field)?;
-        self.opens = false;
+        let mut fields = below.filter_map(|nth| Some((nth, field_of(&spots[nth])?)));
+        let (field, name) = fields.find(|(_, name)| is_it(name))?;
+        self.wrote = Some(name.to_owned());
+        self.opens = None;
         Some(field)
     }
 
@@ -609,6 +616,16 @@ impl Shown {
     fn file_at(&self) -> usize {
         let line = self.state.cursor();
         line.map_or(self.state.visible_file(), |line| line.file)
+    }
+
+    fn first_line(&self) -> Option<DiffLine> {
+        let mut rows = (0..self.state.row_count()).filter_map(|row| self.state.row_meta(row));
+        rows.find_map(|row| {
+            let new = row.new_line.map(|line| LineRef::new(Side::New, line));
+            let old = || row.old_line.map(|line| LineRef::new(Side::Old, line));
+            let at = new.or_else(old)?;
+            Some(DiffLine { file: row.file, at })
+        })
     }
 
     /// A key for the lines.
@@ -654,14 +671,30 @@ impl Shown {
             shift,
             ..Mods::NONE
         };
+        // At a jump, Rune moves the cursor only when there is one.
+        let is_jump = matches!(key, Key::Text(_)) && self.state.cursor().is_none();
+        if is_jump {
+            let first = self.first_line();
+            self.change().set_cursor(first);
+        }
         let event = KeyEvent { key, mods };
         let mut did = Did::Nothing;
         for _ in 0..times {
-            if let DiffAction::Comment(lines) = self.change().handle_key(&event, tx) {
-                did = Did::Lines(lines);
+            match self.change().handle_key(&event, tx) {
+                DiffAction::Comment(lines) => did = Did::Lines(lines),
+                DiffAction::Ignored if is_jump => self.change().set_cursor(None),
+                _ => {}
             }
         }
         did
+    }
+}
+
+/// The name of the field that this spot is.
+fn field_of<'a>(spot: &Spot<'a>) -> Option<&'a str> {
+    match spot.does {
+        Does::Types { name, .. } => Some(name),
+        Does::Press(_) | Does::Opens(_) | Does::Nothing => None,
     }
 }
 
@@ -848,7 +881,7 @@ impl Window {
         if !matches!(shown.patch, Patch::There) {
             return false;
         }
-        shown.opens = false;
+        shown.opens = None;
         let below = shown.below(diff, &spots);
         let around = || (0..spots.len()).filter(|nth| spots[*nth].under.is_none());
         let at = view.at.0;
@@ -951,12 +984,19 @@ impl Holds for Window {
     }
 
     fn did_in_diff(&mut self, pane: On<Where>, did: Did, tx: &mut Tx) {
-        let Some((diff, shown)) = self.view_mut(pane).and_then(View::diff_with) else {
+        let Some(view) = self.view_mut(pane) else {
+            return;
+        };
+        let spots = spots(super::drawn(&view.shows));
+        let Some((diff, shown)) = parts::diff(super::drawn(&view.shows)).zip(view.diff.as_mut())
+        else {
             return;
         };
         let event = match did {
             Did::Nothing => None,
-            Did::Lines(lines) => diff.on_lines.map(|at| (at, shown.says_lines(lines))),
+            Did::Lines(lines) => {
+                (diff.on_lines).map(|at| (at, shown.says_lines(lines, diff, &spots)))
+            }
             Did::Viewed(file) => (diff.on_viewed).map(|at| (at, shown.says_viewed(diff, file))),
         };
         if let Some((at, arg)) = event {
@@ -976,6 +1016,10 @@ impl Holds for Window {
         // Rune says it also when something else lies over the pane, such as a card of the view.
         let is_below = self.view_in(pane).is_some_and(|view| view.open.is_some());
         if is_below || !matches!(self.hears, Hears::Leader(_) | Hears::Field(..)) {
+            return tx.live_only();
+        }
+        // Who writes in a field goes on, also after a click in its text.
+        if tx.hovered() == Some(&key_of_typed(pane)) {
             return tx.live_only();
         }
         // Else what somebody pressed there, such as the arrow of a file, takes the next Enter.

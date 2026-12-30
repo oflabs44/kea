@@ -80,6 +80,14 @@ pub enum InDiff {
     Viewed,
 }
 
+impl InDiff {
+    /// Whether it only goes to another place.
+    pub fn is_jump(self) -> bool {
+        use InDiff::{NextChange, NextFile, PreviousChange, PreviousFile};
+        matches!(self, NextChange | PreviousChange | NextFile | PreviousFile)
+    }
+}
+
 /// What stands in `[list_keys]` and `[card_keys]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum InTable {
