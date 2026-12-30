@@ -8,6 +8,7 @@ use std::process::Command;
 use serde_json::json;
 
 use crate::client::{Home, Server, eventually};
+use crate::editor::{Editors, neovims};
 use crate::screens;
 use crate::tasks::agent;
 
@@ -206,4 +207,32 @@ fn an_archived_project_goes_without_coming_back_first() {
     home.run(&ALL);
     assert!(!folder.exists());
     assert_eq!(names(&home), [] as [&str; 0]);
+}
+
+/// Another computer removed the project. Its text is safe here, and all goes when somebody saved it.
+#[test]
+fn text_that_is_not_saved_keeps_a_removed_project_here() {
+    for folder in neovims() {
+        let mut editors = Editors::new(&folder);
+        let pane = editors.edit("shop/a.txt", &[]);
+        editors.press(&pane, &["i", "h", "i", "escape"]);
+        eventually("the text is not saved", || {
+            let ask = ["project", "remove", "shop", "--open", "ask"];
+            editors.home.call(&ask)["buffers"].is_array()
+        });
+        editors.kill_server();
+        (editors.home).change_state(|state| state["projects"][0]["stage"] = json!("removing"));
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        let home = &editors.home;
+        eventually("the person hears it", || {
+            let told = home.run(&["notify", "list"])["notifications"].to_string();
+            told.contains("shop is removed, but not here yet") && told.contains("a.txt")
+        });
+        assert_eq!(names(home), ["shop"]);
+        editors.type_text(&pane, ":w");
+        editors.press(&pane, &["enter"]);
+        eventually("it is gone", || names(home).is_empty());
+        let file = fs::read_to_string(home.path.join("shop/a.txt")).unwrap();
+        assert!(file.starts_with("hiline 1\n"), "{file}");
+    }
 }
