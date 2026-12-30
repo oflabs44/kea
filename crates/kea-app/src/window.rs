@@ -7319,9 +7319,17 @@ export const render = () => <><Text>{isOne ? "One" : "All"}</Text>
         fake.system_key(rune::Key::Down);
         fake.system_key(rune::Key::Enter);
         assert_eq!(page_asks(&mut fake), [vec![], asks("grace")]);
-        let code = r#"import { Button, call } from "@kea/view";
-export const render = () => <Button onPress={() => call("add", { account: "ada" })}>Add</Button>;"#;
+        let height = |fake: &Fake| {
+            let all = fake.window.elements();
+            let is_it = |one: &&rune::ElementInfo| one.key.as_deref() == Some(SWITCH);
+            all.iter().find(is_it).unwrap().rect[1]
+        };
+        let in_bar = height(&fake);
+        let code = r#"import { Accounts, Button, call } from "@kea/view";
+export const render = () => <><box h={90} /><row><Button onPress={() => call("add", { account: "ada" })}>Add</Button><Accounts /></row></>;"#;
         fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        assert!(fake.has_text("grace") && height(&fake) > in_bar + 80.0);
         page_asks(&mut fake);
         let enter = rune::Key::Enter;
         fake.gets(enter.clone(), false);

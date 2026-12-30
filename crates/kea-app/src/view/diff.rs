@@ -33,6 +33,7 @@ use crate::layout::{EDGE, INNER, SMALL_BUTTON, STEP, round};
 use crate::link::{Answer, Ended, Wake, clean};
 use crate::machine::On;
 use crate::order;
+use crate::plugin_page::Switch;
 use crate::shortcuts::{InDiff, InList};
 use crate::theme::Theme;
 use crate::window::{Hears, Window};
@@ -753,6 +754,8 @@ fn id_of(under: &Under, nth: usize) -> String {
 /// Who has the views: the window, or what makes a picture of one.
 pub trait Holds: 'static {
     fn view(&self, pane: On<Where>) -> Option<&View>;
+    /// The account of a page. `None`: it has none, and a pane never has one.
+    fn switch(&self, pane: On<Where>) -> Option<Switch>;
     /// Without a diff in this pane, it is one with nothing in it.
     fn diff(&self, pane: On<Where>) -> &DiffState;
     fn change_diff(&mut self, pane: On<Where>) -> &mut DiffState;
@@ -970,6 +973,13 @@ fn heard(key: &Pressed, keys: &crate::shortcuts::Keys) -> Option<Heard> {
 impl Holds for Window {
     fn view(&self, pane: On<Where>) -> Option<&View> {
         self.view_in(pane)
+    }
+
+    fn switch(&self, pane: On<Where>) -> Option<Switch> {
+        match pane.id {
+            Where::Pane(_) => None,
+            Where::Page(page, _) => self.switch(page),
+        }
     }
 
     fn diff(&self, pane: On<Where>) -> &DiffState {

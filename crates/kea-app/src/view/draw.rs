@@ -17,6 +17,7 @@ use crate::layout::{self, EDGE, LINE, ROW, SMALL_BUTTON, STEP, round};
 use crate::leader::Leader;
 use crate::links::{self, Base};
 use crate::machine::On;
+use crate::plugin_page::Switch;
 use crate::sidebar;
 use crate::tasks;
 use crate::theme::Theme;
@@ -57,6 +58,8 @@ pub struct Drawing<'a> {
     pub count: usize,
     /// From the sides to the words of Kea's parts.
     pub sides: f32,
+    /// Only on the page of a plugin that says names.
+    pub switch: Option<Switch>,
     /// Draws the diff, whose lines belong to the state of the window. The number: of its first spot.
     pub diffs: &'a dyn Fn(&Diff, &Drawing, usize) -> El,
 }
@@ -243,6 +246,10 @@ impl Drawing<'_> {
                 self.count += spots(std::slice::from_ref(part)).len();
                 (self.diffs)(diff, self, first)
             }
+            Part::Accounts => match &self.switch {
+                Some(switch) => switch.view(theme),
+                None => nothing(),
+            },
             // The diff draws an `<Under>`, and the others have a place of their own.
             Part::Under(_) | Part::Key { .. } | Part::Head(_) | Part::Float(_) => nothing(),
             Part::Text { .. } | Part::Words(_) | Part::Space => {

@@ -35,8 +35,8 @@ with 'plugin list'. The commands go on. Catch what can fail for a moment, such a
   as private code of others. About 1 MB. It stays over a load and a crash, and is gone after a restart of Kea,
   after 'plugin remove', and with memory.set(null). The view gets it as the second argument of
   'render'. On another computer that is null. Put none of it into an error, 'notify', or 'state'.
-- For a page that acts with logins: await accounts(["ada", "grace"]), the active one first. Kea shows the
-  name in the head of the page, and the person switches there, also to those of other computers.
+- For a page that acts with logins: await accounts(["ada", "grace"]), the active one first. The view
+  has <Accounts /> where the name stands, and the person switches there, also to those of other computers.
   memory.of("ada") is the memory of one, and the page gets only that. Give each command of the view an
   optional argument "account": Kea fills it in. 'state' is one for all, so keep drafts under the name.
 - await notify({ title, text, level, key, action: [{ label, command: ["pr", "watch", "o/r"] }] })

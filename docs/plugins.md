@@ -323,6 +323,7 @@ Kea's parts:
 | `<TextArea>` | `name`, `placeholder`, `onSubmit`, `autoFocus`, `plain` | nothing. It grows from 3 to 12 lines, then scrolls |
 | `<Markdown>` | | words: a text in Markdown |
 | `<Diff>` | [a patch, line by line](#a-patch-line-by-line) | `<Under>` |
+| `<Accounts>` | | nothing. It is [the name of the account](#a-page-with-several-accounts) that a page is for |
 
 A design of your own:
 
@@ -443,7 +444,7 @@ export async function start({ accounts, memory }: Kea) {
 export async function merge({ number, account }: { number: number; account?: string }, kea: Kea) { … }
 ```
 
-- **The name stands at the right end of the head of the page,** and Kea draws it, so it is there above each part of the page. With more than one name, a click on it opens the list of them. It has the names of all connected computers that have the plugin, those of this computer first, and each name once. With one name there is nothing to press.
+- **The view says where the name stands,** with one `<Accounts />`, best beside the button that acts. Kea draws it, so it is always the name that a press goes out with. A page that has none gets the name at the right end of its head, so that it is never hidden. For the same reason it cannot stand in a `<Head>`, a `<Menu>`, a `<Card>`, or an `<Under>`. In a pane it shows nothing. With more than one name, a click on it opens the list of them. It has the names of all connected computers that have the plugin, those of this computer first, and each name once. With one name there is nothing to press.
 - **A window begins with the active account of its own computer.** Another choice holds until the window closes, only in that window. Only the person changes it: also when the computer of the account goes away, the page stays as it is and says "Not connected".
 - **The computer that has the account does the work.** The view and its commands run as if the window were there, and no login leaves that computer.
 - **Kea fills in the argument `account` of each command that the page runs,** also of `fresh` and of the patch of a `<Diff>`. The view cannot name another one, so nothing happens with a name that the person does not see. Give each command of the view an optional argument `account`. Without one, as from a shell, take the active account.

@@ -25,7 +25,7 @@ const MOST_ICONS: usize = 2;
 
 /// What a menu or a card of the page stays inside.
 pub const KEY: &str = "plugin-page";
-/// The name of the account in the bar.
+/// The name of the account.
 const SWITCH: &str = "plugin-page-account";
 
 /// By its place in [`Window::plugin_pages`], which only grows.
@@ -55,6 +55,49 @@ pub struct Account {
     /// That does the work.
     pub machine: At,
     is_connected: bool,
+}
+
+/// The name that the page acts with, and with more than one the way to the others. Kea draws it where the view has
+/// `<Accounts />`, so the name is always the one that a press goes out with.
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub struct Switch {
+    page: PageId,
+    shown: Option<String>,
+    is_only: bool,
+    /// Why nothing happens at its computer now.
+    away: Option<&'static str>,
+}
+
+impl Switch {
+    pub fn view(&self, theme: &Theme) -> El {
+        let page = self.page;
+        let away = self.away;
+        let away = away.map(|why| text(why).font(theme.font).color(rgb(theme.quiet)).nowrap());
+        let says = self.shown.as_deref().unwrap_or("Choose an account");
+        let ink = if self.is_only { theme.quiet } else { theme.ink };
+        let name = text(says.to_owned()).font(theme.font);
+        let name = row()
+            .h(layout::SMALL_BUTTON)
+            .px(6.0)
+            .items_center()
+            .child(name.color(rgb(ink)).nowrap());
+        let name = match self.is_only {
+            true => name,
+            false => name
+                .key(SWITCH)
+                .role("button")
+                .label(format!("Switch the account, now {says}"))
+                .gap(2.0)
+                .radius(round::PART)
+                .no_window_drag()
+                .cursor(Cursor::Pointer)
+                .hover_fill(ground::hover(theme))
+                .on_press(move |s: &mut Window, tx: &mut Tx| s.open_accounts(page, tx))
+                .child(rune::icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet))),
+        };
+        let all = row().items_center().gap(STEP);
+        all.children(away).child(name)
+    }
 }
 
 /// In the style of the other signs, and in the order of [`PAGE_ICONS`].
@@ -360,7 +403,12 @@ impl Window {
                     .child(spacer())
             }
         };
-        let bar = bar.children(self.switch(page, theme)).child(close);
+        // The name is never hidden: without a place in the view, it stands here.
+        let switch = self
+            .switch(page)
+            .filter(|_| !view.is_some_and(View::has_accounts));
+        let switch = switch.map(|switch| switch.view(theme).ml(STEP));
+        let bar = bar.children(switch).child(close);
         let body = el().w_full().grow(1.0).min_h(0.0).clip_corners([0.0; 4]);
         let body = body.children(view.map(|view| view.view(self, true, typing, theme)));
         let notice = view.and_then(View::notice);
@@ -378,42 +426,18 @@ impl Window {
             .children(self.accounts_menu(page).into_iter().flatten())
     }
 
-    /// The name that the page acts with, and with more than one the way to the others. It stands in the bar of Kea, so it
-    /// is there above each part of the page, and no plugin can say another one.
-    fn switch(&self, page: PageId, theme: &Theme) -> Option<El> {
+    /// `None`: the plugin says no names.
+    pub fn switch(&self, page: PageId) -> Option<Switch> {
         let place = self.on_page(page);
         let shown = self.account_of(place.id);
         let count = self.accounts(page).len();
-        if count == 0 {
-            return None;
-        }
-        let is_only = shown.is_some() && count == 1;
-        let away = (self.machines[place.machine.0].server.trouble()).filter(|_| shown.is_some());
-        let away = away.map(|why| text(why).font(theme.font).color(rgb(theme.quiet)).nowrap());
-        let says = shown.unwrap_or("Choose an account").to_owned();
-        let ink = if is_only { theme.quiet } else { theme.ink };
-        let name = text(says.clone()).font(theme.font).color(rgb(ink)).nowrap();
-        let name = row()
-            .h(layout::SMALL_BUTTON)
-            .px(6.0)
-            .items_center()
-            .child(name);
-        let name = match is_only {
-            true => name,
-            false => name
-                .key(SWITCH)
-                .role("button")
-                .label(format!("Switch the account, now {says}"))
-                .gap(2.0)
-                .radius(round::PART)
-                .no_window_drag()
-                .cursor(Cursor::Pointer)
-                .hover_fill(ground::hover(theme))
-                .on_press(move |s: &mut Window, tx: &mut Tx| s.open_accounts(page, tx))
-                .child(rune::icon(&sidebar::OPEN, layout::icon::SMALL).color(rgb(theme.quiet))),
-        };
-        let all = row().items_center().ml(STEP).gap(STEP);
-        Some(all.children(away).child(name))
+        let away = self.machines[place.machine.0].server.trouble();
+        (count > 0).then(|| Switch {
+            page,
+            shown: shown.map(str::to_owned),
+            is_only: shown.is_some() && count == 1,
+            away: away.filter(|_| shown.is_some()),
+        })
     }
 
     /// The small list below the name, and what closes it with a click beside it.

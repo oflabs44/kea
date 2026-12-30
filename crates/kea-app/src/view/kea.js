@@ -3,7 +3,7 @@
 const runes = ["row", "col", "box", "spacer", "text", "rich", "shape", "picture"];
 const keas = [
   "Section", "List", "Item", "Button", "Row", "Text", "Space", "Field", "TextArea", "Markdown", "Diff", "Under",
-  "Head", "Key", "Menu", "Card",
+  "Head", "Key", "Menu", "Card", "Accounts",
 ];
 const known = new Set([...runes, ...keas]);
 
