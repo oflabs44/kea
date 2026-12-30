@@ -21,6 +21,8 @@ let fields = {};
 let set = {};
 /** A press wants the open menu or card to close. */
 let closes = false;
+/** What a press puts into the clipboard. Nothing here can read what is in it. */
+let copies = null;
 /** Elements are counted, so that Rust can say which one is wrong: `fault` is `{ nth, why }`. */
 let count = 0;
 let loaded = 0;
@@ -111,6 +113,11 @@ module_.close = () => {
 	if (calls === null) throw new Error("close() works only in an 'onPress', before any 'await'");
 	closes = true;
 };
+module_.copy = (text) => {
+	if (calls === null) throw new Error("copy() works only in an 'onPress', before any 'await'");
+	if (typeof text !== "string" || text === "") throw new TypeError("copy() needs a text");
+	copies = text;
+};
 
 module.exports = {
 	jsx,
@@ -142,9 +149,10 @@ module.exports = {
 		fields = texts;
 		set = {};
 		closes = false;
+		copies = null;
 		try {
 			if (handlers[at](arg) instanceof Promise) throw new TypeError("a function for an event is not async: nobody waits for it");
-			return JSON.stringify({ calls: calls ?? [], set, closes });
+			return JSON.stringify({ calls: calls ?? [], set, closes, copies });
 		} finally {
 			calls = null;
 		}

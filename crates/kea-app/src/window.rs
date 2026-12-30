@@ -6440,6 +6440,32 @@ export const render = () => <TextArea name="say" autoFocus onSubmit={send} />;"#
         has(&mut fake, "say: [Two]");
     }
 
+    /// Only a press does it, and the mouse over a part is none.
+    #[test]
+    fn a_press_in_a_view_puts_a_text_into_the_clipboard() {
+        let code = r##"import { copy } from "@kea/view";
+export const render = () => <box w={200} h={40} onPress={() => copy("git switch tax")} onHover={() => copy("no")}><text>Copy</text></box>;"##;
+        let mut fake = shows_view(code, "null");
+        let copied = |fake: &mut Fake| {
+            fake.frame();
+            let copy = fake.window.take_copy_request();
+            copy.map(|copy| copy.content().text().to_owned())
+        };
+        let place = |fake: &Fake| {
+            let all = fake.window.elements();
+            let own = all.iter().find(|one| one.text.as_deref() == Some("Copy"));
+            let [x, y, ..] = own.unwrap().rect;
+            (x + 2.0 - SIDE, y + 2.0)
+        };
+        let (x, y) = place(&fake);
+        fake.window.pointer_move(SIDE + x, y);
+        assert_eq!(copied(&mut fake), None);
+        let at = place(&fake);
+        fake.mouse(at, at);
+        assert_eq!(copied(&mut fake).as_deref(), Some("git switch tax"));
+        assert_eq!(copied(&mut fake), None);
+    }
+
     const PULLS: &str = r#"import { Button, call, Item, List, Row, Section, Space, Text } from "@kea/view";
 let open = false;
 export const save = () => ({ open });

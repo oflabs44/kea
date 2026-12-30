@@ -93,6 +93,8 @@ pub struct View {
     open: Option<Open>,
     /// A press wants that one to close.
     closes: bool,
+    /// What a press puts into the clipboard.
+    copies: Option<String>,
     /// Something opened, closed, or is another list since the server heard of it.
     is_turned: bool,
     is_scrolled: bool,
@@ -235,6 +237,7 @@ impl View {
             mark: Mark::Hidden,
             open: None,
             closes: false,
+            copies: None,
             is_turned: false,
             is_scrolled: false,
             writes: Cell::new(0),
@@ -624,6 +627,7 @@ impl View {
                             self.failed = None;
                         }
                         self.closes |= did.closes;
+                        self.copies = did.copies.or(self.copies.take());
                         let empty = did.set.iter().filter(|(_, text)| text.is_empty());
                         let took: Texts = empty
                             .filter_map(|(name, _)| Some((name.clone(), texts.get(name)?.clone())))
@@ -1048,6 +1052,9 @@ impl Window {
             is_new |= changed;
             if std::mem::take(&mut view.closes) {
                 closing.push(view.id);
+            }
+            if let Some(text) = view.copies.take() {
+                tx.copy(text);
             }
             // Rune moves only what an input changed, and this came from the server.
             if changed && (moved || view.moves()) {
