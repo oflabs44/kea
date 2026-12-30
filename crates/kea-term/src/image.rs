@@ -80,6 +80,15 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+impl Name {
+    /// Of an image that is still a file, such as in the conversation of an agent. [`Image::name`] is of its pixels.
+    pub fn of_file(bytes: &[u8]) -> Name {
+        let mut hash = Xxh3Default::new();
+        hash.update(bytes);
+        Name(hash.digest128().to_be_bytes())
+    }
+}
+
 impl Image {
     pub fn name(&self) -> Name {
         let mut hash = Xxh3Default::new();

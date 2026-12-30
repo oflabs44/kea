@@ -150,7 +150,8 @@ impl Before {
         )
     }
 
-    /// The PNG of an image that a picture of this stream names. In pieces, so that no key waits long behind it.
+    /// The PNG of an image that a picture of this stream names, or the file of one that `image.list` names. In pieces,
+    /// so that no key waits long behind it.
     /// `None`: what came is not one.
     pub async fn image(&self, name: String) -> Result<Option<Vec<u8>>, Error> {
         let mut png = Vec::new();
