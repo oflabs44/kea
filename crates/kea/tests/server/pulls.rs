@@ -176,6 +176,14 @@ fn a_draft_moves_with_its_lines_and_one_without_lines_does_not_go() {
     // Of the commit that was read: nobody asked for the new one.
     let review = |commit: &str| ["pr", "review", PULL, commit, "comment"].map(str::to_owned);
     let send = |commit: &str| home.fails(&review(commit).each_ref().map(String::as_str)).2;
+    // GitHub would show them at the same numbers of the new one.
+    let why = send("aaa");
+    assert!(why.contains("Load the new commits first"), "{why}");
+    let now = ["pr", "draft", PULL, "total.ts", "4", "Now", "--now"];
+    let why = home.fails(&[&now[..], &["--commit", "aaa"]].concat()).2;
+    assert!(why.contains("Load the new commits first"), "{why}");
+    assert_eq!(drafts(&home).len(), 2);
+    assert!(!home.path.join("changes").exists());
     let why = send("bbb");
     assert!(why.contains("Take it away first: 2 (total.ts)"), "{why}");
     assert_eq!(drafts(&home)[0]["line"], 5);
@@ -187,6 +195,27 @@ fn a_draft_moves_with_its_lines_and_one_without_lines_does_not_go() {
         (&sent["commitOID"], &sent["threads"][0]["line"]),
         (&json!("bbb"), &json!(5))
     );
+}
+
+/// Somebody pushed while the person wrote, and the page shows the new commit when they send it.
+#[test]
+fn a_comment_goes_to_the_same_words_of_a_newer_commit() {
+    let (home, _server) = begins();
+    fs::write(home.path.join("head"), "bbb").unwrap();
+    fn draft<'a>(line: &'a str, more: &[&'a str]) -> Vec<&'a str> {
+        let own = ["pr", "draft", PULL, "total.ts", line, "Why?"];
+        [&own[..], &["--commit", "aaa", "--to", "bbb"], more].concat()
+    }
+    home.call(&draft("4", &[]));
+    assert_eq!(drafts(&home)[0]["line"], 5);
+    home.call(&draft("4", &["--now"]));
+    let sent = last_change(&home);
+    assert_eq!(
+        (&sent["commitOID"], &sent["threads"][0]["line"]),
+        (&json!("bbb"), &json!(5))
+    );
+    let why = home.fails(&draft("3", &["--now"])).2;
+    assert!(why.contains("not in the new commit any more"), "{why}");
 }
 
 #[test]

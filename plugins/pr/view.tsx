@@ -52,11 +52,9 @@ type Side = "old" | "new";
 type Lines = { file: string; side: Side; from: number; to: number; fromSide?: Side };
 
 let tab: Tab = "conversation";
-let verdict = "comment";
 let method = "";
 /** The pull request and the commit that somebody pressed to merge. The next press does it. */
 let merging = "";
-let writes: Lines | null = null;
 let goes: { file: string; side?: string; line?: number; n: number } | undefined;
 let inView = "";
 let isSplit = false;
@@ -70,11 +68,20 @@ export const save = () => ({ tab, isSplit, hasTree });
 export const restore = (old: { tab: Tab; isSplit: boolean; hasTree: boolean }) => {
 	({ tab, isSplit, hasTree } = old);
 };
-/** No comment on lines any more. */
-const stop = () => {
-	writes = null;
-	setField("say", "");
+
+// What belongs to one pull request is in a field with its name, also what nobody types there. Kea gives the text of a
+// field back when the command that a press called did not work.
+type Writes = Lines & { commit: string };
+const writesOf = (pull: string): Writes | undefined => {
+	const lines = field(`lines ${pull}`);
+	return lines === "" ? undefined : JSON.parse(lines);
 };
+/** No comment on lines any more. */
+const stop = (pull: string) => {
+	setField(`lines ${pull}`, "");
+	setField(`say ${pull}`, "");
+};
+
 // ---- Signs ----
 
 const dot = (x: number, y: number) => `M${x + 1.75} ${y}a1.75 1.75 0 1 1-3.5 0a1.75 1.75 0 1 1 3.5 0`;
@@ -311,10 +318,7 @@ const Branch = ({ children }) => (
 	<box px={6} h={22} center fill="floats" radius="part" shrink={false}><text mono size={14} color="info" noWrap>{children}</text></box>
 );
 const isOpen = ({ state }: About) => state === "open" || state === "draft";
-const leave = () => {
-	stop();
-	call("back");
-};
+const leave = () => call("back");
 const REVIEWS: { is: string; says: string }[] = [
 	{ is: "comment", says: "Comment" },
 	{ is: "approve", says: "Approve" },
@@ -386,18 +390,22 @@ const Top = ({ open, about, waiting }: { open: Open; about: About; waiting: numb
 };
 
 const Review = ({ open, waiting }: { open: Open; waiting: number }) => {
+	const [name, choice] = [`review ${open.pull}`, `verdict ${open.pull}`];
+	const verdict = field(choice) || "comment";
 	const send = () => {
-		call("review", { pull: open.pull, commit: open.seen, verdict, ...(field("review").trim() && { text: field("review") }) });
+		call("review", { pull: open.pull, commit: open.seen, verdict, ...(field(name).trim() && { text: field(name) }) });
+		setField(name, "");
+		setField(choice, "");
 		close();
 	};
 	const isOwn = open.about?.by === open.about?.you;
 	return (
 		<Card name="review">
 			<col w="full" pad={8} gap={12}>
-				<TextArea name="review" placeholder="Your review" onSubmit={send} />
+				<TextArea name={name} placeholder="Your review" onSubmit={send} />
 				<col>
 					{REVIEWS.filter(({ is }) => is === "comment" || !isOwn).map(({ is, says }) => (
-						<row key={is} align="center" gap={10} h={30} px={4} radius="part" hover="hover" onPress={() => { verdict = is; }}>
+						<row key={is} align="center" gap={10} h={30} px={4} radius="part" hover="hover" onPress={() => setField(choice, is)}>
 							<box w={16} h={16} radius="group" center border={verdict === is ? "active" : "quiet"} fill={verdict === is ? "active" : undefined} shrink={false}>{verdict === is && <box w={6} h={6} radius="group" fill="surface" />}</box>
 							<text weight={verdict === is ? "medium" : "regular"}>{says}</text>
 						</row>
@@ -413,7 +421,7 @@ const Review = ({ open, waiting }: { open: Open; waiting: number }) => {
 const ToAgent = ({ name, open, words, about }: { name: string; open: Open; words: () => string; about: Record<string, unknown> }) => {
 	const send = (pane: number) => {
 		call("send", { pull: open.pull, pane, text: words(), commit: open.seen, ...about });
-		if (name === "write") stop();
+		if (name === "write") stop(open.pull);
 	};
 	return (
 		<>
@@ -631,12 +639,12 @@ const MergeBox = ({ open, about }: { open: Open; about: About }) => {
 				)}
 				<Fact is={merges[about.merge].is} strong={about.state === "draft" ? "It is a draft" : merges[about.merge].says} />
 				<row align="center" gap={8} px={16} py={12} fill="floats" wrap>
-					{way === undefined ? <Quiet>You may not merge here</Quiet> : isSure
-						? <Button main onPress={() => { merging = ""; call("merge", { pull: open.pull, commit: open.seen, method: way }); }}>Confirm {METHODS[way].toLowerCase()}</Button>
-						: can
+					{/* While it asks, nothing is at the place of the first press, and "Cancel" is the next for the keys. So a double one never merges. */}
+					{way === undefined ? <Quiet>You may not merge here</Quiet> : can && !isSure
 						? <Button main onPress={() => { merging = what; }}>{METHODS[way]}</Button>
 						: <box h={32} px={14} center radius="control" fill="hover" opacity={0.5}><text weight="medium">{METHODS[way]}</text></box>}
 					{isSure && <Button onPress={() => { merging = ""; }}>Cancel</Button>}
+					{isSure && <Button main onPress={() => { merging = ""; call("merge", { pull: open.pull, commit: open.seen, method: way }); }}>Confirm {METHODS[way].toLowerCase()}</Button>}
 					{!isSure && about.methods.length > 1 && about.methods.map((one) => one !== way && (
 						<box key={one} px={8} h={28} center radius="part" hover="hover" onPress={() => { method = one; }}><Quiet>{METHODS[one]}</Quiet></box>
 					))}
@@ -669,10 +677,11 @@ const Aside = ({ about }: { about: About }) => (
 );
 
 const Conversation = ({ open, about }: { open: Open; about: About }) => {
+	const name = `comment ${open.pull}`;
 	const say = () => {
-		if (field("comment").trim() === "") return;
-		call("comment", { pull: open.pull, text: field("comment") });
-		setField("comment", "");
+		if (field(name).trim() === "") return;
+		call("comment", { pull: open.pull, text: field(name) });
+		setField(name, "");
 	};
 	let day = about.day;
 	return (
@@ -691,7 +700,7 @@ const Conversation = ({ open, about }: { open: Open; about: About }) => {
 					<row gap={12} align="start">
 						<Letter who={about.you} />
 						<col grow={1} minW={0} gap={10}>
-							<TextArea name="comment" placeholder="Comment" onSubmit={say} />
+							<TextArea name={name} placeholder="Comment" onSubmit={say} />
 							<row gap={8} wrap>
 								<Button onPress={say}>Comment</Button>
 								{isOpen(about) && about.can_close && <Button onPress={() => call("close", { pull: open.pull })}>Close pull request</Button>}
@@ -837,10 +846,12 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 	const notes = (file: string) => lines.filter((one) => one.file === file && !one.resolved).length + drafts.filter((one) => one.file === file).length;
 	const lost = drafts.filter(({ line }) => line === undefined);
 	const isPart = open.commits.some(({ id }) => id === only);
+	const writes = writesOf(open.pull);
+	const say = `say ${open.pull}`;
 	const write = (now: boolean) => {
-		if (writes === null || field("say").trim() === "") return;
-		call("draft", { pull: open.pull, text: field("say"), commit: open.seen, ...linesOf(writes), ...(now && { now }) });
-		stop();
+		if (writes === undefined || field(say).trim() === "") return;
+		call("draft", { pull: open.pull, text: field(say), commit: writes.commit, to: open.seen, ...linesOf(writes), ...(now && { now }) });
+		stop(open.pull);
 	};
 	return (
 		<row grow={1} minH={0} align="stretch">
@@ -856,7 +867,7 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 					<Menu name="commits">
 						<Item ticked={!isPart} onPress={() => { only = ""; }}><Text>All commits</Text></Item>
 						{[...open.commits].reverse().map(({ id, title }) => (
-							<Item key={id} ticked={only === id} onPress={() => { only = id; stop(); }}><Text>{title}</Text><Space /><Text color="quiet">{id}</Text></Item>
+							<Item key={id} ticked={only === id} onPress={() => { only = id; stop(open.pull); }}><Text>{title}</Text><Space /><Text color="quiet">{id}</Text></Item>
 						))}
 					</Menu>
 					<spacer />
@@ -881,7 +892,7 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 					unified={!isSplit} split={isSplit}
 					onFile={(file: string) => { inView = file; }}
 					onViewed={({ file, viewed }: { file: string; viewed: boolean }) => call("viewed", { pull: open.pull, file, ...(!viewed && { not: true }) })}
-					onLines={isPart ? undefined : (all: Lines) => { writes = all; }}>
+					onLines={isPart ? undefined : (all: Lines) => setField(`lines ${open.pull}`, JSON.stringify({ ...all, commit: open.seen }))}>
 					{!isPart && lines.map((thread) => <Under key={thread.id} file={thread.file} side={thread.side} line={thread.line}><Talk thread={thread} open={open} inFiles /></Under>)}
 					{!isPart && drafts.filter(({ line }) => line !== undefined).map((draft) => (
 						<Under key={`draft-${draft.id}`} file={draft.file} side={draft.side} line={draft.line}>
@@ -894,13 +905,13 @@ const Files = ({ open, about, drafts }: { open: Open; about: About; drafts: Draf
 					{writes && (
 						<Under key="new" file={writes.file} side={writes.side} line={writes.to}>
 							<col pad={10} gap={10}>
-								<TextArea name="say" autoFocus placeholder={`Comment on ${placeOf({ from: writes.from, line: writes.to })}`} onSubmit={() => write(false)} />
+								<TextArea name={say} autoFocus placeholder={`Comment on ${placeOf({ from: writes.from, line: writes.to })}`} onSubmit={() => write(false)} />
 								<row gap={8} wrap align="start">
 									<Button main onPress={() => write(false)}>{drafts.length > 0 ? "Add to review" : "Start a review"}</Button>
 									<Button onPress={() => write(true)}>Add single comment</Button>
-									<ToAgent name="write" open={open} words={() => field("say").trim() || "Look at these lines."}
-										about={linesOf(writes)} />
-									<Button onPress={stop}>Cancel</Button>
+									<ToAgent name="write" open={open} words={() => field(say).trim() || "Look at these lines."}
+										about={{ ...linesOf(writes), commit: writes.commit }} />
+									<Button onPress={() => stop(open.pull)}>Cancel</Button>
 								</row>
 							</col>
 						</Under>

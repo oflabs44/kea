@@ -98,8 +98,8 @@ pub struct View {
     is_scrolled: bool,
     /// Goes up with each draw while somebody writes.
     writes: Cell<u64>,
-    /// What presses called.
-    calls: Vec<Answer>,
+    /// What presses called, and the texts that each one took out of its fields.
+    calls: Vec<(Answer, Texts)>,
     failed: Option<Failed>,
     hovers: Hovers,
     /// By their names. They stay over a load.
@@ -210,6 +210,14 @@ struct Drawn {
     parts: Vec<Part>,
     /// No other one has it, so Rune knows when to draw again.
     number: u64,
+}
+
+/// In place of what the field has. It keeps the keys, and one goes on at the end.
+fn write_in(field: &mut TextEdit, text: &str) {
+    let focused = field.focused;
+    *field = TextEdit::new(text);
+    field.set_selection(text.len(), text.len());
+    field.focused = focused;
 }
 
 impl View {
@@ -357,7 +365,13 @@ impl View {
 
     /// Takes what came. Whether there is something to draw, and what to tell the server.
     /// `has`: what the pictures of all views need.
-    fn take(&mut self, numbers: &mut u64, has: usize, wake: &Wake, calls: &mut Vec<Call>) -> bool {
+    fn take(
+        &mut self,
+        numbers: &mut u64,
+        has: usize,
+        wake: &Wake,
+        calls: &mut Vec<(Call, Texts)>,
+    ) -> bool {
         let mut is_new = std::mem::take(&mut self.is_turned);
         while let Some(answer) = self.runner.take() {
             self.answered(answer, numbers, calls, wake);
@@ -392,11 +406,13 @@ impl View {
             is_new = true;
         }
         let mut failed = None;
-        self.calls.retain_mut(|call| match call.take() {
+        let mut unsent = Vec::new();
+        self.calls.retain_mut(|(call, took)| match call.take() {
             None => true,
             Some(Ended::Did(_)) => false,
             Some(Ended::Refused(why)) => {
                 failed = Some(Failed::Press(clean(&why.why)));
+                unsent.push(std::mem::take(took));
                 false
             }
             Some(Ended::Lost) => {
@@ -408,7 +424,21 @@ impl View {
         if failed.is_some() {
             (self.failed, is_new) = (failed, true);
         }
+        for took in unsent {
+            self.give_back(took, wake);
+        }
         is_new
+    }
+
+    /// What was in the fields before a press that did nothing. A field that has a new text keeps that.
+    fn give_back(&mut self, took: Texts, wake: &Wake) {
+        for (name, text) in took {
+            let typed = self.fields.entry(name).or_insert_with(|| TextEdit::new(""));
+            if typed.text.is_empty() {
+                write_in(typed, &text);
+            }
+        }
+        self.queue(Job::Draw, wake);
     }
 
     fn received(&mut self, ended: Ended, wake: &Wake) {
@@ -537,7 +567,13 @@ impl View {
         self.shows = Shows::Wrong { why, before };
     }
 
-    fn answered(&mut self, reply: Reply, numbers: &mut u64, calls: &mut Vec<Call>, wake: &Wake) {
+    fn answered(
+        &mut self,
+        reply: Reply,
+        numbers: &mut u64,
+        calls: &mut Vec<(Call, Texts)>,
+        wake: &Wake,
+    ) {
         match reply {
             Reply::Ended(why) => {
                 self.ends = self.ends.saturating_add(1);
@@ -588,7 +624,11 @@ impl View {
                             self.failed = None;
                         }
                         self.closes |= did.closes;
-                        calls.extend(did.calls);
+                        let empty = did.set.iter().filter(|(_, text)| text.is_empty());
+                        let took: Texts = empty
+                            .filter_map(|(name, _)| Some((name.clone(), texts.get(name)?.clone())))
+                            .collect();
+                        calls.extend(did.calls.into_iter().map(|call| (call, took.clone())));
                         for (name, text) in did.set {
                             let typed = self
                                 .fields
@@ -601,11 +641,7 @@ impl View {
                             // A field of one line that shows it takes the line breaks away (`keep_fields`).
                             let text: String =
                                 safe_lines(&text).chars().take(MOST_WRITTEN).collect();
-                            let end = text.len();
-                            let focused = typed.focused;
-                            *typed = TextEdit::new(&text);
-                            typed.set_selection(end, end);
-                            typed.focused = focused;
+                            write_in(typed, &text);
                         }
                     }
                     Err(why) => self.failed = Some(Failed::Press(why)),
@@ -997,13 +1033,16 @@ impl Window {
                 &mut calls,
             );
             changed |= view.follow_diff(&self.changes.wake, tx);
-            for Call { command, args } in calls {
+            for (Call { command, args }, took) in calls {
                 let mut asks = view.named();
                 asks.insert("command".to_owned(), json!(command));
                 asks.insert("args".to_owned(), json!(Value::from(args).to_string()));
                 match self.call("plugin.press", view.id.machine, None, asks) {
-                    Some(answer) => view.calls.push(answer),
-                    None => view.failed = Some(Failed::Press("Not connected.".to_owned())),
+                    Some(answer) => view.calls.push((answer, took)),
+                    None => {
+                        view.failed = Some(Failed::Press("Not connected.".to_owned()));
+                        view.give_back(took, &self.changes.wake);
+                    }
                 }
             }
             is_new |= changed;

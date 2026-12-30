@@ -37,6 +37,14 @@ const changeDrafts = ({ state }: Kea, pull: string, how: (old: Drafts | undefine
 		return { ...old, drafts: { ...others, ...(all?.all.length && { [nameOf(pull)]: all }) } };
 	});
 
+/** To the same words in the lines of another commit. */
+function onto(files: ReturnType<typeof linesOf>, draft: Draft): Draft {
+	const { line, from, ...rest } = draft;
+	// One that lost its lines keeps its words, and can find them again in a later commit.
+	const near = { file: draft.file, side: draft.side, line: line ?? 1, ...(draft.from_side && { from_side: draft.from_side }) };
+	return { ...rest, ...moved(files, near, draft.quote) };
+}
+
 /** Brings the drafts to the lines of another commit. */
 export async function follow(kea: Kea, pull: string, commit: string, lines?: ReturnType<typeof linesOf>) {
 	const old = await draftsOf(kea, pull);
@@ -44,18 +52,13 @@ export async function follow(kea: Kea, pull: string, commit: string, lines?: Ret
 	const files = lines ?? linesOf(await patch(kea, pull, commit));
 	await changeDrafts(kea, pull, (now) => {
 		if (now === undefined || now.commit === commit) return now;
-		const all = now.all.map((draft): Draft => {
-			const { line, from, ...rest } = draft;
-			// One that lost its lines keeps its words, and can find them again in a later commit.
-			const near = { file: draft.file, side: draft.side, line: line ?? 1, ...(draft.from_side && { from_side: draft.from_side }) };
-			return { ...rest, ...moved(files, near, draft.quote) };
-		});
-		return { commit, all };
+		return { commit, all: now.all.map((draft) => onto(files, draft)) };
 	});
 }
 
 export type Lines = { file: string; line: number; from?: number; from_side?: string; old?: boolean };
-type Note = Lines & { text: string; commit?: string };
+/** The lines are those of `commit`, and it goes to the same words in `to`. */
+type Note = Lines & { text: string; commit?: string; to?: string };
 
 function spotOf({ file, line, from, from_side, old }: Lines): Spot {
 	const side = old ? "old" : "new";
@@ -64,16 +67,22 @@ function spotOf({ file, line, from, from_side, old }: Lines): Spot {
 	return { file, side, line, ...(from !== undefined && from !== line && { from }) };
 }
 
-export async function draft(kea: Kea, pull: string, { text, commit: seen, ...lines }: Note, now: boolean) {
-	const commit = seen ?? (await head(kea, pull)).commit;
-	const files = linesOf(await patch(kea, pull, commit));
+export async function draft(kea: Kea, pull: string, { text, commit: seen, to, ...lines }: Note, now: boolean) {
+	const read = seen ?? (await head(kea, pull)).commit;
+	const commit = to ?? read;
+	let files = linesOf(await patch(kea, pull, read));
 	const spot = spotOf(lines);
-	const own = { ...spot, text: has(text), quote: quoted(files, spot) };
-	if (now) return submit(kea, pull, commit, "comment", "", [{ id: 0, ...own }]);
+	let own: Draft = { id: 0, ...spot, text: has(text), quote: quoted(files, spot) };
+	if (commit !== read) {
+		files = linesOf(await patch(kea, pull, commit));
+		own = onto(files, own);
+	}
+	if (now && own.line === undefined) throw new Told("The lines of this comment are not in the new commit any more");
+	if (now) return submit(kea, pull, commit, "comment", "", [own]);
 	await follow(kea, pull, commit, files);
 	await changeDrafts(kea, pull, (before) => {
 		const all = before?.all ?? [];
-		return { commit, all: [...all, { id: Math.max(0, ...all.map(({ id }) => id)) + 1, ...own }] };
+		return { commit, all: [...all, { ...own, id: Math.max(0, ...all.map(({ id }) => id)) + 1 }] };
 	});
 }
 
@@ -91,7 +100,9 @@ export type Verdict = keyof typeof VERDICTS;
 
 /** One request, so GitHub takes all of it or nothing. */
 async function submit(kea: Kea, pull: string, commit: string, verdict: Verdict, text: string, all: Draft[]) {
-	const { id } = await head(kea, pull);
+	const { id, commit: newest } = await head(kea, pull);
+	// GitHub takes the lines of an older commit, and then shows them at the same numbers of the newest one.
+	if (all.length > 0 && !newest.startsWith(commit)) throw new Told("Load the new commits first");
 	const sides = { old: "LEFT", new: "RIGHT" };
 	const threads = all.map(({ file, side, line, from, from_side = side, text }) => ({
 		path: file,

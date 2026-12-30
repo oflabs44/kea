@@ -1034,6 +1034,29 @@ fn find<'a>(parts: &'a [Part], under: Option<usize>, spots: &mut Vec<Spot<'a>>) 
     }
 }
 
+/// The words of each part that one can press, and its function. Also in what is closed.
+#[cfg(test)]
+pub fn presses(parts: &[Part]) -> Vec<(String, u64)> {
+    let mut all = Vec::new();
+    for part in parts {
+        let at = match part {
+            Part::Button { press, .. } => match press {
+                Press::Calls(at) => Some(*at),
+                Press::Opens(_) => None,
+            },
+            Part::Own(own) => own.hears(Event::Press),
+            _ => None,
+        };
+        let says = match part {
+            Part::Button { children, .. } => said(children),
+            _ => words(part.inside(true)),
+        };
+        all.extend(at.map(|at| (says, at)));
+        all.extend(presses(part.inside(true)));
+    }
+    all
+}
+
 /// What a key does that no spot has.
 pub fn key_alone(parts: &[Part], typed: char) -> Option<u64> {
     parts.iter().find_map(|part| match part {

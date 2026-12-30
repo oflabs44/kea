@@ -31,7 +31,7 @@ async function did(kea: Kea, pull: string, says: string) {
 	return says;
 }
 
-type Note = One & act.Lines & { text: string; commit?: string; now?: boolean };
+type Note = One & act.Lines & { text: string; commit?: string; to?: string; now?: boolean };
 export async function draft({ pull, now = false, ...note }: Note, kea: Kea) {
 	await act.draft(kea, pull, note, now);
 	return now ? did(kea, pull, "Commented") : "It waits for your review";
