@@ -415,11 +415,12 @@ Two exceptions to "Kea draws everything": the inside of a float that a plugin of
 
 ### Views from plugins
 
-See section 8. A view can be in one of three places. The plugin can suggest one, and the person or agent decides.
+See section 8. A view can be in one of four places. The plugin can suggest one, and the person or agent decides.
 
 1. A pane.
 2. A floating pane, for a quick look.
 3. A small status entry in the sidebar or a header.
+4. A page of the window, as the Board is, for a plugin that belongs to no project. The manifest says so, with a title and an icon.
 
 ## 8. Plugins
 

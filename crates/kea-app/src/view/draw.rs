@@ -1,7 +1,6 @@
 //! Draws the parts of a view. Kea's own ones look as everything else in Kea: with them, a view says only what something
 //! means. Those of Rune look as the view says (`look.rs`).
 
-use kea_client::PaneId;
 use rune::{
     Anim, Cursor, Drag, El, Key, KeyEvent, Phase, TextEdit, Transition, Tx, col, el, row, spacer,
     text, text_input,
@@ -16,6 +15,7 @@ use crate::layout::{EDGE, LINE, ROW, STEP, round};
 use crate::leader::Leader;
 use crate::machine::On;
 use crate::theme::Theme;
+use crate::view::Where;
 use crate::view::hover::Over;
 use crate::view::look::{With, look};
 use crate::view::parts::{Color, Event, Own, Part, line, said};
@@ -28,7 +28,7 @@ const ABOVE: f32 = 6.0;
 const CHOSEN: f32 = 2.0;
 
 pub struct Drawing<'a> {
-    pub pane: On<PaneId>,
+    pub pane: On<Where>,
     /// The spot that the keys are on. `None`: they go to another pane.
     pub at: Option<usize>,
     pub theme: &'a Theme,
@@ -42,7 +42,7 @@ pub struct Drawing<'a> {
 }
 
 /// Of an element. `id`: the names that the view gave to it and to what is around it.
-pub fn key_of(pane: On<PaneId>, spot: usize, id: Option<&str>) -> String {
+pub fn key_of(pane: On<Where>, spot: usize, id: Option<&str>) -> String {
     let own = super::key(pane);
     match id {
         Some(id) => format!("{own}{id}"),
@@ -310,7 +310,7 @@ impl Drawing<'_> {
             let does = move |s: &mut Window, arg: Value, may: bool, tx: &mut Tx| {
                 // The mouse can pass over a pane that has no keys.
                 if may {
-                    s.click_pane(pane, tx);
+                    s.click_place(pane, tx);
                 }
                 s.view_event(pane, at, arg, may, tx);
             };

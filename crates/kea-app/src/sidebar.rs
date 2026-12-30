@@ -29,13 +29,11 @@ use crate::layout::{self, EDGE, LINE, OVER, ROW, Rect, SIGN, STEP, TITLE, place,
 use crate::link::{Server, Work};
 use crate::machine::{At, HERE, Machine, On, works};
 use crate::order::Did;
-use crate::page;
 use crate::panel::{Choice, Lists};
-use crate::tasks;
 use crate::team::{self, Agent, LEAD, Of, Stands, Teams, shown};
 use crate::theme::Theme;
 use crate::tools::{self, Names, Tool};
-use crate::window::{Which, Window, cross};
+use crate::window::{Window, cross};
 
 pub const WIDTH: f32 = 272.0;
 /// The foot, with the buttons of the window.
@@ -1346,11 +1344,7 @@ fn takes(area: El, over: HeldOver, is_below: fn(&PointerEvent) -> bool) -> El {
 }
 
 /// As wide as the sign of a tab.
-pub fn sign_of_page(page: Which, color: Rgb) -> El {
-    let sign = match page {
-        Which::Settings => &page::SIGN,
-        Which::Tasks => &tasks::SIGN,
-    };
+pub fn sign_of_page(sign: &'static Icon, color: Rgb) -> El {
     let sign = icon(sign, layout::icon::FULL).color(rgb(color));
     el().size(BOX, BOX).center().child(sign)
 }
