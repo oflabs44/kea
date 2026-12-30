@@ -2157,7 +2157,7 @@ impl Window {
                 let before = self.shown_page();
                 self.open_plugin_page(plugin, tx);
                 if self.shown_page() != before {
-                    self.take_views(tx);
+                    self.take_views(tx.clock(), tx);
                     self.surprise();
                 }
             }
