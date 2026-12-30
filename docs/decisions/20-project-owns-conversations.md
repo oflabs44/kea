@@ -27,7 +27,7 @@ Agreed with Oladayo point by point on 29 December 2026. It began with: "the loca
 6. **Transfer** makes a conversation, or all of a project, active on another server. An agent finishes its turn first.
    - **Remote:** the new server pulls the last saved state. The old one may be off, and does not go on with it when it comes back.
    - **Local:** the project goes as a whole, because of rule 2. It goes directly from one server to the other, and both must be on.
-7. **Remote to local:** first all agents are transferred to that server. Then Kea fetches everything, checks it, and deletes it in the account, also the Git repository, after one line that says so. If something is missing, nothing is deleted. Removing a project from Kea deletes nothing.
+7. **Remote to local:** first all agents are transferred to that server. Then Kea fetches everything, checks it, and deletes it in the account, also the Git repository, after one line that says so. If something is missing, nothing is deleted. Removing a project from Kea deletes nothing. *Changed on 30 December 2026: [record 22](22-archive-and-remove.md). Archiving deletes nothing, and removing deletes all data of the project.*
 8. **Who can read:** each computer that joined the account can read all remote projects. It fetches a conversation only when you open it there.
 
 Two smaller points can still change: saving begins on the day it is built, and Kea does not search the old files of agents. How the common form looks, and the names of the folders, come with the code.
@@ -52,7 +52,7 @@ Two smaller points can still change: saving begins on the day it is built, and K
 | Saving code that is not pushed | **Not built** |
 | Transfer | **Not built** |
 | Remote to local deletes it in the account | **Not built.** `kea project local` takes the name, tasks, and threads out of the account. The Git repository stays there |
-| Removing a project deletes nothing | **Not so yet.** The folders and the Git repository stay. The tasks and threads go, also in the account |
+| Removing a project deletes nothing | **Changed:** archiving deletes nothing, and removing deletes all data of the project ([record 22](22-archive-and-remove.md)). Both are built |
 | A local project is completely on one server | **Not so yet.** What it starts on another computer still gets a place for guests there |
 
 ## What it costs
