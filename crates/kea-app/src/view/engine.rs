@@ -430,7 +430,7 @@ mod tests {
         for (tab, has) in [
             ("summary", "1 of 1 check fails"),
             ("code", "All commits"),
-            ("activity", "requested changes 09:41"),
+            ("conversation", "requested changes 09:41"),
         ] {
             let first = "let tab: Tab = \"summary\"";
             assert!(PR.contains(first));
@@ -510,7 +510,7 @@ mod tests {
     fn a_review_belongs_to_one_pull_request_and_is_empty_after_it_went() {
         let [one, two] = ["corner/shop#1", "corner/shop#2"].map(|pull| pull_page(pull, "aaa"));
         let mut person = Person::at(one.clone());
-        person.presses("Activity");
+        person.presses("Conversation");
         person.writes("review", "Fine");
         person.writes("comment", "Thanks");
         // One is the choice in the card of the review.

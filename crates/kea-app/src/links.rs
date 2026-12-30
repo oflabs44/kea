@@ -140,6 +140,7 @@ const PROGRAMS: &[&str] = &[
     "csh",
     "fish",
     "ksh",
+    "pl",
     "sh",
     "zsh",
 ];
@@ -639,6 +640,8 @@ fn is_program(path: &Path) -> bool {
         b"\xca\xfe\xba\xbe",
         b"MZ",
         b"#!",
+        // A Finder alias of a Mac: to open it opens what it leads to, also an app.
+        b"book\0\0\0\0mark",
     ];
     // Linux knows one also without the end of its name, and behind a few blanks or a comment.
     let entry = b"Desktop Entry]";
@@ -1142,6 +1145,9 @@ mod tests {
             file("entry", "\n# x\n[Desktop Entry]\nExec=x", 0o644),
             file("b.COMMAND", "x", 0o644),
             file("binary", "\x7fELF", 0o644),
+            file("alias", "book\0\0\0\0mark\0\0\0\0", 0o644),
+            file("x.pl", "x", 0o644),
+            file("x.terminal", "x", 0o644),
             app,
             script.clone(),
         ] {

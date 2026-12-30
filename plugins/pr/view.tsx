@@ -2,7 +2,7 @@
 // The rest is one press away, or at GitHub. The memory of the plugin has what stands here (`page.ts`), its state has the
 // comments that wait, and each press runs a command that an agent can run too.
 
-import { Button, call, Card, close, copy, Diff, Field, field, Head, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
+import { Button, call, Card, close, copy, Diff, Field, field, Item, Key, List as Rows, Markdown, Menu, Section, setField, Space, Text, TextArea, Under } from "@kea/view";
 
 type When = { day: string; time: string };
 type Label = { name: string; color: string };
@@ -44,7 +44,7 @@ type State = { drafts: Record<string, { commit: string; all: Draft[] }> };
 
 // ---- What the view remembers by itself ----
 
-type Tab = "summary" | "code" | "activity";
+type Tab = "summary" | "code" | "conversation";
 type Side = "old" | "new";
 /** `fromSide` is there when the first line is on the other side. */
 type Lines = { file: string; side: Side; from: number; to: number; fromSide?: Side };
@@ -66,7 +66,7 @@ let unfolded: string[] = [];
 export const save = () => ({ tab, isSplit });
 export const restore = (old: { tab: string; isSplit: boolean }) => {
 	isSplit = old.isSplit;
-	if (old.tab === "code" || old.tab === "activity") tab = old.tab;
+	if (old.tab === "code" || old.tab === "conversation") tab = old.tab;
 };
 
 // What belongs to one pull request is in a field with its name, also what nobody types there. Kea gives the text of a
@@ -97,6 +97,7 @@ const signs = {
 	search: "M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0M10.3 10.3 14 14",
 	down: "m12 6-4 4-4-4",
 	right: "m6 4 4 4-4 4",
+	back: "m10 4-4 4 4 4",
 	more: [3.25, 8, 12.75].map((x) => `M${x + 0.5} 8a.5.5 0 1 1-1 0a.5.5 0 1 1 1 0`).join(""),
 	screen: "M1.75 2.25h12.5v6.5l-2 2H1.75zM5 13.75h6",
 	copy: "M5.5 5.5h8v8h-8zM3 10.5h-.5v-8h8V3",
@@ -546,41 +547,44 @@ const TabOf = ({ name, says, count }: { name: Tab; says: string; count?: string 
 	);
 };
 
-const Top = ({ open, about, waiting, computer }: { open: Open; about: About; waiting: number; computer: string }) => {
+/** The way back, and where it is. */
+const Place = ({ open }: { open: Open }) => {
 	const [place, number] = open.pull.split("#");
-	const isCode = tab === "code";
+	const href = open.about?.url;
+	return (
+		<row align="center" gap={6} px={SIDE} pt={8} h={36} w="full" shrink={false}>
+			<box w={24} h={24} ml={-8} center radius="part" hover="hover" shrink={false} onPress={leave}><Sign is="back" /></box>
+			<rich noWrap items={[{ text: `${place} #${number}${href ? " ↗" : ""}`, color: "quiet", ...(href && { href }) }]} />
+			{open.load.is === "loading" && <Runs />}
+			<Key name="Escape" onPress={leave} />
+		</row>
+	);
+};
+
+/** The same in all tabs, so that the button keeps its place. The title and the tabs stay while one scrolls. */
+const Top = ({ open, about, waiting, computer }: { open: Open; about: About; waiting: number; computer: string }) => {
 	const next = nextOf(open, about, waiting);
+	const isCode = tab === "code";
 	const main = isCode && isOpen(about) ? <Button main shortcut="r" opens={cardOf("review", open)}>Finish review</Button>
 		: next === "review" ? <Button main shortcut="r" onPress={() => { tab = "code"; }}>Review</Button>
 		: next === "merge" ? <Button main opens={cardOf("merge", open)}>Merge</Button>
 		: next === "agent" && <Button main opens="agents-main">Send to an agent</Button>;
-	const bar = (isShort: boolean) => (
-		<>
-			{isShort && <text size={15} weight="semibold" truncate noWrap shrink minW={0}>{about.title}</text>}
-			<rich noWrap shrink={false} items={[...(isShort ? [] : [{ text: `${place} `, color: "quiet", href: about.url }]), { text: `#${number}`, weight: "medium", color: isShort ? "quiet" : "ink", href: about.url }, { text: " ↗", color: "quiet", href: about.url }]} />
-			<Space />
-			{open.load.is === "loading" && <Runs />}
-			{main}
-			<box w={24} h={24} center radius="part" hover="hover" shrink={false} opens="more"><Sign is="more" color="ink" /></box>
-		</>
-	);
 	const count = open.entries.length;
 	return (
 		<>
-			<Head onBack={leave}>{bar(isCode)}</Head>
-			{!isCode && <Head scrolled onBack={leave}>{bar(true)}</Head>}
-			{!isCode && (
-				<col px={SIDE} pt={20} gap={8} shrink={false}>
-					<text size={22} lineHeight={30} weight="semibold" wrap>{about.title}</text>
-					<Props about={about} />
-					<Facts open={open} about={about} />
-				</col>
-			)}
+			<Place open={open} />
 			<col fill="surface" shrink={false} sticky>
-				<row align="center" px={SIDE} pt={isCode ? 0 : 10} wrap>
+				<row align="start" gap={12} mx={SIDE} pt={4} maxW={WIDE}>
+					<text grow={1} w={0} minW={0} size={22} lineHeight={30} weight="semibold" wrap maxLines={3}>{about.title}</text>
+					<row align="center" gap={8} h={30} shrink={false}>
+						{main}
+						<box w={24} h={24} center radius="part" hover="hover" shrink={false} opens="more"><Sign is="more" color="ink" /></box>
+					</row>
+				</row>
+				<row align="center" px={SIDE} pt={2} wrap>
 					<TabOf name="summary" says="Summary" />
 					<TabOf name="code" says="Code" count={String(about.files)} />
-					<TabOf name="activity" says="Activity" count={open.has_older ? `${count}+` : count > 0 ? String(count) : undefined} />
+					<TabOf name="conversation" says="Conversation" count={open.has_older ? `${count}+` : count > 0 ? String(count) : undefined} />
 					{isCode && <spacer />}
 					{isCode && <Tools open={open} about={about} />}
 				</row>
@@ -595,7 +599,7 @@ const Top = ({ open, about, waiting, computer }: { open: Open; about: About; wai
 		</>
 	);
 };
-const TABS: Tab[] = ["summary", "code", "activity"];
+const TABS: Tab[] = ["summary", "code", "conversation"];
 /** Of what one reads. */
 const WIDE = 712;
 const SIDE = "edge";
@@ -678,7 +682,7 @@ const Summary = ({ open, about }: { open: Open; about: About }) => {
 	);
 };
 
-// ---- Activity ----
+// ---- Conversation ----
 
 const Day = ({ says }: { says: string }) => (
 	<row align="center" pt={14}>
@@ -781,7 +785,7 @@ const Happened = ({ entry, open }: { entry: Entry; open: Open }) => {
 	);
 };
 
-const Activity = ({ open, about }: { open: Open; about: About }) => {
+const Conversation = ({ open, about }: { open: Open; about: About }) => {
 	const name = `comment ${open.pull}`;
 	const say = () => {
 		if (field(name).trim() === "") return;
@@ -915,7 +919,7 @@ const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; compute
 	if (!about) {
 		return (
 			<>
-				<Head onBack={leave}><Text color="quiet">{open.pull}</Text><Space />{open.load.is === "loading" && <Runs />}</Head>
+				<Place open={open} />
 				<Trouble load={open.load} />
 			</>
 		);
@@ -933,9 +937,10 @@ const Pull = ({ open, drafts, computer }: { open: Open; drafts: Draft[]; compute
 					</row>
 				)}
 			</col>
+			{tab !== "code" && <col px={SIDE} pt={16} gap={8} shrink={false}><Props about={about} /><Facts open={open} about={about} /></col>}
 			{tab === "summary" && <Summary open={open} about={about} />}
 			{tab === "code" && <Code open={open} about={about} drafts={drafts} />}
-			{tab === "activity" && <Activity open={open} about={about} />}
+			{tab === "conversation" && <Conversation open={open} about={about} />}
 		</>
 	);
 };

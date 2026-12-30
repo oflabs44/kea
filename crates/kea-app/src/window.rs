@@ -7338,6 +7338,29 @@ export const render = () => <>
         assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
     }
 
+    #[test]
+    fn a_page_with_no_head_goes_back_by_its_own_key_and_then_closes() {
+        let code = r#"import { Key, Text } from "@kea/view";
+let isOne = true;
+export const render = () => <><Text>{isOne ? "One" : "All"}</Text>
+{isOne && <Key name="Escape" onPress={() => { isOne = false; }} />}</>;"#;
+        let mut fake = Fake::new(1, pane(1));
+        let work = work_of(&fake.server);
+        fake.server
+            .send_replace(with_page(work, "Pull requests", 7));
+        fake.frame();
+        turns_page(&mut fake);
+        fake.did(json!({"plugin": "pulls", "load": 7, "kept": 0, "state": "null", "code": code}));
+        fake.frame();
+        assert!(fake.has_text("Pull requests") && fake.has_text("One"));
+        fake.system_key(rune::Key::Escape);
+        fake.frame();
+        assert!(fake.has_text("All"));
+        assert!(matches!(fake.window.state.shown, Shown::Page(..)));
+        fake.system_key(rune::Key::Escape);
+        assert!(matches!(fake.window.state.shown, Shown::Tab(_)));
+    }
+
     /// The other computer can be one with private work, and its plugins have the logins there.
     #[test]
     fn a_window_has_only_the_pages_of_its_own_computer() {
