@@ -184,7 +184,7 @@ const SAID: WakeKey = WakeKey::new(5);
 const PEEK: WakeKey = WakeKey::new(6);
 const NEEDS: WakeKey = WakeKey::new(7);
 const BOTTOM: WakeKey = WakeKey::new(8);
-const COPIED: WakeKey = WakeKey::new(9);
+const COPIED: WakeKey = WakeKey::new(10);
 pub const FRESH: WakeKey = WakeKey::new(9);
 
 pub struct Window {
@@ -8781,6 +8781,19 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
         assert!(says(&fake));
         fake.waits_for(1.5);
         assert!(!says(&fake));
+    }
+
+    /// A wake of a key replaces the one that waits with the same key.
+    #[test]
+    fn no_two_wakes_have_one_key() {
+        let mut keys = HashSet::new();
+        let lines = include_str!("window.rs").lines();
+        for line in lines.filter(|line| !line.starts_with(' ')) {
+            if let Some((_, key)) = line.split_once("= WakeKey::new(") {
+                assert!(keys.insert(key), "{line}");
+            }
+        }
+        assert!(keys.len() > 1);
     }
 
     #[test]
