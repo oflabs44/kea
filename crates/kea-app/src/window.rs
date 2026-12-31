@@ -6168,6 +6168,8 @@ pub mod tests {
             ("/shop/plan.pdf", Some(LinkIs::Other), 0),
             ("/shop/plan.pdf", Some(LinkIs::Text), 0),
             ("/shop/plan.pdf", None, 0),
+            // It says that it is a file, so it is none of the addresses that open.
+            ("https://x/a.pdf", Some(LinkIs::Other), 0),
             ("/shop/a.png", Some(LinkIs::Image), 1),
         ] {
             asks.send((file.to_owned(), is)).unwrap();

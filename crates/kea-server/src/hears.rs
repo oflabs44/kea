@@ -68,7 +68,14 @@ impl HeardFolders {
         if self.0.is_empty() {
             return false;
         }
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        // Of one that is not there, as far as the disk has it: an editor would make it.
+        let real = |path: &Path| {
+            let found = path.ancestors().find_map(|up| {
+                let rest = path.strip_prefix(up).ok()?;
+                Some(up.canonicalize().ok()?.join(rest))
+            });
+            found.unwrap_or_else(|| path.to_owned())
+        };
         let folders = self.0.iter().map(|folder| Folder {
             path: real(&folder.path),
             ..*folder
@@ -423,7 +430,7 @@ impl Hears {
         let folders = core.look(|model| self.folders(model));
         let heard_of = folders.nearest(&path).filter(|folder| folder.is_heard_of);
         named.extend(heard_of.map(|folder| folder.project));
-        match folders.hide(&path) {
+        match folders.hide_on_disk(&path) {
             true => not_here(),
             false => Ok(()),
         }

@@ -2590,14 +2590,23 @@ fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a
         fs::write(secret.join("plan.pdf"), "%PDF-1.7\n").unwrap();
         fs::create_dir(shop.join("below")).unwrap();
         std::os::unix::fs::symlink(&secret, shop.join("link")).unwrap();
+        // For this reason, and not because a pane is too small.
+        let is_hidden =
+            |why: &String| why.starts_with("there is no ") || why.contains("hears nothing of");
         for folder in ["secret", "below/../secret", "link"] {
+            // Also one that is not there yet, which an editor would make.
+            let new = json!({ "pane": pane, "file": shop.join(folder).join("new.pull") });
+            let file = shop.join(folder).join("file.pull");
+            let by_path = of_file(&file).into_iter().chain([("pane.edit", new)]);
+            for (command, args) in by_path {
+                let said = ask(command, &args);
+                if !said.as_ref().is_err_and(is_hidden) {
+                    open.push(format!("{command} of {}: {said:?}", args["file"]));
+                }
+            }
             for name in ["file.pull", "plan.pdf"] {
                 let file = shop.join(folder).join(name);
                 for (way, said) in by_link(&file) {
-                    // For this reason, and not because a pane is too small.
-                    let is_hidden = |why: &String| {
-                        why.starts_with("there is no ") || why.contains("hears nothing of")
-                    };
                     if !said.as_ref().is_err_and(is_hidden) {
                         open.push(format!("{way} of {}: {said:?}", file.display()));
                     }
