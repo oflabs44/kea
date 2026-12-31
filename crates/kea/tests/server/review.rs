@@ -612,6 +612,9 @@ fn a_file_is_seen_only_as_it_was_compared() {
         editors.press(pane, &["]", "c"]);
         to(&["[", "f"], "still  5 of 5, seen", 1);
         fs::write(tax.join("still"), "whole\n").unwrap();
+        eventually("Neovim has the new text", || {
+            editors.home.call(&["editor", "read", pane])["text"] == "whole"
+        });
         git(&tax, &["commit", "-qm", "whole", "still"]);
         compares(&["--commit", "HEAD"]);
         editors.press(pane, &["]", "c"]);
