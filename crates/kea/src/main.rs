@@ -408,12 +408,11 @@ async fn tell(
 ) -> Result<(), kea_server::NotTold> {
     use kea_client::Reason;
     use kea_server::NotTold;
+    let pane = line.to.pane.ok_or(NotTold::Never)?;
     let to = (&line.to.machine, &line.to.host[..]);
     let connection = reach(&profile, to, line.from, agent).await;
     let connection = connection.map_err(|_| NotTold::Later)?;
-    let (Some(connection), Some(pane)) = (connection, line.to.pane) else {
-        return Err(NotTold::Never);
-    };
+    let connection = connection.ok_or(NotTold::Never)?;
     let args = [("pane", pane.0.into()), ("text", line.text.into())];
     let args = args.map(|(name, value): (&str, serde_json::Value)| (name.to_owned(), value));
     let sent = connection.call("message.send".to_owned(), args.into_iter().collect());
