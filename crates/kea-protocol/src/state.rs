@@ -81,9 +81,21 @@ pub struct There {
     /// The agent in it, as [`Reported::app`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
-    /// The project of that pane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The project of that pane. An older Kea can have `guest_of` in its place: the project that the pane helped.
+    #[serde(default, alias = "guest_of", deserialize_with = "far_project")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
+}
+
+fn far_project<'de, D: Deserializer<'de>>(from: D) -> Result<Option<FarProject>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Own(FarProject),
+        Helped { project: FarProject },
+    }
+    let said = Option::<Said>::deserialize(from)?;
+    Ok(said.map(|(Said::Own(project) | Said::Helped { project })| project))
 }
 
 impl There {
@@ -1798,6 +1810,25 @@ pub enum WorkerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_place_for_a_local_project_names_nobody_to_other_computers() {
+        let (own, other) = ("a".repeat(32), "b".repeat(32));
+        let hidden = |cloud: &str| {
+            let text = format!(
+                r#"{{"machine":"{own}","host":"pc","pane":2,"name":"prices","app":"claude",
+                    "guest_of":{{"machine":"{other}","host":"mac","project":{{"id":1,"name":"shop"{cloud}}}}}}}"#
+            );
+            // It is saved again before another computer asks.
+            let there: There = serde_json::from_str(&text).unwrap();
+            let saved = serde_json::to_string(&there).unwrap();
+            let mut there: There = serde_json::from_str(&saved).unwrap();
+            there.hide_local(None);
+            there.who().is_unknown() && there.project.is_none()
+        };
+        assert!(hidden(""));
+        assert!(!hidden(r#","cloud":"c""#));
+    }
 
     /// The giver is one type here, and up to two fields that may be missing in a saved file and in a message.
     #[test]
