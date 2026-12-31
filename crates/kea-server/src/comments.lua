@@ -10,7 +10,7 @@ local WIDEST = 100
 -- By buffer, and it outlives the server: `lines`, the text that the places are of, and `at`, by the ID of a comment: `first`
 -- and `last` (from 0), `from` and `to` (bytes, in the first and in the last line), `quote`, the words there, `whole`: it is
 -- about whole lines, and `gone`: somebody deleted them. `was` is then its place before, in the text `lines`.
--- A buffer with `b:kea_old` has the old text of that file, for a review (`review.lua`).
+-- A buffer with `b:kea_text_of` has a text that this file had once, for a review (`review.lua`).
 kept.comments = kept.comments or {}
 local files = kept.comments
 -- What the server said last, by ID.
@@ -329,7 +329,7 @@ local rests, said = assert(vim.uv.new_timer()), nil
 local function say()
   local says = {}
   for buf, file in pairs(files) do
-    for id, at in pairs(vim.b[buf].kea_old and {} or file.at) do
+    for id, at in pairs(vim.b[buf].kea_text_of and {} or file.at) do
       table.insert(says, { id, at.first + 1, at.last + 1, at.quote, at.gone or false })
     end
   end
@@ -367,7 +367,7 @@ end
 
 function look(buf)
   local is_file = api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == ''
-  local old_of = api.nvim_buf_is_loaded(buf) and vim.b[buf].kea_old
+  local old_of = api.nvim_buf_is_loaded(buf) and vim.b[buf].kea_text_of
   local name = old_of or is_file and api.nvim_buf_get_name(buf) or ''
   if name == '' or M ~= _G.kea_editor then
     return

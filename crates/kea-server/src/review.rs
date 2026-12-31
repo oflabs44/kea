@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ignore::WalkBuilder;
 use kea_nvim::Value;
+use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{ComparedWith, PaneId, Reviews, TabId};
 use kea_protocol::text::Text;
@@ -29,8 +30,12 @@ use crate::editor::path;
 use crate::model::{PaneRef, Refusal, refuse};
 use crate::nvim::{self, Nvim};
 use crate::pick::changed::{self, Changed, Differs};
+use crate::pick::harmless;
+use crate::questions;
 use crate::registry::{Answer, Registry, fields};
 use crate::resume::sha256;
+
+pub const COMPARE: &str = "editor.compare";
 
 /// Many changes at once are one.
 const TOGETHER: Duration = Duration::from_millis(300);
@@ -46,6 +51,10 @@ fields! {
         pane: PaneRef,
         /// The commit or branch to compare with. Without it: as in the review that is open, or else where this branch left the main one. `HEAD`: only what is not committed
         since: Option<String>,
+        /// Only what this commit changed, as its files were then
+        commit: Option<String>,
+        /// Where this branch left the main one, also when the open review has another comparison
+        branch: Option<bool>,
     }
 
     struct Opened {
@@ -55,8 +64,20 @@ fields! {
         tab: TabId,
         /// How many files are different
         files: u64,
-        /// The commit that they are compared with
+        /// The commit that they are compared with. Empty: there is none before the first one
         base: String,
+    }
+
+    struct Compare {
+        /// The pane of the review, or one where the work is
+        pane: PaneRef,
+    }
+
+    struct Compared {
+        /// The pane of the review. Without it: the person chose nothing
+        pane: Option<PaneId>,
+        /// Its tab
+        tab: Option<TabId>,
     }
 }
 
@@ -69,6 +90,13 @@ pub fn add(all: &mut Registry) {
          `[f` for the file, and `go` for its old text and back. Past its last change, a file is seen. It changes no file",
         open,
     );
+    all.add_wait(
+        COMPARE,
+        "Ask the person what the review of a pane compares with: where the branch left the main one, only what is not \
+         committed, or one commit. Only the window can call it. 'kea editor review' does the same with '--branch', \
+         '--since HEAD', and '--commit'",
+        compare,
+    );
 }
 
 /// When the editor goes to the first file that the person did not see.
@@ -80,18 +108,87 @@ enum Goes {
     Never,
 }
 
+/// The repository where a pane works.
+async fn repository(core: &Core, pane: PaneId) -> Result<PathBuf, Refusal> {
+    let root = changed::root_of(core, pane).await?;
+    let why = "this pane works in no Git repository";
+    root.ok_or_else(|| Refusal::new(Reason::Folder, why))
+}
+
 async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     let beside = core.look(|model| model.resolve(&args.pane))?;
-    let Some(root) = changed::root_of(&core, beside).await? else {
-        return refuse(Reason::Folder, "this pane works in no Git repository");
+    let root = repository(&core, beside).await?;
+    let with = match (args.since, args.commit, args.branch == Some(true)) {
+        (None, None, false) => None,
+        (Some(since), None, false) => Some(ComparedWith::Since(since)),
+        // `HEAD` is another one tomorrow.
+        (None, Some(commit), false) => {
+            let id = changed::id_of(&core, &root, &commit).await?;
+            Some(ComparedWith::Commit(id))
+        }
+        (None, None, true) => Some(ComparedWith::Main),
+        _ => {
+            let why = "give one of '--since', '--commit', and '--branch'";
+            return refuse(Reason::InvalidParams, why);
+        }
     };
+    Ok(goes_to(&core, beside, root, with).await?.into())
+}
+
+async fn compare(core: Arc<Core>, args: Compare) -> Result<Answer<Compared>, Refusal> {
+    let beside = core.look(|model| model.resolve(&args.pane))?;
+    let root = repository(&core, beside).await?;
+    let name = Text::from(root.clone().into_os_string());
+    let is = core.look(|model| model.review_of(beside, &name));
+    let is = is.map(|(_, with)| with);
+    let uncommitted = ComparedWith::Since("HEAD".to_owned());
+    let mut all = vec![
+        (
+            ComparedWith::Main,
+            "Since the branch left main".to_owned(),
+            None,
+        ),
+        (uncommitted, "Only what is not committed".to_owned(), None),
+    ];
+    for one in changed::commits(&core, &root).await? {
+        let detail = format!("{}, {}", one.short, one.when);
+        let subject = harmless(&one.subject.chars().take(300).collect::<String>());
+        all.push((ComparedWith::Commit(one.id), subject, Some(detail)));
+    }
+    let rows = all.iter().enumerate().map(|(nth, (with, text, detail))| {
+        let now = (is.as_ref() == Some(with)).then(|| "shown now".to_owned());
+        let detail: Vec<_> = detail.clone().into_iter().chain(now).collect();
+        PickRow {
+            text: text.clone(),
+            detail: (!detail.is_empty()).then(|| detail.join(", ")),
+            row: Some(nth as u64 + 1),
+            ..PickRow::default()
+        }
+    });
+    let title = "What do you want to review?".to_owned();
+    let Some(nth) = questions::which(&core, beside, title, rows.collect()).await? else {
+        let (pane, tab) = (None, None);
+        return Ok(Compared { pane, tab }.into());
+    };
+    let (with, ..) = all.swap_remove(nth);
+    let opened = goes_to(&core, beside, root, Some(with)).await?;
+    let (pane, tab) = (Some(opened.pane), Some(opened.tab));
+    Ok(Compared { pane, tab }.into())
+}
+
+/// Shows the review of this repository, in the tab where it is open. `with`: `None` keeps its comparison.
+async fn goes_to(
+    core: &Arc<Core>,
+    beside: PaneId,
+    root: PathBuf,
+    with: Option<ComparedWith>,
+) -> Result<Opened, Refusal> {
     let _turn = TURN.lock().await;
     let name = Text::from(root.clone().into_os_string());
     let there = core.look(|model| model.review_of(beside, &name));
     let (there, was) = there.unzip();
-    let with = args.since.map(ComparedWith::Since).or(was.clone());
-    let with = with.unwrap_or(ComparedWith::Main);
-    let differs = changed::differs(&core, &root, &with).await?;
+    let with = with.or(was.clone()).unwrap_or(ComparedWith::Main);
+    let differs = changed::differs(core, &root, &with).await?;
     let files = changed::texts(&differs).await?;
     // A deleted one would open as a new file.
     let is_there = files.iter().find(|(_, one)| one.kind != "deleted");
@@ -110,18 +207,17 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
         }
     };
     let count = files.len() as u64;
-    let asks = for_neovim(&core, pane, &root, files, goes, &with).await;
+    let asks = for_neovim(core, pane, &root, files, goes, &with).await;
     let reviews = Reviews { root: name, with };
     let tab = core.act(|draft| draft.model.show_review(pane, reviews.clone()))?;
-    let (_, editor) = commands::the_editor_of(&core, &PaneRef::Id(pane)).await?;
+    let (_, editor) = commands::the_editor_of(core, &PaneRef::Id(pane)).await?;
     editor.asks_only("review", asks).await?;
     Ok(Opened {
         pane,
         tab,
         files: count,
         base: differs.base,
-    }
-    .into())
+    })
 }
 
 /// For `review` of `review.lua`.
@@ -138,7 +234,11 @@ async fn for_neovim(
     let seen = disk::look(move || seen_folder(&profile, &of)).await;
     let files = files.into_iter().map(|(file, one)| {
         let old = one.old.map_or(Value::Nil, Value::Binary);
-        Value::Array(vec![name(&file), one.kind.into(), one.id.into(), old])
+        let mut all = vec![name(&file), one.kind.into(), one.id.into(), old];
+        if let Some(new) = one.new {
+            all.extend([new.id.into(), Value::Binary(new.text)]);
+        }
+        Value::Array(all)
     });
     let goes = match goes {
         Goes::Now => "now",
@@ -156,11 +256,18 @@ async fn for_neovim(
     ]
 }
 
-/// Another one for each comparison.
+/// For the header, and another one for each comparison. Empty: it is the usual one.
 fn words(with: &ComparedWith) -> String {
     match with {
-        ComparedWith::Main => "main".to_owned(),
-        ComparedWith::Since(name) => format!("since {name}"),
+        ComparedWith::Main => String::new(),
+        ComparedWith::Since(name) if name == "HEAD" => "not committed".to_owned(),
+        ComparedWith::Since(name) => {
+            format!(
+                "since {}",
+                harmless(&name.chars().take(40).collect::<String>())
+            )
+        }
+        ComparedWith::Commit(id) => format!("commit {}", id.get(..7).unwrap_or(id)),
     }
 }
 
@@ -202,6 +309,10 @@ pub async fn follow(core: Arc<Core>, nvim: Nvim, pane: PaneId, reviews: Reviews)
             let asks = for_neovim(&core, pane, &root, files, Goes::Never, &reviews.with).await;
             nvim.tell("nvim_exec_lua", nvim::lua("review", asks));
             known = Some(now);
+        }
+        // A commit never changes.
+        if known.is_some() && matches!(reviews.with, ComparedWith::Commit(_)) {
+            return;
         }
         // In a repository where Git needs long, an agent that writes all the time does not keep it busy.
         let pause = TOGETHER.max(began.elapsed() * 4);

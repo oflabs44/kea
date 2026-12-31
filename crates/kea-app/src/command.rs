@@ -50,8 +50,10 @@ pub enum Action {
     Changed,
     /// Goes to the next agent that waits for the person.
     NextWaiting,
-    /// Goes through what changed where this pane works.
+    /// Goes through what changed where this pane works. In a review, it is [`Action::Compare`].
     Review,
+    /// The server asks what the review compares with.
+    Compare,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
     /// Opens the card to write about the selected lines, or about the line with the cursor.
@@ -169,6 +171,11 @@ pub const COMMANDS: &[Command] = &[
         Action::Mention,
     ),
     command("editor.review", "Review what changed here", Action::Review),
+    command(
+        "editor.compare",
+        "Review the branch, or one commit",
+        Action::Compare,
+    ),
     command(
         "editor.page",
         "Read as a page, or see the source",

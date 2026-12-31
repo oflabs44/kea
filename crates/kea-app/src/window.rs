@@ -229,7 +229,7 @@ pub struct Window {
     pub draft_of_project: Option<(At, Wrote)>,
     /// What somebody wrote in the card and did not save, by its place. It goes with the window.
     pub drafts: HashMap<comment::Place, String>,
-    /// The person looks at the comments that go out, or chose an agent just now.
+    /// The person looks at the comments that go out, or at what a review can show, or chose just now.
     pub sends: Option<(At, Answer)>,
     /// A command in the keys file that the server does not have.
     wrong_key: Option<String>,
@@ -802,7 +802,7 @@ fn poll(s: &mut Window, now: f64, tx: &mut Tx) -> bool {
         is_new = true;
     });
     s.answer(tx);
-    s.goes_to_agent(tx);
+    s.goes_to_chosen(tx);
     s.enter();
     let may_blink = s.settings.now.cursor.blink;
     let blinks = s.page_blinks() || s.focused().is_some_and(Running::blinks);
@@ -3838,12 +3838,12 @@ impl Window {
         match (does, self.what(pane)) {
             (card::Does::Fix(fix), Some(What::Editor(editor))) => editor.take_fix(Some(card), fix),
             (card::Does::Fix(_), _) => {}
-            (card::Does::Give, _) => self.send_to_agent("editor.give", pane, tx),
+            (card::Does::Give, _) => self.ask_person("editor.give", pane, tx),
         }
     }
 
     /// The person chooses the agent, in a question of the server.
-    fn send_to_agent(&mut self, command: &'static str, pane: On<PaneId>, tx: &mut Tx) {
+    fn ask_person(&mut self, command: &'static str, pane: On<PaneId>, tx: &mut Tx) {
         // The question of the last time can still wait.
         if self.sends.is_some() {
             return self.act(Action::NextWaiting, tx);
@@ -4199,7 +4199,7 @@ impl Window {
             Action::Comment => self.write_comment(tx.clock()),
             Action::SendComments => {
                 if let Some(pane) = focus {
-                    self.send_to_agent("comment.send", pane, tx);
+                    self.ask_person("comment.send", pane, tx);
                 }
             }
             Action::RestoreComments => {
@@ -4249,9 +4249,22 @@ impl Window {
                 }
             }
             Action::Review => {
+                let shown = focus.and_then(|pane| self.shown_pane(pane));
+                let is_review = shown.is_some_and(|pane| match &pane.content {
+                    Content::Editor(editor) => editor.reviews.is_some(),
+                    _ => false,
+                });
+                if is_review {
+                    return self.act(Action::Compare, tx);
+                }
                 if let Some(pane) = focus {
                     let answer = self.call("editor.review", pane.machine, focus, about(pane.id));
                     self.wait(To::NewTab, pane.machine, answer, tx);
+                }
+            }
+            Action::Compare => {
+                if let Some(pane) = focus {
+                    self.ask_person("editor.compare", pane, tx);
                 }
             }
             Action::Setup => {
@@ -4678,7 +4691,7 @@ impl Window {
                 Heard::Takes(card::Does::Fix(fix)) => return editor.take_fix(None, fix),
                 Heard::Takes(card::Does::Give) => {
                     let pane = self.focus();
-                    return pane.map_or((), |pane| self.send_to_agent("editor.give", pane, tx));
+                    return pane.map_or((), |pane| self.ask_person("editor.give", pane, tx));
                 }
             }
         }

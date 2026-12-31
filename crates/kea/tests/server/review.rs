@@ -216,9 +216,15 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         let pane = &again["pane"].to_string();
         // It is as before the agent went on, and so not as the person saw it.
         assert_eq!(pane, &opened["pane"].to_string());
-        goes(&editors, pane, &[], "cart  2 of 4", 7);
-        goes(&editors, pane, next, "logo  3 of 4, new", 1);
-        goes(&editors, pane, next, "logo  3 of 4, new, seen", 1);
+        goes(&editors, pane, &[], "cart  2 of 4, not committed", 7);
+        goes(&editors, pane, next, "logo  3 of 4, new, not committed", 1);
+        goes(
+            &editors,
+            pane,
+            next,
+            "logo  3 of 4, new, not committed, seen",
+            1,
+        );
 
         // Too long to compare, and the one after it still gets its own text.
         fs::write(tax.join("big"), "long\n".repeat(300_000)).unwrap();
@@ -272,30 +278,16 @@ fn a_comment_on_a_removed_line_goes_to_the_agent_of_the_worktree() {
         mine() == json!([9, "same", 9, "lines_gone"])
     });
 
-    block_on(async {
-        let connection = open(home).await;
-        let args = Map::from_iter([("pane".to_owned(), json!(pane.parse::<u64>().unwrap()))]);
-        let answers = async {
-            while home.client().state().questions.is_empty() {
-                tokio::time::sleep(Duration::from_millis(30)).await;
-            }
-            let question = home.client().state().questions[0].id.0.to_string();
-            let asked = home.run(&["pick", "question", &question]);
-            home.run(&["pick", "answer", &question, "--row", "1"]);
-            asked
-        };
-        let sends = connection.call("comment.send".to_owned(), args);
-        let (sent, asked) = tokio::join!(sends, answers);
-        let first = &asked["rows"][0];
-        assert_eq!(first["text"], "tax", "{asked}");
-        let says = first["preview"].as_str().unwrap();
-        let wanted = "1. cart:9 (these lines are deleted now)\n   > same\n   Why is it gone?\n";
-        assert!(
-            says.contains(wanted) && !says.contains("other folder"),
-            "{says}"
-        );
-        assert_eq!(sent.unwrap().result["pane"].to_string(), works);
-    });
+    let (asked, sent) = asks(home, "comment.send", pane, &["--row", "1"]);
+    let first = &asked["rows"][0];
+    assert_eq!(first["text"], "tax", "{asked}");
+    let says = first["preview"].as_str().unwrap();
+    let wanted = "1. cart:9 (these lines are deleted now)\n   > same\n   Why is it gone?\n";
+    assert!(
+        says.contains(wanted) && !says.contains("other folder"),
+        "{says}"
+    );
+    assert_eq!(sent["pane"].to_string(), works);
     let left = home.run(&["comment", "list", "--project", "shop"]);
     assert_eq!(left["comments"][0]["text"], "Of the other folder", "{left}");
 }
@@ -494,7 +486,7 @@ fn files_come_into_an_open_review_and_it_has_one_tab() {
         git(&tax, &["commit", "-qm", "all of it"]);
         fs::write(tax.join("still"), "not any more\n").unwrap();
         eventually("what is committed goes", || {
-            header(&editors, pane).ends_with("of 2")
+            header(&editors, pane).ends_with("of 2, not committed")
         });
 
         home.run(&["pane", "hide", pane]);
@@ -566,25 +558,25 @@ fn a_file_is_seen_only_as_it_was_compared() {
         let cart = cart.replace("one\n", "ONE\n").replace("nine\n", "NINE\n");
         fs::write(tax.join("cart"), &cart).unwrap();
         let works = agent(&editors, "tax", &tax);
-        let since = |commit| {
-            let words = ["editor", "review", &works, "--since", commit];
+        let compares = |with: &[&str]| {
+            let words = [&["editor", "review", &works], with].concat();
             editors.home.call(&words)["pane"].to_string()
         };
-        let pane = &since("HEAD");
+        let pane = &compares(&["--since", "HEAD"]);
         let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
         let next = &["]", "c"];
-        to(&[], "cart  1 of 2", 1);
-        to(next, "cart  1 of 2", 10);
-        to(next, "new  2 of 2, new", 1);
-        to(&["[", "f"], "cart  1 of 2, seen", 1);
+        to(&[], "cart  1 of 2, not committed", 1);
+        to(next, "cart  1 of 2, not committed", 10);
+        to(next, "new  2 of 2, new, not committed", 1);
+        to(&["[", "f"], "cart  1 of 2, not committed, seen", 1);
 
         // They saw only the last part of the branch.
-        since("main");
+        compares(&["--branch"]);
         to(&["]", "f"], "cart  2 of 4", 1);
         to(next, "cart  2 of 4", 4);
 
         // A part of what they saw is committed now, and the text is the same.
-        since("HEAD");
+        compares(&["--since", "HEAD"]);
         let half = cart.replace("NINE\n", "nine\n");
         fs::write(tax.join("cart"), half).unwrap();
         git(&tax, &["add", "cart"]);
@@ -594,6 +586,96 @@ fn a_file_is_seen_only_as_it_was_compared() {
             let all = editors.home.call(&["pick", "list", "--pane", pane]);
             all.to_string().contains("\"cart +1 −1 Seen\"")
         });
+    });
+}
+
+#[test]
+fn one_commit_shows_its_own_text_and_the_person_chooses_it() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let home = &editors.home;
+        let tax = worktree(&editors);
+        git(&tax, &["commit", "-qam", "tax: four"]);
+        let then = fs::read_to_string(tax.join("cart")).unwrap();
+        let now = format!("zero\n{}", then.replace("THREE\n", "3\n"));
+        fs::write(tax.join("cart"), &now).unwrap();
+        let works = agent(&editors, "tax", &tax);
+        let opened = home.call(&["editor", "review", &works, "--commit", "HEAD"]);
+        assert_eq!(opened["files"], 2, "{opened}");
+        let pane = &opened["pane"].to_string();
+        let id = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&tax)
+            .output();
+        let id = String::from_utf8(id.unwrap().stdout).unwrap();
+        let of = format!("commit {}", &id[..7]);
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        let text = || home.call(&["editor", "read", pane])["text"].clone();
+        let next = &["]", "c"];
+        to(&["]", "f"], &format!("cart  2 of 2, {of}"), 4);
+        editors.press(pane, &["d", "d"]);
+        assert_eq!(text(), then.trim_end(), "nobody changes a commit");
+
+        // One line is another one by now, and the other one is one line further down.
+        let comment = |line: &str| {
+            editors.press(pane, &[line, "G"]);
+            home.run(&["comment", "add", "why?", "--pane", pane]);
+            let all = home.call(&["comment", "list", "--from", pane]);
+            let all = all["comments"].as_array().unwrap().clone();
+            all.into_iter()
+                .max_by_key(|one| one["id"].as_u64())
+                .unwrap()
+        };
+        let gone = comment("4");
+        assert_eq!(
+            (&gone["old"], &gone["quote"]),
+            (&json!(4), &json!("THREE")),
+            "{gone}"
+        );
+        let there = comment("5");
+        assert!(there["old"].is_null(), "{there}");
+        assert_eq!(
+            (&there["first"], &there["quote"]),
+            (&json!(6), &json!("four")),
+            "{there}"
+        );
+
+        // The list and a restart show the commit too, and not the file of today.
+        home.run(&["editor", "restart"]);
+        to(&[], &format!("cart  2 of 2, {of}"), 5);
+        assert_eq!(text(), then.trim_end());
+
+        // What they saw of it is a part of the branch.
+        to(next, &format!("cart  2 of 2, {of}"), 8);
+        to(next, &format!("cart  2 of 2, {of}"), 10);
+        let strange = STRANGE.replace('\n', "\u{fffd}");
+        to(next, &format!("{strange}  1 of 2, {of}"), 20);
+        let branch = home.call(&["editor", "review", &works, "--branch"]);
+        assert_eq!(
+            (&branch["pane"], &branch["files"]),
+            (&opened["pane"], &json!(4))
+        );
+        to(&["]", "f"], "cart  2 of 4", 1);
+        to(next, "cart  2 of 4", 5);
+        to(next, "gone  3 of 4, deleted", 1);
+
+        // From the list: the branch, what is not committed, and the last commit.
+        let (asked, chosen) = asks(home, "editor.compare", pane, &["--row", "3"]);
+        let rows = asked["rows"].as_array().unwrap();
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|row| row["text"].as_str().unwrap())
+            .collect();
+        let wanted = [
+            "Since the branch left main",
+            "Only what is not committed",
+            "tax: four",
+            "b",
+        ];
+        assert_eq!(texts, wanted);
+        assert_eq!(rows[0]["detail"], "shown now");
+        assert_eq!(chosen["pane"], opened["pane"]);
+        to(&["]", "f"], &format!("cart  2 of 2, {of}, seen"), 4);
     });
 }
 
@@ -633,7 +715,7 @@ fn a_worktree_in_the_folder_of_the_project_is_its_own() {
         (&works, "within", "Of within", "Of main"),
     ] {
         let opened = home.call(&["editor", "review", of, "--since", "HEAD"]);
-        let asked = asks_who(home, opened["pane"].as_u64().unwrap());
+        let asked = asks(home, "comment.send", &opened["pane"].to_string(), &["--no"]).0;
         let row = &asked["rows"][0];
         assert_eq!(row["text"], first, "{asked}");
         let says = row["preview"].as_str().unwrap();
@@ -641,22 +723,23 @@ fn a_worktree_in_the_folder_of_the_project_is_its_own() {
     }
 }
 
-/// What the person sees before a comment goes out. They say no.
-fn asks_who(home: &Home, pane: u64) -> Value {
+/// What a window calls in this pane, and the person answers. Gives the question, and what came of it.
+fn asks(home: &Home, command: &str, pane: &str, answer: &[&str]) -> (Value, Value) {
     block_on(async {
         let connection = open(home).await;
-        let args = Map::from_iter([("pane".to_owned(), json!(pane))]);
+        let args = Map::from_iter([("pane".to_owned(), json!(pane.parse::<u64>().unwrap()))]);
         let answers = async {
             while home.client().state().questions.is_empty() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
             let question = home.client().state().questions[0].id.0.to_string();
             let asked = home.run(&["pick", "question", &question]);
-            home.run(&["pick", "answer", &question, "--no"]);
+            home.run(&[&["pick", "answer", &question], answer].concat());
             asked
         };
-        let sends = connection.call("comment.send".to_owned(), args);
-        tokio::join!(sends, answers).1
+        let calls = connection.call(command.to_owned(), args);
+        let (called, asked) = tokio::join!(calls, answers);
+        (asked, Value::Object(called.unwrap().result))
     })
 }
 
@@ -690,7 +773,7 @@ fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
             }
             longest
         });
-        let asked = asks_who(home, pane.parse().unwrap());
+        let asked = asks(home, "comment.send", &pane, &["--no"]).0;
         done.store(true, Ordering::Relaxed);
         assert_eq!(asked["total"], 60, "{asked}");
         others.join().unwrap()
