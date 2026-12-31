@@ -20,6 +20,7 @@ mod connection;
 mod conversations;
 mod core;
 mod deaths;
+mod disk;
 mod dropped;
 mod editor;
 mod ending;

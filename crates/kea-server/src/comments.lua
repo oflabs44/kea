@@ -410,10 +410,10 @@ end
 
 M.comments_look = look
 
--- How many wait in a folder.
-function M.comments_below(root)
+-- How many wait in a repository. One inside of it is another one.
+function M.comments_in(root)
   return vim.iter(pairs(all)):fold(0, function(count, _, one)
-    return count + (vim.startswith(one.real, root .. '/') and 1 or 0)
+    return count + (vim.fs.root(one.real, '.git') == root and 1 or 0)
   end)
 end
 

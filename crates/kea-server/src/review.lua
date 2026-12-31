@@ -9,7 +9,7 @@ local marks = api.nvim_create_namespace('kea_review')
 -- Both outlive the server. By pane: `root`, `list` (the ID of its quickfix list), and `files`, each with its `path`, its
 -- `kind` (`new`, `changed`, `deleted`), and `old`, its text from before. No `old`: it is no text, or too long.
 kept.reviews = kept.reviews or {}
--- By path: the text that the person saw last. From then on, only what is different from that one is new.
+-- By path: the text that the person saw last. Nothing: they saw that it is deleted. From then on, only what is different from that one is new.
 kept.seen = kept.seen or {}
 
 -- Without a look, a line would not arrive at all. The window has its own for each (`look.rs`).
@@ -53,6 +53,15 @@ local function now_of(file)
   return plain(text)
 end
 
+-- Whether a deleted file is there again since the last look, such as when an agent took that back.
+local function came_back(file)
+  if file.kind == 'deleted' and vim.uv.fs_stat(file.path) then
+    file.kind = 'changed'
+    return true
+  end
+  return false
+end
+
 -- `open`: the person did not see it yet. `seen`: it is as they saw it. `again`: it changed after that.
 local function state_of(file)
   local seen = kept.seen[file.path]
@@ -63,7 +72,8 @@ end
 local function changes(file)
   local new = now_of(file)
   local seen = kept.seen[file.path]
-  local old = seen and seen ~= new and seen or file.old
+  -- One that came back is compared with what it was, and not with nothing.
+  local old = seen and seen ~= '' and seen ~= new and seen or file.old
   if not file.old then
     return '', '', {}
   end
@@ -229,25 +239,62 @@ local function show_new(win, file)
   end)
 end
 
--- Its marks and its keys. A later server has other functions, so the keys look for them.
+-- The keys are there only while the cursor is in a review: the person can have own ones for the same file, also from a
+-- plugin that knows only this buffer. `kept.keys`: the buffer that has them now, and its own ones from before. A later
+-- server has other functions, so the keys look for them.
 local KEYS = {
-  [']c'] = { 'Next change', 'review_step', 1 },
-  ['[c'] = { 'Previous change', 'review_step', -1 },
-  [']f'] = { 'Next file of the review', 'review_file', 1 },
-  ['[f'] = { 'Previous file of the review', 'review_file', -1 },
-  go = { 'Old text, or the new one', 'review_turn' },
+  [']c'] = { 'Review: next change', 'review_step', 1 },
+  ['[c'] = { 'Review: previous change', 'review_step', -1 },
+  [']f'] = { 'Review: next file', 'review_file', 1 },
+  ['[f'] = { 'Review: previous file', 'review_file', -1 },
+  go = { 'Review: old text, or the new one', 'review_turn' },
 }
-local function arrive(win)
-  for key, does in pairs(KEYS) do
-    vim.keymap.set('n', key, function()
-      if shown_in(api.nvim_get_current_win()) then
-        _G.kea_editor[does[2]](does[3])
-      else
-        -- The same file in another pane.
-        vim.cmd.normal({ (vim.v.count > 0 and vim.v.count or '') .. key, bang = true })
-      end
-    end, { buffer = api.nvim_win_get_buf(win), desc = does[1] })
+local function own_key(key)
+  local has = vim.fn.maparg(key, 'n', false, true)
+  return has.buffer == 1 and has or nil
+end
+local function give_back()
+  local was = kept.keys
+  kept.keys = nil
+  if not was or not api.nvim_buf_is_loaded(was.buf) then
+    return
   end
+  api.nvim_buf_call(was.buf, function()
+    for key, does in pairs(KEYS) do
+      local has = own_key(key)
+      if has and has.desc == does[1] then
+        vim.keymap.del('n', key, { buffer = was.buf })
+        if was.own[key] then
+          vim.fn.mapset(was.own[key])
+        end
+      end
+    end
+  end)
+end
+local function take_keys()
+  local buf = api.nvim_get_current_buf()
+  local is_here = shown_in(api.nvim_get_current_win()) ~= nil
+  if kept.keys and (kept.keys.buf ~= buf or not is_here) then
+    give_back()
+  end
+  if not is_here then
+    return
+  end
+  kept.keys = kept.keys or { buf = buf, own = {} }
+  for key, does in pairs(KEYS) do
+    local has = own_key(key)
+    -- A plugin can bring its own ones later.
+    if not has or has.desc ~= does[1] then
+      kept.keys.own[key] = has
+      vim.keymap.set('n', key, function()
+        _G.kea_editor[does[2]](does[3])
+      end, { buffer = buf, nowait = true, desc = does[1] })
+    end
+  end
+end
+
+local function arrive(win)
+  take_keys()
   api.nvim_win_call(win, function()
     local view = vim.fn.winsaveview()
     draw(win)
@@ -258,6 +305,7 @@ end
 
 -- Shows a file at its first change, or at its last one.
 local function show(win, file, at_end)
+  came_back(file)
   if file.kind == 'deleted' then
     show_old(win, file)
   else
@@ -305,6 +353,9 @@ end
 function M.review_step(by)
   local win = api.nvim_get_current_win()
   local review, file, at = kept.reviews[vim.w[win].kea_pane], shown_in(win)
+  if came_back(file) then
+    return show(win, file)
+  end
   local lines, above = stops(win)
   local line = api.nvim_win_get_cursor(win)[1]
   for nth = by > 0 and 1 or #lines, by > 0 and #lines or 1, by do
@@ -327,7 +378,7 @@ function M.review_step(by)
   end
   arrive(win)
   M.tell_soon()
-  local waits = M.comments_below(review.root)
+  local waits = M.comments_in(review.root)
   local text = waits == 0 and 'Nothing is left.' or waits == 1 and '1 comment waits to be sent.'
     or ('%d comments wait to be sent.'):format(waits)
   M.note({ title = #files == 1 and 'You saw the file' or ('You saw all %d files'):format(#files), text = text }, 'kea_review')
@@ -357,6 +408,7 @@ end
 function M.review_turn()
   local win = api.nvim_get_current_win()
   local file, _, is_old = shown_in(win)
+  came_back(file)
   if file.kind ~= 'changed' or not file.old then
     return M.note({ title = 'This file has only one side' }, 'kea_review')
   end
@@ -449,7 +501,7 @@ api.nvim_create_autocmd({ 'BufWinEnter', 'BufReadPost', 'TextChanged', 'InsertLe
     vim.schedule(function()
       for _, win in ipairs(vim.fn.win_findbuf(event.buf)) do
         local file, _, is_old = shown_in(win)
-        if file and file.kind == 'deleted' and not is_old then
+        if file and not came_back(file) and file.kind == 'deleted' and not is_old then
           show_old(win, file)
         end
         if file then
@@ -458,6 +510,14 @@ api.nvim_create_autocmd({ 'BufWinEnter', 'BufReadPost', 'TextChanged', 'InsertLe
         end
       end
     end)
+  end,
+})
+api.nvim_create_autocmd({ 'WinEnter', 'BufEnter', 'CursorMoved', 'User' }, {
+  group = group,
+  callback = function()
+    if next(kept.reviews) or kept.keys then
+      take_keys()
+    end
   end,
 })
 -- After a restart of the server. Before the setup of the person is through, nothing may be said: the server waits for that.

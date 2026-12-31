@@ -3,8 +3,9 @@
 //!
 //! The message and its quotes are adapted from Kea v1 (`src/annotation.rs`, see `NOTICE.md`).
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kea_nvim::Value;
@@ -15,9 +16,11 @@ use kea_protocol::state::{
     WorkerId,
 };
 use kea_protocol::text::Text;
+use tokio::task::JoinSet;
 
 use crate::commands;
 use crate::core::Core;
+use crate::disk;
 use crate::editor::{Which, path, text};
 use crate::engine::Typed;
 use crate::link::Trouble;
@@ -386,45 +389,83 @@ async fn remove(core: Arc<Core>, args: Remove) -> Result<Answer<Listed>, Refusal
     Ok(Listed { comments }.into())
 }
 
-/// The message for an agent that works in `folder`.
-async fn message(core: &Core, comments: &[Comment], is_fault: bool, folder: &Path) -> String {
+/// What the disk says of a path.
+#[derive(Clone)]
+struct OnDisk {
+    /// Its real name.
+    path: PathBuf,
+    /// Of the repository around it.
+    root: Option<PathBuf>,
+}
+
+/// Each path that a disk says something of. One that is not there is on a disk that does not answer.
+async fn on_disk(paths: impl Iterator<Item = PathBuf>) -> HashMap<PathBuf, OnDisk> {
+    let mut looks = JoinSet::new();
+    for path in paths.collect::<HashSet<_>>() {
+        looks.spawn(async {
+            let of = path.clone();
+            let look = move || OnDisk {
+                path: of.canonicalize().unwrap_or_else(|_| of.clone()),
+                root: changed::root(&of),
+            };
+            disk::look(look).await.map(|found| (path, found))
+        });
+    }
+    looks.join_all().await.into_iter().flatten().collect()
+}
+
+/// A comment as every agent gets it: `file` is its real name, and `says` what stands behind the place.
+struct Sees {
+    file: PathBuf,
+    says: &'static str,
+    /// The most lines of its quote.
+    most: usize,
+}
+
+async fn sees(core: &Core, one: &Comment, file: PathBuf) -> Sees {
+    let read = commands::read_file(core, one.file.clone(), one.first, Some(one.last)).await;
+    // Then the agent cannot read the lines on the disk.
+    let (says, most) = match read {
+        _ if one.state == CommentState::LinesGone => (" (these lines are deleted now)", usize::MAX),
+        Ok((read, _)) if read.unsaved => (" (not saved yet, so this is all of it)", usize::MAX),
+        Ok(_) => ("", QUOTED),
+        // No editor followed the lines.
+        Err(_) if is_on_disk(one.clone()).await => ("", QUOTED),
+        Err(_) => (" (the file is different now)", usize::MAX),
+    };
+    Sees { file, says, most }
+}
+
+/// Which repository it is, and its branch.
+async fn about(core: &Core, root: Option<&Path>) -> String {
+    let Some(root) = root else {
+        return String::new();
+    };
+    let (env, _) = core.login.get().await;
+    let branch = changed::branch(&env, root).await;
+    let branch = branch.map_or(String::new(), |branch| format!(", branch {branch}"));
+    let name = root.file_name().unwrap_or_default().display();
+    format!(" on {name}{branch}")
+}
+
+/// The message for an agent that works in `folder`, whose real name is `real`.
+fn message(
+    comments: &[(Comment, Sees)],
+    about: &str,
+    is_fault: bool,
+    folder: &Path,
+    real: &Path,
+) -> String {
     let (what, asks) = match is_fault {
         true => ("Problems", FIX),
         false => ("Comments", ASKS),
-    };
-    let file = comments
-        .first()
-        .map(|one| crate::pick::path(&one.file))
-        .unwrap_or_default();
-    let mut above = file.ancestors().skip(1);
-    let about = match above.find(|folder| folder.join(".git").exists()) {
-        None => String::new(),
-        Some(root) => {
-            let (env, _) = core.login.get().await;
-            let branch = changed::branch(&env, root).await;
-            let branch = branch.map_or(String::new(), |branch| format!(", branch {branch}"));
-            let name = root.file_name().unwrap_or_default().display();
-            format!(" on {name}{branch}")
-        }
     };
     let mut parts = vec![format!(
         "{what}{about}. The paths begin at {}.",
         folder.display()
     )];
-    for (nth, one) in comments.iter().enumerate() {
-        let read = commands::read_file(core, one.file.clone(), one.first, Some(one.last)).await;
-        // Then the agent cannot read the lines on the disk.
-        let (why, most) = match read {
-            _ if one.state == CommentState::LinesGone => {
-                (" (these lines are deleted now)", usize::MAX)
-            }
-            Ok((read, _)) if read.unsaved => (" (not saved yet, so this is all of it)", usize::MAX),
-            Ok(_) => ("", QUOTED),
-            // No editor followed the lines.
-            Err(_) if is_on_disk(one.clone()).await => ("", QUOTED),
-            Err(_) => (" (the file is different now)", usize::MAX),
-        };
-        parts.push(format!("{}. {}", nth + 1, written(one, why, most, folder)));
+    for (nth, (one, sees)) in comments.iter().enumerate() {
+        parts.push(format!("{}. {}", nth + 1, written(one, sees, real)));
     }
     parts.push(asks.to_owned());
     // Else a text could end the paste, or look different from what goes out.
@@ -445,17 +486,15 @@ async fn is_on_disk(one: Comment) -> bool {
         rows.clone().next().is_some()
             && (quote.lines().zip(rows)).all(|(line, row)| row.contains(line.trim()))
     };
-    let read = tokio::task::spawn_blocking(read);
-    read.await.unwrap_or(false)
+    disk::look(read).await.unwrap_or(false)
 }
 
-fn written(one: &Comment, why: &str, most: usize, folder: &Path) -> String {
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let file = real(&crate::pick::path(&one.file));
-    let name = file.strip_prefix(real(folder)).unwrap_or(&file).display();
+fn written(one: &Comment, sees: &Sees, folder: &Path) -> String {
+    let Sees { file, says, most } = sees;
+    let name = file.strip_prefix(folder).unwrap_or(file).display();
     let last = (one.last > one.first).then(|| format!("-{}", one.last));
     let mut rows = vec![format!(
-        "{name}:{}{}{why}",
+        "{name}:{}{}{says}",
         one.first,
         last.unwrap_or_default()
     )];
@@ -465,8 +504,8 @@ fn written(one: &Comment, why: &str, most: usize, folder: &Path) -> String {
         let name = path.file_name();
         name.is_some_and(|name| name.as_encoded_bytes().starts_with(b".env"))
     };
-    let is_secret = is_env(&file) || is_env(&crate::pick::path(&one.file));
-    let most = if is_secret { 0 } else { most };
+    let is_secret = is_env(file) || is_env(&crate::pick::path(&one.file));
+    let most = if is_secret { 0 } else { *most };
     let quote = one.quote.trim_matches('\n').lines();
     rows.extend(quote.clone().take(most).map(|line| format!("   > {line}")));
     rows.extend(quote.clone().nth(most).map(|_| "   > …".to_owned()));
@@ -509,7 +548,7 @@ async fn send(
     fault: Option<Comment>,
 ) -> Result<Answer<Sent>, Refusal> {
     let is_fault = fault.is_some();
-    let (at, project, sent, mut agents, meant) = core.look(|model| {
+    let (at, project, sent, agents, meant, reviewed) = core.look(|model| {
         let runs = |pane| commands::terminal(model, &PaneRef::Id(pane)).ok();
         let at = model.resolve(&pane)?;
         let project = model.projects[model.project_with(at)?].id;
@@ -522,17 +561,41 @@ async fn send(
                 agents.push((agent.project != project, folder, agent, program));
             }
         }
-        let mut sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
-        // From a review go only those of its repository: who works in another worktree cannot change these lines.
-        if let Content::Editor(editor) = &model.look(at)?.0.content
-            && editor.review.is_some()
-            && let Some(root) = changed::root(&crate::pick::path(&editor.file))
-        {
-            sent.retain(|one| crate::pick::path(&one.file).starts_with(root));
-        }
-        Ok::<_, Refusal>((at, project, sent, agents, model.agent_meant()))
+        let sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
+        let reviewed = match &model.look(at)?.0.content {
+            Content::Editor(editor) if editor.review.is_some() => {
+                Some(crate::pick::path(&editor.file))
+            }
+            _ => None,
+        };
+        Ok::<_, Refusal>((at, project, sent, agents, model.agent_meant(), reviewed))
     })?;
-    if sent.is_empty() || agents.is_empty() {
+    // Not in the model: a disk that does not answer would stop the server.
+    let files = sent.iter().map(|one| crate::pick::path(&one.file));
+    let folders = agents.iter().map(|(_, folder, ..)| folder.clone());
+    let found = on_disk(files.chain(folders).chain(reviewed.clone())).await;
+    let silent = || {
+        let why = "the disk of a file does not answer. Nothing was sent, and nothing is lost";
+        refuse(Reason::NoAnswer, why)
+    };
+    let mut commented = Vec::new();
+    for one in sent {
+        let there = found.get(&crate::pick::path(&one.file));
+        // From a review go only those of its repository: who works in another worktree cannot change these lines.
+        if let Some(reviewed) = &reviewed {
+            let Some(review) = found.get(reviewed) else {
+                return silent();
+            };
+            if there.is_none_or(|there| there.root != review.root) {
+                continue;
+            }
+        }
+        let Some(there) = there else {
+            return silent();
+        };
+        commented.push((one, there.clone()));
+    }
+    if commented.is_empty() || agents.is_empty() {
         let why = match is_fault {
             true => "no agent runs",
             false => "there is no comment to send, or no agent runs",
@@ -540,16 +603,26 @@ async fn send(
         return refuse(Reason::InvalidParams, why);
     }
     // Who works in the worktree of the lines comes first.
-    let file = crate::pick::path(&sent[0].file);
-    let root = changed::root(&file).and_then(|root| root.canonicalize().ok());
-    agents.sort_by_key(|(is_far, folder, one, _)| {
-        let is_there = (root.as_ref().zip(folder.canonicalize().ok()))
-            .is_some_and(|(root, folder)| folder.starts_with(root));
-        (!is_there, Some(one.status.pane) != meant, *is_far)
-    });
+    let root = commented[0].1.root.clone();
+    let about = about(&core, root.as_deref()).await;
+    let mut agents: Vec<_> = (agents.into_iter())
+        .map(|(is_far, folder, agent, program)| {
+            let there = found.get(&folder).cloned();
+            let is_there = root.is_some() && there.as_ref().is_some_and(|there| there.root == root);
+            let real = there.map_or_else(|| folder.clone(), |there| there.path);
+            let place = (!is_there, Some(agent.status.pane) != meant, is_far);
+            (place, (folder, real), agent, program)
+        })
+        .collect();
+    agents.sort_by_key(|(place, ..)| *place);
+    let mut seen = Vec::new();
+    for (one, there) in commented {
+        let sees = sees(&core, &one, there.path).await;
+        seen.push((one, sees));
+    }
     let (mut rows, mut texts) = (Vec::new(), Vec::new());
-    for (_, folder, agent, _) in &agents {
-        let text = message(&core, &sent, is_fault, folder).await;
+    for (_, (folder, real), agent, _) in &agents {
+        let text = message(&seen, &about, is_fault, folder, real);
         let name = agent.pane_name.as_ref().map(|name| name.as_str());
         let name = name.or(agent.status.reported.app.as_deref());
         rows.push(PickRow {
@@ -565,6 +638,7 @@ async fn send(
         let why = "this is too long for one message. Remove some comments, or make them shorter";
         return refuse(Reason::NoRoom, why);
     }
+    let sent: Vec<_> = seen.into_iter().map(|(one, _)| one).collect();
     let title = match sent.len() {
         _ if is_fault => "Which agent gets this?".to_owned(),
         1 => "Which agent gets your comment?".to_owned(),
@@ -666,12 +740,12 @@ mod tests {
     fn a_secret_does_not_go_along() {
         let of = |file: &str| {
             let one = json!({"id": 1, "file": file, "first": 2, "last": 2, "quote": "KEY=abc", "text": "why?", "state": "open"});
-            written(
-                &from_value(one).unwrap(),
-                "",
-                usize::MAX,
-                Path::new("/shop"),
-            )
+            let sees = Sees {
+                file: Path::new(file).canonicalize().unwrap_or(file.into()),
+                says: "",
+                most: usize::MAX,
+            };
+            written(&from_value(one).unwrap(), &sees, Path::new("/shop"))
         };
         assert_eq!(of("/shop/.env.local"), ".env.local:2\n   > …\n   why?");
         assert_eq!(of("/shop/a.env"), "a.env:2\n   > KEY=abc\n   why?");

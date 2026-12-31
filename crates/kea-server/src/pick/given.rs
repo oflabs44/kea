@@ -205,9 +205,9 @@ impl Given {
         let found = self.core.login.find("git", look).await;
         let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
         let mut names = self.folders.clone();
-        // Such as the worktree of a helper. In a folder of the project, all of them count.
+        // Such as the worktree of a helper. In a repository of the project, all of its folders count.
         if let Some(pane) = pane
-            && let Some(root) = changed::root_outside(&self.core, pane, names.clone()).await?
+            && let Some(root) = changed::root_apart(&self.core, pane, names.clone()).await?
         {
             names = vec![root.into_os_string().into()];
         }

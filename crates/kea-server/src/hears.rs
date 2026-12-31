@@ -6,7 +6,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use kea_protocol::client::{Ask, Kind, PaneName, PickSource};
 
@@ -15,20 +14,12 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Project, ProjectId, QuestionId, TabId};
 use kea_protocol::text::Text;
 use serde_json::Value;
-use tokio::sync::Semaphore;
-use tokio::task::spawn_blocking;
-use tokio::time::timeout;
 
 use crate::core::Core;
+use crate::disk;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::plugin::view;
 use crate::registry::{Argument, Object};
-
-/// A disk that needs longer does not answer.
-const ANSWERS: Duration = Duration::from_secs(1);
-
-/// One that does not answer keeps its thread, so there are not more than these.
-static PLACES: Semaphore = Semaphore::const_new(64);
 
 tokio::task_local! {
     /// Of the connection that called the command which runs now.
@@ -67,19 +58,11 @@ impl Named {
         if files.is_empty() {
             return Ok(());
         }
-        let looked = async {
-            let place = PLACES.acquire().await;
-            let look = move || {
-                let _place = place;
-                (files.iter()).any(|(folders, file)| folders.hide_on_disk(file))
-            };
-            spawn_blocking(look).await
-        };
-        match timeout(ANSWERS, looked).await {
-            Ok(Ok(false)) => Ok(()),
-            Ok(Ok(true)) => not_here(),
-            Ok(Err(_)) => refuse(Reason::System, "looking at the file failed"),
-            Err(_) => {
+        let look = move || (files.iter()).any(|(folders, file)| folders.hide_on_disk(file));
+        match disk::look(look).await {
+            Some(false) => Ok(()),
+            Some(true) => not_here(),
+            None => {
                 let why = "a disk does not answer, so Kea cannot tell whether this file is of a local project";
                 refuse(Reason::NoAnswer, why)
             }

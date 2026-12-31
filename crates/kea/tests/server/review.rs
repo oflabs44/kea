@@ -4,10 +4,12 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value, json};
 
+use crate::Home;
 use crate::client::eventually;
 use crate::editor::{Editors, neovims};
 use crate::given::git;
@@ -24,7 +26,12 @@ const CART: &str = "one\nsame\ntwo\nthree\nfour\nfive\nsix\nseven\nsame\neight\n
 fn worktree(editors: &Editors) -> PathBuf {
     let shop = editors.home.path.join("shop");
     let strange: String = (1..=30).map(|n| format!("line {n}\n")).collect();
-    let files = [("cart", CART), ("gone", "a\nb\n"), (STRANGE, &strange)];
+    let files = [
+        ("cart", CART),
+        ("gone", "a\nb\n"),
+        ("still", "as it was\n"),
+        (STRANGE, &strange),
+    ];
     write(&shop, &files);
     git(&shop, &["init", "-q", "-b", "main"]);
     git(&shop, &["add", "."]);
@@ -142,9 +149,17 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         fs::create_dir_all(shop.join(".git/info")).unwrap();
         fs::write(shop.join(".git/info/attributes"), "* filter=a diff=a\n").unwrap();
 
+        // Only its time is new. Git would write that down, while an agent can need the index.
+        let still = fs::File::options().write(true).open(tax.join("still"));
+        let later = SystemTime::now() + Duration::from_secs(60);
+        still.unwrap().set_modified(later).unwrap();
+        let index = || fs::read(shop.join(".git/worktrees/shop.tax/index")).unwrap();
+        let was = index();
+
         let works = agent(&editors, "tax", &tax);
         let opened = editors.home.call(&["editor", "review", &works]);
         assert_eq!(opened["files"], 4, "{opened}");
+        assert!(index() == was, "a review writes the index");
         let pane = &opened["pane"].to_string();
         let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
         let next = &["]", "c"];
@@ -175,6 +190,7 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         to(next, "cart  2 of 4", 8);
         to(next, "cart  2 of 4, seen", 8);
         fs::write(tax.join("cart"), &cart).unwrap();
+        to(&[], "cart  2 of 4", 8);
         assert!(!ran.exists(), "Kea started a program of the repository");
         git(&tax, &["status"]);
         assert!(ran.exists(), "and Git alone does start it");
@@ -352,4 +368,188 @@ fn changed_files_are_those_where_the_pane_works() {
     );
     assert_eq!(names(&["--pane", &editors.first]), ["a.txt"]);
     assert_eq!(names(&["--project", "shop"]), ["a.txt"]);
+}
+
+/// A setup with keys for all files, and with one that a plugin brings for each buffer a moment later.
+const OWN_KEYS: &str = r#"
+own = {}
+local function key(name) return function() table.insert(own, name) end end
+vim.keymap.set('n', ']f', key('all'))
+vim.api.nvim_create_autocmd('BufReadPost', { callback = function(event)
+  vim.defer_fn(function() vim.keymap.set('n', ']c', key('buffer'), { buffer = event.buf }) end, 50)
+end })
+"#;
+
+#[test]
+fn the_keys_of_the_person_count_outside_of_a_review() {
+    on_each(|folder| {
+        let editors = Editors::with_setup(folder, Some(OWN_KEYS));
+        let tax = worktree(&editors);
+        let works = agent(&editors, "tax", &tax);
+        let opened = editors.home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        goes(&editors, pane, &["]", "f"], "cart  2 of 4", 4);
+        let cart = tax.join("cart");
+        let other = &editors.edit(cart.to_str().unwrap(), &[]);
+        let own = |pane: &str| {
+            editors.press(pane, &["]", "c"]);
+            editors.press(pane, &["]", "f"]);
+            let all = editors.lua(pane, "table.concat(own, ' ')");
+            editors.lua(pane, "(function() own = {} return '' end)()");
+            all
+        };
+        eventually("the plugin brought its key", || {
+            editors.lua(pane, "vim.fn.maparg(']c', 'n', false, true).desc or ''");
+            own(other) == "buffer all"
+        });
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 8);
+        goes(&editors, pane, &["]", "f"], "gone  3 of 4, deleted", 1);
+        goes(&editors, pane, &["[", "f"], "cart  2 of 4", 4);
+        assert_eq!(own(other), "buffer all", "while the review is open");
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 8);
+        editors.home.call(&["pane", "end", pane]);
+        assert_eq!(own(other), "buffer all", "after the review");
+    });
+}
+
+#[test]
+fn a_deleted_file_that_comes_back_shows_its_text() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        let works = agent(&editors, "tax", &tax);
+        let opened = editors.home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        let text = || editors.home.call(&["editor", "read", pane])["text"].clone();
+        to(&["]", "f"], "cart  2 of 4", 4);
+        to(&["]", "f"], "gone  3 of 4, deleted", 1);
+        to(&["]", "c"], "new  4 of 4, new", 1);
+        fs::write(tax.join("gone"), "a\nB\n").unwrap();
+        // The person saw that it is deleted, and now that is not so.
+        to(&["[", "f"], "gone  3 of 4", 2);
+        assert_eq!(text(), "a\nB");
+        to(&["g", "o"], "gone  3 of 4, old text", 2);
+        assert_eq!(text(), "a\nb");
+
+        // Also while it is on the screen.
+        fs::remove_file(tax.join("gone")).unwrap();
+        let opened = editors.home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        goes(&editors, pane, &["]", "f"], "cart  2 of 4", 4);
+        goes(
+            &editors,
+            pane,
+            &["]", "f"],
+            "gone  3 of 4, deleted, seen",
+            1,
+        );
+        fs::write(tax.join("gone"), "a\nb\nc\n").unwrap();
+        goes(&editors, pane, &["]", "c"], "gone  3 of 4", 3);
+    });
+}
+
+/// Claude Code makes its worktrees there.
+#[test]
+fn a_worktree_in_the_folder_of_the_project_is_its_own() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    worktree(&editors);
+    let shop = home.path.join("shop");
+    let within = ".claude/worktrees/x";
+    git(&shop, &["worktree", "add", "-qb", "x", within]);
+    write(&shop, &[("cart", "main\n")]);
+    write(&shop.join(within), &[("still", "within\n")]);
+    let works = agent(&editors, "within", &shop.join(within));
+    // The person typed to this one last.
+    let main = agent(&editors, "main", &shop);
+    let names = |pane: &str| {
+        let found = pick(home, &["changed", "--pane", pane]);
+        let rows = found["rows"].as_array().unwrap().iter();
+        let names = rows.map(|row| row["text"].as_str().unwrap().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names(&works), ["still"]);
+    assert!(names(&main).contains(&"cart".to_owned()));
+    assert!(!names(&main).iter().any(|name| name.contains("claude")));
+
+    for (file, says) in [
+        (shop.join("cart"), "Of main"),
+        (shop.join(within).join("still"), "Of within"),
+    ] {
+        let pane = editors.edit(file.to_str().unwrap(), &[]);
+        home.run(&["comment", "add", says, "--pane", &pane]);
+    }
+    for (of, first, own, other) in [
+        (&main, "main", "Of main", "Of within"),
+        (&works, "within", "Of within", "Of main"),
+    ] {
+        let opened = home.call(&["editor", "review", of, "--since", "HEAD"]);
+        let asked = asks_who(home, opened["pane"].as_u64().unwrap());
+        let row = &asked["rows"][0];
+        assert_eq!(row["text"], first, "{asked}");
+        let says = row["preview"].as_str().unwrap();
+        assert!(says.contains(own) && !says.contains(other), "{says}");
+    }
+}
+
+/// What the person sees before a comment goes out. They say no.
+fn asks_who(home: &Home, pane: u64) -> Value {
+    block_on(async {
+        let connection = open(home).await;
+        let args = Map::from_iter([("pane".to_owned(), json!(pane))]);
+        let answers = async {
+            while home.client().state().questions.is_empty() {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let question = home.client().state().questions[0].id.0.to_string();
+            let asked = home.run(&["pick", "question", &question]);
+            home.run(&["pick", "answer", &question, "--no"]);
+            asked
+        };
+        let sends = connection.call("comment.send".to_owned(), args);
+        tokio::join!(sends, answers).1
+    })
+}
+
+/// As with a network drive that is gone. Here the disk only has much to do: each name of the file leads through all the
+/// links again.
+#[test]
+fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
+    let editors = Editors::new(&neovims()[0]);
+    let home = &editors.home;
+    let slow = home.path.join("shop/slow");
+    fs::create_dir_all(slow.join("a")).unwrap();
+    // The numbers fit a Mac, which takes 1023 bytes in a link and 1024 in a path.
+    for link in 0..31 {
+        let to = format!("{}{}", "a/../".repeat(100), link + 1);
+        symlink(to, slow.join(link.to_string())).unwrap();
+    }
+    fs::create_dir(slow.join("31")).unwrap();
+    for name in 0..12 {
+        agent(&editors, &format!("agent{name}"), &home.path.join("shop"));
+    }
+    let file = slow.join("0/file");
+    fs::write(&file, "one\n").unwrap();
+    let pane = editors.edit(file.to_str().unwrap(), &[]);
+    for _ in 0..12 {
+        home.run(&["comment", "add", "Why?", "--pane", &pane]);
+    }
+    let done = AtomicBool::new(false);
+    let longest = std::thread::scope(|scope| {
+        let others = scope.spawn(|| {
+            let mut longest = Duration::ZERO;
+            while !done.load(Ordering::Relaxed) {
+                let asked = Instant::now();
+                home.run(&["task", "list"]);
+                longest = longest.max(asked.elapsed());
+            }
+            longest
+        });
+        let asked = asks_who(home, pane.parse().unwrap());
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(asked["total"], 12, "{asked}");
+        others.join().unwrap()
+    });
+    assert!(longest < Duration::from_millis(500), "{longest:?}");
 }

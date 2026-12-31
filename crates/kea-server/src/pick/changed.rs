@@ -19,12 +19,11 @@ use tokio::time::timeout;
 
 use super::preview;
 use crate::core::Core;
+use crate::disk;
 use crate::editor::on_path;
 use crate::model::{Model, Refusal, refuse};
 
 const TIME: Duration = Duration::from_secs(10);
-/// A disk that needs longer does not answer.
-const DISK: Duration = Duration::from_secs(1);
 /// In bytes. A larger text is not compared line by line.
 const LONGEST: u64 = 1 << 20;
 /// The same for all old texts together, which are in memory at once.
@@ -32,8 +31,14 @@ const ALL: u64 = 64 << 20;
 /// With more files, nobody goes through them one by one.
 const MOST: usize = 2000;
 
-/// The repository around a path: its own folder, also when that is one of many worktrees.
-pub fn root(path: &Path) -> Option<&Path> {
+/// The repository around a path: its own folder, also when that is one of many worktrees, or inside of another one. So
+/// two paths belong together when they have the same one, and not when one is below the other.
+pub fn root(path: &Path) -> Option<PathBuf> {
+    named_root(path)?.canonicalize().ok()
+}
+
+/// The same with the name that the path has for it, which can lead through a link.
+fn named_root(path: &Path) -> Option<&Path> {
     path.ancestors().find(|root| root.join(".git").exists())
 }
 
@@ -48,24 +53,26 @@ pub async fn root_of(core: &Core, pane: PaneId) -> Result<Option<PathBuf>, Refus
             _ => super::path(&pane.folder),
         })
     })?;
-    Ok(on_disk(move || root(&within)?.canonicalize().ok()).await)
+    match disk::look(move || root(&within)).await {
+        Some(root) => Ok(root),
+        None => refuse(Reason::NoAnswer, "the disk of this pane does not answer"),
+    }
 }
 
-/// The same, when it is outside of these folders, and none of them is in it.
-pub async fn root_outside(
+/// The same, when none of these folders is in that repository.
+pub async fn root_apart(
     core: &Core,
     pane: PaneId,
     folders: Vec<Text>,
 ) -> Result<Option<PathBuf>, Refusal> {
-    let Some(root) = root_of(core, pane).await? else {
+    let Some(own) = root_of(core, pane).await? else {
         return Ok(None);
     };
     let look = move || {
-        let mut folders = (folders.iter()).filter_map(|one| super::path(one).canonicalize().ok());
-        let is_near = folders.any(|one| one.starts_with(&root) || root.starts_with(&one));
-        (!is_near).then_some(root)
+        let mut roots = folders.iter().filter_map(|one| root(&super::path(one)));
+        (!roots.any(|one| one == own)).then_some(own)
     };
-    Ok(on_disk(look).await)
+    Ok(disk::look(look).await.flatten())
 }
 
 /// The worktree around a file, when it belongs to a repository in one of these folders. Language servers run code of
@@ -73,18 +80,12 @@ pub async fn root_outside(
 pub async fn worktree(folders: Vec<Text>, file: &Path) -> Option<Text> {
     let file = file.to_owned();
     let look = move || {
-        let root = root(&file)?.canonicalize().ok()?;
+        let root = root(&file)?;
         let is_of = |folder: &Text| is_worktree_of(&root, &super::path(folder)) == Some(true);
         let is_known = folders.iter().any(is_of);
         is_known.then(|| root.into_os_string().into())
     };
-    on_disk(look).await
-}
-
-async fn on_disk<T: Send + 'static>(
-    look: impl FnOnce() -> Option<T> + Send + 'static,
-) -> Option<T> {
-    timeout(DISK, spawn_blocking(look)).await.ok()?.ok()?
+    disk::look(look).await.flatten()
 }
 
 /// Git writes down on both sides that a worktree belongs to a repository. What is in `root` alone does not count: whoever
@@ -104,7 +105,7 @@ fn is_worktree_of(root: &Path, folder: &Path) -> Option<bool> {
             false => path_in(&git, "gitdir: "),
         }
     };
-    let trusted = own(self::root(folder)?)?;
+    let trusted = own(&self::root(folder)?)?;
     let all = path_in(&trusted.join("commondir"), "").unwrap_or(trusted);
     let link = root.join(".git");
     if link == all {
@@ -126,10 +127,12 @@ pub async fn of(
         let (mut found, mut is_any) = (BTreeMap::new(), false);
         for folder in folders {
             let of = folder.clone();
-            let look = move || root(&of).map(Path::to_owned);
+            let look = move || named_root(&of).map(Path::to_owned);
             if let Ok(Some(root)) = spawn_blocking(look).await {
                 is_any = true;
-                read(&status(git, env, folder).await?, &root, &mut found);
+                let off = off(git, env, folder).await?;
+                let said = status(git, env, folder, &off, &["--porcelain=v1"]).await?;
+                read(&said, &root, &mut found);
             }
         }
         match is_any {
@@ -205,23 +208,31 @@ pub async fn since(
                 })?
             }
         };
+        // Not `git diff`: when only the time of a file is new, that writes the index, and an agent can need it now. This
+        // one says for which commit it looked, so that an agent can commit meanwhile.
+        let words = ["--porcelain=v2", "--branch", "--no-ahead-behind"];
+        let now = status(git, env, root, &off, &words).await?;
+        let head = now.strip_prefix(b"# branch.oid ").and_then(|now| {
+            let end = now.iter().position(|byte| *byte == 0)?;
+            Some(line(&now[..end]))
+        });
         let words = [
-            "diff",
+            "diff-tree",
+            "-r",
             "--raw",
             "-z",
             "--no-abbrev",
             "--no-renames",
-            "--no-ext-diff",
-            "--ignore-submodules=dirty",
-            &base,
-            "--",
         ];
-        let others = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let (Some(said), Some(others)) = (asks(&words, &[]).await?, asks(&others, &[]).await?)
-        else {
+        let words = [
+            &words[..],
+            &[&base, head.as_deref().unwrap_or("HEAD"), "--"],
+        ]
+        .concat();
+        let Some(committed) = asks(&words, &[]).await? else {
             return refuse(Reason::System, "Git does not say what changed");
         };
-        let (mut files, ids) = differ(&said, &others, root);
+        let files = differ(&committed, &now, root);
         if files.len() > MOST {
             let why = format!(
                 "{} files are different, and a review has at most {MOST}. '--since' can name a later commit",
@@ -231,16 +242,20 @@ pub async fn since(
         }
         // By their IDs, so that no name of a file is a part of what Git is asked. Their sizes first: one can be larger
         // than the memory.
-        let input: String = ids.iter().map(|(_, id)| format!("{id}\n")).collect();
+        let known = files
+            .iter()
+            .filter_map(|(file, sides)| Some((file, &sides.old.as_ref()?.id)));
+        let known: Vec<_> = known.collect();
+        let input: String = known.iter().map(|(_, id)| format!("{id}\n")).collect();
         let sizes = asks(&["cat-file", "--batch-check"], input.as_bytes()).await?;
         let sizes = String::from_utf8(sizes.unwrap_or_default()).unwrap_or_default();
         let (mut short, mut all, mut input) = (Vec::new(), 0_u64, String::new());
-        for ((file, id), about) in ids.iter().zip(sizes.lines()) {
+        for ((file, id), about) in known.iter().zip(sizes.lines()) {
             let size = about.split(' ').nth(2);
             let size = size.and_then(|size| size.parse::<u64>().ok());
             if let Some(size) = size.filter(|size| *size <= LONGEST && all + size <= ALL) {
                 all += size;
-                short.push(file);
+                short.push((*file).clone());
                 input += &format!("{id}\n");
             }
         }
@@ -248,19 +263,29 @@ pub async fn since(
             return refuse(Reason::System, "Git does not give the old texts");
         };
         let mut rest = &said[..];
-        for file in short {
-            let old = object(&mut rest).filter(|old| preview::is_text(old));
-            if let Some(one) = files.get_mut(file) {
-                one.old = old.map(<[u8]>::to_owned);
-            }
-        }
+        let texts = short.into_iter().map(|file| (file, object(&mut rest)));
+        let is_text = |old: &&[u8]| preview::is_text(old);
+        let mut texts: BTreeMap<_, _> = texts
+            .filter_map(|(file, old)| Some((file, old.filter(is_text)?.to_owned())))
+            .collect();
         let look = move || {
-            for (file, one) in &mut files {
-                if !can_compare(file) {
-                    one.old = None;
-                }
-            }
-            files
+            let compared = files.into_iter().filter_map(|(file, sides)| {
+                let kind = match &sides {
+                    Sides { old: None, .. } => "new",
+                    Sides { now: None, .. } => "deleted",
+                    _ => "changed",
+                };
+                let old = match kind {
+                    "new" => Some(Vec::new()),
+                    _ => texts.remove(&file),
+                };
+                let old = old.filter(|_| can_compare(&file));
+                // Such as a change that was committed, and is taken back since then.
+                let has_mode = sides.old.is_some_and(|old| Some(old.mode) == sides.now);
+                let is_same = has_mode && old.is_some() && fs::read(&file).ok() == old;
+                (!is_same).then_some((file, Changed { kind, old }))
+            });
+            compared.collect()
         };
         match spawn_blocking(look).await {
             Ok(files) => Ok(Since { base, files }),
@@ -277,47 +302,64 @@ fn line(said: &[u8]) -> String {
     String::from_utf8_lossy(said).trim().to_owned()
 }
 
-/// `said`: of each file `:100644 100644 <ID> <ID> M`, and its name. `others`: the names of those that Git does not know.
-/// Gives also the ID of each old text.
-fn differ(
-    said: &[u8],
-    others: &[u8],
-    root: &Path,
-) -> (BTreeMap<PathBuf, Changed>, Vec<(PathBuf, String)>) {
+/// A file in the commit to compare with, and the kind of the one on the disk now, such as `100644`. `None`: none is there.
+struct Sides {
+    old: Option<Was>,
+    now: Option<String>,
+}
+
+struct Was {
+    mode: String,
+    id: String,
+}
+
+/// `committed`: of each file `:100644 100644 <ID> <ID> M`, and its name. `now`: what `status` says since then.
+fn differ(committed: &[u8], now: &[u8], root: &Path) -> BTreeMap<PathBuf, Sides> {
     let place = |name: &[u8]| root.join(OsStr::from_bytes(name));
-    let (mut files, mut ids) = (BTreeMap::new(), Vec::new());
-    let said: Vec<_> = said.split(|byte| *byte == 0).collect();
+    let text = |part: &[u8]| String::from_utf8_lossy(part).into_owned();
+    let there = |mode: &[u8]| (mode != b"000000").then(|| text(mode));
+    let was = |mode: &[u8], id: &[u8]| there(mode).map(|mode| Was { mode, id: text(id) });
+    let mut files = BTreeMap::new();
+    let said: Vec<_> = committed.split(|byte| *byte == 0).collect();
     for [about, name] in said.as_chunks::<2>().0 {
-        let about = String::from_utf8_lossy(about);
-        let about: Vec<_> = about.trim_start_matches(':').split(' ').collect();
-        let [old_mode, new_mode, id, _, letter] = about[..] else {
-            continue;
-        };
-        // Another repository in this one: it has no text.
-        if [old_mode, new_mode].contains(&"160000") {
-            continue;
-        }
-        let kind = match letter {
-            "A" => "new",
-            "D" => "deleted",
-            _ => "changed",
-        };
-        if kind != "new" {
-            ids.push((place(name), id.to_owned()));
-        }
-        let old = (kind == "new").then(Vec::new);
-        files.insert(place(name), Changed { kind, old });
-    }
-    for name in others.split(|byte| *byte == 0) {
-        // One with a `/` at its end is another repository too.
-        if !name.is_empty() && !name.ends_with(b"/") {
-            let old = Some(Vec::new());
-            files
-                .entry(place(name))
-                .or_insert(Changed { kind: "new", old });
+        let about = about.strip_prefix(b":").unwrap_or(about);
+        let about: Vec<_> = about.split(|byte| *byte == b' ').collect();
+        if let [old_mode, new_mode, id, ..] = about[..] {
+            let (old, now) = (was(old_mode, id), there(new_mode));
+            files.insert(place(name), Sides { old, now });
         }
     }
-    (files, ids)
+    for one in now.split(|byte| *byte == 0) {
+        // The name is the last part, and can have blanks.
+        let part = |count| one.splitn(count, |byte| *byte == b' ').collect::<Vec<_>>();
+        let (name, old, now) = match one.first() {
+            Some(b'1') => match part(9)[..] {
+                [_, _, _, head, _, now, id, _, name] => (name, was(head, id), there(now)),
+                _ => continue,
+            },
+            // Two branches changed it. Ours is the commit here.
+            Some(b'u') => match part(11)[..] {
+                [_, _, _, _, ours, _, now, _, id, _, name] => (name, was(ours, id), there(now)),
+                _ => continue,
+            },
+            // It says nothing of the mode.
+            Some(b'?') => (&one[2..], None, Some(String::new())),
+            _ => continue,
+        };
+        files
+            .entry(place(name))
+            .or_insert(Sides { old, now: None })
+            .now = now;
+    }
+    // Another repository in this one has no text. One that Git does not know has a `/` at its end.
+    let is_other = |mode: Option<&String>| mode.is_some_and(|mode| mode == "160000");
+    files.retain(|file, Sides { old, now }| {
+        !(old.is_none() && now.is_none())
+            && !is_other(old.as_ref().map(|old| &old.mode))
+            && !is_other(now.as_ref())
+            && !file.as_os_str().as_bytes().ends_with(b"/")
+    });
+    files
 }
 
 /// The next one of `cat-file --batch`: `<ID> blob <size>`, its bytes, and a line end. `None`: Git does not have it.
@@ -376,11 +418,15 @@ async fn off(
     Ok(off)
 }
 
-async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>, Refusal> {
-    let off = off(git, env, folder).await?;
+/// What is not committed, in this folder. It never writes the index.
+async fn status(
+    git: &Path,
+    env: &Environment,
+    folder: &Path,
+    off: &[(OsString, &str)],
+    how: &[&str],
+) -> Result<Vec<u8>, Refusal> {
     let words = [
-        "status",
-        "--porcelain=v1",
         "-z",
         "--untracked-files=all",
         "--no-renames",
@@ -388,7 +434,8 @@ async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>,
         "--",
         ".",
     ];
-    let out = run(git, env, folder, &words, &off, &[]).await?;
+    let words = [&["status"], how, &words].concat();
+    let out = run(git, env, folder, &words, off, &[]).await?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         let why = super::harmless(why.lines().next().unwrap_or("it gave no reason"));
@@ -449,6 +496,10 @@ async fn run(
 /// Two letters, a blank, and the name from the root on, with a zero byte after it.
 fn read(said: &[u8], root: &Path, found: &mut BTreeMap<PathBuf, &'static str>) {
     for one in said.split(|byte| *byte == 0).filter(|one| one.len() > 3) {
+        // Another repository in this one, such as a worktree.
+        if one.ends_with(b"/") {
+            continue;
+        }
         let kind = match &one[..2] {
             b"??" | b"A " | b"AM" | b" A" => "new",
             b"DD" | b"AA" => "conflict",
