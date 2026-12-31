@@ -338,7 +338,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 fn others(profile: &Profile) -> kea_server::Others {
     let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
     let (machines, lends, tells) = (profile.clone(), profile.clone(), profile.clone());
-    let (place, ends) = (profile.clone(), profile.clone());
+    let place = profile.clone();
     kea_server::Others {
         place: Box::new(move || Settings::of(&place)?.project_folder(&kea_client::home()?)),
         // A wrong file has no machines: `kea machine list` says why.
@@ -369,7 +369,6 @@ fn others(profile: &Profile) -> kea_server::Others {
             })
         }),
         tells: Box::new(move |line, agent| Box::pin(tell(tells.clone(), line, agent))),
-        ends: Box::new(move |guests, agent| Box::pin(end_guests(ends.clone(), guests, agent))),
         allows: Box::new(move |machine| allows.level(machine)),
         name: Box::new(move |machine| kea_client::name_of(&names, machine)),
     }
@@ -428,75 +427,6 @@ async fn tell(
         }
         Err(_) => Err(NotTold::Later),
     }
-}
-
-/// Archives or removes the places for guests of these projects.
-async fn end_guests(
-    profile: Profile,
-    guests: kea_server::FarGuests,
-    agent: Option<std::ffi::OsString>,
-) -> Option<Vec<kea_server::StillThere>> {
-    use kea_client::{Error, Reason};
-    use kea_server::{Away, NotEnded, StillThere};
-    use serde_json::{Map, Value, json};
-    let own = String::from(guests.from.machine.clone());
-    let connection = reach(&profile, (&guests.on, &guests.name), guests.from, agent).await;
-    let connection = connection.ok()??;
-    let call = async |command: &str, args: Value| {
-        let args: Map<_, _> = serde_json::from_value(args).expect("it is an object");
-        match connection.call(command.to_owned(), args).await {
-            Ok(called) => Some(Ok(called.result)),
-            Err(Error::Refused(refused)) => Some(Err(refused)),
-            Err(_) => None,
-        }
-    };
-    let list = call("project.list", json!({})).await?.ok()?;
-    let all = list.get("projects").and_then(Value::as_array);
-    // One that cannot go now does not keep the others.
-    let mut still = Vec::new();
-    for place in all.into_iter().flatten() {
-        let of = &place["guest_of"];
-        // Another machine can have a project with the same number.
-        if of["machine"] != own {
-            continue;
-        }
-        let mut all = guests.projects.iter();
-        let Some(project) = all.find(|one| of["project"]["id"] == one.id().0) else {
-            continue;
-        };
-        let mut args = json!({ "project": place["id"], "open": "end" });
-        let command = match project {
-            Away::Archived(_) => "project.archive",
-            Away::Removed(_) => {
-                args["delete_all_data"] = json!(true);
-                "project.remove"
-            }
-        };
-        let why = match call(command, args).await? {
-            Ok(done) => {
-                let Some(files) = done.get("files").and_then(Value::as_array) else {
-                    continue;
-                };
-                let files = files.iter().filter_map(Value::as_str);
-                NotEnded::Unsaved(files.map(str::to_owned).collect())
-            }
-            Err(refused) => match refused.reason {
-                // Its last pane ended just now.
-                Reason::NoSuchProject => continue,
-                Reason::NotAllowed => NotEnded::NotAllowed,
-                // The first one that archives does not know that this machine may do it for its own project.
-                Reason::UnknownCommand | Reason::InvalidParams => NotEnded::Old,
-                _ => NotEnded::Other(refused.why),
-            },
-        };
-        let name = of["project"]["name"].as_str().unwrap_or_default();
-        still.push(StillThere {
-            project: *project,
-            name: name.to_owned(),
-            why,
-        });
-    }
-    Some(still)
 }
 
 fn no_lend(error: kea_client::Error) -> kea_server::NoLend {

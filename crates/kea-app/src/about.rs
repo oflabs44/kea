@@ -6,9 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use kea_client::{
-    Content, Life, Owner, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text,
-};
+use kea_client::{Content, Life, Pane, PaneId, ProgramStatus, Project, ProjectId, TabId, Text};
 use rune::{El, Icon, Tx, col, el, icon, row, text};
 
 use crate::agent::{self, Sign, word};
@@ -16,7 +14,7 @@ use crate::draw::{floating, rgb};
 use crate::footer;
 use crate::layout;
 use crate::machine::{HERE, Machine, On};
-use crate::sidebar::{self, Block, Is, Owned, Row, Waiting, blocks};
+use crate::sidebar::{self, Block, Is, Row, Waiting, blocks};
 use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::Window;
@@ -450,14 +448,12 @@ impl Card<'_> {
         let mut folders = Vec::new();
         let kept = sidebar::Kept::of(&block.members[0].2.place);
         // A local project is on its own computer, also when nothing runs there.
-        let is_home = |nth: usize| {
-            nth == 0 && kept == sidebar::Kept::Local && matches!(block.owner, Owned::Here)
-        };
-        for (nth, &(at, _, project)) in block.members.iter().enumerate() {
+        let is_home = kept == sidebar::Kept::Local;
+        for &(at, _, project) in &block.members {
             let is_named = computers.iter().any(|&one: &crate::machine::At| {
                 self.machines[one.0].name == self.machines[at.0].name
             });
-            if !is_named && (is_home(nth) || has_programs(project)) {
+            if !is_named && (is_home || has_programs(project)) {
                 computers.push(at);
             }
             let home = home(at);
@@ -516,7 +512,7 @@ impl Card<'_> {
         }));
         lines.append(&mut folders);
         Some(Says {
-            title: name_of(block.members[0].2).to_owned(),
+            title: block.name().to_owned(),
             subtitle: goal.map(str::to_owned),
             lines,
             has_pair: computers.len() > 1,
@@ -609,14 +605,6 @@ fn needs_you(count: usize) -> String {
     match count {
         1 => "1 needs you".to_owned(),
         count => format!("{count} need you"),
-    }
-}
-
-/// A project that is here for a guest has the name of the one that it is a guest of.
-fn name_of(project: &Project) -> &str {
-    match &project.owner {
-        Owner::Here {} => &project.name,
-        Owner::Guest { guest_of } => &guest_of.project.name,
     }
 }
 

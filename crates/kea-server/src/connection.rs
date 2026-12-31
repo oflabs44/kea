@@ -294,7 +294,6 @@ pub async fn serve_back(core: Arc<Core>, stream: UnixStream, machine: MachineId,
         name: None,
         app: None,
         project: None,
-        guest_of: None,
     };
     let caller = Caller::Machine(there, Level::Message);
     run(core, stream, caller, Some(machine)).await;

@@ -197,7 +197,6 @@ fn there(core_machine: &MachineId, pane: Option<PaneId>, who: &Who) -> There {
         name: who.name,
         app: who.app,
         project: None,
-        guest_of: None,
     }
 }
 

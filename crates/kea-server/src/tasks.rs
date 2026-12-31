@@ -52,12 +52,6 @@ pub fn is_done(task: &Task) -> bool {
     task.is_done()
 }
 
-/// Whether somebody can still need it: it is not done, or so short ago that a line of it can be on its way to a giver
-/// that was away.
-pub fn is_wanted(task: &Task) -> bool {
-    !is_done(task) || now() < task.since + OWED_FOR
-}
-
 /// What the person must do for it.
 fn for_person(state: &TaskState) -> Option<&str> {
     match state {
@@ -502,7 +496,6 @@ async fn carry(core: Arc<Core>, owed: Owed) {
                 name: None,
                 app: None,
                 project: None,
-                guest_of: None,
             },
             text: owed.text.clone(),
         };
@@ -1478,19 +1471,13 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
         return refuse(Reason::InvalidParams, "'done-when' has 1000 bytes at most");
     }
     let there = Caller::there().filter(|there| there.pane.is_some());
-    // Without a project, a pane of another machine means the place for its own.
-    let place = match (&args.project, Caller::guest()) {
-        (None, Some(guest)) => {
-            Some(core.act(|draft| Ok(draft.model.guest_place(guest, &core.machine)))?)
-        }
-        _ => None,
-    };
-    let project = args.project.or(place.map(ProjectRef::Id));
+    let far = Caller::far_project();
     let task = change_by(&core, move |saved, model, from| {
-        let project = match (&project, from) {
-            (Some(project), _) => model.position(project)?,
-            (None, Some(pane)) => model.project_with(pane)?,
-            (None, None) => {
+        let project = match (&args.project, &far, from) {
+            (Some(project), ..) => model.position(project)?,
+            (None, Some((host, own)), _) => model.position(&model.same_project(host, own)?)?,
+            (None, None, Some(pane)) => model.project_with(pane)?,
+            (None, None, None) => {
                 let why =
                     "this runs in no pane of Kea, so say for which project: --project <project>";
                 return refuse(Reason::InvalidParams, why);
@@ -1529,9 +1516,6 @@ async fn new(core: Arc<Core>, args: New) -> Result<Answer<Number>, Refusal> {
         Ok(id)
     })
     .await;
-    if let (Err(_), Some(place)) = (&task, place) {
-        core.learn(|model| model.leave_guest_place(place));
-    }
     Ok(Number { task: task? }.into())
 }
 

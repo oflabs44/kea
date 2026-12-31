@@ -23,7 +23,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use kea_protocol::hello::MachineId;
-use kea_protocol::state::{Owner, Place, Project, ProjectId, ProjectKey};
+use kea_protocol::state::{Place, Project, ProjectId, ProjectKey};
 use kea_protocol::text::Text;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,8 @@ pub enum Whose {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         made: Option<String>,
     },
-    /// Of one on another computer, which started something here.
+    /// Of one on another computer, which started something here. Only an older Kea wrote it: the next name of the folder
+    /// replaces it, and what the project had with another number is found by it.
     Guest {
         machine: MachineId,
         project: ProjectId,
@@ -129,17 +130,12 @@ pub struct Named {
 
 impl Named {
     pub fn of(all: &[Arc<Project>], project: &Project, machine: &MachineId) -> Named {
-        let whose = match (&project.owner, &project.place) {
-            (Owner::Guest { guest_of }, _) => Whose::Guest {
-                machine: guest_of.machine.clone(),
-                project: guest_of.project.id,
-                account: guest_of.project.cloud.clone(),
-            },
-            (Owner::Here {}, Place::Cloud { id }) => Whose::Account {
+        let whose = match &project.place {
+            Place::Cloud { id } => Whose::Account {
                 id: id.clone(),
                 made: None,
             },
-            (Owner::Here {}, Place::Local) => Whose::Local {
+            Place::Local => Whose::Local {
                 machine: machine.clone(),
                 project: project.id,
             },
@@ -1794,6 +1790,22 @@ mod tests {
         store.name(&stays).unwrap();
         assert!(finds(&store, &stays) && !finds(&store, &back));
         assert_eq!(whose_is(&store.own(ProjectId(9))), Some(back.whose));
+    }
+
+    /// An older Kea had a place there for a project of another computer, and one before it with another number.
+    #[test]
+    fn an_old_place_for_guests_keeps_what_was_said_there_as_a_local_project() {
+        let place = Place::new("guests");
+        place.write(&said("p1", "", "One"));
+        place.save();
+        let store = place.store();
+        store.name(&named(7, guest(3, None), &[7])).unwrap();
+        store.name(&named(9, guest(3, None), &[9])).unwrap();
+        fs::create_dir_all(store.own(ProjectId(9))).unwrap();
+        let now = named(9, local(9), &[9]);
+        store.name(&now).unwrap();
+        assert!(finds(&store, &now));
+        assert_eq!(whose_is(&store.own(ProjectId(7))), Some(local(9)));
     }
 
     /// It became local, somebody said something, and it was gone before the save.

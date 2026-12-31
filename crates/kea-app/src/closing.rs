@@ -18,7 +18,7 @@ use crate::machine::{At, HERE, On};
 use crate::order::{Did, To};
 use crate::panel::Choice;
 use crate::shortcuts::InList;
-use crate::sidebar::{Owned, Waiting, blocks, find};
+use crate::sidebar::{Waiting, blocks, find};
 use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::{Hears, Window};
@@ -313,9 +313,6 @@ impl Window {
     fn closes_project(&self, id: On<ProjectId>, goes: Goes) -> Option<(About, Vec<Call>)> {
         let blocks = blocks(&self.machines);
         let block = blocks.iter().find(|block| block.has(id))?;
-        if matches!(block.owner, Owned::Away(_)) {
-            return None;
-        }
         let is_there = |at: At| self.machines[at.0].server.now().is_some();
         let away = block.members.iter().filter(|(at, ..)| !is_there(*at));
         let away: Vec<_> = away
@@ -336,10 +333,7 @@ impl Window {
         tasks.sort_unstable();
         tasks.dedup_by(|one, other| one.0 && one == other);
         let (first, _, project) = members.clone().next()?;
-        let name = match block.owner {
-            Owned::Here => &project.name,
-            Owned::Away(guest) | Owned::Removed(guest) => &guest.project.name,
-        };
+        let name = &project.name;
         let open = [(tabs, "tab"), (hidden, "hidden pane")];
         let open = open.into_iter().filter(|(count, _)| *count > 0);
         let open: Vec<_> = open.map(|(count, one)| counted(count, one)).collect();

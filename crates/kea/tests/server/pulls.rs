@@ -10,12 +10,11 @@ use kea_protocol::rpc::Reason;
 use serde_json::{Value, json};
 
 use crate::client::{Home, Server, eventually};
+use crate::cloud::Cloud;
 use crate::events::block_on;
-use crate::machines::{Back, id_of, in_far_pane, without_ssh};
-use crate::messages::DOES;
+use crate::machines::{Back, id_of, without_ssh};
 use crate::plugin::{gets_node, home_with_node, serve_with_login, write_program};
 use crate::screens;
-use crate::workers::tab;
 
 const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/pr");
 const PULL: &str = "corner/shop#412";
@@ -436,7 +435,7 @@ fn a_computer_of_the_account_hears_of_no_local_agent_on_the_page_of_a_login() {
     let added = back.near.kea(&["plugin", "add", FOLDER]);
     assert!(added.status.success(), "{added:?}");
 
-    // One in a local project there, and one that works there for a project of the computer that asks.
+    // One in a local project there, and one in a project of the account.
     let agent = far.path.join("agent.sh");
     let is_agent = "printf '\\033]7501;state=working:app=claude\\033\\\\'; exec sleep 1000";
     fs::write(&agent, is_agent).unwrap();
@@ -449,16 +448,12 @@ fn a_computer_of_the_account_hears_of_no_local_agent_on_the_page_of_a_login() {
     near(&["project", "new", "--local", "secret-project"]);
     let new = ["tab", "new", "secret-project", "--name", "secret-agent"];
     let hidden = near(&[&new[..], &["--", "sh", agent]].concat())["pane"].clone();
-    let lead = tab(&far, DOES);
-    let new = format!(
-        "\"$KEA_BIN\" tab new --on {} --name prices -- sh {agent}",
-        back.host
-    );
-    let said = in_far_pane(&far, lead, "starts", &new);
+    let cloud = Cloud::start(&far);
+    near(&["cloud", "join", &cloud.code()]);
+    near(&["project", "new", "shop"]);
+    near(&["tab", "new", "shop", "--name", "prices", "--", "sh", agent]);
     eventually("both agents are there", || {
-        let agents = near(&["agent", "list"])["agents"].as_array().map(Vec::len);
-        assert!(agents <= Some(2), "{said}");
-        agents == Some(2)
+        near(&["agent", "list"])["agents"].as_array().map(Vec::len) == Some(2)
     });
 
     let id = MachineId::try_from(id_of(&back.near)).ok().unwrap();

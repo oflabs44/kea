@@ -45,19 +45,12 @@ pub enum Way {
     },
     There {
         machine: Box<Machine>,
-        /// For one that the window knows only from the account. `None`: it is in the settings.
-        account: Option<OfAccount>,
+        /// The only Kea that is right, for one that the window knows only from the account. It says nothing of its local
+        /// projects. `None`: it is in the settings.
+        account: Option<MachineId>,
         /// The folder for what it had: see [`had`].
         had: PathBuf,
     },
-}
-
-/// Such a computer says nothing of its local projects, but for the work there of those that are here.
-#[derive(Clone)]
-pub struct OfAccount {
-    /// The only Kea that is right.
-    pub machine: MachineId,
-    pub here: MachineId,
 }
 
 /// The server of a machine as the window knows it. `Connecting` becomes one of the others. `Known` and
@@ -99,19 +92,17 @@ pub enum End {
     NeedsUpdate,
 }
 
-/// Without the places for guests that have no pane: they are there only for the reports of their tasks.
 /// Those that the person sees, and those that they put away. One that they removed is in neither, also while a part of it
 /// is left.
 fn shown(projects: &[Project]) -> (Vec<Project>, Vec<Project>) {
     let shown = projects.iter().filter(|one| one.stage != Stage::Removed);
-    let shown = shown.filter(|one| !one.is_empty_guest_place());
     shown.cloned().partition(|one| one.stage != Stage::Archived)
 }
 
 /// What there is on the machine.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Work {
-    /// Which Kea it is. A place for guests elsewhere names it.
+    /// Which Kea it is.
     pub machine: Option<MachineId>,
     pub projects: Vec<Project>,
     /// Those that are put away. Nothing else here is about them.
@@ -403,7 +394,7 @@ struct Follower {
     machine: Option<Machine>,
     /// Of another machine, once the window knows which Kea it is.
     had: Option<had::File>,
-    account: Option<OfAccount>,
+    account: Option<MachineId>,
 }
 
 /// The window is gone.
@@ -480,15 +471,12 @@ impl Follower {
 
     async fn there(&mut self, machine: &Machine, folder: &Path) -> Result<(End, String), Closed> {
         let account = self.account.clone();
-        let only = account.as_ref().map(|account| &account.machine);
-        let known = only.cloned().or(machine.identity().ok().flatten());
+        let known = account.clone().or(machine.identity().ok().flatten());
         self.had = known.map(|known| had::File::new(folder, &known));
         // From when it was in the settings, it can have local projects.
-        let may_show = |work: &Work| match &account {
-            Some(OfAccount { here, .. }) => {
-                (work.projects.iter()).all(|project| project.is_shown_to(Some(here)))
-            }
-            None => true,
+        let may_show = |work: &Work| {
+            let mut all = work.projects.iter();
+            account.is_none() || all.all(|project| !project.place.is_local())
         };
         let before = self.had.as_mut().and_then(had::File::read);
         let before = before.filter(|(_, work)| may_show(work));
@@ -512,7 +500,7 @@ impl Follower {
             }
         };
         let first = async {
-            match only {
+            match &account {
                 Some(only) => machine.wait_for(only, Role::App, tries).await,
                 None => machine.wait(Role::App, tries).await,
             }

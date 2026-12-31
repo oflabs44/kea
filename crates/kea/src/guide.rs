@@ -9,9 +9,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use kea_client::words::{Found, find};
-use kea_client::{
-    AgentRole, Command, Giver, Guest, Helps, Layout, Plugin, Profile, Project, Task, Text,
-};
+use kea_client::{AgentRole, Command, Giver, Helps, Layout, Plugin, Profile, Project, Task, Text};
 use serde_json::json;
 
 use crate::cli::{Failure, clean};
@@ -121,15 +119,6 @@ pub fn project_lines(name: &str, goal: Option<&str>, folder: Text) -> String {
             "Its README, for the goal, decisions, and notes: {}\n",
             clean(&readme.display().to_string())
         )
-}
-
-/// The same in a place for a project of another machine.
-pub fn guest_lines(guest: &Guest) -> String {
-    format!(
-        "You help {}, a project of another machine, {}.\n",
-        quoted(&guest.project.name),
-        quoted(&guest.host)
-    )
 }
 
 /// What the agent of a pane is to the others, in a sentence or two. It pays for each word as long as it lives.
