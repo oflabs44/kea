@@ -38,7 +38,7 @@ tokio::task_local! {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Hears {
     All,
-    /// Only of what [`Project::is_shown_to`] this computer.
+    /// Only of what is in the account. With the computer that hears it, which can know its own local projects.
     Account(Option<MachineId>),
 }
 
@@ -158,7 +158,7 @@ impl Hears {
     pub fn of(&self, project: &Project) -> bool {
         match self {
             Hears::All => true,
-            Hears::Account(to) => project.is_shown_to(to.as_ref()),
+            Hears::Account(_) => !project.place.is_local(),
         }
     }
 

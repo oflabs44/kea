@@ -2320,9 +2320,6 @@ impl Window {
         let Some(work) = self.machines[HERE.0].server.now().cloned() else {
             return;
         };
-        let Some(here) = &work.machine else {
-            return;
-        };
         for at in (1..self.machines.len()).map(At) {
             let Whence::Account(id) = &self.machines[at.0].whence else {
                 continue;
@@ -2347,7 +2344,7 @@ impl Window {
                 look,
                 ..
             } = &self.changes;
-            match machine::of_account(profile, computer, here, &look.subscribe(), wake) {
+            match machine::of_account(profile, computer, &look.subscribe(), wake) {
                 // An `At` is a place in this list, so none ever moves.
                 Ok(new) => match old {
                     Some(at) => self.machines[at] = new,
@@ -5603,7 +5600,6 @@ pub mod tests {
 
     pub fn project(id: u64, name: &str, tabs: Vec<Tab>) -> Project {
         Project {
-            owner: Default::default(),
             id: ProjectId(id),
             name: name.to_owned(),
             folders: Vec::new(),
@@ -7876,22 +7872,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             );
             seen(&mut fake, "The agent failed");
         }
-    }
-
-    #[test]
-    fn a_project_without_its_owner_says_so_beside_a_name_of_any_length() {
-        let mut fake = Fake::new(1, pane(1));
-        let name = "a project with a very long name";
-        let mut guest = project(1, name, vec![tab(10, &[1])]);
-        guest.owner = serde_json::from_value(json!({ "guest_of": {
-            "machine": "c".repeat(32), "host": "elsewhere", "project": { "id": 1, "name": name }
-        }}))
-        .unwrap();
-        fake.has(vec![guest]);
-        let (wide, x) = seen(&mut fake, "not connected");
-        let font = fake.window.state.theme.font;
-        assert!(wide >= 0.8 * advance("not connected", font) && x + wide < SIDE);
-        assert!(seen(&mut fake, name).0 > 0.0);
     }
 
     #[test]

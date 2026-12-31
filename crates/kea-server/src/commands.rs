@@ -20,9 +20,9 @@ use kea_protocol::client::{
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life,
-    Owner, Pane, PaneId, Place, PluginView, Project, ProjectId, RemoteControl, ScreenState,
-    Section, Selection, Stage, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
+    After, Agent, Asked, Content, Context, Direction, EditorView, Holds, Label, Layout, Life, Pane,
+    PaneId, Place, PluginView, Project, ProjectId, RemoteControl, ScreenState, Section, Selection,
+    Stage, Status, TabId, Terminal, Worker, WorkerId, WorkerState,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::{Ask, Exit, Process, Processes, ProgramId, Size, Start};
@@ -63,8 +63,8 @@ use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
-    guests, messages, notify, opening, orchestrator, plugin, questions, remote_control, removal,
-    servers, setup, shell, tasks,
+    messages, notify, opening, orchestrator, plugin, questions, remote_control, removal, servers,
+    setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -699,7 +699,7 @@ fields! {
         others: Option<String>,
         /// With `ask`: what looks like a part of it and would stay, with the reason
         stays: Option<Vec<String>>,
-        /// It is gone here, and not yet in your Cloudflare account or on another computer. Kea goes on by itself
+        /// It is gone here, and not yet in your Cloudflare account. Kea goes on by itself
         waits: Option<String>,
     }
 
@@ -718,7 +718,7 @@ fields! {
     }
 
     struct TabNew {
-        /// The project of the tab. Without it: the one of `from`. For a pane of another machine: a place for its own
+        /// The project of the tab. Without it: the one of `from`. For a pane of another machine: its own, when that is not local
         project: Option<ProjectRef>,
         /// A pane of the project. In a pane of Kea, it is that one
         from: Option<PaneRef>,
@@ -2918,10 +2918,6 @@ async fn project_notes(
 pub async fn notes_of(core: &Arc<Core>, project: &ProjectRef) -> Result<Text, Refusal> {
     let (id, name, has) = core.look(|model| {
         let project = &model.projects[model.position(project)?];
-        if let Owner::Guest { .. } = project.owner {
-            let why = "this is a place for a project of another machine, and the README is there";
-            return refuse(Reason::InvalidParams, why);
-        }
         if project.stage.goes() {
             model.is_active(project.id)?;
         }
@@ -3151,7 +3147,6 @@ fn without_paths(pane: &mut Pane) {
 
 fn project_rename(draft: &mut Draft, args: ProjectRename) -> Result<Nothing, Refusal> {
     let id = draft.model.project(&args.project)?.id;
-    draft.model.free(&args.name);
     draft.model.project(&ProjectRef::Id(id))?.name = args.name;
     Ok(Nothing {})
 }
@@ -3233,9 +3228,8 @@ async fn project_remove(
         tasks::can_cancel_all(&core, id).await?;
     }
     // Before the last pane ends, so that what is left is for the person who waits here.
-    let clears = core.removals.0.lock().await;
+    let _clears = core.removals.0.lock().await;
     let ends = core.archives.0.lock().await;
-    let guests = guests::Claim::new(&core, id);
     core.act(|draft| draft.model.removes(&ProjectRef::Id(id)))?;
     if !core.settled().await {
         archive::back(&core, id, stage);
@@ -3272,9 +3266,7 @@ async fn project_remove(
     let waits = rest.waits.map(|why| {
         format!("the project is gone here. {why}. Kea goes on by itself: see 'kea cloud show'")
     });
-    drop(clears);
-    let waits: Vec<_> = waits.into_iter().chain(guests.end().await).collect();
-    result.waits = (!waits.is_empty()).then(|| waits.join(". "));
+    result.waits.clone_from(&waits);
     Ok(Answer {
         result,
         notices: stays.chain(waits).collect(),
@@ -3544,16 +3536,16 @@ async fn tab_new(core: Arc<Core>, args: TabNew) -> Result<Answer<NewTab>, Refusa
         begins: None,
         again: None,
     };
-    let (guest, here) = (Caller::guest(), core.machine.clone());
+    let far = Caller::far_project();
     open(core, opening, Model::remove, |draft, runs| {
-        let project = match (args.project, guest, args.from) {
+        let project = match (args.project, args.from, far) {
             (Some(project), _, _) => project,
-            (None, Some(guest), _) => ProjectRef::Id(draft.model.guest_place(guest, &here)),
-            (None, None, Some(from)) => {
+            (None, Some(from), _) => {
                 let pane = draft.model.resolve(&from)?;
                 let at = draft.model.project_with(pane)?;
                 ProjectRef::Id(draft.model.projects[at].id)
             }
+            (None, None, Some((host, own))) => draft.model.same_project(&host, &own)?,
             (None, None, None) => return refuse(Reason::InvalidParams, "<project> is missing"),
         };
         let folder = match args.folder {

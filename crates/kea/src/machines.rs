@@ -55,9 +55,11 @@ A worker on another machine, from a pane here. 'pc' is a NAME of
   \"$KEA_BIN\" capture 14 --on pc
   \"$KEA_BIN\" task read 7 --on pc
 
-They go to a place there for your own project, and stand below it in the window.
+They go to your own project, which is on both machines. A local one is only on its
+own, so nothing starts elsewhere. To work in a project of the other machine, add
+'--project <project>' to 'task create', and name it in 'tab new <project>'.
 Name the folder of the work with '--folder <whole path>' of 'tab new': without
-one it is the home folder there. For a project of that machine, add '--project'.
+one it is the first folder of the project there, or else the home folder.
 A new agent that gets no text waits at an empty prompt, so give it one, as above.
 You hear of the task as at home, such as when it is done: a line comes to the
 agent in your pane. It needs the link that '\"$KEA_BIN\" guide claude' or 'pi' sets up.

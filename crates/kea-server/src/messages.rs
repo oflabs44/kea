@@ -13,8 +13,8 @@ use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    EntryKind, FarProject, Giver, Guest, Label, Message, MessageState, Owner, PaneId, ProjectId,
-    RemoteControl, Task, There,
+    EntryKind, FarProject, Giver, Label, Message, MessageState, PaneId, ProjectId, RemoteControl,
+    Task, There,
 };
 use kea_protocol::worker::ProgramId;
 use serde::{Deserialize, Serialize};
@@ -119,17 +119,11 @@ impl Caller {
         Caller::level().is_some_and(|level| level < Level::Control)
     }
 
-    /// The project that the caller works for, when it is a pane of another machine. For a helper it is that of its
-    /// owner, which can be this machine.
-    pub fn guest() -> Option<Guest> {
+    /// The project of the caller, with the name of its machine, when it is a pane of another one.
+    pub fn far_project() -> Option<(String, FarProject)> {
         let there = Caller::there()?;
         there.pane?;
-        let own = there.project.map(|project| Guest {
-            machine: there.machine,
-            host: there.host,
-            project,
-        });
-        there.guest_of.map(|guest| *guest).or(own)
+        Some((there.host, there.project?))
     }
 
     /// Of a caller of another machine.
@@ -674,13 +668,7 @@ pub async fn change<R: Send + 'static>(
         drop(current);
         // Not under the lock: it can have many long texts.
         drop(old);
-        core.learn(|model| {
-            // Only what had a task: another command can have made a place just now, for its first one.
-            let before = std::mem::replace(&mut model.tasks, tasks);
-            for task in before.iter() {
-                model.leave_guest_place(task.project);
-            }
-        });
+        core.learn(|model| model.tasks = tasks);
         all.changes.send_replace(());
         Ok(result)
     });
@@ -803,16 +791,12 @@ fields! {
         machine: String,
         /// The name of this machine
         host: String,
-        /// The project of your pane, or the one of another machine that it helps
+        /// The project of your pane
         project: Option<ProjectId>,
         /// Its name
         project_name: Option<String>,
         /// Its ID in the Cloudflare account, when it is not local
         project_cloud: Option<String>,
-        /// Which Kea has that project, when it is another one
-        project_machine: Option<String>,
-        /// The name of that machine
-        project_host: Option<String>,
         /// Which Kea sent the message of `answer`
         asked_machine: Option<String>,
         /// And from which pane there
@@ -901,19 +885,9 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         });
         let project = pane.and_then(|pane| model.project_with(pane).ok());
         let project = project.map(|at| &model.projects[at]);
-        let project = project.map(|project| match &project.owner {
-            Owner::Here {} => {
-                let cloud = project.place.id().map(str::to_owned);
-                (project.id, project.name.clone(), cloud, None)
-            }
-            Owner::Guest { guest_of } => {
-                let FarProject { id, name, cloud } = guest_of.project.clone();
-                let on = (
-                    String::from(guest_of.machine.clone()),
-                    guest_of.host.clone(),
-                );
-                (id, name, cloud, Some(on))
-            }
+        let project = project.map(|project| {
+            let cloud = project.place.id().map(str::to_owned);
+            (project.id, project.name.clone(), cloud)
         });
         (
             pane,
@@ -923,14 +897,10 @@ async fn own(core: Arc<Core>, args: Own) -> Result<Answer<Owned>, Refusal> {
         )
     });
     let (machine, asked_pane) = asked.transpose()?.unzip();
-    let on = project.as_ref().and_then(|(.., on)| on.clone());
-    let (project_machine, project_host) = on.unzip();
-    let project_cloud = project.as_ref().and_then(|(_, _, cloud, _)| cloud.clone());
+    let project_cloud = project.as_ref().and_then(|(.., cloud)| cloud.clone());
     let (project, project_name) = project.map(|(id, name, ..)| (id, name)).unzip();
     Ok(Owned {
         project_cloud,
-        project_machine,
-        project_host,
         project,
         project_name,
         pane,
@@ -1096,12 +1066,10 @@ pub fn checked(mut there: There) -> Result<There, Refusal> {
         let is_fine = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
         (1..=64).contains(&host.len()) && host.bytes().all(is_fine) && !host.starts_with('-')
     };
-    let owner = there.guest_of.as_ref();
-    if !is_host(&there.host) || owner.is_some_and(|owner| !is_host(&owner.host)) {
+    if !is_host(&there.host) {
         return refuse(Reason::InvalidParams, "`host` is no name of a machine");
     }
-    let owner = there.guest_of.as_mut().map(|owner| &mut owner.project);
-    for project in there.project.as_mut().into_iter().chain(owner) {
+    if let Some(project) = &mut there.project {
         // It has the name of a folder, so it can be any text.
         project.name = harmless(&project.name).chars().take(100).collect();
     }
@@ -1141,7 +1109,6 @@ async fn leave(core: Arc<Core>, args: Leaves) -> Result<Answer<Left>, Refusal> {
             name: from.and_then(|from| model.name_of(from)),
             app: None,
             project: None,
-            guest_of: None,
         };
         work::post_text(
             saved,

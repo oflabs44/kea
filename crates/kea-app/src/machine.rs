@@ -140,7 +140,6 @@ pub fn open(
 pub fn of_account(
     profile: &Profile,
     computer: &Computer,
-    here: &MachineId,
     look: &watch::Receiver<Look>,
     wake: &Wake,
 ) -> Result<Machine, String> {
@@ -148,17 +147,14 @@ pub fn of_account(
     // No test connects with anything.
     #[cfg(test)]
     let link = {
-        let _ = (profile, here, look, wake);
+        let _ = (profile, look, wake);
         Link::fake().0
     };
     #[cfg(not(test))]
     let link = {
         let way = Way::There {
             machine: Box::new(kea_client::Machine::of_account(profile, host, machine)?),
-            account: Some(crate::link::OfAccount {
-                machine: machine.clone(),
-                here: here.clone(),
-            }),
+            account: Some(machine.clone()),
             had: had::folder(profile)?,
         };
         Link::open(way, look.clone(), wake.clone())?

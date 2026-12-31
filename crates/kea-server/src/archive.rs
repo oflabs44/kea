@@ -8,19 +8,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Content, Owner, PaneId, Project, ProjectId, Stage, TabId};
+use kea_protocol::state::{Content, PaneId, Project, ProjectId, Stage, TabId};
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::commands::{self, Busy, InTheWay, StillOpen, close, in_the_way};
 use crate::core::{Core, Phase};
 use crate::editor::{About, Unsaved};
-use crate::messages::Caller;
 use crate::model::{Closed, Model, ProjectRef, Refusal, refuse};
 use crate::registry::{Answer, Registry, fields};
-use crate::{cloud, guests, notify, tasks};
+use crate::{cloud, notify, tasks};
 
 /// A pane that did not end can end later without a word, such as after its worker answers again.
-pub const AGAIN: Duration = Duration::from_secs(30);
+const AGAIN: Duration = Duration::from_secs(30);
 
 /// Whoever ends the panes of a project has it, so that two never do it at the same time.
 #[derive(Default)]
@@ -74,8 +73,7 @@ pub fn add(all: &mut Registry) {
     all.add_work(
         "project.archive",
         "Put a project away, on all your computers when it is not local. Nothing of it is deleted: its notes, tasks, and \
-         conversations stay, and `project unarchive` brings it back. With `--open end`, its panes end first, also those \
-         that it started on other computers",
+         conversations stay, and `project unarchive` brings it back. With `--open end`, its panes end first",
         archive,
     );
     all.add_work(
@@ -105,27 +103,14 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
         Some(StillOpen::Ask) => None,
         Some(StillOpen::End) | None => Some(core.archives.0.lock().await),
     };
-    let (id, panes, stage, is_in_use, is_guest) = core.look(|model| {
+    let (id, panes, stage, is_in_use) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
         if project.stage.goes() {
             model.is_active(project.id)?;
         }
-        // Their machine does it when it archives the project: see `guests`.
-        let is_guest = match &project.owner {
-            Owner::Here {} => false,
-            Owner::Guest { guest_of }
-                if Caller::there().is_some_and(|there| there.machine == guest_of.machine) =>
-            {
-                true
-            }
-            Owner::Guest { .. } => {
-                let why = "this is a place for a project of another machine. Do it on that one";
-                return refuse(Reason::InvalidParams, why);
-            }
-        };
         let panes = panes_of(model, project.id)?;
         let is_in_use = model.is_in_use(project);
-        Ok::<_, Refusal>((project.id, panes, project.stage, is_in_use, is_guest))
+        Ok::<_, Refusal>((project.id, panes, project.stage, is_in_use))
     })?;
     if stage == Stage::Archived {
         return Ok(done.into());
@@ -150,14 +135,6 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
         }
         .into());
     }
-    // The place itself has no stage: it goes when it is empty, and else a project that comes back goes on with it.
-    if is_guest {
-        return match end_all(&core, id, named).await {
-            Ok(()) => Ok(done.into()),
-            Err(Stays::All(refusal) | Stays::Some(refusal)) => Err(refusal),
-        };
-    }
-    let guests = guests::Claim::new(&core, id);
     core.act(|draft| draft.model.put_away(&ProjectRef::Id(id)))?;
     if !core.settled().await {
         back(&core, id, stage);
@@ -177,8 +154,7 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
         };
     }
     drop(alone);
-    let mut notices = guests.end().await;
-    notices.extend(cloud::hears_of_archive(&core, id).await);
+    let notices = cloud::hears_of_archive(&core, id).await;
     done.waits = (!notices.is_empty()).then(|| notices.join(". "));
     Ok(Answer {
         result: done,
@@ -256,10 +232,7 @@ pub async fn end_all(core: &Arc<Core>, id: ProjectId, named: Vec<u64>) -> Result
     });
     (close(core, there, unsaved, Busy::End).await).map_err(Stays::Some)?;
     let stage = core.act(|draft| {
-        // A place for guests goes with its last pane.
-        let Ok(project) = draft.model.project(&ProjectRef::Id(id)) else {
-            return Ok(Stage::Archived);
-        };
+        let project = draft.model.project(&ProjectRef::Id(id))?;
         match project.stage {
             Stage::Archiving | Stage::Removing => draft.model.put_away(&ProjectRef::Id(id)),
             // Somebody brought it back meanwhile.
@@ -385,7 +358,7 @@ async fn tell(core: &Arc<Core>, project: &Project) {
 }
 
 /// Files with text that is not saved, for a person.
-pub fn names_of(files: impl IntoIterator<Item = String>) -> String {
+fn names_of(files: impl IntoIterator<Item = String>) -> String {
     let files = files.into_iter().map(|file| match &file[..] {
         "" => "a text without a name".to_owned(),
         _ => file,

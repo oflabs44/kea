@@ -96,14 +96,14 @@ impl Account {
     }
 }
 
-struct Cloud {
+pub struct Cloud {
     address: String,
     account: Arc<Mutex<Account>>,
     repositories: PathBuf,
 }
 
 impl Cloud {
-    fn start(home: &Home) -> Cloud {
+    pub fn start(home: &Home) -> Cloud {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("ws://{}", listener.local_addr().unwrap());
         let account = Arc::new(Mutex::new(Account::default()));
@@ -123,7 +123,7 @@ impl Cloud {
         }
     }
 
-    fn code(&self) -> String {
+    pub fn code(&self) -> String {
         format!("{}/{FIRST}", self.address)
     }
 
@@ -1146,41 +1146,6 @@ fn a_computer_joins_while_what_it_agreed_on_is_written() {
     eventually("the account has it", || cloud.names() == ["shop"]);
 }
 
-#[test]
-fn a_place_for_guests_of_a_local_project_stays_apart_from_an_old_copy_in_the_account() {
-    let (far, _server) = screens::home();
-    let back = Back::new(&far);
-    let lead = back.near_pane();
-    let (code, _, errors) = near_asks(&back.near, lead, "tab", "tab new --on pc");
-    assert_eq!(code, 0, "{errors}");
-    let guests = || {
-        let mut all = projects(&far).into_iter();
-        all.find(|one| !one["guest_of"].is_null())
-    };
-    let place = guests().unwrap();
-    let of = &place["guest_of"];
-    let origin = format!(
-        "{}:{}",
-        of["machine"].as_str().unwrap(),
-        of["project"]["id"]
-    );
-
-    // That computer brought it, and then went to another account and made it local there.
-    let cloud = Cloud::start(&far);
-    let old = ("a".repeat(32), "here".to_owned(), None, origin);
-    cloud.account.lock().unwrap().projects.push(old);
-    cloud.first_joins(&far);
-    let copy = || {
-        projects(&far)
-            .into_iter()
-            .find(|one| one["cloud"].is_string())
-    };
-    eventually("the copy is there", || copy().is_some());
-    let now = guests().expect("the place is still one for guests");
-    assert_eq!((&now["id"], &now["tabs"]), (&place["id"], &place["tabs"]));
-    assert_eq!(copy().unwrap()["name"], "here");
-}
-
 fn tasks(home: &Home) -> Vec<Value> {
     let all = home.call(&["task", "list"])["tasks"].take();
     serde_json::from_value(all).unwrap()
@@ -1556,8 +1521,9 @@ fn a_task_that_only_a_newer_kea_can_read_comes_after_the_update() {
     eventually("both are there", || titles().len() == 2);
 }
 
-/// The lead is on the near computer and its helper on the far one, from when the project was local.
-fn moves(is_far_away: bool) {
+/// The lead is on the near computer and its helper on the far one.
+#[test]
+fn a_helper_on_another_computer_is_in_the_same_project_and_its_lead_hears_each_result_once() {
     let (far, server) = screens::home();
     let mut back = Back::new(&far);
     let lead = back.near_pane();
@@ -1585,26 +1551,6 @@ fn moves(is_far_away: bool) {
         let saved = fs::read_to_string(&work).unwrap_or_default();
         saved.contains(&format!(r#""pane":{lead},"process""#))
     });
-    let old = asks(&back, "old", "task create Old --on pc")["task"].take();
-    let task_id = asks(&back, "new", "task create Prices --on pc")["task"].take();
-    let task_id = task_id.as_u64().unwrap();
-    let new = format!("tab new --task {task_id} --on pc");
-    let helper = asks(&back, "helper", &new)["pane"].as_u64().unwrap();
-    let kea = |name: &str, line: &str| in_far_pane(&far, helper, name, line);
-    let process = kea("before", "echo $$");
-    kea(
-        "old",
-        &format!("\"$KEA_BIN\" task claim {old} && \"$KEA_BIN\" task complete {old} ok"),
-    );
-    eventually("the lead hears of the old one", || {
-        hears(&back, "\"Old\" is completed") == 1
-    });
-    assert_eq!(task(&far, task_id)["state"], "working");
-    let place = projects(&far)
-        .into_iter()
-        .find(|one| !one["guest_of"].is_null());
-    let place = place.unwrap();
-
     let cloud = Cloud::start(&far);
     let joined = near_says(&back, &["cloud", "join", &cloud.code()]);
     assert_eq!(joined["connection"], "connected", "{joined}");
@@ -1612,54 +1558,49 @@ fn moves(is_far_away: bool) {
     let words: Vec<_> = command.as_str().unwrap().split(' ').collect();
     far.call(&words[1..]);
     let goes = |back: &Back| near_says(back, &["project", "local", "here", "--off"]);
-    // What was in the account before it joined says nothing of a place that it had already.
-    eventually("the far one knows the account", || {
-        let saved = fs::read_to_string(far.folder().join("cloud.json")).unwrap_or_default();
-        saved.contains(r#""known""#)
-    });
-    let server = if is_far_away {
-        let away = is_away(&cloud, &far, server);
-        goes(&back);
-        eventually("the account has it", || cloud.names() == ["here"]);
-        assert_eq!(named(&far, "here").unwrap()["guest_of"], place["guest_of"]);
-        is_back(&cloud, &far, away)
-    } else {
-        goes(&back);
-        server
-    };
-    let moved = || named(&far, "here").filter(|one| one["cloud"].is_string());
-    eventually("the project is there", || moved().is_some());
-    let now = moved().unwrap();
-    assert!(now["guest_of"].is_null(), "{now}");
-    assert_eq!((&now["id"], &now["tabs"]), (&place["id"], &place["tabs"]));
-    assert_eq!(kea("after", "echo $$"), process);
+    goes(&back);
+    let there = || named(&far, "here").filter(|one| one["cloud"].is_string());
+    eventually("the project is there", || there().is_some());
+    let project = there().unwrap();
+
+    // What the lead starts there is in the same project, without a word of it.
+    let task_id = asks(&back, "new", "task create Prices --on pc")["task"].take();
+    let task_id = task_id.as_u64().unwrap();
+    let new = format!("tab new --task {task_id} --on pc");
+    let helper = asks(&back, "helper", &new)["pane"].as_u64().unwrap();
+    let kea = |name: &str, line: &str| in_far_pane(&far, helper, name, line);
     let same = task(&far, task_id);
     assert_eq!(
-        (&same["state"], &same["pane"]),
-        (&json!("working"), &json!(helper))
+        (&same["state"], &same["pane"], &same["project"]),
+        (&json!("working"), &json!(helper), &project["id"])
     );
+    let tabs = |project: &Value| project["tabs"].as_array().unwrap().len();
+    assert_eq!(tabs(&there().unwrap()), 1);
     let near_tasks = |back: &Back| near_says(back, &["task", "list"])["tasks"].to_string();
     eventually("the lead has the task", || {
         near_tasks(&back).contains("Prices")
     });
 
+    // And the other way.
+    let near_tabs = |back: &Back| tabs(&near_says(back, &["project", "list"])["projects"][0]);
+    let before = near_tabs(&back);
+    kea("back", &format!("\"$KEA_BIN\" tab new --on {}", back.host));
+    assert_eq!(near_tabs(&back), before + 1);
+
     // A new start gets the whole list again.
-    let count = projects(&far).len();
+    let (count, now) = (projects(&far).len(), there());
     server.kill();
     let _server = far.serve();
     eventually("it is connected again", || {
         far.call(&["cloud", "show"])["connection"] == "connected"
     });
-    assert_eq!(
-        (projects(&far).len(), moved().unwrap()),
-        (count, now.clone())
-    );
+    assert_eq!((projects(&far).len(), there()), (count, now));
     kea("done", &format!("\"$KEA_BIN\" task complete {task_id} ok"));
     eventually("the lead hears it", || {
         hears(&back, "\"Prices\" is completed") == 1
     });
 
-    // What the lead starts there now is in the project. Its computer is not in the account until that is done.
+    // The computer of the lead is not in the account from when a task is made until it is done.
     back.server.take().unwrap().kill();
     cloud.account.lock().unwrap().is_first_away = true;
     back.server = Some(back.near.serve_again());
@@ -1669,7 +1610,7 @@ fn moves(is_far_away: bool) {
         late = said["task"].clone();
         code == 0
     });
-    assert_eq!(task(&far, late.as_u64().unwrap())["project"], now["id"]);
+    assert_eq!(task(&far, late.as_u64().unwrap())["project"], project["id"]);
     eventually("the account has the task", || {
         let account = cloud.account.lock().unwrap();
         account
@@ -1688,23 +1629,7 @@ fn moves(is_far_away: bool) {
     eventually("the lead hears of the late one", || {
         hears(&back, "\"Late\" is completed") == 1
     });
-    for title in ["Old", "Prices"] {
-        assert_eq!(
-            hears(&back, &format!("\"{title}\" is completed")),
-            1,
-            "{title}"
-        );
-    }
-}
-
-#[test]
-fn a_helper_on_another_computer_goes_on_when_its_project_goes_to_the_account() {
-    moves(false);
-}
-
-#[test]
-fn a_helper_goes_on_when_its_computer_was_away_during_the_move() {
-    moves(true);
+    assert_eq!(hears(&back, "\"Prices\" is completed"), 1);
 }
 
 /// Its thread, as somebody reads it.

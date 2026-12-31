@@ -5,8 +5,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 
 use kea_client::{
-    Entry, EntryKind, Giver, Label, Owner, PaneId, ProgramStatus, ProjectId, Task, TaskState,
-    WaitsFor, Who,
+    Entry, EntryKind, Giver, Label, PaneId, ProgramStatus, ProjectId, Task, TaskState, WaitsFor,
+    Who,
 };
 use rune::{El, Icon, ScrollSpec, Tx, col, el, memo, row, spacer, text};
 use serde_json::{Map, Value, json};
@@ -1514,15 +1514,7 @@ pub fn project_of(machines: &[Machine], id: On<u64>, task: &Task) -> String {
     let mut projects = machine.server.last().into_iter().flat_map(|w| &w.projects);
     let project = projects.find(|project| project.id == task.project);
     let is_everywhere = project.is_some_and(|project| !project.place.is_local());
-    let project = match (&task.giver, project) {
-        // That of the one that gave it: a place for guests can have a number, and is not shown without a pane.
-        (Giver::There { from_there }, None) => from_there.project.as_ref().map(|one| &one.name),
-        (_, project) => project.map(|project| match &project.owner {
-            Owner::Guest { guest_of } => &guest_of.project.name,
-            Owner::Here {} => &project.name,
-        }),
-    };
-    let project = project.map_or("", |name| &name[..]);
+    let project = project.map_or("", |project| &project.name[..]);
     let doer = team::doer(machines, id.machine, task).map(|pane| pane.machine);
     // What nobody does yet in a project of all machines is on none of them.
     let at = doer.or((!is_everywhere).then_some(id.machine));
@@ -1604,10 +1596,7 @@ fn projects(machines: &[Machine], here: Option<On<ProjectId>>) -> Vec<(On<Projec
 fn project_name(machines: &[Machine], project: On<ProjectId>) -> Option<String> {
     let work = machines[project.machine.0].server.last()?;
     let found = work.projects.iter().find(|one| one.id == project.id)?;
-    let name = match &found.owner {
-        Owner::Guest { guest_of } => &guest_of.project.name,
-        Owner::Here {} => &found.name,
-    };
+    let name = &found.name;
     let name: String = match name.chars().count() > MOST_NAME {
         true => name.chars().take(MOST_NAME).chain(['…']).collect(),
         false => name.clone(),

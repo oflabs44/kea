@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kea_protocol::client::Kind;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Content, Life, Owner, PaneId, RemoteControl};
+use kea_protocol::state::{Content, Life, PaneId, RemoteControl};
 use serde_json::Value;
 use tokio::time::timeout;
 
@@ -333,13 +333,8 @@ fields! {
 async fn switch(core: Arc<Core>, args: Switches) -> Result<Answer<Is>, Refusal> {
     let Switches { project, to } = args;
     let id = core.look(|model| {
-        let project = &model.projects[model.position(&project)?];
-        if let Owner::Guest { .. } = project.owner {
-            let why =
-                "this is a place for a project of another machine, and its orchestrator is there";
-            return refuse(Reason::InvalidParams, why);
-        }
-        Ok(project.id)
+        let at = model.position(&project)?;
+        Ok::<_, Refusal>(model.projects[at].id)
     })?;
     let project = ProjectRef::Id(id);
     if let Some(to) = to {
