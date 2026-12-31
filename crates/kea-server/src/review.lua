@@ -91,13 +91,13 @@ local function remember(review, file)
     if file.old then
       -- They can have seen already what came after this commit.
       now = saw_of(file, file.new.id) or now
-      if not saw_of(file, file.id) then
+      if not saw_of(file, file.id) or now == on_disk(file) then
         table.insert(new, { id = file.id, text = now })
       end
     end
   end
   for _, saw in ipairs(kept.saw[file.path] or {}) do
-    if saw.id == new[1].id then
+    if saw.id == new[1].id or new[2] and saw.id == new[2].id then
       -- That one is new.
     elseif saw.text and saw.text == file.old then
       -- Who saw what came from A to B, and then from B to C, saw all from A to C.

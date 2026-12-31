@@ -603,6 +603,25 @@ fn a_file_is_seen_only_as_it_was_compared() {
             let all = editors.home.call(&["pick", "list", "--pane", pane]);
             all.to_string().contains("\"cart +1 −1 Seen\"")
         });
+
+        // They saw a half of a change in the branch, and then the whole commit of it.
+        fs::write(tax.join("still"), "half\n").unwrap();
+        compares(&["--branch"]);
+        to(&["[", "f"], "still  5 of 5", 1);
+        editors.press(pane, &["]", "c"]);
+        to(&["[", "f"], "still  5 of 5, seen", 1);
+        fs::write(tax.join("still"), "whole\n").unwrap();
+        git(&tax, &["commit", "-qm", "whole", "still"]);
+        compares(&["--commit", "HEAD"]);
+        editors.press(pane, &["]", "c"]);
+        eventually("they saw the commit", || {
+            header(&editors, pane).ends_with("seen")
+        });
+        compares(&["--branch"]);
+        eventually("nothing of it is new in the branch", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            all.to_string().contains("\"still +1 −1 Seen\"")
+        });
     });
 }
 
