@@ -32,6 +32,7 @@ Before you build a part, look at how these projects did it. Then write down one 
 | How does a plugin look, load, and reload? | Pi Roam: `docs/plugins.md`, `docs/writing-plugins.md`. OpenCode: `packages/desktop/crates/opencode-plugin-spec/docs/` |
 | How do we show script views in Rune? | Rune: `crates/rune-psychoscript/README.md`, `examples/psychoscript-panel`. OpenCode: `packages/desktop/crates/opencode-plugin-runtime` |
 | How do we draw code and diffs natively? | Code: OpenCode, `packages/desktop/crates/opencode-code-view`. The diff of a view: Rune's own, `crates/rune-kit-core/src/diff`, with its parser, rows, folds, and selection as they are. Adapt: the colours, the fonts, and the keys. Differ: `+` and `−` in the place of a coloured bar, no word compare, and no minimap |
+| How does one go through what changed in an editor? | Adapt: the keys of diffview.nvim (`]c`) and codediff.nvim (`]f`), how mini.diff draws old lines, and that comments wait and go together, from Zed. Differ: no windows side by side, and each file is the real one, not a part of one long text |
 | How does a large image zoom and move? | Rune: `ImageZoom` in `crates/rune-kit-core/src/image_zoom`, which Kea uses. OpenCode: `packages/desktop/crates/session-view/src/images/viewer.rs` |
 | How do we draw a terminal in Rune? | Kea v1: `src/vt.rs`, `src/pane.rs`. OpenCode: `packages/desktop/crates/terminal` |
 | How do we draw Neovim natively? | Kea v1: `src/nvim.rs`, `src/cells.rs`, `src/overlays.rs`, `src/editor.lua`, `src/chrome.lua` |

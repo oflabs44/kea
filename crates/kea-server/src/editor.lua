@@ -102,6 +102,7 @@ local function name_of(win)
   -- The list of a folder is this folder.
   return given and given.buf == buf and given.name == name and given.file or (name:gsub('^oil://', ''))
 end
+M.name_of = name_of
 
 -- Places in the text that stay right when somebody else changes it meanwhile: where `pause` left each pane.
 local places = api.nvim_create_namespace('kea_paused')
@@ -196,7 +197,10 @@ local function tell()
     local cursor, is_help = spot(buf, at[2], at[3]), vim.bo[buf].buftype == 'help'
     table.insert(
       panes,
-      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help }
+      {
+        pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help,
+        M.review_says and M.review_says(win) or vim.NIL,
+      }
     )
   end
   -- Between two servers nobody listens.
@@ -222,6 +226,7 @@ local function tell_soon()
     tell()
   end)
 end
+M.tell_soon = tell_soon
 
 local group = api.nvim_create_augroup('kea_editor', { clear = true })
 api.nvim_create_autocmd('WinEnter', {
@@ -389,7 +394,8 @@ end
 -- can be shorter by now.
 local function go_to_place(line, column)
   line = math.min(line, api.nvim_buf_line_count(0))
-  local text = api.nvim_buf_get_lines(0, line - 1, line, true)[1]
+  -- A zero byte, as in an image, is no text for Vim's functions.
+  local text = api.nvim_buf_get_lines(0, line - 1, line, true)[1]:gsub('%z', '\1')
   api.nvim_win_set_cursor(0, { line, math.max(vim.fn.byteidx(text, column - 1), 0) })
   vim.cmd('normal! zvzz')
 end

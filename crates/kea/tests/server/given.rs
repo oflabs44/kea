@@ -230,7 +230,7 @@ fn symbols_come_as_one_types_and_never_those_of_the_letters_before() {
     });
 }
 
-fn git(folder: &Path, words: &[&str]) {
+pub fn git(folder: &Path, words: &[&str]) {
     let mut git = Command::new("git");
     git.args(["-c", "user.name=a", "-c", "user.email=a@example.org"])
         .args(words);

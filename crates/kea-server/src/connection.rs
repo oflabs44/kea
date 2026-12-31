@@ -907,7 +907,10 @@ impl Connection {
             PickSource::Symbols => self.given(project, |_, _| Ok(What::Symbols))?,
             PickSource::Outline => self.given(project, What::outline)?,
             PickSource::Diagnostics => self.given(project, |_, _| Ok(What::Diagnostics))?,
-            PickSource::Changed => self.given(project, |_, _| Ok(What::Changed))?,
+            PickSource::Changed => self.given(project, |_, _| Ok(What::Changed(None)))?,
+            PickSource::ChangedAt(pane) => {
+                self.given(project, |_, _| Ok(What::Changed(Some(pane))))?
+            }
             PickSource::Comments => self.given(project, |model, at| {
                 Ok(What::Comments(model.projects[at].id))
             })?,

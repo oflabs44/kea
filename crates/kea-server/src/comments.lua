@@ -10,6 +10,7 @@ local WIDEST = 100
 -- By buffer, and it outlives the server: `lines`, the text that the places are of, and `at`, by the ID of a comment: `first`
 -- and `last` (from 0), `from` and `to` (bytes, in the first and in the last line), `quote`, the words there, `whole`: it is
 -- about whole lines, and `gone`: somebody deleted them. `was` is then its place before, in the text `lines`.
+-- A buffer with `b:kea_old` has the old text of that file, for a review (`review.lua`).
 kept.comments = kept.comments or {}
 local files = kept.comments
 -- What the server said last, by ID.
@@ -182,15 +183,19 @@ local function byte(old, new, at, is_end)
   return at < #new and at + (is_end and vim.str_utf_end or vim.str_utf_start)(new, at + 1) or at
 end
 
--- From the text `old`. One whose lines are gone keeps that text and its place there: undo, another branch, or an agent
--- that writes the file in two steps can bring them back.
-local function follow(at, old, new, once)
+local function hunks_of(old, new, once)
   once[old] = once[old] or vim.text.diff(
     table.concat(old, '\n') .. '\n',
     table.concat(new, '\n') .. '\n',
     { result_type = 'indices', ignore_whitespace = true }
   )
-  local hunks = once[old]
+  return once[old]
+end
+
+-- From the text `old`. One whose lines are gone keeps that text and its place there: undo, another branch, or an agent
+-- that writes the file in two steps can bring them back.
+local function follow(at, old, new, once)
+  local hunks = hunks_of(old, new, once)
   local first, there = moved(hunks, old, new, at.first + 1)
   local last, is_same = nil, true
   for row = at.first, at.last do
@@ -238,6 +243,26 @@ local function placed(one, lines, once)
     return found
   end
   return { first = first - 1, last = first - 1, from = 0, to = 0, whole = true, gone = true }
+end
+
+-- One about lines that a change removed is only looked for in the old text: the same words can be somewhere in the new
+-- one. There it stays at the line where they would be.
+local function removed(one, was, old, new, once)
+  local row = one.first
+  if was then
+    row = select(2, moved(hunks_of(old, new, once), old, new, was.first + 1))
+  end
+  row = math.min(math.max(row, 1), #new) - 1
+  return { first = row, last = row, from = 0, to = 0, whole = true, gone = true, quote = one.quote }
+end
+
+-- In the old text, where nobody changes a line. nil: it is about the new one.
+local function in_old(one, lines, once)
+  local count = select(2, one.quote:gsub('\n', ''))
+  local at = one.old and { first = one.old, last = one.old + count, quote = one.quote } or one
+  local found = placed(at, lines, once)
+  found.quote = one.quote
+  return not found.gone and found or nil
 end
 
 local function wrapped(text, width)
@@ -303,8 +328,8 @@ end
 local rests, said = assert(vim.uv.new_timer()), nil
 local function say()
   local says = {}
-  for _, file in pairs(files) do
-    for id, at in pairs(file.at) do
+  for buf, file in pairs(files) do
+    for id, at in pairs(vim.b[buf].kea_old and {} or file.at) do
       table.insert(says, { id, at.first + 1, at.last + 1, at.quote, at.gone or false })
     end
   end
@@ -342,7 +367,8 @@ end
 
 function look(buf)
   local is_file = api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == ''
-  local name = is_file and api.nvim_buf_get_name(buf) or ''
+  local old_of = api.nvim_buf_is_loaded(buf) and vim.b[buf].kea_old
+  local name = old_of or is_file and api.nvim_buf_get_name(buf) or ''
   if name == '' or M ~= _G.kea_editor then
     return
   end
@@ -352,14 +378,20 @@ function look(buf)
     if one.real == real then
       new = new or api.nvim_buf_get_lines(buf, 0, -1, false)
       local old = file and file.at[id]
-      if old and old.gone and not old.was then
-        old = nil
+      if old_of then
+        at[id] = in_old(one, new, once)
+      elseif one.old then
+        at[id] = removed(one, old, file and file.lines, new, once)
+      else
+        if old and old.gone and not old.was then
+          old = nil
+        end
+        local was = old and old.was or old
+        at[id] = was and follow(was, old.lines or file.lines, new, once) or placed(one, new, once)
+        local is = at[id]
+        is.quote = is.gone and (was or one).quote
+          or table.concat(api.nvim_buf_get_text(buf, is.first, is.from, is.last, is.to, {}), '\n')
       end
-      local was = old and old.was or old
-      at[id] = was and follow(was, old.lines or file.lines, new, once) or placed(one, new, once)
-      local is = at[id]
-      is.quote = is.gone and (was or one).quote
-        or table.concat(api.nvim_buf_get_text(buf, is.first, is.from, is.last, is.to, {}), '\n')
     end
   end
   if not new and not file then
@@ -376,12 +408,23 @@ function look(buf)
   end
 end
 
--- `list`: all that wait to be sent, each as its ID, file, first line, quote, last line, and text.
+M.comments_look = look
+
+-- How many wait in a repository. One inside of it is another one.
+function M.comments_in(root)
+  return vim.iter(pairs(all)):fold(0, function(count, _, one)
+    return count + (vim.fs.root(one.real, '.git') == root and 1 or 0)
+  end)
+end
+
+-- `list`: all that wait to be sent, each as its ID, file, first line, quote, last line, text, and first line in the old
+-- text.
 function M.comments(list)
   all = {}
   for _, one in ipairs(list) do
     local real = vim.uv.fs_realpath(one[2]) or one[2]
     all[one[1]] = { real = real, first = one[3], quote = one[4], last = one[5], text = one[6] }
+    all[one[1]].old = one[7] ~= vim.NIL and one[7] or nil
   end
   vim.tbl_map(look, api.nvim_list_bufs())
 end

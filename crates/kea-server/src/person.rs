@@ -29,6 +29,8 @@ pub struct Shown {
     pub file: Option<Text>,
     /// A page of the help. Its pane has the name, but nobody works on it, so an agent does not see it.
     pub is_help: bool,
+    /// Which file of a review it is, for the header.
+    pub review: Option<String>,
     pub cursor: Option<Spot>,
     pub selection: Option<Selection>,
 }

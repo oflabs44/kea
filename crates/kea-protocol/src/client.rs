@@ -118,6 +118,8 @@ pub enum PickSource {
     Diagnostics,
     /// The files that differ from the last commit of Git.
     Changed,
+    /// The same where this pane works: only those of its repository, when no folder of the project is in that one.
+    ChangedAt(PaneId),
     /// The functions, types, and the like of a project, by its language servers.
     Symbols,
     /// Those of the file that the person sees, in its order.

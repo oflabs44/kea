@@ -128,7 +128,9 @@ impl Search {
                         None => "Kea does not answer yet.".to_owned(),
                     },
                     Slow::No | Slow::Disk => match self.source {
-                        PickSource::Changed => "Git does not answer yet.".to_owned(),
+                        PickSource::Changed | PickSource::ChangedAt(_) => {
+                            "Git does not answer yet.".to_owned()
+                        }
                         PickSource::Comments => "The server does not answer yet.".to_owned(),
                         PickSource::List(_) => "The editor does not answer yet.".to_owned(),
                         PickSource::Symbols | PickSource::Outline | PickSource::Diagnostics => {
@@ -169,8 +171,12 @@ impl Search {
                     (PickSource::Diagnostics, false) => {
                         "No errors and no warnings in the open files."
                     }
-                    (PickSource::Changed, true) => "No changed file has this name.",
-                    (PickSource::Changed, false) => "Nothing changed since the last commit.",
+                    (PickSource::Changed | PickSource::ChangedAt(_), true) => {
+                        "No changed file has this name."
+                    }
+                    (PickSource::Changed | PickSource::ChangedAt(_), false) => {
+                        "Nothing changed since the last commit."
+                    }
                     (PickSource::Comments, true) => "No comment has these letters.",
                     (PickSource::Comments, false) => "Nobody wrote a comment yet.",
                     (PickSource::List(_), true) => "Nothing in the list has these letters.",
@@ -375,7 +381,7 @@ impl Search {
             );
         if self.picked().is_some_and(|row| self.at_of(row).is_none()) {
             let why = match self.source {
-                PickSource::Changed => "This file is deleted.",
+                PickSource::Changed | PickSource::ChangedAt(_) => "This file is deleted.",
                 _ => "This line names no file.",
             };
             let why = text(why).font(theme.font).color(rgb(theme.quiet));
