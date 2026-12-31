@@ -10,10 +10,13 @@ local marks = api.nvim_create_namespace('kea_review')
 -- the person saw), and `files`, each with its `path`, its `kind` (`new`, `changed`, `deleted`), and `old`, its text from
 -- before, with the `id` that Git has for it. No `old`: it is no text, or too long.
 kept.reviews = kept.reviews or {}
--- By path: the `text` that the person saw last, and the `id` of the old one then. An empty text: they saw that it is
--- deleted. From then on, only what is different from that text is new, as long as the old one is the same: a merge can
--- bring changes of others, which are not to look like those of the agent.
+-- By path, the first one first: the `text` that the person saw last, for each `id` of an old text that it was compared with.
+-- An empty text: they saw that it is deleted. From then on, only what is different from that text is new. It says nothing
+-- of another old text: who saw what is not committed did not see the branch, and a merge can bring changes of others,
+-- which are not to look like those of the agent.
 kept.saw = kept.saw or {}
+-- So many old texts of a file.
+local MOST = 20
 
 -- Without a look, a line would not arrive at all. The window has its own for each (`look.rs`).
 local function names()
@@ -56,16 +59,34 @@ local function now_of(file)
   return plain(text)
 end
 
--- What the person saw of a file. One file on the disk for each, named by its path: the ID, and then the text.
+local function saw_of(file)
+  for _, saw in ipairs(kept.saw[file.path] or {}) do
+    if saw.id == file.id then
+      return saw.text
+    end
+  end
+end
+
+-- One file on the disk for each file, named by its path.
 local function saw_in(review, file)
   return ('%s/%s'):format(review.folder, vim.fn.sha256(file.path))
 end
 local function remember(review, file)
-  local saw = { id = file.id, text = now_of(file) }
-  kept.saw[file.path] = saw
+  local all, now = kept.saw[file.path] or {}, now_of(file)
+  for _, saw in ipairs(all) do
+    -- Who saw what came from A to B, and then from B to C, saw all from A to C.
+    if saw.id == file.id or saw.text == file.old then
+      saw.text = now
+    end
+  end
+  if not saw_of(file) then
+    table.insert(all, { id = file.id, text = now })
+    all = vim.list_slice(all, math.max(#all - MOST, 0) + 1)
+  end
+  kept.saw[file.path] = all
   local disk = review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
   if disk then
-    disk:write(saw.id, '\n', saw.text)
+    disk:write(vim.mpack.encode(all))
     disk:close()
     os.rename(saw_in(review, file) .. '.new', saw_in(review, file))
   end
@@ -73,27 +94,24 @@ end
 local function recall(review, file)
   local disk = not kept.saw[file.path] and review.folder and io.open(saw_in(review, file), 'rb')
   if disk then
-    kept.saw[file.path] = { id = disk:read('*l') or '', text = disk:read('*a') }
+    local is_whole, all = pcall(vim.mpack.decode, disk:read('*a'))
+    kept.saw[file.path] = is_whole and type(all) == 'table' and all or nil
     disk:close()
   end
 end
 
 -- `open`: the person did not see it yet. `seen`: it is as they saw it. `again`: it changed after that.
 local function state_of(file)
-  local saw = kept.saw[file.path]
-  if saw and saw.text == now_of(file) then
-    return 'seen'
-  end
-  return saw and saw.id == file.id and 'again' or 'open'
+  local saw = saw_of(file)
+  return not saw and 'open' or saw == now_of(file) and 'seen' or 'again'
 end
 
 -- What a file is compared with now, its text, and where they differ: line and count in the old one, and in the new one.
 local function changes(file)
   local new = now_of(file)
-  local saw = kept.saw[file.path]
+  local saw = saw_of(file)
   -- One that came back is compared with what it was, and not with nothing.
-  local is_from_there = saw and saw.id == file.id and saw.text ~= '' and saw.text ~= new
-  local old = is_from_there and saw.text or file.old
+  local old = saw and saw ~= '' and saw ~= new and saw or file.old
   if not file.old then
     return '', '', {}
   end
@@ -519,8 +537,8 @@ end
 
 -- The review in this pane has these files now: each as its path, its kind, the ID of its old text, and that text. `goes`:
 -- whether the first one that the person did not see comes, `now`, `from_elsewhere` (when the pane shows a file that is not
--- in the review), or `never`.
-function M.review(pane, root, folder, files, goes)
+-- in the review), or `never`. `with`: what they are compared with, in words.
+function M.review(pane, root, folder, files, goes, with)
   local win = M.shown()[pane]
   if not win then
     return
@@ -534,17 +552,22 @@ function M.review(pane, root, folder, files, goes)
   end
   local shown, nth = shown_in(win)
   local was_gone = shown and shown.kind == 'deleted'
-  local review = { root = root, folder = folder ~= vim.NIL and folder or nil, list = was.list, files = {} }
+  local review = { root = root, folder = folder ~= vim.NIL and folder or nil, list = was.list, with = with, files = {} }
   for _, one in ipairs(files) do
-    local path, kind, id, old = unpack(one)
+    local path, kind, id, text = unpack(one)
     local file = before[path]
-    if not file or file.id ~= id or (file.old == nil) ~= (old == vim.NIL) then
-      file = { path = path, id = id, old = old ~= vim.NIL and plain(old) or nil }
+    if not file or file.id ~= id or (file.old == nil) ~= (text == vim.NIL) then
+      file = { path = path, id = id, old = text ~= vim.NIL and plain(text) or nil }
     end
     local buf = kind == 'deleted' and vim.fn.bufexists(path) == 1 and vim.fn.bufadd(path)
     -- Then the text of the person is only here, and it stays in front of them.
     file.kind = buf and M.is_unsaved(buf) and 'changed' or kind
     recall(review, file)
+    -- The agent committed a part of what they saw, and the rest is not new.
+    local old = before[path]
+    if old and old.id ~= id and was.with == with and saw_of(old) == now_of(file) then
+      remember(review, file)
+    end
     table.insert(review.files, file)
     shown = shown and shown.path ~= path and shown or nil
   end

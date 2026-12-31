@@ -556,6 +556,47 @@ fn what_the_person_saw_stays_after_a_restart() {
     });
 }
 
+#[test]
+fn a_file_is_seen_only_as_it_was_compared() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        git(&tax, &["commit", "-qam", "c"]);
+        let cart = fs::read_to_string(tax.join("cart")).unwrap();
+        let cart = cart.replace("one\n", "ONE\n").replace("nine\n", "NINE\n");
+        fs::write(tax.join("cart"), &cart).unwrap();
+        let works = agent(&editors, "tax", &tax);
+        let since = |commit| {
+            let words = ["editor", "review", &works, "--since", commit];
+            editors.home.call(&words)["pane"].to_string()
+        };
+        let pane = &since("HEAD");
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        let next = &["]", "c"];
+        to(&[], "cart  1 of 2", 1);
+        to(next, "cart  1 of 2", 10);
+        to(next, "new  2 of 2, new", 1);
+        to(&["[", "f"], "cart  1 of 2, seen", 1);
+
+        // They saw only the last part of the branch.
+        since("main");
+        to(&["]", "f"], "cart  2 of 4", 1);
+        to(next, "cart  2 of 4", 4);
+
+        // A part of what they saw is committed now, and the text is the same.
+        since("HEAD");
+        let half = cart.replace("NINE\n", "nine\n");
+        fs::write(tax.join("cart"), half).unwrap();
+        git(&tax, &["add", "cart"]);
+        fs::write(tax.join("cart"), &cart).unwrap();
+        git(&tax, &["commit", "-qm", "half"]);
+        eventually("the rest is still seen", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            all.to_string().contains("\"cart +1 −1 Seen\"")
+        });
+    });
+}
+
 /// Claude Code makes its worktrees there.
 #[test]
 fn a_worktree_in_the_folder_of_the_project_is_its_own() {

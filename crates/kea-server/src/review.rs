@@ -110,7 +110,7 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
         }
     };
     let count = files.len() as u64;
-    let asks = for_neovim(&core, pane, &root, files, goes).await;
+    let asks = for_neovim(&core, pane, &root, files, goes, &with).await;
     let reviews = Reviews { root: name, with };
     let tab = core.act(|draft| draft.model.show_review(pane, reviews.clone()))?;
     let (_, editor) = commands::the_editor_of(&core, &PaneRef::Id(pane)).await?;
@@ -131,6 +131,7 @@ async fn for_neovim(
     root: &Path,
     files: BTreeMap<PathBuf, Changed>,
     goes: Goes,
+    with: &ComparedWith,
 ) -> Vec<Value> {
     let name = |file: &Path| path(Text::from(file.as_os_str().to_owned()));
     let (profile, of) = (core.starter.folder.clone(), root.to_owned());
@@ -151,7 +152,16 @@ async fn for_neovim(
         seen.flatten().map_or(Value::Nil, |seen| name(&seen)),
         files.collect(),
         goes.into(),
+        words(with).into(),
     ]
+}
+
+/// Another one for each comparison.
+fn words(with: &ComparedWith) -> String {
+    match with {
+        ComparedWith::Main => "main".to_owned(),
+        ComparedWith::Since(name) => format!("since {name}"),
+    }
 }
 
 /// The folder where Neovim writes down what the person saw in this worktree. It is Kea's own, because a review changes
@@ -189,7 +199,7 @@ pub async fn follow(core: Arc<Core>, nvim: Nvim, pane: PaneId, reviews: Reviews)
             && !known.as_ref().is_some_and(|known| known.is_like(&now))
             && let Ok(files) = changed::texts(&now).await
         {
-            let asks = for_neovim(&core, pane, &root, files, Goes::Never).await;
+            let asks = for_neovim(&core, pane, &root, files, Goes::Never, &reviews.with).await;
             nvim.tell("nvim_exec_lua", nvim::lua("review", asks));
             known = Some(now);
         }
