@@ -896,8 +896,18 @@ impl Talk<'_> {
         }
     }
 
-    /// The worker drops the output before it, and says nothing.
+    /// The worker drops the output before it, and says nothing. A report of how the program goes on can be in there, so
+    /// that is on disk first: the next server could not read it again.
     async fn keep(&mut self, kept: Kept) -> Result<(), End> {
+        if !self.task.core.resumes.is_settled() {
+            // Not here: what somebody types must not wait for a disk.
+            let (core, link) = (self.task.core.clone(), self.task.link.clone());
+            tokio::spawn(async move {
+                core.resumes.settled().await;
+                link.keep(kept);
+            });
+            return Ok(());
+        }
         let state = State {
             program: kept.program,
             at: kept.at,

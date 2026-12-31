@@ -314,6 +314,21 @@ impl Resumes {
         result
     }
 
+    fn revision(&self) -> u64 {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    /// Whether everything until now is on disk or cannot be written.
+    pub fn is_settled(&self) -> bool {
+        let revision = self.revision();
+        self.saver.progress.borrow().tried >= revision
+    }
+
+    /// Waits until it is so.
+    pub async fn settled(&self) {
+        self.saver.tried(self.revision()).await;
+    }
+
     pub fn put(&self, ProgramId(program): ProgramId, kept: Kept) {
         self.change(|all| all.insert(program, kept));
     }
@@ -731,6 +746,8 @@ async fn bring_agents(core: Arc<Core>, agents: Vec<(PaneId, ProgramId, Again)>) 
 
 /// Whether it started.
 async fn bring(core: Arc<Core>, pane: PaneId, program: ProgramId, again: Again) -> bool {
+    // That it waits is on disk first: a server that ends in the middle leaves the rest to the next one.
+    core.resumes.settled().await;
     // Somebody can have closed the pane, or started something there.
     let waits = || {
         let over = core.look(|model| model.over_in(pane));
