@@ -278,11 +278,28 @@ fn a_comment_on_a_removed_line_goes_to_the_agent_of_the_worktree() {
         mine() == json!([9, "same", 9, "lines_gone"])
     });
 
+    // The Neovim of an older Kea goes on after an update, and its old texts have only these names.
+    let comment = || {
+        let all = home.run(&["comment", "list", "--from", pane]);
+        let all = all["comments"].as_array().unwrap().clone();
+        all.into_iter().find(|one| one["text"] == "Which four?")
+    };
+    editors.press(pane, &["6", "G"]);
+    home.run(&["comment", "add", "Which four?", "--pane", pane]);
+    goes(&editors, pane, &["g", "o"], "cart  2 of 4, old text", 5);
+    goes(&editors, pane, &["g", "o"], "cart  2 of 4", 6);
+    editors.lua(pane, "(function() for _, b in ipairs(vim.api.nvim_list_bufs()) do for name in pairs(vim.fn.getbufvar(b, '')) do if name:find('^kea_') and name ~= 'kea_old' and name ~= 'kea_side' then vim.api.nvim_buf_del_var(b, name) end end end return '' end)()");
+    fs::write(tax.join("cart"), format!("new\nzero\n{cart}")).unwrap();
+    eventually("it is at its line of today", || {
+        comment().is_some_and(|one| one["first"] == 7)
+    });
+    home.run(&["comment", "remove", &comment().unwrap()["id"].to_string()]);
+
     let (asked, sent) = asks(home, "comment.send", pane, &["--row", "1"]);
     let first = &asked["rows"][0];
     assert_eq!(first["text"], "tax", "{asked}");
     let says = first["preview"].as_str().unwrap();
-    let wanted = "1. cart:9 (these lines are deleted now)\n   > same\n   Why is it gone?\n";
+    let wanted = "1. cart:10 (these lines are deleted now)\n   > same\n   Why is it gone?\n";
     assert!(
         says.contains(wanted) && !says.contains("other folder"),
         "{says}"
