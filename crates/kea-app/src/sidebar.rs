@@ -1612,7 +1612,11 @@ impl Row<'_> {
     /// The second line: its computer, from `left` on, where the name begins.
     fn computer(&self, left: f32, theme: &Theme) -> Option<El> {
         let line = row().absolute(left, TWO - SECOND - 6.0);
-        let line = line.size(WIDTH - 2.0 * SIDE - left - 12.0, SECOND);
+        let after = match self.with.is_empty() {
+            true => 12.0,
+            false => 12.0 + STATE + STEP + OTHERS + STEP,
+        };
+        let line = line.size(WIDTH - 2.0 * SIDE - left - after, SECOND);
         if let Some(main) = &self.shares {
             let sign = Sign::Panes.small(theme);
             let name = named(&format!("beside {main}"), theme.font, theme.quiet);
