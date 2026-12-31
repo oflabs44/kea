@@ -2484,21 +2484,28 @@ fn such_a_window_asks_of_a_folder_that_a_local_project_has_around_it() {
 }
 
 /// As with a network drive that is gone. A mount that never answers needs rights that not every computer gives, so here
-/// the disk has very much to do: each folder above a file that is not there leads through all the links again.
+/// the disk has very much to do: each folder above a path that is not there leads through all the links again.
 #[test]
 fn a_slow_disk_stops_only_the_command_of_such_a_window_that_names_a_file_there() {
     let home = Home::new();
     let server = home.serve();
     let _cloud = with_shop(&home);
     home.call(&["project", "new", "secret", "--local"]);
+    // A path through many links, to something that is not there. The numbers fit a Mac, which takes 1023 bytes in a
+    // link and 1024 in a path. One such path does not take long enough there, so folders of a project have them too.
     let slow = home.path.join("slow");
     fs::create_dir_all(slow.join("a")).unwrap();
-    for link in 0..12 {
-        let to = format!("{}{}", "a/../".repeat(780), link + 1);
+    for link in 0..31 {
+        let to = format!("{}{}", "a/../".repeat(100), link + 1);
         std::os::unix::fs::symlink(to, slow.join(link.to_string())).unwrap();
     }
-    fs::create_dir(slow.join("12")).unwrap();
-    let file = slow.join("0/gone").join("x/".repeat(1800));
+    fs::create_dir(slow.join("31")).unwrap();
+    let gone = |name: &str| slow.join("0").join(name).join("x/".repeat(200));
+    for folder in 0..8 {
+        let folder = gone(&format!("gone{folder}"));
+        home.call(&["folder", "add", "secret", folder.to_str().unwrap()]);
+    }
+    let file = gone("file");
     let mut window = server.client();
     window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
     window.changed();
