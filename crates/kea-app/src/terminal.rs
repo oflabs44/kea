@@ -337,6 +337,14 @@ impl Terminal {
         );
     }
 
+    /// Ctrl+U this many times, in one write. An agent deletes one row of its prompt with one, and the break
+    /// before that row with the next. A shell needs one for its line.
+    pub fn empty(&mut self, times: usize, is_showing: bool) {
+        let ctrl_u: kea_term::Key = "ctrl+u".parse().expect("the name of a key");
+        let keys = vec![ctrl_u; times];
+        self.input(Box::new(move |screen| screen.press(&keys)), is_showing);
+    }
+
     fn input(&mut self, input: Encode, is_showing: bool) {
         let mut shown = self.pane.shown();
         // One types at the end, so it has to show.

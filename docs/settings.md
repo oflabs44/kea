@@ -153,6 +153,8 @@ active = "#2f6b78"
 
 `~/.config/kea-<profile>/keys.toml` has all keys of the window. Kea writes it once, and then it is yours. A change works about a second after you save it, and the sidebar names the line of what is wrong. In your own file from before, add `"N" = "panel.notifications"` for the list of notifications.
 
+**To empty the prompt of an agent,** press Cmd+Backspace on a Mac, or Ctrl+Shift+Backspace on Linux. This key is not in `keys.toml`, as copy and paste are not. It removes what is before the cursor: all of the prompt, also with several lines, when the cursor is at its end. In a terminal without an agent, it sends one Ctrl+U, which empties the line of a shell. A key of yours in `keys.toml` goes first.
+
 **What a key can do,** after the leader (`[leader_map]`) or at once (`[shortcuts]`):
 
 ```toml
