@@ -853,8 +853,9 @@ impl Window {
             while let Ok((target, is)) = self.machines[at.0].link.links.try_recv() {
                 let is_shown = self.at().is_some_and(|tab| tab.machine == at);
                 match is {
+                    // An address comes without `is`. With one it is a file, whatever its name looks like.
                     _ if at != HERE
-                        && !is_address(&target)
+                        && !(is.is_none() && is_address(&target))
                         && !(is == Some(LinkIs::Image) && is_shown) =>
                     {
                         self.complain(&is_on(&self.machines[at.0].name), tx.clock());
