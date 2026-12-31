@@ -825,7 +825,10 @@ fn a_project_is_archived_on_each_computer_and_comes_back_with_all_it_had() {
             .collect();
         assert_eq!(names, ["last", "shop"]);
         assert_eq!(read(home)["thread"][0]["text"], "Half of them");
-        assert_eq!(home.call(&["cloud", "show"])["waits"], json!([]));
+        // The one that started again can still be on its way to the account.
+        eventually("nothing waits", || {
+            home.call(&["cloud", "show"])["waits"] == json!([])
+        });
     }
     assert!(has_talk());
     assert!(has_notes());
