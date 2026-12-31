@@ -1344,7 +1344,17 @@ pub struct Editor {
     /// The file is a page of the help.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub help: bool,
+    /// The file is one of a review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Box<Review>>,
     pub window: Window,
+}
+
+/// Which file of a review an editor shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    /// For the header: its name from the root on, and which one it is, such as `src/cart.ts  3 of 8`.
+    pub says: String,
 }
 
 // ---- What agents see of an editor ----

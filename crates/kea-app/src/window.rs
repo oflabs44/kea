@@ -1690,7 +1690,17 @@ impl Window {
             (Some(question), _) => vec![Says::Words(question)],
             (None, Some(agent)) if agent.status == ProgramStatus::Error => vec![Says::Failed],
             (None, Some(_)) => Vec::new(),
-            (None, None) => running.and_then(Running::says).unwrap_or_default(),
+            (None, None) => {
+                let shown = focus.and_then(|pane| self.shown_pane(pane));
+                let review = match shown.map(|pane| &pane.content) {
+                    Some(Content::Editor(editor)) => {
+                        editor.review.as_ref().map(|review| review.says.clone())
+                    }
+                    _ => None,
+                };
+                let says = running.and_then(Running::says).unwrap_or_default();
+                review.map(Says::Words).into_iter().chain(says).collect()
+            }
         }
     }
 
@@ -4236,6 +4246,12 @@ impl Window {
                         args.insert("off".to_owned(), json!(true));
                     }
                     drop(self.call("pane.orchestrator", pane.machine, focus, args));
+                }
+            }
+            Action::Review => {
+                if let Some(pane) = focus {
+                    let answer = self.call("editor.review", pane.machine, focus, about(pane.id));
+                    self.wait(To::NewTab, pane.machine, answer, tx);
                 }
             }
             Action::Setup => {

@@ -11,8 +11,10 @@ use kea_nvim::Value;
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, Selected, Status, TabId, WorkerId,
+    Comment, CommentId, CommentState, Content, Holds, PaneId, ProjectId, Selected, Status, TabId,
+    WorkerId,
 };
+use kea_protocol::text::Text;
 
 use crate::commands;
 use crate::core::Core;
@@ -264,6 +266,23 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
         return refuse(Reason::NoEditor, "no editor with a file is open");
     };
     let (pane, editor) = commands::the_editor_of(&core, &pane).await?;
+    // The old text of a file in a review is no file, and its lines can be gone.
+    let old = editor.asks_only("old_place", vec![pane.0.into()]).await?;
+    if let Some([file, first, last, quote, is_gone]) = old.as_array().map(Vec::as_slice)
+        && let (Some(file), Some(first), Some(last)) = (text(file), first.as_u64(), last.as_u64())
+    {
+        let state = match is_gone.as_bool() {
+            Some(true) => CommentState::LinesGone,
+            _ => CommentState::Open,
+        };
+        let place = (
+            Text::Utf8(file),
+            first,
+            last,
+            text(quote).unwrap_or_default(),
+        );
+        return keep(&core, pane, place, says, state);
+    }
     let view = editor.see(pane).await?;
     let Holds::File { file } = view.holds else {
         return refuse(
@@ -293,6 +312,22 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
             (line, line, read.map_or(String::new(), |read| read.text))
         }
     };
+    keep(
+        &core,
+        pane,
+        (file, first, last, quote),
+        says,
+        CommentState::Open,
+    )
+}
+
+fn keep(
+    core: &Arc<Core>,
+    pane: PaneId,
+    (file, first, last, quote): (Text, u64, u64, String),
+    says: String,
+    state: CommentState,
+) -> Result<Answer<Added>, Refusal> {
     let quote = shortened(quote.trim_end_matches('\n').to_owned());
     let comment = core.act(|draft| {
         let id = draft.model.id();
@@ -309,7 +344,7 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
             last,
             quote,
             text: says,
-            state: CommentState::Open,
+            state,
         });
         Ok(id)
     })?;
@@ -465,7 +500,14 @@ async fn send(
                 agents.push((agent.project != project, folder, agent, program));
             }
         }
-        let sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
+        let mut sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
+        // In a review, those of its repository: another agent can work in another worktree.
+        if let Content::Editor(editor) = &model.look(at)?.0.content
+            && let (Some(_), Some(root)) = (&editor.review, &editor.root)
+        {
+            let root = crate::pick::path(root);
+            sent.retain(|one| crate::pick::path(&one.file).starts_with(&root));
+        }
         Ok::<_, Refusal>((at, project, sent, agents, model.agent_meant()))
     })?;
     if sent.is_empty() || agents.is_empty() {
@@ -475,7 +517,13 @@ async fn send(
         };
         return refuse(Reason::InvalidParams, why);
     }
-    agents.sort_by_key(|(is_far, _, one, _)| (Some(one.status.pane) != meant, *is_far));
+    // Whoever works in the repository of the lines made the change.
+    let file = crate::pick::path(&sent[0].file);
+    let root = (file.ancestors().skip(1)).find(|root| root.join(".git").exists());
+    agents.sort_by_key(|(is_far, folder, one, _)| {
+        let is_there = root.is_some_and(|root| folder.starts_with(root));
+        (!is_there, Some(one.status.pane) != meant, *is_far)
+    });
     let (mut rows, mut texts) = (Vec::new(), Vec::new());
     for (_, folder, agent, _) in &agents {
         let text = message(&core, &sent, is_fault, folder).await;

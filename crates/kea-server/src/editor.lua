@@ -196,7 +196,10 @@ local function tell()
     local cursor, is_help = spot(buf, at[2], at[3]), vim.bo[buf].buftype == 'help'
     table.insert(
       panes,
-      { pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help }
+      {
+        pane, win, name_of(win), size[1], size[2], told[pane], (selection(win)) or vim.NIL, cursor, is_help,
+        M.review_says and M.review_says(pane, buf) or vim.NIL,
+      }
     )
   end
   -- Between two servers nobody listens.
@@ -222,6 +225,8 @@ local function tell_soon()
     tell()
   end)
 end
+
+M.tell_again = tell_soon
 
 local group = api.nvim_create_augroup('kea_editor', { clear = true })
 api.nvim_create_autocmd('WinEnter', {

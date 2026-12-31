@@ -53,6 +53,7 @@ mod remote_control;
 mod removal;
 mod restart;
 mod resume;
+mod review;
 mod servers;
 mod setup;
 mod shell;

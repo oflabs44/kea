@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use kea_protocol::state::{PaneId, Seen, Selection, Spot};
+use kea_protocol::state::{PaneId, Review, Seen, Selection, Spot};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,8 @@ pub struct Shown {
     pub file: Option<Text>,
     /// A page of the help. Its pane has the name, but nobody works on it, so an agent does not see it.
     pub is_help: bool,
+    /// Which file of a review it is.
+    pub review: Option<Box<Review>>,
     pub cursor: Option<Spot>,
     pub selection: Option<Selection>,
 }

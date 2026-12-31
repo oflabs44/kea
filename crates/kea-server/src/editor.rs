@@ -55,6 +55,7 @@ const PAGE: &str = include_str!("page.lua");
 /// The finer colours that a person can get.
 const FINER: &str = include_str!("colours.lua");
 const COMMENTS: &str = include_str!("comments.lua");
+const REVIEW: &str = include_str!("review.lua");
 /// Whether the window is light.
 const BACKGROUND: &str = include_str!("background.lua");
 /// Kea's defaults, which run before the setup of the person.
@@ -786,7 +787,7 @@ impl Editor {
             let code = vec![code.into(), Value::Array(vec![])];
             nvim.send("nvim_exec_lua", code).await?;
         }
-        for code in [COMMENTS, PAGE, FINER] {
+        for code in [COMMENTS, PAGE, FINER, REVIEW] {
             let code = vec![code.into(), Value::Array(vec![channel.into()])];
             nvim.send("nvim_exec_lua", code).await?;
         }
@@ -944,6 +945,7 @@ impl Editor {
                 let person = person::Shown {
                     file,
                     is_help: shown.is_help,
+                    review: shown.review,
                     cursor: shown.cursor,
                     selection: shown.selection,
                 };
@@ -2334,6 +2336,8 @@ struct Shown {
     selection: Option<Selection>,
     cursor: Option<Spot>,
     is_help: bool,
+    /// Which file of a review it is.
+    review: Option<Box<state::Review>>,
 }
 
 fn shown(nvim: &Nvim) -> Vec<Shown> {
@@ -2356,6 +2360,7 @@ fn shown(nvim: &Nvim) -> Vec<Shown> {
             selection: entry.get(6).and_then(selection),
             cursor: entry.get(7).and_then(spot),
             is_help: entry.get(8).and_then(Value::as_bool) == Some(true),
+            review: (entry.get(9).and_then(text)).map(|says| Box::new(state::Review { says })),
         })
     };
     panes.into_iter().flatten().filter_map(read).collect()

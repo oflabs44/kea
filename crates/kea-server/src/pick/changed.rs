@@ -58,10 +58,116 @@ pub async fn branch(env: &Environment, root: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
-async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>, Refusal> {
+/// All that is different in this repository since a commit, with what is not committed, and that commit. Without
+/// `from`: since the branch left the main one.
+pub async fn since(
+    git: &Path,
+    env: &Environment,
+    root: &Path,
+    from: Option<&str>,
+) -> Result<(String, BTreeMap<PathBuf, &'static str>), Refusal> {
+    let all = async {
+        let off = off(git, env, root).await?;
+        let asks = async |words: &[&str]| {
+            let out = run(git, env, root, words, &off).await?;
+            Ok::<_, Refusal>((out.status.success(), out.stdout))
+        };
+        let commit = async |name: &str| {
+            let name = format!("{name}^{{commit}}");
+            let words = [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &name,
+            ];
+            let (is_there, said) = asks(&words).await?;
+            let said = String::from_utf8_lossy(&said).trim().to_owned();
+            Ok::<_, Refusal>(is_there.then_some(said))
+        };
+        let base = match from {
+            Some(from) => match commit(from).await? {
+                Some(base) => base,
+                None => return refuse(Reason::InvalidParams, "Git knows no such commit"),
+            },
+            None => {
+                let mut main = None;
+                for name in [
+                    "refs/remotes/origin/HEAD",
+                    "refs/heads/main",
+                    "refs/heads/master",
+                    "HEAD",
+                ] {
+                    main = match main {
+                        None => commit(name).await?,
+                        found => found,
+                    };
+                }
+                let Some(main) = main else {
+                    return refuse(Reason::Folder, "this repository has no commit yet");
+                };
+                let (is_there, said) = asks(&["merge-base", "HEAD", &main]).await?;
+                match is_there {
+                    true => String::from_utf8_lossy(&said).trim().to_owned(),
+                    false => {
+                        return refuse(
+                            Reason::Folder,
+                            "this branch has nothing in common with the main one",
+                        );
+                    }
+                }
+            }
+        };
+        let words = [
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=dirty",
+            &base,
+            "--",
+        ];
+        let (is_done, said) = asks(&words).await?;
+        let (is_listed, others) =
+            asks(&["ls-files", "--others", "--exclude-standard", "-z"]).await?;
+        if !is_done || !is_listed {
+            return refuse(Reason::System, "Git does not say what changed");
+        }
+        let place = |name: &[u8]| root.join(OsStr::from_bytes(name));
+        let mut found = BTreeMap::new();
+        let said: Vec<_> = said.split(|byte| *byte == 0).collect();
+        for one in said.as_chunks::<2>().0 {
+            let kind = match one[0] {
+                b"A" => "new",
+                b"D" => "deleted",
+                _ => "changed",
+            };
+            found.insert(place(one[1]), kind);
+        }
+        for name in others
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+        {
+            found.entry(place(name)).or_insert("new");
+        }
+        Ok((base, found))
+    };
+    match timeout(TIME, all).await {
+        Ok(found) => found,
+        Err(_) => refuse(Reason::NoAnswer, "Git does not answer"),
+    }
+}
+
+/// Settings with which Git starts no program that the repository names.
+async fn off(
+    git: &Path,
+    env: &Environment,
+    folder: &Path,
+) -> Result<Vec<(OsString, &'static str)>, Refusal> {
     // A file system monitor and a hook are programs, and so is a filter. Also one of the person's own setup: that of
     // Git LFS runs what the repository names. Without it, a file of LFS can count as changed when only its time is new.
-    let mut off: Vec<(OsString, &str)> = vec![
+    let mut off: Vec<(OsString, &'static str)> = vec![
         ("core.fsmonitor".into(), "false"),
         ("core.hooksPath".into(), "/dev/null"),
     ];
@@ -83,6 +189,11 @@ async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>,
         };
         off.push((OsStr::from_bytes(name).to_owned(), is));
     }
+    Ok(off)
+}
+
+async fn status(git: &Path, env: &Environment, folder: &Path) -> Result<Vec<u8>, Refusal> {
+    let off = off(git, env, folder).await?;
     let words = [
         "status",
         "--porcelain=v1",

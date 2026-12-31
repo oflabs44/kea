@@ -9,6 +9,8 @@ pub enum Action {
     Split(Direction),
     Focus(Direction),
     Close,
+    /// What the agent of this pane changed.
+    Review,
     /// Closes the tab for good. When something runs in it, the window asks.
     CloseTab,
     /// The same for the project, with all in it.
@@ -164,6 +166,7 @@ pub const COMMANDS: &[Command] = &[
         "Mention the selection to the agent",
         Action::Mention,
     ),
+    command("editor.review", "Review what changed here", Action::Review),
     command(
         "editor.page",
         "Read as a page, or see the source",

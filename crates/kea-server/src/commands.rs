@@ -64,7 +64,7 @@ use crate::streams::{Source, Stream};
 use crate::{
     archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
     guests, messages, notify, opening, orchestrator, plugin, questions, remote_control, removal,
-    servers, setup, shell, tasks,
+    review, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -348,6 +348,7 @@ pub fn all() -> Registry {
     conversations::add(&mut all);
     questions::add(&mut all);
     comments::add(&mut all);
+    review::add(&mut all);
     messages::add(&mut all);
     opening::add(&mut all);
     dropped::add(&mut all);
@@ -3969,6 +3970,33 @@ pub async fn edit_beside(
     let NewPane { pane } = edit(core.clone(), args).await?.result;
     let tab = core.look(|model| model.tab_of(pane).map(|(project, at)| project.tabs[at].id));
     Ok((pane, tab.ok()))
+}
+
+/// A tab for a review, with a Neovim for this repository.
+pub async fn open_review(
+    core: Arc<Core>,
+    beside: PaneId,
+    root: Text,
+    file: Text,
+) -> Result<(TabId, PaneId), Refusal> {
+    let opening = OpenEditor {
+        goes_to: GoesTo::NewTab,
+        root: Some(root),
+        file,
+        at: Some((1, 1)),
+        name: None,
+        direction: Direction::Right,
+        shows: None,
+    };
+    let pane = open_editor(core.clone(), beside, opening)
+        .await?
+        .result
+        .pane;
+    core.act(|draft| {
+        let tab = draft.model.tab_of(pane).map(|(p, at)| p.tabs[at].id)?;
+        draft.model.tab(tab)?.name = Some("Review".to_owned());
+        Ok((tab, pane))
+    })
 }
 
 /// A new pane with an editor.

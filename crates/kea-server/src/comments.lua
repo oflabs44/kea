@@ -303,8 +303,9 @@ end
 local rests, said = assert(vim.uv.new_timer()), nil
 local function say()
   local says = {}
-  for _, file in pairs(files) do
-    for id, at in pairs(file.at) do
+  for buf, file in pairs(files) do
+    -- The old text of a file has no lines that somebody can change.
+    for id, at in pairs(vim.b[buf].kea_old and {} or file.at) do
       table.insert(says, { id, at.first + 1, at.last + 1, at.quote, at.gone or false })
     end
   end
@@ -342,7 +343,7 @@ end
 
 function look(buf)
   local is_file = api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == ''
-  local name = is_file and api.nvim_buf_get_name(buf) or ''
+  local name = is_file and api.nvim_buf_get_name(buf) or vim.b[buf].kea_old or ''
   if name == '' or M ~= _G.kea_editor then
     return
   end
@@ -356,11 +357,18 @@ function look(buf)
         old = nil
       end
       local was = old and old.was or old
-      at[id] = was and follow(was, old.lines or file.lines, new, once) or placed(one, new, once)
+      local is_old = vim.b[buf].kea_old ~= nil
+      at[id] = was and not is_old and follow(was, old.lines or file.lines, new, once) or placed(one, new, once)
       local is = at[id]
+      if is_old and is.gone then
+        -- It is about the new text.
+        at[id] = nil
+        goto next
+      end
       is.quote = is.gone and (was or one).quote
         or table.concat(api.nvim_buf_get_text(buf, is.first, is.from, is.last, is.to, {}), '\n')
     end
+    ::next::
   end
   if not new and not file then
     return
@@ -374,6 +382,15 @@ function look(buf)
   else
     files[buf] = nil
   end
+end
+
+M.comments_again = look
+
+-- How many wait in a folder.
+function M.comments_waiting(root)
+  return vim.iter(pairs(all)):fold(0, function(count, _, one)
+    return count + (vim.startswith(one.real, root .. '/') and 1 or 0)
+  end)
 end
 
 -- `list`: all that wait to be sent, each as its ID, file, first line, quote, last line, and text.
