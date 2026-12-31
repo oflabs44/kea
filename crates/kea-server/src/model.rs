@@ -13,10 +13,11 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FarProject,
-    FooterWord, HiddenPane, Label, Layout, Life, Pane, PaneId, PaneStatus, Part, PluginView,
-    Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Stage, Status, Tab,
-    TabId, Task, Terminal, View, Was, Who, Window, Worker, WorkerId, WorkerState,
+    After, Agent, AgentRole, Axis, ComparedWith, Computer, Content, Context, Direction, Editor,
+    FarProject, FooterWord, HiddenPane, Label, Layout, Life, Pane, PaneId, PaneStatus, Part,
+    PluginView, Project, ProjectId, ProjectKey, Reported, Reviews, ScreenState, Section, Seen,
+    Stage, Status, Tab, TabId, Task, Terminal, View, Was, Who, Window, Worker, WorkerId,
+    WorkerState,
 };
 use kea_protocol::text::Text;
 use kea_protocol::worker::{Exit, Kind, Listed, Program, ProgramId, ProgramState};
@@ -965,6 +966,29 @@ impl Model {
             .cloned())
     }
 
+    /// The pane with the review of this worktree, in the project of `beside`, also a hidden one.
+    pub fn review_of(&self, beside: PaneId, root: &Text) -> Option<(PaneId, ComparedWith)> {
+        let mut panes = self.panes_in(self.find(beside).ok()?.0.project());
+        panes.find_map(|pane| match &pane.content {
+            Content::Editor(Editor {
+                reviews: Some(reviews),
+                state: Life::Running { .. } | Life::Restarting { .. } | Life::StartingAgain,
+                ..
+            }) if reviews.root == *root => Some((pane.id, reviews.with.clone())),
+            _ => None,
+        })
+    }
+
+    /// The pane is for this review now, and has the keys in its tab. A hidden one comes back into a tab. Gives the tab.
+    pub fn show_review(&mut self, pane: PaneId, reviews: Reviews) -> Result<TabId, Refusal> {
+        if self.is_shown(pane).is_err() {
+            self.show(pane, None)?;
+        }
+        self.change_editor(pane, |editor| editor.reviews = Some(reviews));
+        self.focus(pane)?;
+        self.tab_of(pane).map(|(project, at)| project.tabs[at].id)
+    }
+
     /// Where a file opens that needs no pane of its own, for somebody in this pane. `root`: the folder of the
     /// project that the file is in, because its Neovim is the one of that folder.
     pub fn place_for(&self, id: PaneId, root: Option<&Text>) -> Result<GoesTo, Refusal> {
@@ -1036,6 +1060,7 @@ impl Model {
                 unsaved: false,
                 help: false,
                 review: None,
+                reviews: None,
                 window,
                 ..like
             },
@@ -1048,6 +1073,7 @@ impl Model {
                 unsaved: false,
                 help: false,
                 review: None,
+                reviews: None,
                 window,
             },
         };

@@ -3149,7 +3149,7 @@ fn without_paths(pane: &mut Pane) {
     if let Content::Editor(editor) = &mut pane.content {
         (editor.file, editor.root) = (none(), None);
         // It has the name of the file.
-        editor.review = None;
+        (editor.review, editor.reviews) = (None, None);
     }
 }
 
@@ -3977,7 +3977,7 @@ pub async fn edit_in_tab(
     beside: PaneId,
     file: Text,
     name: &str,
-) -> Result<(TabId, PaneId), Refusal> {
+) -> Result<PaneId, Refusal> {
     let folders = core.look(|model| model.folders_of(beside))?;
     let opening = OpenEditor {
         goes_to: GoesTo::NewTab,
@@ -3992,7 +3992,7 @@ pub async fn edit_in_tab(
     core.act(|draft| {
         let tab = draft.model.tab_of(pane).map(|(p, at)| p.tabs[at].id)?;
         draft.model.tab(tab)?.name = Some(name.to_owned());
-        Ok((tab, pane))
+        Ok(pane)
     })
 }
 

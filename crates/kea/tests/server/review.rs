@@ -215,6 +215,7 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
             .call(&["editor", "review", &works, "--since", "HEAD"]);
         let pane = &again["pane"].to_string();
         // It is as before the agent went on, and so not as the person saw it.
+        assert_eq!(pane, &opened["pane"].to_string());
         goes(&editors, pane, &[], "cart  2 of 4", 7);
         goes(&editors, pane, next, "logo  3 of 4, new", 1);
         goes(&editors, pane, next, "logo  3 of 4, new, seen", 1);
@@ -433,19 +434,266 @@ fn a_deleted_file_that_comes_back_shows_its_text() {
         assert_eq!(text(), "a\nb");
 
         // Also while it is on the screen.
+        to(&["g", "o"], "gone  3 of 4", 2);
         fs::remove_file(tax.join("gone")).unwrap();
+        to(&[], "gone  3 of 4, deleted, seen", 2);
+        fs::write(tax.join("gone"), "a\nb\nc\n").unwrap();
+        to(&[], "gone  3 of 4", 3);
+    });
+}
+
+#[test]
+fn files_come_into_an_open_review_and_it_has_one_tab() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let home = &editors.home;
+        let tax = worktree(&editors);
+        fs::write(tax.join(".gitignore"), "out\n").unwrap();
+        fs::create_dir(tax.join("out")).unwrap();
+        let works = agent(&editors, "tax", &tax);
+        let opened = home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        let text = || home.call(&["editor", "read", pane])["text"].clone();
+        to(&["]", "f"], ".gitignore  2 of 5, new", 1);
+        to(&["]", "f"], "cart  3 of 5", 4);
+        to(&["]", "c"], "cart  3 of 5", 8);
+
+        // The person is in the middle of a word.
+        editors.press(pane, &["A", "m", "i", "n", "e"]);
+        let mine = "one\nsame\ntwo\nTHREE\nfour\nfive\nsix\nsevenmine\neight\nnine";
+        write(&tax, &[("before", "x\n"), ("out/ignored", "x\n")]);
+        to(&[], "cart  4 of 6", 8);
+        // A folder that comes empty has its file only later.
+        fs::create_dir_all(tax.join("deep/er")).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        write(&tax, &[("deep/er/file", "x\n")]);
+        to(&[], "cart  4 of 7", 8);
+        editors.press(pane, &["!"]);
+        assert_eq!(text(), mine.replace("mine", "mine!"));
+        // What the person wrote is only here now.
+        fs::remove_file(tax.join("cart")).unwrap();
+        fs::write(tax.join("last"), "x\n").unwrap();
+        to(&[], "cart  4 of 8", 8);
+        assert_eq!(text(), mine.replace("mine", "mine!"));
+        editors.press(pane, &["esc"]);
+
+        // From the agent, from the review itself, and with another comparison.
+        for (words, files) in [
+            (&[works.as_str()][..], 8),
+            (&[pane.as_str()], 8),
+            // "gone" is committed.
+            (&[&works, "--since", "HEAD"], 7),
+            (&[works.as_str()], 7),
+        ] {
+            let again = home.call(&[&["editor", "review"], words].concat());
+            let is_same = again["pane"] == opened["pane"] && again["tab"] == opened["tab"];
+            assert!(is_same && again["files"] == files, "{words:?}: {again}");
+        }
+        git(&tax, &["add", "."]);
+        git(&tax, &["commit", "-qm", "all of it"]);
+        fs::write(tax.join("still"), "not any more\n").unwrap();
+        eventually("what is committed goes", || {
+            header(&editors, pane).ends_with("of 2")
+        });
+
+        home.run(&["pane", "hide", pane]);
+        let again = home.call(&["editor", "review", &works]);
+        assert_eq!(again["pane"], opened["pane"], "it comes back");
+    });
+}
+
+#[test]
+fn what_the_person_saw_stays_after_a_restart() {
+    on_each(|folder| {
+        let mut editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        let works = agent(&editors, "tax", &tax);
         let opened = editors.home.call(&["editor", "review", &works]);
         let pane = &opened["pane"].to_string();
-        goes(&editors, pane, &["]", "f"], "cart  2 of 4", 4);
+        let strange = STRANGE.replace('\n', "\u{fffd}");
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 4);
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 8);
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 10);
+        goes(&editors, pane, &["]", "c"], "gone  3 of 4, deleted", 1);
+        goes(&editors, pane, &["[", "f"], "cart  2 of 4, seen", 4);
+
+        editors.home.run(&["editor", "restart"]);
+        goes(&editors, pane, &[], "cart  2 of 4, seen", 4);
+        let cart = fs::read_to_string(tax.join("cart")).unwrap();
+        fs::write(tax.join("cart"), cart.replace("six\n", "six\n6.5\n")).unwrap();
+        goes(&editors, pane, &[], "cart  2 of 4", 4);
+        goes(&editors, pane, &["]", "c"], "cart  2 of 4", 8);
+        goes(&editors, pane, &["]", "c"], "gone  3 of 4, deleted", 1);
+
+        // Nobody sees this one come, and the next server finds it.
+        editors.kill_server();
+        fs::write(tax.join("another"), "x\n").unwrap();
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        goes(&editors, pane, &[], "gone  4 of 5, deleted", 1);
+        goes(&editors, pane, &["[", "f"], "cart  3 of 5, seen", 4);
+
+        // Another change of main comes into the branch, and not from the agent.
+        let shop = editors.home.path.join("shop");
+        write(&shop, &[("cart", &CART.replace("one\n", "ONE\n"))]);
+        git(&shop, &["commit", "-qam", "of main"]);
+        git(&tax, &["commit", "-qam", "c"]);
+        git(&tax, &["merge", "-q", "main"]);
+        eventually("all changes of the file are open again", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            all.to_string().contains("\"cart +3 −2\"")
+        });
+        goes(&editors, pane, &["g", "g"], "cart  3 of 5", 1);
+        goes(&editors, pane, &["]", "c"], "cart  3 of 5", 4);
+        goes(&editors, pane, &["[", "f"], "another  2 of 5, new", 1);
         goes(
             &editors,
             pane,
-            &["]", "f"],
-            "gone  3 of 4, deleted, seen",
-            1,
+            &["[", "f"],
+            &format!("{strange}  1 of 5, seen"),
+            20,
         );
-        fs::write(tax.join("gone"), "a\nb\nc\n").unwrap();
-        goes(&editors, pane, &["]", "c"], "gone  3 of 4", 3);
+    });
+}
+
+#[test]
+fn a_file_is_seen_only_as_it_was_compared() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        git(&tax, &["commit", "-qam", "c"]);
+        let cart = fs::read_to_string(tax.join("cart")).unwrap();
+        let cart = cart.replace("one\n", "ONE\n").replace("nine\n", "NINE\n");
+        fs::write(tax.join("cart"), &cart).unwrap();
+        let works = agent(&editors, "tax", &tax);
+        let since = |commit| {
+            let words = ["editor", "review", &works, "--since", commit];
+            editors.home.call(&words)["pane"].to_string()
+        };
+        let pane = &since("HEAD");
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        let next = &["]", "c"];
+        to(&[], "cart  1 of 2", 1);
+        to(next, "cart  1 of 2", 10);
+        to(next, "new  2 of 2, new", 1);
+        to(&["[", "f"], "cart  1 of 2, seen", 1);
+
+        // They saw only the last part of the branch.
+        since("main");
+        to(&["]", "f"], "cart  2 of 4", 1);
+        to(next, "cart  2 of 4", 4);
+
+        // A part of what they saw is committed now, and the text is the same.
+        since("HEAD");
+        let half = cart.replace("NINE\n", "nine\n");
+        fs::write(tax.join("cart"), half).unwrap();
+        git(&tax, &["add", "cart"]);
+        fs::write(tax.join("cart"), &cart).unwrap();
+        git(&tax, &["commit", "-qm", "half"]);
+        eventually("the rest is still seen", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            all.to_string().contains("\"cart +1 −1 Seen\"")
+        });
+    });
+}
+
+/// As when an agent begins again under the same name, or the disk of the worktree comes later than Kea.
+#[test]
+fn a_review_goes_on_when_its_worktree_was_away() {
+    on_each(|folder| {
+        let mut editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        let shop = editors.home.path.join("shop");
+        let works = agent(&editors, "shop", &shop);
+        let opened = editors
+            .home
+            .call(&["editor", "review", &agent(&editors, "tax", &tax)]);
+        let pane = &opened["pane"].to_string();
+        let comes = |editors: &Editors, name: &str| {
+            fs::write(tax.join(name), "x\n").unwrap();
+            eventually(&format!("{name} is in the review"), || {
+                let all = editors.home.call(&["pick", "list", "--pane", pane]);
+                all.to_string().contains(name)
+            });
+        };
+        let goes = || git(&shop, &["worktree", "remove", "--force", "../shop.tax"]);
+        let returns = || git(&shop, &["worktree", "add", "-q", "../shop.tax", "tax"]);
+        goes();
+        returns();
+        std::thread::sleep(Duration::from_millis(1000));
+        comes(&editors, "at-once");
+
+        goes();
+        std::thread::sleep(Duration::from_millis(1000));
+        returns();
+        comes(&editors, "later");
+        comes(&editors, "after-that");
+
+        goes();
+        editors.kill_server();
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        editors.home.run(&["capture", &works]);
+        std::thread::sleep(Duration::from_millis(1000));
+        returns();
+        comes(&editors, "after-the-start");
+        comes(&editors, "and-then");
+    });
+}
+
+/// The way back from it must work.
+#[test]
+fn a_comparison_that_only_a_later_kea_knows_is_no_review() {
+    let mut editors = Editors::new(&neovims()[0]);
+    let tax = worktree(&editors);
+    let works = agent(&editors, "tax", &tax);
+    let opened = editors.home.call(&["editor", "review", &works]);
+    let path = editors.home.folder().join("state.json");
+    let state = || fs::read_to_string(&path).unwrap();
+    let with = r#""with":"main""#;
+    eventually("the review is on the disk", || state().contains(with));
+    editors.kill_server();
+    let later = state().replace(with, r#""with":{"later":["x"]}"#);
+    fs::write(&path, later).unwrap();
+    editors.serve(env!("CARGO_BIN_EXE_kea"));
+    let file = editors
+        .home
+        .call(&["editor", "show", &opened["pane"].to_string()]);
+    assert!(file["editor"]["file"].is_string(), "{file}");
+    let again = editors.home.call(&["editor", "review", &works]);
+    assert_ne!(again["pane"], opened["pane"]);
+}
+
+/// They are mostly secrets.
+#[test]
+fn the_text_of_a_dot_env_file_is_not_kept() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        write(&tax, &[(".env.local", "KEY=abc\n"), ("a.env", "KEY=def\n")]);
+        let works = agent(&editors, "tax", &tax);
+        let opened = editors.home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        to(&["]", "f"], ".env.local  2 of 6, new", 1);
+        to(&["]", "c"], "a.env  3 of 6, new", 1);
+        to(&["[", "f"], ".env.local  2 of 6, new, seen", 1);
+        to(&["]", "f"], "a.env  3 of 6, new", 1);
+        to(&["]", "c"], "cart  4 of 6", 4);
+        let seen = editors.home.folder().join("seen");
+        let folder = fs::read_dir(seen).unwrap().next().unwrap().unwrap().path();
+        let kept = fs::read_dir(folder)
+            .unwrap()
+            .map(|one| fs::read(one.unwrap().path()).unwrap());
+        let kept: Vec<_> = kept
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .collect();
+        assert!(kept.len() == 1 && kept[0].contains("KEY=def"), "{kept:?}");
+        editors.home.run(&["editor", "restart"]);
+        eventually("only the other one is still seen", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            let all = all.to_string();
+            all.contains("\".env.local +1 −0\"") && all.contains("\"a.env +1 −0 Seen\"")
+        });
     });
 }
 
