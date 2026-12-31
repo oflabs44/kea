@@ -573,6 +573,16 @@ impl Card<'_> {
         let whose = row.beside.as_deref();
         let whose = whose.filter(|_| matches!(about, About::Tab(_)));
         lines.extend(whose.map(|whose| line(&FOR, whose, theme)));
+        // The other panes of its tab. One that waits or failed says so, with the sign of its state.
+        lines.extend(row.with.iter().map(|one| {
+            let urgent = one.urgent();
+            let state = urgent.and_then(|status| Some((status, sidebar::state(status, theme)?)));
+            let (sign, says) = match state {
+                Some((status, sign)) => (sign, format!("{}: {}", agent::word(status), one.name)),
+                None => (one.sign.view(None, false, theme), one.name.clone()),
+            };
+            Line { sign, says }
+        }));
         let machine = &self.machines[at.0];
         lines.push(line(sidebar::sign_of_machine(at), &machine.name[..], theme));
         // Why its machine is quiet.

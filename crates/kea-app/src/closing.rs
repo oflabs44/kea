@@ -250,7 +250,24 @@ impl Window {
     fn closes_panes(&self, what: Closes) -> Option<(About, Vec<Call>)> {
         let teams = Teams::new(&self.machines);
         let (machine, panes, name) = match what {
-            Closes::Agent(pane) => (pane.machine, vec![pane], teams.called(pane)?),
+            Closes::Agent(pane) => {
+                // With what its row stands for beside it.
+                let blocks = blocks(&self.machines);
+                let mut groups = blocks.iter().flat_map(|block| teams.rows(&block.members));
+                let with = groups.find_map(|group| {
+                    let mut seats = group.agents.iter();
+                    let seat = seats.find(|seat| seat.id() == pane)?;
+                    Some(
+                        seat.with
+                            .iter()
+                            .map(|one| pane.machine.on(one.id))
+                            .collect(),
+                    )
+                });
+                let with: Vec<_> = with.unwrap_or_default();
+                let panes = std::iter::once(pane).chain(with).collect();
+                (pane.machine, panes, teams.called(pane)?)
+            }
             Closes::Row(id) | Closes::Tab(id) => {
                 let work = self.machines[id.machine.0].server.now()?;
                 let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
