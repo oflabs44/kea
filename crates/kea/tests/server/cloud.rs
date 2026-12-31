@@ -2483,6 +2483,50 @@ fn such_a_window_asks_of_a_folder_that_a_local_project_has_around_it() {
     }
 }
 
+/// As with a network drive that is gone. A mount that never answers needs rights that not every computer gives, so here
+/// the disk has very much to do: each folder above a file that is not there leads through all the links again.
+#[test]
+fn a_slow_disk_stops_only_the_command_of_such_a_window_that_names_a_file_there() {
+    let home = Home::new();
+    let server = home.serve();
+    let _cloud = with_shop(&home);
+    home.call(&["project", "new", "secret", "--local"]);
+    let slow = home.path.join("slow");
+    fs::create_dir_all(slow.join("a")).unwrap();
+    for link in 0..12 {
+        let to = format!("{}{}", "a/../".repeat(780), link + 1);
+        std::os::unix::fs::symlink(to, slow.join(link.to_string())).unwrap();
+    }
+    fs::create_dir(slow.join("12")).unwrap();
+    let file = slow.join("0/gone").join("x/".repeat(1800));
+    let mut window = server.client();
+    window.ask(&Ask::SubscribeAccount { after: None }).unwrap();
+    window.changed();
+    let (of_disk, other) = (RequestId::Number(1), RequestId::Number(2));
+    for (id, command, args) in [
+        (&of_disk, "pick.preview", json!({ "file": file })),
+        (&other, "task.list", json!({})),
+    ] {
+        let ask = Ask::CallCommand {
+            command: command.to_owned(),
+            args: args.as_object().unwrap().clone(),
+        };
+        window.send(&ask.encode(id).unwrap());
+    }
+    // The person here goes on.
+    home.call(&["project", "list"]);
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        match window.next().unwrap() {
+            FromServer::Answer { id, .. } => answers.push((Some(id), None)),
+            FromServer::Refused(no) => answers.push((no.id, Some(no.reason))),
+            _ => {}
+        }
+    }
+    let no = Some(Reason::NoAnswer);
+    assert_eq!(answers, [(Some(other), None), (Some(of_disk), no)]);
+}
+
 /// Such as the code of a customer in the folder of all code. It tries every way before it fails, and names the open ones.
 #[test]
 fn such_a_window_gets_nothing_from_the_folder_of_a_local_project_in_the_one_of_a_remote_project() {

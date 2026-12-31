@@ -35,7 +35,7 @@ use crate::core::{Core, Phase, Takes};
 use crate::dropped::{self, Copying};
 use crate::editor::Editor;
 use crate::engine::Terminal;
-use crate::hears::{HEARS, HeardFolders, Hears};
+use crate::hears::{HEARS, HeardFolders, Hears, Named};
 use crate::links;
 use crate::messages::{CALLER, Caller};
 use crate::model::{Model, ProjectRef, Refusal};
@@ -1083,7 +1083,7 @@ impl Connection {
     /// `hides`: it can hide that by its own doing, and then its yes, which says nothing of it, still goes out.
     fn calls<R, F>(
         &self,
-        named: Vec<ProjectId>,
+        mut named: Named,
         hides: bool,
         called: F,
     ) -> impl Future<Output = Result<R, Refusal>> + use<R, F>
@@ -1092,6 +1092,7 @@ impl Connection {
     {
         let (core, asked) = (self.core.clone(), self.hears.clone());
         let called = async move {
+            named.look_on_disk().await?;
             let called = called.await;
             if !(hides && called.is_ok()) {
                 asked.still(&core, &named)?;

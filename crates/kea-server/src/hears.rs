@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use kea_protocol::client::{Ask, Kind, PaneName, PickSource};
 
@@ -14,11 +15,20 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::{PaneId, Project, ProjectId, QuestionId, TabId};
 use kea_protocol::text::Text;
 use serde_json::Value;
+use tokio::sync::Semaphore;
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 
 use crate::core::Core;
 use crate::model::{Model, PaneRef, ProjectRef, Refusal, refuse};
 use crate::plugin::view;
 use crate::registry::{Argument, Object};
+
+/// A disk that needs longer does not answer.
+const ANSWERS: Duration = Duration::from_secs(1);
+
+/// One that does not answer keeps its thread, so there are not more than these.
+static PLACES: Semaphore = Semaphore::const_new(64);
 
 tokio::task_local! {
     /// Of the connection that called the command which runs now.
@@ -40,6 +50,41 @@ struct Folder {
     path: PathBuf,
     project: ProjectId,
     is_heard_of: bool,
+}
+
+/// What a request of an account window names.
+#[derive(Default)]
+pub struct Named {
+    projects: Vec<ProjectId>,
+    files: Vec<(HeardFolders, PathBuf)>,
+}
+
+impl Named {
+    /// Refuses a file that is only of hidden projects. The first part of the run of a command, so that a network drive
+    /// that is gone stops only this command.
+    pub async fn look_on_disk(&mut self) -> Result<(), Refusal> {
+        let files = std::mem::take(&mut self.files);
+        if files.is_empty() {
+            return Ok(());
+        }
+        let looked = async {
+            let place = PLACES.acquire().await;
+            let look = move || {
+                let _place = place;
+                (files.iter()).any(|(folders, file)| folders.hide_on_disk(file))
+            };
+            spawn_blocking(look).await
+        };
+        match timeout(ANSWERS, looked).await {
+            Ok(Ok(false)) => Ok(()),
+            Ok(Ok(true)) => not_here(),
+            Ok(Err(_)) => refuse(Reason::System, "looking at the file failed"),
+            Err(_) => {
+                let why = "a disk does not answer, so Kea cannot tell whether this file is of a local project";
+                refuse(Reason::NoAnswer, why)
+            }
+        }
+    }
 }
 
 impl HeardFolders {
@@ -132,7 +177,10 @@ impl Hears {
 
     /// Whether what is open must end, because its pane is now in a project that is hidden.
     pub fn hides_pane(&self, core: &Core, pane: &PaneName) -> bool {
-        *self != Hears::All && self.pane(core, pane.clone(), &mut Vec::new()).is_err()
+        *self != Hears::All
+            && self
+                .pane(core, pane.clone(), &mut Named::default())
+                .is_err()
     }
 
     /// Whether it is a pane of a project that this one hears of. One that ended is none, so the two cannot be told apart.
@@ -171,13 +219,13 @@ impl Hears {
         };
         pane.is_some_and(|pane| self.hides_pane(core, &PaneName::Id(pane)))
             || *self != Hears::All
-                && project.is_some_and(|project| !self.has(core, project, &mut Vec::new()))
+                && project.is_some_and(|project| !self.has(core, project, &mut Named::default()))
     }
 
-    /// Whether the connection may ask this. What is hidden is refused as what is not there. Gives the projects that it
-    /// names, for [`Hears::still`].
-    pub fn allow(&self, core: &Core, ask: &Ask) -> Result<Vec<ProjectId>, Refusal> {
-        let mut named = Vec::new();
+    /// Whether the connection may ask this. What is hidden is refused as what is not there. Gives what it names, for
+    /// [`Named::look_on_disk`] and [`Hears::still`].
+    pub fn allow(&self, core: &Core, ask: &Ask) -> Result<Named, Refusal> {
+        let mut named = Named::default();
         if *self != Hears::All {
             // Also what says why it is refused.
             HEARS.sync_scope(self.clone(), || {
@@ -189,10 +237,10 @@ impl Hears {
 
     /// Whether the answer of a command can still go out: none of what it named is hidden by now. Not [`Hears::allow`]
     /// again, because what a command named can be gone by its own doing.
-    pub fn still(&self, core: &Core, named: &[ProjectId]) -> Result<(), Refusal> {
+    pub fn still(&self, core: &Core, named: &Named) -> Result<(), Refusal> {
         let is_hidden = |model: &Model| {
             let mut all = model.projects.iter();
-            all.any(|project| named.contains(&project.id) && !self.of(project))
+            all.any(|project| named.projects.contains(&project.id) && !self.of(project))
         };
         match core.look(is_hidden) {
             true => refuse(Reason::NoSuchProject, "there is no such project"),
@@ -200,12 +248,7 @@ impl Hears {
         }
     }
 
-    fn allow_for_account(
-        &self,
-        core: &Core,
-        ask: &Ask,
-        named: &mut Vec<ProjectId>,
-    ) -> Result<(), Refusal> {
+    fn allow_for_account(&self, core: &Core, ask: &Ask, named: &mut Named) -> Result<(), Refusal> {
         match ask {
             // They say nothing of a project, or go on with what this connection opened.
             Ask::SubscribeAccount { .. }
@@ -250,7 +293,7 @@ impl Hears {
         core: &Core,
         command: &str,
         args: &Object,
-        named: &mut Vec<ProjectId>,
+        named: &mut Named,
     ) -> Result<(), Refusal> {
         let mut names_one = false;
         for field in core.describe(command)?.args {
@@ -296,7 +339,7 @@ impl Hears {
         field: &str,
         kind: &Kind,
         value: &Value,
-        named: &mut Vec<ProjectId>,
+        named: &mut Named,
     ) -> Result<bool, Refusal> {
         let group = command.split('.').next().unwrap_or_default();
         match (kind, group, field) {
@@ -371,21 +414,16 @@ impl Hears {
         Ok(true)
     }
 
-    fn at(&self, model: &Model, at: usize, named: &mut Vec<ProjectId>) -> bool {
-        named.push(model.projects[at].id);
+    fn at(&self, model: &Model, at: usize, named: &mut Named) -> bool {
+        named.projects.push(model.projects[at].id);
         self.of(&model.projects[at])
     }
 
-    fn has(&self, core: &Core, project: ProjectId, named: &mut Vec<ProjectId>) -> bool {
+    fn has(&self, core: &Core, project: ProjectId, named: &mut Named) -> bool {
         self.project(core, &ProjectRef::Id(project), named).is_ok()
     }
 
-    fn project(
-        &self,
-        core: &Core,
-        project: &ProjectRef,
-        named: &mut Vec<ProjectId>,
-    ) -> Result<(), Refusal> {
+    fn project(&self, core: &Core, project: &ProjectRef, named: &mut Named) -> Result<(), Refusal> {
         core.look(
             |model| match self.at(model, model.position(project)?, named) {
                 true => Ok(()),
@@ -395,7 +433,7 @@ impl Hears {
     }
 
     /// One that is not there is for the command to refuse: it can be in a list of what was there.
-    fn pane(&self, core: &Core, pane: PaneName, named: &mut Vec<ProjectId>) -> Result<(), Refusal> {
+    fn pane(&self, core: &Core, pane: PaneName, named: &mut Named) -> Result<(), Refusal> {
         let id = match core.numbered(pane)? {
             PaneName::Id(id) => Some(id),
             // `7`, or `7@` and the worker.
@@ -414,26 +452,19 @@ impl Hears {
         }
     }
 
-    fn question(
-        &self,
-        core: &Core,
-        id: QuestionId,
-        named: &mut Vec<ProjectId>,
-    ) -> Result<(), Refusal> {
+    fn question(&self, core: &Core, id: QuestionId, named: &mut Named) -> Result<(), Refusal> {
         let pane = core.look(|model| model.pane_that_asks(id))?;
         self.pane(core, PaneName::Id(pane), named)
     }
 
-    /// A path that is only of hidden projects is refused.
-    fn path(&self, core: &Core, path: Text, named: &mut Vec<ProjectId>) -> Result<(), Refusal> {
+    /// [`Named::look_on_disk`] refuses one that is only of hidden projects.
+    fn path(&self, core: &Core, path: Text, named: &mut Named) -> Result<(), Refusal> {
         let path = PathBuf::from(OsString::from(path));
         let folders = core.look(|model| self.folders(model));
         let heard_of = folders.nearest(&path).filter(|folder| folder.is_heard_of);
-        named.extend(heard_of.map(|folder| folder.project));
-        match folders.hide_on_disk(&path) {
-            true => not_here(),
-            false => Ok(()),
-        }
+        (named.projects).extend(heard_of.map(|folder| folder.project));
+        named.files.push((folders, path));
+        Ok(())
     }
 }
 
