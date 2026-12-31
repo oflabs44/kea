@@ -362,13 +362,25 @@ impl<'a> Teams<'a> {
         Some(agent::Sign::of(&agent.pane.content, reported))
     }
 
-    /// Its own name, or that of a tab that has only this pane, or its role, or what runs in it.
-    pub fn name(&self, agent: Agent) -> String {
-        let of_tab = agent.tab.filter(|tab| shown(tab).count() == 1);
-        let of_tab = of_tab.and_then(|tab| tab.name.clone());
+    /// The name of the tab, for a row of these panes of it. It belongs to its orchestrator or its first agent, also when
+    /// that one stands below another agent, and in a tab without an agent to all of its panes.
+    pub fn tab_name(&self, machine: At, tab: &'a Tab, panes: &[&Pane]) -> Option<&'a str> {
+        let id = |pane: &Pane| machine.on(pane.id);
+        let lead = shown(tab).find(|pane| self.leads(id(pane)));
+        let does = |pane: &&Pane| self.is_agent(id(pane)) || self.agents.contains_key(&id(pane));
+        let is_its = match lead.or_else(|| shown(tab).find(does)) {
+            Some(main) => panes.iter().any(|pane| pane.id == main.id),
+            None => panes.len() == shown(tab).count(),
+        };
+        tab.name.as_deref().filter(|_| is_its)
+    }
+
+    /// Its own name, or that of its tab, or its role, or what runs in it.
+    pub fn name(&self, agent: Agent<'a>) -> String {
+        let of_tab = (agent.tab).and_then(|tab| self.tab_name(agent.machine, tab, &[agent.pane]));
         let reported = self.reported(agent.id()).map(|agent| &agent.reported);
         match (&agent.pane.name, of_tab) {
-            (None, Some(name)) => name,
+            (None, Some(name)) => name.to_owned(),
             (None, None) if self.leads(agent.id()) => LEAD.to_owned(),
             _ => agent::title(agent.pane, reported),
         }

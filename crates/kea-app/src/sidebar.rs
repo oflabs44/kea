@@ -9,7 +9,7 @@ use std::process::Command;
 use kea_client::theme::mix;
 use kea_client::{
     FooterWord, Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId,
-    ProjectKey, Question, QuestionId, Section, Tab, TabId,
+    ProjectKey, Question, QuestionId, Section, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -733,7 +733,8 @@ fn below<'a>(
                     (Is::Agent { at: agent.place() }, teams.name(agent).into())
                 }
                 (Of::Tab, _) | (_, None) => {
-                    let name = self::name(group.tab, group.main(), &group.panes, agent, leads);
+                    let of_tab = teams.tab_name(machine, group.tab, &group.panes);
+                    let name = self::name(of_tab, group.main(), &group.panes, agent, leads);
                     (Is::Tab { id: tab, goes }, name)
                 }
             };
@@ -857,10 +858,10 @@ fn files(panes: &[&Pane]) -> Files {
     Files::of(panes.iter().map(|pane| &pane.content))
 }
 
-/// Its own name, or that of the pane with this agent, or its role, or what runs in it. `main`: see
+/// That of the tab, or of the pane with this agent, or its role, or what runs in it. `main`: see
 /// [`crate::team::Group::main`].
 fn name<'a>(
-    tab: &'a Tab,
+    of_tab: Option<&'a str>,
     main: &Pane,
     panes: &[&'a Pane],
     agent: Option<&'a PaneStatus>,
@@ -873,7 +874,7 @@ fn name<'a>(
         .find(|pane| agent.is_some_and(|agent| agent.pane == pane.id));
     let of_agent = of_agent.and_then(|pane| Some(pane.name.as_ref()?.as_str()));
     let role = leads.then_some(LEAD);
-    match tab.name.as_deref().or(of_agent).or(role).or(app) {
+    match of_tab.or(of_agent).or(role).or(app) {
         Some(name) => name.into(),
         None => agent::title(main, None).into(),
     }
@@ -2244,6 +2245,20 @@ pub mod tests {
             "+ 1 hidden",
         ];
         assert_eq!(said(&work, 1), plain);
+    }
+
+    #[test]
+    fn the_name_of_a_tab_stays_with_its_agent_when_that_opens_a_terminal() {
+        let mut work = led();
+        // The helper 6 is in the tab 60 with the shell 7.
+        work.projects[0].tabs[4].name = Some("tests-that-hang".to_owned());
+        let rows = said(&work, 1);
+        assert_eq!(rows[3], "├ tests-that-hang Idle (task 2) @ mac");
+        assert_eq!(rows[7], "└ sh");
+        // Without an agent, the tab has its name.
+        work.tasks.pop();
+        work.statuses.pop();
+        assert_eq!(said(&work, 1)[6], "└ tests-that-hang");
     }
 
     #[test]
