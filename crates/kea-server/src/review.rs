@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,10 +18,10 @@ use kea_protocol::rpc::Reason;
 use kea_protocol::state::{ComparedWith, PaneId, Reviews, TabId};
 use kea_protocol::text::Text;
 use notify::event::ModifyKind;
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::Notify;
 use tokio::task::spawn_blocking;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::commands;
 use crate::core::Core;
@@ -34,6 +35,8 @@ use crate::resume::sha256;
 
 /// Many changes at once are one.
 const TOGETHER: Duration = Duration::from_millis(300);
+/// Until it looks again for a worktree that is away.
+const AGAIN: Duration = Duration::from_secs(5);
 /// Of what the person saw in a worktree, when nothing came to it for so long.
 const FORGOTTEN: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
@@ -194,8 +197,9 @@ pub async fn follow(core: Arc<Core>, nvim: Nvim, pane: PaneId, reviews: Reviews)
         let began = Instant::now();
         // First, or a file that comes between the two is in neither.
         eyes = eyes.look(root.clone()).await;
-        // Without an answer, such as while the worktree goes, the next change asks again.
-        if let Ok(now) = changed::differs(&core, &root, &reviews.with).await
+        let now = changed::differs(&core, &root, &reviews.with).await;
+        let is_away = now.as_ref().is_err_and(|why| why.reason != Reason::NoRoom);
+        if let Ok(now) = now
             && !known.as_ref().is_some_and(|known| known.is_like(&now))
             && let Ok(files) = changed::texts(&now).await
         {
@@ -205,13 +209,22 @@ pub async fn follow(core: Arc<Core>, nvim: Nvim, pane: PaneId, reviews: Reviews)
         }
         // In a repository where Git needs long, an agent that writes all the time does not keep it busy.
         let pause = TOGETHER.max(began.elapsed() * 4);
-        wake.notified().await;
+        if is_away {
+            // Nothing says when it is there again.
+            let _ = timeout(AGAIN, wake.notified()).await;
+        } else {
+            wake.notified().await;
+        }
         sleep(pause).await;
     }
 }
 
 /// What tells that a file in a worktree changed: the system, for each folder that Git does not ignore.
 struct Eyes {
+    wake: Arc<Notify>,
+    /// Which folders the ones of the worktree and of its Git are. Others can come under the same names, and the system
+    /// says nothing while a program, such as an agent, still works in the old ones.
+    are: [Option<(u64, u64)>; 2],
     /// `None`: the system cannot. Then only the key brings new files.
     watcher: Option<RecommendedWatcher>,
     folders: Arc<Mutex<BTreeSet<PathBuf>>>,
@@ -224,15 +237,24 @@ impl Eyes {
         let folders = Arc::new(Mutex::new(BTreeSet::<PathBuf>::new()));
         let is_new = Arc::new(AtomicBool::new(true));
         let (known, has_new) = (folders.clone(), is_new.clone());
+        let wakes = wake.clone();
         let changed = move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else {
-                return wake.notify_one();
+                return wakes.notify_one();
             };
-            // Git reads the files too, when Kea asks it.
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
+            // The system told less than what happened.
+            if event.need_rescan() {
+                has_new.store(true, Ordering::Relaxed);
+                return wakes.notify_one();
             }
             let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+            // Another one can come under the same name, also of the worktree itself.
+            if let EventKind::Remove(_) = event.kind
+                && event.paths.iter().any(|path| known.remove(path))
+            {
+                has_new.store(true, Ordering::Relaxed);
+                return wakes.notify_one();
+            }
             let mut own = event.paths.iter();
             // On a Mac, the ones that Git ignores are watched too.
             if !own.any(|path| path.parent().is_some_and(|folder| known.contains(folder))) {
@@ -245,10 +267,14 @@ impl Eyes {
                     has_new.store(true, Ordering::Relaxed);
                 }
             }
-            wake.notify_one();
+            wakes.notify_one();
         };
+        // Not when somebody reads a file, as Git does when Kea asks it.
+        let config = Config::default().with_event_kinds(EventKindMask::CORE);
         Eyes {
-            watcher: notify::recommended_watcher(changed).ok(),
+            wake,
+            are: [None; 2],
+            watcher: RecommendedWatcher::new(changed, config).ok(),
             folders,
             is_new,
         }
@@ -256,19 +282,25 @@ impl Eyes {
 
     /// Watches the folders that are new since the last time.
     async fn look(mut self, root: PathBuf) -> Eyes {
-        if !self.is_new.swap(false, Ordering::Relaxed) {
-            return self;
-        }
-        let (wake, folders) = (self.is_new.clone(), self.folders.clone());
-        let looked = spawn_blocking(move || {
-            self.add_folders(&root);
+        let wake = self.wake.clone();
+        let look = move || {
+            let which = |folder: PathBuf| {
+                let about = fs::metadata(folder).ok()?;
+                Some((about.dev(), about.ino()))
+            };
+            let git = changed::git_folder(&root);
+            let are = [which(root.clone()), git.and_then(which)];
+            if self.are != are {
+                self = Eyes::new(self.wake.clone());
+                self.are = are;
+            }
+            if self.is_new.swap(false, Ordering::Relaxed) {
+                self.add_folders(&root);
+            }
             self
-        });
-        looked.await.unwrap_or(Eyes {
-            watcher: None,
-            folders,
-            is_new: wake,
-        })
+        };
+        let looked = spawn_blocking(look).await;
+        looked.unwrap_or_else(|_| Eyes::new(wake))
     }
 
     fn add_folders(&mut self, root: &Path) {

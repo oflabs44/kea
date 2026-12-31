@@ -597,6 +597,105 @@ fn a_file_is_seen_only_as_it_was_compared() {
     });
 }
 
+/// As when an agent begins again under the same name, or the disk of the worktree comes later than Kea.
+#[test]
+fn a_review_goes_on_when_its_worktree_was_away() {
+    on_each(|folder| {
+        let mut editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        let shop = editors.home.path.join("shop");
+        let works = agent(&editors, "shop", &shop);
+        let opened = editors
+            .home
+            .call(&["editor", "review", &agent(&editors, "tax", &tax)]);
+        let pane = &opened["pane"].to_string();
+        let comes = |editors: &Editors, name: &str| {
+            fs::write(tax.join(name), "x\n").unwrap();
+            eventually(&format!("{name} is in the review"), || {
+                let all = editors.home.call(&["pick", "list", "--pane", pane]);
+                all.to_string().contains(name)
+            });
+        };
+        let goes = || git(&shop, &["worktree", "remove", "--force", "../shop.tax"]);
+        let returns = || git(&shop, &["worktree", "add", "-q", "../shop.tax", "tax"]);
+        goes();
+        returns();
+        std::thread::sleep(Duration::from_millis(1000));
+        comes(&editors, "at-once");
+
+        goes();
+        std::thread::sleep(Duration::from_millis(1000));
+        returns();
+        comes(&editors, "later");
+        comes(&editors, "after-that");
+
+        goes();
+        editors.kill_server();
+        editors.serve(env!("CARGO_BIN_EXE_kea"));
+        editors.home.run(&["capture", &works]);
+        std::thread::sleep(Duration::from_millis(1000));
+        returns();
+        comes(&editors, "after-the-start");
+        comes(&editors, "and-then");
+    });
+}
+
+/// The way back from it must work.
+#[test]
+fn a_comparison_that_only_a_later_kea_knows_is_no_review() {
+    let mut editors = Editors::new(&neovims()[0]);
+    let tax = worktree(&editors);
+    let works = agent(&editors, "tax", &tax);
+    let opened = editors.home.call(&["editor", "review", &works]);
+    editors.kill_server();
+    let path = editors.home.folder().join("state.json");
+    let state = fs::read_to_string(&path).unwrap();
+    let later = state.replace(r#""with":"main""#, r#""with":{"later":["x"]}"#);
+    assert_ne!(state, later);
+    fs::write(&path, later).unwrap();
+    editors.serve(env!("CARGO_BIN_EXE_kea"));
+    let file = editors
+        .home
+        .call(&["editor", "show", &opened["pane"].to_string()]);
+    assert!(file["editor"]["file"].is_string(), "{file}");
+    let again = editors.home.call(&["editor", "review", &works]);
+    assert_ne!(again["pane"], opened["pane"]);
+}
+
+/// They are mostly secrets.
+#[test]
+fn the_text_of_a_dot_env_file_is_not_kept() {
+    on_each(|folder| {
+        let editors = Editors::new(folder);
+        let tax = worktree(&editors);
+        write(&tax, &[(".env.local", "KEY=abc\n"), ("a.env", "KEY=def\n")]);
+        let works = agent(&editors, "tax", &tax);
+        let opened = editors.home.call(&["editor", "review", &works]);
+        let pane = &opened["pane"].to_string();
+        let to = |keys: &[&str], says: &str, line| goes(&editors, pane, keys, says, line);
+        to(&["]", "f"], ".env.local  2 of 6, new", 1);
+        to(&["]", "c"], "a.env  3 of 6, new", 1);
+        to(&["[", "f"], ".env.local  2 of 6, new, seen", 1);
+        to(&["]", "f"], "a.env  3 of 6, new", 1);
+        to(&["]", "c"], "cart  4 of 6", 4);
+        let seen = editors.home.folder().join("seen");
+        let folder = fs::read_dir(seen).unwrap().next().unwrap().unwrap().path();
+        let kept = fs::read_dir(folder)
+            .unwrap()
+            .map(|one| fs::read(one.unwrap().path()).unwrap());
+        let kept: Vec<_> = kept
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .collect();
+        assert!(kept.len() == 1 && kept[0].contains("KEY=def"), "{kept:?}");
+        editors.home.run(&["editor", "restart"]);
+        eventually("only the other one is still seen", || {
+            let all = editors.home.call(&["pick", "list", "--pane", pane]);
+            let all = all.to_string();
+            all.contains("\".env.local +1 −0\"") && all.contains("\"a.env +1 −0 Seen\"")
+        });
+    });
+}
+
 /// Claude Code makes its worktrees there.
 #[test]
 fn a_worktree_in_the_folder_of_the_project_is_its_own() {
