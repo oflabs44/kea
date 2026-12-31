@@ -57,6 +57,17 @@ local function on_disk(file)
   return plain(text)
 end
 
+-- For the review of one commit: the file of today can be anything, such as a pipe, or too long (`LONGEST` of
+-- `changed.rs`). Then there is none.
+local function today(file)
+  local stat = vim.uv.fs_stat(file.path)
+  if not stat then
+    return ''
+  elseif stat.type == 'file' and stat.size <= 1048576 then
+    return on_disk(file)
+  end
+end
+
 local function now_of(file)
   if file.new then
     return file.old and file.new.text or file.new.id
@@ -91,7 +102,7 @@ local function remember(review, file)
     if file.old then
       -- They can have seen already what came after this commit.
       now = saw_of(file, file.new.id) or now
-      if not saw_of(file, file.id) or now == on_disk(file) then
+      if not saw_of(file, file.id) or now == today(file) then
         table.insert(new, { id = file.id, text = now })
       end
     end
@@ -546,10 +557,7 @@ function M.old_place(pane)
     M.end_selection()
   end
   local lines = api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false)
-  -- A file of today can be anything, such as a pipe, or too long (`LONGEST` of `changed.rs`).
-  local stat = vim.uv.fs_stat(file.path)
-  local is_short = stat and stat.type == 'file' and stat.size <= 1048576
-  local quote, now = table.concat(lines, '\n', first, last), is_short and on_disk(file) or ''
+  local quote, now = table.concat(lines, '\n', first, last), today(file) or ''
   if now == '' then
     return { file.path, first, last, quote, first }
   end
