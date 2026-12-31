@@ -729,11 +729,12 @@ fn a_comparison_that_only_a_later_kea_knows_is_no_review() {
     let tax = worktree(&editors);
     let works = agent(&editors, "tax", &tax);
     let opened = editors.home.call(&["editor", "review", &works]);
-    editors.kill_server();
     let path = editors.home.folder().join("state.json");
-    let state = fs::read_to_string(&path).unwrap();
-    let later = state.replace(r#""with":"main""#, r#""with":{"later":["x"]}"#);
-    assert_ne!(state, later);
+    let state = || fs::read_to_string(&path).unwrap();
+    let with = r#""with":"main""#;
+    eventually("the review is on the disk", || state().contains(with));
+    editors.kill_server();
+    let later = state().replace(with, r#""with":{"later":["x"]}"#);
     fs::write(&path, later).unwrap();
     editors.serve(env!("CARGO_BIN_EXE_kea"));
     let file = editors
