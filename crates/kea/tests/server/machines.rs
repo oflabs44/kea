@@ -1729,6 +1729,61 @@ fn archiving_a_local_project_ends_what_it_started_on_another_machine() {
     eventually("it ended there too", || !has_guest());
 }
 
+/// At once, or when the other machine is back: also when the server here is a new one by then, and the project is gone.
+#[test]
+fn removing_a_local_project_removes_what_it_started_on_another_machine() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let mut back = Back::new(&far);
+    let left = || {
+        let list = far.run(&["project", "list"]);
+        let all = list["projects"].as_array().unwrap().iter();
+        let guests = all.filter(|project| !project["guest_of"].is_null()).count();
+        let tasks = far.run(&["task", "list"])["tasks"].take();
+        (guests, tasks.as_array().unwrap().len())
+    };
+    let starts = |back: &Back, name: &str| {
+        let pane = back.near_pane();
+        let task = format!("{name}-task");
+        let (_, task, errors) = near_asks(&back.near, pane, &task, "task create Prices --on pc");
+        assert_eq!(left(), (1, 1), "{errors}");
+        let new = format!("tab new --task {} --on pc -- sleep 1000", task["task"]);
+        let (code, _, errors) = near_asks(&back.near, pane, name, &new);
+        assert_eq!(code, 0, "{errors}");
+    };
+    let remove = |back: &Back| {
+        let words = ["project", "remove", "here", "--open", "end"];
+        let out = back
+            .near
+            .kea(&[&words[..], &["--delete-all-data"]].concat());
+        assert!(out.status.success(), "{}", said_by(&out));
+        said_by(&out)
+    };
+    starts(&back, "first");
+    let said = remove(&back);
+    assert_eq!(left(), (0, 0), "{said}");
+    assert!(!said.contains("pc"), "{said}");
+
+    back.near.kea(&["project", "new", "--local", "here"]);
+    starts(&back, "second");
+    back.near.host("pc", "exit 255");
+    eventually("the machine is away", || {
+        back.near.end_every_ssh();
+        let list = back.near.kea(&["machine", "list"]);
+        !String::from_utf8_lossy(&list.stdout).contains("connected from here")
+    });
+    let said = remove(&back);
+    assert!(said.contains("pc cannot be reached now"), "{said}");
+    assert_eq!(left(), (1, 1));
+    back.server.take().unwrap().kill();
+    back.server = Some(back.near.serve_again());
+    let list = back.near.kea(&["--json", "project", "list"]);
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["projects"], json!([]));
+    fs::remove_file(back.near.path.join("hosts/pc")).unwrap();
+    eventually("it is gone there too", || left() == (0, 0));
+}
+
 /// The same project is on both machines, and the agent that gave the task reads the report after the pane is closed.
 #[test]
 fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {

@@ -244,6 +244,9 @@ pub struct Model {
     pub views: Vec<PluginView>,
     /// The other computers of the account, as it last said, also while it cannot be reached.
     pub computers: Vec<Computer>,
+    /// The local projects of this machine that somebody removed. Another machine that was away then can still have
+    /// something of them: see `guests`.
+    pub removed: Vec<ProjectId>,
 }
 
 impl Model {
@@ -2408,6 +2411,13 @@ impl Model {
         let mut names = HashSet::new();
         let mut workers = HashSet::new();
         let mut is_new = |id: u64| id < self.next_id && ids.insert(id);
+        // Else another machine would delete what a new one started there.
+        if !self.removed.iter().all(|id| is_new(id.0)) {
+            return refuse(
+                Reason::System,
+                "a number of a removed project is used again",
+            );
+        }
         for project in &self.projects {
             check_name(&project.name)?;
             if project.name.bytes().all(|b| b.is_ascii_digit()) {
@@ -3092,6 +3102,7 @@ mod tests {
             footer: Vec::new(),
             views: Vec::new(),
             computers: Vec::new(),
+            removed: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -3135,6 +3146,7 @@ mod tests {
                 footer: Vec::new(),
                 views: Vec::new(),
                 computers: Vec::new(),
+                removed: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs::Program {
@@ -3174,6 +3186,7 @@ mod tests {
             footer: Vec::new(),
             views: Vec::new(),
             computers: Vec::new(),
+            removed: Vec::new(),
         };
         let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
         let runs = Runs::Program {

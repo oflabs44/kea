@@ -63,8 +63,8 @@ use crate::resume::{self, Again, Kept};
 use crate::streams::{Source, Stream};
 use crate::{
     archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
-    messages, notify, opening, orchestrator, plugin, questions, remote_control, removal, servers,
-    setup, shell, tasks,
+    guests, messages, notify, opening, orchestrator, plugin, questions, remote_control, removal,
+    servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -699,7 +699,7 @@ fields! {
         others: Option<String>,
         /// With `ask`: what looks like a part of it and would stay, with the reason
         stays: Option<Vec<String>>,
-        /// It is gone here, and not yet in your Cloudflare account. Kea goes on by itself
+        /// It is gone here, and not yet in your Cloudflare account or on another computer. Kea goes on by itself
         waits: Option<String>,
     }
 
@@ -3232,6 +3232,7 @@ async fn project_remove(
         cloud::can_remove(&core, &project)?;
         tasks::can_cancel_all(&core, id).await?;
     }
+    let mut asked = core.guests.0.lock().await;
     // Before the last pane ends, so that what is left is for the person who waits here.
     let _clears = core.removals.0.lock().await;
     let ends = core.archives.0.lock().await;
@@ -3271,7 +3272,9 @@ async fn project_remove(
     let waits = rest.waits.map(|why| {
         format!("the project is gone here. {why}. Kea goes on by itself: see 'kea cloud show'")
     });
-    result.waits.clone_from(&waits);
+    let away = guests::end(&core, &mut asked, id).await;
+    let waits: Vec<_> = waits.into_iter().chain(away).collect();
+    result.waits = (!waits.is_empty()).then(|| waits.join(". "));
     Ok(Answer {
         result,
         notices: stays.chain(waits).collect(),

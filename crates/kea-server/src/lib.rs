@@ -164,10 +164,13 @@ pub enum NotTold {
     Never,
 }
 
-/// Ends all that these projects of this machine started on another one. The second argument is as for [`Tells`]. An error
-/// says to a person what still runs there.
+/// Ends all that archived projects of this machine started on another one, and deletes it for removed ones. The second
+/// argument is as for [`Tells`].
 pub type Ends = Box<
-    dyn Fn(FarGuests, Option<OsString>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+    dyn Fn(
+            FarGuests,
+            Option<OsString>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), NotEnded>> + Send>>
         + Send
         + Sync,
 >;
@@ -178,7 +181,22 @@ pub struct FarGuests {
     pub name: String,
     /// This machine.
     pub from: There,
-    pub projects: Vec<ProjectId>,
+    pub projects: Vec<Away>,
+}
+
+/// A local project of this machine that is away.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Away {
+    Archived(ProjectId),
+    Removed(ProjectId),
+}
+
+/// Why something of a project is still on another machine, in words for a person.
+pub enum NotEnded {
+    /// That machine was not reached, or was lost.
+    Lost(String),
+    /// It refused, such as for text that is not saved.
+    Refused(String),
 }
 
 pub type Place = Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;

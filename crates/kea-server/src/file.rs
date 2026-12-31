@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
-use kea_protocol::state::{Computer, Project, ProjectKey};
+use kea_protocol::state::{Computer, Project, ProjectId, ProjectKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -51,6 +51,8 @@ struct Saving<'a> {
     folded: &'a [ProjectKey],
     person: &'a Person,
     computers: &'a [Computer],
+    #[serde(skip_serializing_if = "<[ProjectId]>::is_empty")]
+    removed: &'a [ProjectId],
 }
 
 #[derive(Deserialize)]
@@ -76,6 +78,9 @@ struct Loading {
     /// An older Kea did not save it.
     #[serde(default)]
     computers: Vec<Computer>,
+    /// An older Kea did not save it.
+    #[serde(default)]
+    removed: Vec<ProjectId>,
 }
 
 /// The state of a server that starts.
@@ -164,6 +169,7 @@ pub fn load(folder: &Path) -> io::Result<Loaded> {
                     footer: Vec::new(),
                     views: Vec::new(),
                     computers: Vec::new(),
+                    removed: Vec::new(),
                 },
             };
             // Now, so that a disk that takes nothing is told at once.
@@ -224,6 +230,7 @@ fn parse(bytes: &[u8]) -> Result<Loaded, String> {
         footer: Vec::new(),
         views: Vec::new(),
         computers: file.computers,
+        removed: file.removed,
     };
     (model.check()).map_err(|refusal| format!("it breaks a rule ({})", refusal.why))?;
     if file.revision > HIGHEST {
@@ -258,6 +265,7 @@ pub fn encode(revision: u64, model: &Model) -> Vec<u8> {
         folded: &model.folded,
         person: &model.person,
         computers: &model.computers,
+        removed: &model.removed,
     };
     serde_json::to_vec(&saving).expect("the state has only string keys")
 }

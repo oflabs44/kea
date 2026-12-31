@@ -1,5 +1,6 @@
-//! What an archived local project started on other machines. It is in a place for guests there, which only that machine
-//! can end, so this server asks for it: at once, and again when a machine comes that was away.
+//! What a local project started on other machines, after somebody archived or removed it. It is in a place for guests
+//! there, which only that machine can end, so this server asks for it: at once, and again when a machine comes that was
+//! away. A removed project is gone here by then, so the state keeps its number: `removed` in the model.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::core::{Core, Phase};
-use crate::{FarGuests, far, notify, sys};
+use crate::{Away, FarGuests, NotEnded, far, notify, sys};
 
 /// Longer than a program there has to end.
 const LONGEST: Duration = Duration::from_secs(20);
@@ -18,10 +19,10 @@ const LONGEST: Duration = Duration::from_secs(20);
 /// Whoever asks the other machines has it, so that two never do it at the same time. These projects are done, until the
 /// next machine comes.
 #[derive(Default)]
-pub struct Guests(pub tokio::sync::Mutex<BTreeSet<ProjectId>>);
+pub struct Guests(pub tokio::sync::Mutex<BTreeSet<Away>>);
 
-/// What did not end on the machines that are there now, in words for a person.
-async fn ask(core: &Arc<Core>, projects: &[ProjectId]) -> Vec<String> {
+/// Asks the machines that are there now. Gives what is still on each, with its name.
+async fn ask(core: &Arc<Core>, projects: &[Away]) -> Vec<(String, NotEnded)> {
     let mut asked = JoinSet::new();
     for (machine, name) in far::machines(core).0 {
         let guests = FarGuests {
@@ -41,42 +42,52 @@ async fn ask(core: &Arc<Core>, projects: &[ProjectId]) -> Vec<String> {
         let ends = (core.others.ends)(guests, far::agent(core));
         asked.spawn(async move {
             let ended = timeout(LONGEST, ends).await;
-            let why = match ended.unwrap_or_else(|_| Err("it does not answer".to_owned())) {
-                Ok(()) => return None,
-                Err(why) => why,
-            };
-            Some(format!("not all of it ended on {name}: {why}"))
+            let lost = |_| Err(NotEnded::Lost("it does not answer".to_owned()));
+            Some((name, ended.unwrap_or_else(lost).err()?))
         });
     }
     asked.join_all().await.into_iter().flatten().collect()
 }
 
-/// For the command that archived it, which has `core.guests`. Gives what a person must know.
-pub async fn end(core: &Arc<Core>, done: &mut BTreeSet<ProjectId>, id: ProjectId) -> Vec<String> {
-    if !archived(core).contains(&id) {
+/// For the command that put the project away, which has `core.guests`. Gives what a person must know.
+pub async fn end(core: &Arc<Core>, done: &mut BTreeSet<Away>, id: ProjectId) -> Vec<String> {
+    let all = away(core).into_iter();
+    let is_it = |one: &Away| matches!(one, Away::Archived(own) | Away::Removed(own) if *own == id);
+    let Some(project) = all.filter(is_it).last() else {
         return Vec::new();
-    }
-    let mut says = ask(core, &[id]).await;
-    done.insert(id);
-    let away = far::machines(core).1;
-    if !away.is_empty() {
+    };
+    let left = ask(core, &[project]).await.into_iter();
+    let mut says: Vec<_> = left
+        .map(|(name, NotEnded::Lost(why) | NotEnded::Refused(why))| {
+            format!("something of the project is still on {name}: {why}")
+        })
+        .collect();
+    done.insert(project);
+    let missing = far::machines(core).1;
+    if !missing.is_empty() {
+        let what = match project {
+            Away::Archived(_) => "What still runs there for the project ends",
+            Away::Removed(_) => "What is there of the project goes",
+        };
         says.push(format!(
-            "{} cannot be reached now. What still runs there for the project ends when Kea reaches it again",
-            away.join(", ")
+            "{} cannot be reached now. {what} when Kea reaches it again",
+            missing.join(", ")
         ));
     }
     says
 }
 
-/// The local projects that are put away. One in the account ends on each computer by itself.
-fn archived(core: &Core) -> BTreeSet<ProjectId> {
+/// The local projects that are away. One in the account ends on each computer by itself.
+fn away(core: &Core) -> BTreeSet<Away> {
     core.look(|model| {
-        let all = model.projects.iter().filter(|project| {
+        let archived = model.projects.iter().filter(|project| {
             project.stage == Stage::Archived
                 && project.place.is_local()
                 && project.owner == Owner::Here {}
         });
-        all.map(|project| project.id).collect()
+        let archived = archived.map(|project| Away::Archived(project.id));
+        let removed = model.removed.iter().copied().map(Away::Removed);
+        archived.chain(removed).collect()
     })
 }
 
@@ -88,15 +99,22 @@ pub async fn run(core: Arc<Core>) {
     loop {
         revisions.borrow_and_update();
         let mut done = core.guests.0.lock().await;
-        let all = archived(&core);
-        done.retain(|id| all.contains(id));
+        let all = away(&core);
+        done.retain(|one| all.contains(one));
         let new: Vec<_> = all.difference(&done).copied().collect();
         if !new.is_empty() {
-            let says = ask(&core, &new).await;
+            let left = ask(&core, &new).await.into_iter();
             done.extend(new);
-            if !says.is_empty() {
-                let title = "Something of an archived project still runs";
-                notify::of_kea(&core, title, says.join("\n")).await;
+            // One that was lost comes again.
+            let refused = left.filter_map(|(name, why)| match why {
+                NotEnded::Refused(why) => Some(format!("{name}: {why}")),
+                NotEnded::Lost(_) => None,
+            });
+            let refused: Vec<_> = refused.collect();
+            if !refused.is_empty() {
+                let title =
+                    "Something of an archived or removed project is still on another computer";
+                notify::of_kea(&core, title, refused.join("\n")).await;
             }
         }
         drop(done);
