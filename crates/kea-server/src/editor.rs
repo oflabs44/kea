@@ -20,8 +20,8 @@ use kea_nvim::{Value, field, keys, screen};
 use kea_protocol::client::{Colours, EditorRoom, Highlight, MOST_COPIED};
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    self, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Selected, SelectedText,
-    Selection, Spot, Window, WorkerId,
+    self, Asked, Direction, EditorView, Holds, InView, Life, PaneId, Reviews, Selected,
+    SelectedText, Selection, Spot, Window, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 use kea_protocol::worker::ProgramId;
@@ -42,7 +42,9 @@ use crate::person;
 use crate::pick::preview::{self, Code};
 use crate::registry::Argument;
 use crate::restart;
+use crate::review;
 use crate::streams::Stream;
+use crate::watch::Follows;
 use crate::{commands, comments};
 
 const LUA: &str = include_str!("editor.lua");
@@ -822,6 +824,7 @@ impl Editor {
         let mut revisions = self.core.revisions();
         revisions.mark_changed();
         let mut comments = None;
+        let mut reviews: Vec<((PaneId, Reviews), Follows)> = Vec::new();
         let mut moved = nvim.moved_comments();
         loop {
             tokio::select! {
@@ -830,6 +833,16 @@ impl Editor {
                     if comments.as_ref() != Some(&now) {
                         nvim.tell("nvim_exec_lua", nvim::lua("comments", vec![comments::for_neovim(&now)]));
                         comments = Some(now);
+                    }
+                    let panes = self.panes().into_iter();
+                    let now: Vec<_> = panes.filter_map(|(pane, own)| Some((pane, own.reviews?))).collect();
+                    reviews.retain(|(old, _)| now.contains(old));
+                    for new in now {
+                        if reviews.iter().all(|(old, _)| *old != new) {
+                            let (pane, own) = new.clone();
+                            let follows = review::follow(self.core.clone(), nvim.clone(), pane, own);
+                            reviews.push((new, Follows(tokio::spawn(follows))));
+                        }
                     }
                 }
                 Ok(()) = moved.changed() => {

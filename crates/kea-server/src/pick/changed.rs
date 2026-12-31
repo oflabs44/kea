@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{Content, PaneId};
+use kea_protocol::state::{ComparedWith, Content, Editor, PaneId};
 use kea_protocol::text::{Environment, Text};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -47,6 +47,11 @@ pub async fn root_of(core: &Core, pane: PaneId) -> Result<Option<PathBuf>, Refus
     let within = core.look(|model: &Model| {
         let pane = model.look(pane)?.0;
         Ok::<_, Refusal>(match &pane.content {
+            // It can show a file from elsewhere meanwhile, such as one of a library.
+            Content::Editor(Editor {
+                reviews: Some(reviews),
+                ..
+            }) => super::path(&reviews.root),
             Content::Editor(editor) if editor.file != Text::Utf8(String::new()) => {
                 super::path(&editor.file)
             }
@@ -88,31 +93,34 @@ pub async fn worktree(folders: Vec<Text>, file: &Path) -> Option<Text> {
     disk::look(look).await.flatten()
 }
 
+/// The path that a file of Git names. It can begin at the folder of that file.
+fn path_in(file: &Path, before: &str) -> Option<PathBuf> {
+    let said = fs::read(file).ok()?;
+    let said = said.strip_prefix(before.as_bytes())?.trim_ascii_end();
+    let path = file.parent()?.join(OsStr::from_bytes(said));
+    path.canonicalize().ok()
+}
+
+/// Where Git keeps what is only of this worktree, such as its index.
+pub fn git_folder(root: &Path) -> Option<PathBuf> {
+    let git = root.join(".git");
+    match git.is_dir() {
+        true => git.canonicalize().ok(),
+        false => path_in(&git, "gitdir: "),
+    }
+}
+
 /// Git writes down on both sides that a worktree belongs to a repository. What is in `root` alone does not count: whoever
 /// made that folder can have written anything there. See `gitrepository-layout`.
 fn is_worktree_of(root: &Path, folder: &Path) -> Option<bool> {
-    // The path in a file of Git can begin at the folder of that file.
-    let path_in = |file: &Path, before: &str| {
-        let said = fs::read(file).ok()?;
-        let said = said.strip_prefix(before.as_bytes())?.trim_ascii_end();
-        let path = file.parent()?.join(OsStr::from_bytes(said));
-        path.canonicalize().ok()
-    };
-    let own = |root: &Path| {
-        let git = root.join(".git");
-        match git.is_dir() {
-            true => git.canonicalize().ok(),
-            false => path_in(&git, "gitdir: "),
-        }
-    };
-    let trusted = own(&self::root(folder)?)?;
+    let trusted = git_folder(&self::root(folder)?)?;
     let all = path_in(&trusted.join("commondir"), "").unwrap_or(trusted);
     let link = root.join(".git");
     if link == all {
         // The first checkout, and the project has only another one.
         return Some(true);
     }
-    let own = own(root)?;
+    let own = git_folder(root)?;
     let is_listed = own.parent()? == all.join("worktrees");
     Some(is_listed && path_in(&own.join("gitdir"), "")? == link)
 }
@@ -140,10 +148,7 @@ pub async fn of(
             false => refuse(Reason::Folder, "this project is in no Git repository"),
         }
     };
-    match timeout(TIME, all).await {
-        Ok(found) => found,
-        Err(_) => refuse(Reason::NoAnswer, "Git does not answer"),
-    }
+    in_time(all).await
 }
 
 /// The branch of the repository in this folder, when Git says one.
@@ -155,63 +160,100 @@ pub async fn branch(env: &Environment, root: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
-/// What is different since a commit.
-pub struct Since {
-    /// That commit.
+/// Which files are different in a repository, without their texts.
+pub struct Differs {
+    asks: Asks,
+    /// The commit that they are compared with.
     pub base: String,
-    pub files: BTreeMap<PathBuf, Changed>,
+    files: BTreeMap<PathBuf, Sides>,
 }
 
 pub struct Changed {
     /// `new`, `changed`, or `deleted`.
     pub kind: &'static str,
-    /// Its text in that commit. `None`: it is no text, or too long to compare.
+    /// The ID of its text in that commit. Empty: it had none.
+    pub id: String,
+    /// That text. `None`: it is no text, or too long to compare.
     pub old: Option<Vec<u8>>,
 }
 
-/// All that is different in this repository since a commit, with what is not committed and new files. Without `from`:
-/// since the branch left the main one.
-pub async fn since(
-    git: &Path,
-    env: &Environment,
-    root: &Path,
-    from: Option<&str>,
-) -> Result<Since, Refusal> {
-    let all = async {
-        let off = off(git, env, root).await?;
-        let asks = async |words: &[&str], input: &[u8]| {
-            let out = run(git, env, root, words, &off, input).await?;
-            Ok::<_, Refusal>(out.status.success().then_some(out.stdout))
+impl Differs {
+    /// Whether these are the same files with the same old texts. What is in them now does not count.
+    pub fn is_like(&self, other: &Differs) -> bool {
+        let all = |differs: &Differs| {
+            let files = differs.files.iter();
+            let of = |(file, sides): (&PathBuf, &Sides)| {
+                let old = sides.old.as_ref().map(|old| old.id.clone());
+                (file.clone(), old, sides.now.is_some())
+            };
+            files.map(of).collect::<Vec<_>>()
         };
-        let commit = async |name: &str| {
-            let name = format!("{name}^{{commit}}");
-            let words = ["rev-parse", "--verify", "--quiet", "--end-of-options"];
-            let said = asks(&[&words[..], &[&name]].concat(), &[]).await?;
-            Ok::<_, Refusal>(said.map(|said| line(&said)))
-        };
-        let base = match from {
-            Some(from) => commit(from).await?.ok_or_else(|| {
+        all(self) == all(other)
+    }
+}
+
+/// How Git is asked about one repository.
+struct Asks {
+    git: PathBuf,
+    env: Environment,
+    root: PathBuf,
+    off: Vec<(OsString, &'static str)>,
+}
+
+impl Asks {
+    /// `None`: Git says no.
+    async fn git(&self, words: &[&str], input: &[u8]) -> Result<Option<Vec<u8>>, Refusal> {
+        let out = run(&self.git, &self.env, &self.root, words, &self.off, input).await?;
+        Ok(out.status.success().then_some(out.stdout))
+    }
+
+    async fn commit(&self, name: &str) -> Result<Option<String>, Refusal> {
+        let name = format!("{name}^{{commit}}");
+        let words = ["rev-parse", "--verify", "--quiet", "--end-of-options"];
+        let said = self.git(&[&words[..], &[&name]].concat(), &[]).await?;
+        Ok(said.map(|said| line(&said)))
+    }
+
+    async fn base(&self, with: &ComparedWith) -> Result<String, Refusal> {
+        if let ComparedWith::Since(name) = with {
+            return self.commit(name).await?.ok_or_else(|| {
                 Refusal::new(Reason::InvalidParams, "Git knows no commit with this name")
-            })?,
-            None => {
-                let mut main = None;
-                for name in ["remotes/origin/HEAD", "heads/main", "heads/master"] {
-                    if main.is_none() {
-                        main = commit(&format!("refs/{name}")).await?;
-                    }
-                }
-                let main = main.unwrap_or_else(|| "HEAD".to_owned());
-                let said = asks(&["merge-base", "HEAD", &main], &[]).await?;
-                said.map(|said| line(&said)).ok_or_else(|| {
-                    let why = "Git finds no commit where this branch began. '--since' can name one";
-                    Refusal::new(Reason::Folder, why)
-                })?
+            });
+        }
+        let mut main = None;
+        for name in ["remotes/origin/HEAD", "heads/main", "heads/master"] {
+            if main.is_none() {
+                main = self.commit(&format!("refs/{name}")).await?;
             }
+        }
+        let main = main.unwrap_or_else(|| "HEAD".to_owned());
+        let said = self.git(&["merge-base", "HEAD", &main], &[]).await?;
+        said.map(|said| line(&said)).ok_or_else(|| {
+            let why = "Git finds no commit where this branch began. '--since' can name one";
+            Refusal::new(Reason::Folder, why)
+        })
+    }
+}
+
+/// Which files are different in this repository, with what is not committed and new files.
+pub async fn differs(core: &Core, root: &Path, with: &ComparedWith) -> Result<Differs, Refusal> {
+    let look = |env: &Environment| on_path(env, "git").map(|git| (git, env.clone()));
+    let found = core.login.find("git", look).await;
+    let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
+    let all = async {
+        let off = off(&git, &env, root).await?;
+        let root = root.to_owned();
+        let asks = Asks {
+            git,
+            env,
+            root,
+            off,
         };
+        let base = asks.base(with).await?;
         // Not `git diff`: when only the time of a file is new, that writes the index, and an agent can need it now. This
         // one says for which commit it looked, so that an agent can commit meanwhile.
         let words = ["--porcelain=v2", "--branch", "--no-ahead-behind"];
-        let now = status(git, env, root, &off, &words).await?;
+        let now = status(&asks.git, &asks.env, &asks.root, &asks.off, &words).await?;
         let head = now.strip_prefix(b"# branch.oid ").and_then(|now| {
             let end = now.iter().position(|byte| *byte == 0)?;
             Some(line(&now[..end]))
@@ -229,10 +271,10 @@ pub async fn since(
             &[&base, head.as_deref().unwrap_or("HEAD"), "--"],
         ]
         .concat();
-        let Some(committed) = asks(&words, &[]).await? else {
+        let Some(committed) = asks.git(&words, &[]).await? else {
             return refuse(Reason::System, "Git does not say what changed");
         };
-        let files = differ(&committed, &now, root);
+        let files = differ(&committed, &now, &asks.root);
         if files.len() > MOST {
             let why = format!(
                 "{} files are different, and a review has at most {MOST}. '--since' can name a later commit",
@@ -240,6 +282,15 @@ pub async fn since(
             );
             return refuse(Reason::NoRoom, why);
         }
+        Ok(Differs { asks, base, files })
+    };
+    in_time(all).await
+}
+
+/// The same files with their old texts. One that is as it was then is not there any more.
+pub async fn texts(differs: &Differs) -> Result<BTreeMap<PathBuf, Changed>, Refusal> {
+    let Differs { asks, files, .. } = differs;
+    let all = async {
         // By their IDs, so that no name of a file is a part of what Git is asked. Their sizes first: one can be larger
         // than the memory.
         let known = files
@@ -247,8 +298,8 @@ pub async fn since(
             .filter_map(|(file, sides)| Some((file, &sides.old.as_ref()?.id)));
         let known: Vec<_> = known.collect();
         let input: String = known.iter().map(|(_, id)| format!("{id}\n")).collect();
-        let sizes = asks(&["cat-file", "--batch-check"], input.as_bytes()).await?;
-        let sizes = String::from_utf8(sizes.unwrap_or_default()).unwrap_or_default();
+        let sizes = asks.git(&["cat-file", "--batch-check"], input.as_bytes());
+        let sizes = String::from_utf8(sizes.await?.unwrap_or_default()).unwrap_or_default();
         let (mut short, mut all, mut input) = (Vec::new(), 0_u64, String::new());
         for ((file, id), about) in known.iter().zip(sizes.lines()) {
             let size = about.split(' ').nth(2);
@@ -259,7 +310,8 @@ pub async fn since(
                 input += &format!("{id}\n");
             }
         }
-        let Some(said) = asks(&["cat-file", "--batch"], input.as_bytes()).await? else {
+        let said = asks.git(&["cat-file", "--batch"], input.as_bytes());
+        let Some(said) = said.await? else {
             return refuse(Reason::System, "Git does not give the old texts");
         };
         let mut rest = &said[..];
@@ -268,6 +320,7 @@ pub async fn since(
         let mut texts: BTreeMap<_, _> = texts
             .filter_map(|(file, old)| Some((file, old.filter(is_text)?.to_owned())))
             .collect();
+        let files = files.clone();
         let look = move || {
             let compared = files.into_iter().filter_map(|(file, sides)| {
                 let kind = match &sides {
@@ -281,17 +334,21 @@ pub async fn since(
                 };
                 let old = old.filter(|_| can_compare(&file));
                 // Such as a change that was committed, and is taken back since then.
-                let has_mode = sides.old.is_some_and(|old| Some(old.mode) == sides.now);
+                let has_mode =
+                    (sides.old.as_ref()).is_some_and(|old| Some(&old.mode) == sides.now.as_ref());
                 let is_same = has_mode && old.is_some() && fs::read(&file).ok() == old;
-                (!is_same).then_some((file, Changed { kind, old }))
+                let id = sides.old.map_or(String::new(), |old| old.id);
+                (!is_same).then_some((file, Changed { kind, id, old }))
             });
             compared.collect()
         };
-        match spawn_blocking(look).await {
-            Ok(files) => Ok(Since { base, files }),
-            Err(_) => refuse(Reason::System, "looking at the files failed"),
-        }
+        let looked = spawn_blocking(look).await;
+        looked.or_else(|_| refuse(Reason::System, "looking at the files failed"))
     };
+    in_time(all).await
+}
+
+async fn in_time<T>(all: impl Future<Output = Result<T, Refusal>>) -> Result<T, Refusal> {
     match timeout(TIME, all).await {
         Ok(found) => found,
         Err(_) => refuse(Reason::NoAnswer, "Git does not answer"),
@@ -303,11 +360,13 @@ fn line(said: &[u8]) -> String {
 }
 
 /// A file in the commit to compare with, and the kind of the one on the disk now, such as `100644`. `None`: none is there.
+#[derive(Clone)]
 struct Sides {
     old: Option<Was>,
     now: Option<String>,
 }
 
+#[derive(Clone)]
 struct Was {
     mode: String,
     id: String,

@@ -821,7 +821,7 @@ impl Report {
     }
 }
 
-fn sha256(parts: &[&[u8]]) -> String {
+pub fn sha256(parts: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update(part);

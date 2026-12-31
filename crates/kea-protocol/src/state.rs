@@ -1307,7 +1307,28 @@ pub struct Editor {
     /// The file is one of a review: its name and which one it is, for the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
+    /// The pane is for a review, also while it shows another file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<Reviews>,
     pub window: Window,
+}
+
+/// What a review goes through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviews {
+    /// The folder of the repository, or of a worktree of it.
+    pub root: Text,
+    pub with: ComparedWith,
+}
+
+/// What the files of a review are compared with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComparedWith {
+    /// The commit where the branch left the main one.
+    Main,
+    /// This commit or branch.
+    Since(String),
 }
 
 // ---- What agents see of an editor ----

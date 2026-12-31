@@ -6,11 +6,14 @@ local M, kept, api = _G.kea_editor, _G.kea_kept, vim.api
 local group = api.nvim_create_augroup('kea_review', {})
 local marks = api.nvim_create_namespace('kea_review')
 
--- Both outlive the server. By pane: `root`, `list` (the ID of its quickfix list), and `files`, each with its `path`, its
--- `kind` (`new`, `changed`, `deleted`), and `old`, its text from before. No `old`: it is no text, or too long.
+-- Both outlive the server. By pane: `root`, `list` (the ID of its quickfix list), `folder` (where the next Neovim finds what
+-- the person saw), and `files`, each with its `path`, its `kind` (`new`, `changed`, `deleted`), and `old`, its text from
+-- before, with the `id` that Git has for it. No `old`: it is no text, or too long.
 kept.reviews = kept.reviews or {}
--- By path: the text that the person saw last. Nothing: they saw that it is deleted. From then on, only what is different from that one is new.
-kept.seen = kept.seen or {}
+-- By path: the `text` that the person saw last, and the `id` of the old one then. An empty text: they saw that it is
+-- deleted. From then on, only what is different from that text is new, as long as the old one is the same: a merge can
+-- bring changes of others, which are not to look like those of the agent.
+kept.saw = kept.saw or {}
 
 -- Without a look, a line would not arrive at all. The window has its own for each (`look.rs`).
 local function names()
@@ -53,27 +56,44 @@ local function now_of(file)
   return plain(text)
 end
 
--- Whether a deleted file is there again since the last look, such as when an agent took that back.
-local function came_back(file)
-  if file.kind == 'deleted' and vim.uv.fs_stat(file.path) then
-    file.kind = 'changed'
-    return true
+-- What the person saw of a file. One file on the disk for each, named by its path: the ID, and then the text.
+local function saw_in(review, file)
+  return ('%s/%s'):format(review.folder, vim.fn.sha256(file.path))
+end
+local function remember(review, file)
+  local saw = { id = file.id, text = now_of(file) }
+  kept.saw[file.path] = saw
+  local disk = review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
+  if disk then
+    disk:write(saw.id, '\n', saw.text)
+    disk:close()
+    os.rename(saw_in(review, file) .. '.new', saw_in(review, file))
   end
-  return false
+end
+local function recall(review, file)
+  local disk = not kept.saw[file.path] and review.folder and io.open(saw_in(review, file), 'rb')
+  if disk then
+    kept.saw[file.path] = { id = disk:read('*l') or '', text = disk:read('*a') }
+    disk:close()
+  end
 end
 
 -- `open`: the person did not see it yet. `seen`: it is as they saw it. `again`: it changed after that.
 local function state_of(file)
-  local seen = kept.seen[file.path]
-  return not seen and 'open' or seen == now_of(file) and 'seen' or 'again'
+  local saw = kept.saw[file.path]
+  if saw and saw.text == now_of(file) then
+    return 'seen'
+  end
+  return saw and saw.id == file.id and 'again' or 'open'
 end
 
 -- What a file is compared with now, its text, and where they differ: line and count in the old one, and in the new one.
 local function changes(file)
   local new = now_of(file)
-  local seen = kept.seen[file.path]
+  local saw = kept.saw[file.path]
   -- One that came back is compared with what it was, and not with nothing.
-  local old = seen and seen ~= '' and seen ~= new and seen or file.old
+  local is_from_there = saw and saw.id == file.id and saw.text ~= '' and saw.text ~= new
+  local old = is_from_there and saw.text or file.old
   if not file.old then
     return '', '', {}
   end
@@ -203,6 +223,17 @@ local function goes_to(win, line, above)
   end)
 end
 
+-- Puts the old text into its buffer. It can be another one than before, such as after the person saw the file.
+local function fill_old(buf, file)
+  local lines = lines_of((changes(file)))
+  if not vim.deep_equal(lines, api.nvim_buf_get_lines(buf, 0, -1, false)) then
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable, vim.bo[buf].modified = false, false
+  end
+  return lines
+end
+
 -- The old text as a buffer that nobody can change. It has the place of its file, so that a comment knows it.
 local function old_buffer(file)
   local name = 'kea-old://' .. file.path
@@ -211,12 +242,10 @@ local function old_buffer(file)
     buf = api.nvim_create_buf(false, false)
     api.nvim_buf_set_name(buf, name)
     vim.bo[buf].buftype, vim.bo[buf].swapfile = 'acwrite', false
+    vim.bo[buf].modifiable = false
     vim.b[buf].kea_old = file.path
   end
-  local lines = lines_of((changes(file)))
-  vim.bo[buf].modifiable = true
-  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable, vim.bo[buf].modified = false, false
+  local lines = fill_old(buf, file)
   local kind = vim.filetype.match({ filename = file.path, contents = lines })
   if kind and vim.bo[buf].filetype ~= kind then
     vim.bo[buf].filetype = kind
@@ -297,15 +326,30 @@ local function arrive(win)
   take_keys()
   api.nvim_win_call(win, function()
     local view = vim.fn.winsaveview()
+    local file, _, is_old = shown_in(win)
+    if is_old then
+      fill_old(api.nvim_win_get_buf(win), file)
+    end
     draw(win)
     -- New marks take away what stood above the first line.
     vim.fn.winrestview({ topline = view.topline, topfill = view.topfill })
   end)
 end
 
+-- What a window shows of a file is new. The cursor stays, unless the file is gone: then its old text comes.
+local function again(win)
+  local file, _, is_old = shown_in(win)
+  if file then
+    if file.kind == 'deleted' and not is_old then
+      show_old(win, file)
+    end
+    arrive(win)
+    M.tell_soon()
+  end
+end
+
 -- Shows a file at its first change, or at its last one.
 local function show(win, file, at_end)
-  came_back(file)
   if file.kind == 'deleted' then
     show_old(win, file)
   else
@@ -336,8 +380,16 @@ local function list(review)
     local text = ('%s  %s%s'):format(name_in(review, file), counts, WORDS[state_of(file)])
     table.insert(items, { filename = file.path, lnum = hunks[1] and math.max(hunks[1][3], 1) or 1, text = text })
   end
-  local is_there = review.list and vim.fn.getqflist({ id = review.list }).id == review.list
-  vim.fn.setqflist({}, is_there and 'r' or ' ', { id = is_there and review.list or nil, title = 'Review', items = items })
+  local was = review.list and vim.fn.getqflist({ id = review.list, idx = 0, items = 0 }) or {}
+  local is_there = was.id ~= nil and was.id == review.list
+  -- `:cnext` goes on from the same file, also when others came before it.
+  local current = is_there and was.items[was.idx]
+  local path, idx = current and api.nvim_buf_get_name(current.bufnr), nil
+  for nth, item in ipairs(items) do
+    idx = item.filename == path and nth or idx
+  end
+  local what = { id = is_there and review.list or nil, title = 'Review', items = items, idx = idx }
+  vim.fn.setqflist({}, is_there and 'r' or ' ', what)
   review.list = is_there and review.list or vim.fn.getqflist({ id = 0 }).id
 end
 
@@ -353,9 +405,6 @@ end
 function M.review_step(by)
   local win = api.nvim_get_current_win()
   local review, file, at = kept.reviews[vim.w[win].kea_pane], shown_in(win)
-  if came_back(file) then
-    return show(win, file)
-  end
   local lines, above = stops(win)
   local line = api.nvim_win_get_cursor(win)[1]
   for nth = by > 0 and 1 or #lines, by > 0 and #lines or 1, by do
@@ -368,7 +417,7 @@ function M.review_step(by)
   if by < 0 then
     return show(win, files[(at - 2) % #files + 1], true)
   end
-  kept.seen[file.path] = now_of(file)
+  remember(review, file)
   list(review)
   for nth = at, at + #files - 2 do
     local other = files[nth % #files + 1]
@@ -408,7 +457,6 @@ end
 function M.review_turn()
   local win = api.nvim_get_current_win()
   local file, _, is_old = shown_in(win)
-  came_back(file)
   if file.kind ~= 'changed' or not file.old then
     return M.note({ title = 'This file has only one side' }, 'kea_review')
   end
@@ -469,23 +517,63 @@ function M.review_says(win)
   return table.concat(says, ', ')
 end
 
--- Begins in this pane. `files`: each as its path, its kind, and its old text.
-function M.review(pane, root, files)
-  local win = assert(M.shown()[pane], 'the pane has no window')
+-- The review in this pane has these files now: each as its path, its kind, the ID of its old text, and that text. `goes`:
+-- whether the first one that the person did not see comes, `now`, `from_elsewhere` (when the pane shows a file that is not
+-- in the review), or `never`.
+function M.review(pane, root, folder, files, goes)
+  local win = M.shown()[pane]
+  if not win then
+    return
+  end
   for other in pairs(kept.reviews) do
     kept.reviews[other] = M.shown()[other] and kept.reviews[other]
   end
-  local review = { root = root, files = {} }
-  for _, file in ipairs(files) do
-    local old = file[3] ~= vim.NIL and plain(file[3]) or nil
-    table.insert(review.files, { path = file[1], kind = file[2], old = old })
+  local was, before = kept.reviews[pane] or { files = {} }, {}
+  for _, file in ipairs(was.files) do
+    before[file.path] = file
+  end
+  local shown, nth = shown_in(win)
+  local was_gone = shown and shown.kind == 'deleted'
+  local review = { root = root, folder = folder ~= vim.NIL and folder or nil, list = was.list, files = {} }
+  for _, one in ipairs(files) do
+    local path, kind, id, old = unpack(one)
+    local file = before[path]
+    if not file or file.id ~= id or (file.old == nil) ~= (old == vim.NIL) then
+      file = { path = path, id = id, old = old ~= vim.NIL and plain(old) or nil }
+    end
+    local buf = kind == 'deleted' and vim.fn.bufexists(path) == 1 and vim.fn.bufadd(path)
+    -- Then the text of the person is only here, and it stays in front of them.
+    file.kind = buf and M.is_unsaved(buf) and 'changed' or kind
+    recall(review, file)
+    table.insert(review.files, file)
+    shown = shown and shown.path ~= path and shown or nil
+  end
+  -- Nobody takes the file away that the person looks at, also when nothing in it is different any more.
+  if shown and goes ~= 'now' then
+    table.insert(review.files, math.min(nth, #review.files + 1), shown)
   end
   kept.reviews[pane] = review
-  list(review)
+  -- The person can have another list now, which stays.
+  if goes ~= 'never' or not review.list or vim.fn.getqflist({ id = review.list }).id == review.list then
+    list(review)
+  end
+  local file = shown_in(win)
+  if file and goes ~= 'now' then
+    -- An agent can take back that it deleted a file.
+    if was_gone and file.kind ~= 'deleted' then
+      show(win, file)
+    end
+    again(win)
+  end
+  if goes == 'never' then
+    return
+  end
   local first = vim.iter(review.files):find(function(file)
     return state_of(file) ~= 'seen'
   end)
-  show(win, first or review.files[1])
+  if goes == 'now' or not file then
+    show(win, first or review.files[1])
+  end
   if not first then
     M.note({ title = 'Nothing is new since you looked last' }, 'kea_review')
   end
@@ -499,16 +587,7 @@ api.nvim_create_autocmd({ 'BufWinEnter', 'BufReadPost', 'TextChanged', 'InsertLe
       return
     end
     vim.schedule(function()
-      for _, win in ipairs(vim.fn.win_findbuf(event.buf)) do
-        local file, _, is_old = shown_in(win)
-        if file and not came_back(file) and file.kind == 'deleted' and not is_old then
-          show_old(win, file)
-        end
-        if file then
-          arrive(win)
-          M.tell_soon()
-        end
-      end
+      vim.iter(vim.fn.win_findbuf(event.buf)):each(again)
     end)
   end,
 })

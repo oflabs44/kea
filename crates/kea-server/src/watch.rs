@@ -104,8 +104,8 @@ impl Waiting {
     }
 }
 
-/// Ends its work, and with it the command, when nobody waits for it any more.
-struct Follows(JoinHandle<()>);
+/// Ends its work, such as a command that runs, when nobody waits for it any more.
+pub struct Follows(pub JoinHandle<()>);
 
 impl Drop for Follows {
     fn drop(&mut self) {

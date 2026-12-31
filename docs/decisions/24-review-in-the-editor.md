@@ -14,8 +14,8 @@ We tried Neovim's own diff side by side: it needs two panes, cuts long lines, an
 2. **The old lines stand between the new ones,** drawn in the real file. The cursor cannot go into drawn lines, so `go` shows the old text as a text of its own.
 3. **A file is seen when one goes past its last change.** One key does all.
 4. **Language servers also start in a worktree outside of the folders of the project,** when it is one of a repository there. They run code of that folder, so Kea believes only what the repository of the project itself lists, and not what the folder says of itself.
-5. **A review has a tab of its own,** because code needs the width.
+5. **A review has a tab of its own,** because code needs the width. Each worktree has one.
 
 ## What it costs
 
-The "seen" and the review are in Neovim, so they are gone when it ends. A long removed line is cut at the edge of the pane, and `go` shows all of it. Files over 1 MiB, those after the first 64 MiB, and files without text are in the list, but not compared line by line.
+Kea keeps the text of each file that the person saw, in the folder of the profile, because only then it can show what is new since that. On Linux, it watches each folder of the worktree that Git does not ignore while a review is open. A long removed line is cut at the edge of the pane, and `go` shows all of it. Files over 1 MiB, those after the first 64 MiB, and files without text are in the list, but not compared line by line.

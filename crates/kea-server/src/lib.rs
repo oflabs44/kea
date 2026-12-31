@@ -351,7 +351,7 @@ pub fn run(config: Config) -> io::Result<()> {
 
 /// Makes the folder, or checks that no other user can look into the one that is there. Adapted
 /// from Kea v1 (`src/control.rs`, see `NOTICE.md`).
-fn private_folder(folder: &Path) -> io::Result<()> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
     let made = match folder.parent() {
         Some(parent) => fs::create_dir_all(parent),
         None => Ok(()),

@@ -1,30 +1,55 @@
 //! The review of what changed: Git says which files, and an editor in a tab of its own goes through them (`review.lua`).
+//! The state says which pane is for a review. The connection to its Neovim follows it from there ([`follow`]): so a
+//! review is whole again after a restart of the editor or of the server, and each file that comes later is in it.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
+use ignore::WalkBuilder;
 use kea_nvim::Value;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{PaneId, TabId};
-use kea_protocol::text::{Environment, Text};
+use kea_protocol::state::{ComparedWith, PaneId, Reviews, TabId};
+use kea_protocol::text::Text;
+use notify::event::ModifyKind;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use tokio::sync::Notify;
+use tokio::task::spawn_blocking;
+use tokio::time::sleep;
 
 use crate::commands;
 use crate::core::Core;
-use crate::editor::{on_path, path};
+use crate::disk;
+use crate::editor::path;
 use crate::model::{PaneRef, Refusal, refuse};
-use crate::pick::changed;
+use crate::nvim::{self, Nvim};
+use crate::pick::changed::{self, Changed, Differs};
 use crate::registry::{Answer, Registry, fields};
+use crate::resume::sha256;
+
+/// Many changes at once are one.
+const TOGETHER: Duration = Duration::from_millis(300);
+/// Of what the person saw in a worktree, when nothing came to it for so long.
+const FORGOTTEN: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
+/// Two calls at once, such as of a key that somebody pressed twice, are for one tab.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fields! {
     struct Open {
         /// Where the work is: the pane of an agent, a shell, or an editor. Its folder says which repository, also when that is a worktree
         pane: PaneRef,
-        /// The commit or branch to compare with. Without it: where this branch left the main one. `HEAD`: only what is not committed
+        /// The commit or branch to compare with. Without it: as in the review that is open, or else where this branch left the main one. `HEAD`: only what is not committed
         since: Option<String>,
     }
 
     struct Opened {
-        /// The new pane
+        /// The pane of the review
         pane: PaneId,
         /// Its tab
         tab: TabId,
@@ -38,11 +63,21 @@ fields! {
 pub fn add(all: &mut Registry) {
     all.add_wait(
         "editor.review",
-        "Show the person what changed in the repository of a pane, in an editor in a new tab, with the old lines between the \
-         new ones. Keys there: `]c` and `[c` for the next and the previous change, also in the next file, `]f` and `[f` for \
-         the file, and `go` for its old text and back. Past its last change, a file is seen. It changes no file",
+        "Show the person what changed in the repository of a pane, in an editor in a tab of its own, with the old lines \
+         between the new ones. When a review of this worktree is open, it is that one. Files that change later come into it \
+         by themselves. Keys there: `]c` and `[c` for the next and the previous change, also in the next file, `]f` and \
+         `[f` for the file, and `go` for its old text and back. Past its last change, a file is seen. It changes no file",
         open,
     );
+}
+
+/// When the editor goes to the first file that the person did not see.
+#[derive(Clone, Copy)]
+enum Goes {
+    Now,
+    /// When it shows a file that is not in the review.
+    FromElsewhere,
+    Never,
 }
 
 async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
@@ -50,31 +85,214 @@ async fn open(core: Arc<Core>, args: Open) -> Result<Answer<Opened>, Refusal> {
     let Some(root) = changed::root_of(&core, beside).await? else {
         return refuse(Reason::Folder, "this pane works in no Git repository");
     };
-    let look = |env: &Environment| on_path(env, "git").map(|git| (git, env.clone()));
-    let found = core.login.find("git", look).await;
-    let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
-    let changed::Since { base, files } =
-        changed::since(&git, &env, &root, args.since.as_deref()).await?;
+    let _turn = TURN.lock().await;
+    let name = Text::from(root.clone().into_os_string());
+    let there = core.look(|model| model.review_of(beside, &name));
+    let (there, was) = there.unzip();
+    let with = args.since.map(ComparedWith::Since).or(was.clone());
+    let with = with.unwrap_or(ComparedWith::Main);
+    let differs = changed::differs(&core, &root, &with).await?;
+    let files = changed::texts(&differs).await?;
     // A deleted one would open as a new file.
-    let there = files.iter().find(|(_, one)| one.kind != "deleted");
-    let Some((first, _)) = there.or(files.first_key_value()) else {
+    let is_there = files.iter().find(|(_, one)| one.kind != "deleted");
+    let Some((first, _)) = is_there.or(files.first_key_value()) else {
         return refuse(Reason::InvalidParams, "nothing is different here");
     };
-    let text = |path: &Path| Text::from(path.as_os_str().to_owned());
-    let (tab, pane) = commands::edit_in_tab(core.clone(), beside, text(first), "Review").await?;
+    let goes = match was.is_some_and(|was| was == with) {
+        true => Goes::FromElsewhere,
+        false => Goes::Now,
+    };
+    let pane = match there {
+        Some(pane) => pane,
+        None => {
+            let first = Text::from(first.clone().into_os_string());
+            commands::edit_in_tab(core.clone(), beside, first, "Review").await?
+        }
+    };
     let count = files.len() as u64;
-    let texts = files.into_iter().map(|(file, one)| {
-        let old = one.old.map_or(Value::Nil, Value::Binary);
-        Value::Array(vec![path(text(&file)), one.kind.into(), old])
-    });
-    let asks = vec![pane.0.into(), path(text(&root)), texts.collect()];
+    let asks = for_neovim(&core, pane, &root, files, goes).await;
+    let reviews = Reviews { root: name, with };
+    let tab = core.act(|draft| draft.model.show_review(pane, reviews.clone()))?;
     let (_, editor) = commands::the_editor_of(&core, &PaneRef::Id(pane)).await?;
     editor.asks_only("review", asks).await?;
     Ok(Opened {
         pane,
         tab,
         files: count,
-        base,
+        base: differs.base,
     }
     .into())
+}
+
+/// For `review` of `review.lua`.
+async fn for_neovim(
+    core: &Core,
+    pane: PaneId,
+    root: &Path,
+    files: BTreeMap<PathBuf, Changed>,
+    goes: Goes,
+) -> Vec<Value> {
+    let name = |file: &Path| path(Text::from(file.as_os_str().to_owned()));
+    let (profile, of) = (core.starter.folder.clone(), root.to_owned());
+    let seen = disk::look(move || seen_folder(&profile, &of)).await;
+    let files = files.into_iter().map(|(file, one)| {
+        let old = one.old.map_or(Value::Nil, Value::Binary);
+        Value::Array(vec![name(&file), one.kind.into(), one.id.into(), old])
+    });
+    let goes = match goes {
+        Goes::Now => "now",
+        Goes::FromElsewhere => "from_elsewhere",
+        Goes::Never => "never",
+    };
+    vec![
+        pane.0.into(),
+        name(root),
+        // Without it, Neovim remembers until it ends.
+        seen.flatten().map_or(Value::Nil, |seen| name(&seen)),
+        files.collect(),
+        goes.into(),
+    ]
+}
+
+/// The folder where Neovim writes down what the person saw in this worktree. It is Kea's own, because a review changes
+/// nothing in a repository, and not in the state, because these are whole texts.
+fn seen_folder(profile: &Path, root: &Path) -> Option<PathBuf> {
+    let all = profile.join("seen");
+    crate::private_folder(&all).ok()?;
+    let own = all.join(sha256(&[root.as_os_str().as_bytes()]));
+    let is_old = |about: fs::Metadata| {
+        let changed = about.modified().ok()?;
+        Some(SystemTime::now().duration_since(changed).ok()? > FORGOTTEN)
+    };
+    for one in fs::read_dir(&all).ok()?.flatten() {
+        if one.path() != own && one.metadata().ok().and_then(is_old) == Some(true) {
+            let _ = fs::remove_dir_all(one.path());
+        }
+    }
+    crate::private_folder(&own).ok()?;
+    Some(own)
+}
+
+/// Gives this Neovim all files of a review, and again when others are different. It ends with the connection to the
+/// Neovim, or with the review.
+pub async fn follow(core: Arc<Core>, nvim: Nvim, pane: PaneId, reviews: Reviews) {
+    let root = crate::pick::path(&reviews.root);
+    let wake = Arc::new(Notify::new());
+    let mut eyes = Eyes::new(wake.clone());
+    let mut known: Option<Differs> = None;
+    loop {
+        let began = Instant::now();
+        // First, or a file that comes between the two is in neither.
+        eyes = eyes.look(root.clone()).await;
+        // Without an answer, such as while the worktree goes, the next change asks again.
+        if let Ok(now) = changed::differs(&core, &root, &reviews.with).await
+            && !known.as_ref().is_some_and(|known| known.is_like(&now))
+            && let Ok(files) = changed::texts(&now).await
+        {
+            let asks = for_neovim(&core, pane, &root, files, Goes::Never).await;
+            nvim.tell("nvim_exec_lua", nvim::lua("review", asks));
+            known = Some(now);
+        }
+        // In a repository where Git needs long, an agent that writes all the time does not keep it busy.
+        let pause = TOGETHER.max(began.elapsed() * 4);
+        wake.notified().await;
+        sleep(pause).await;
+    }
+}
+
+/// What tells that a file in a worktree changed: the system, for each folder that Git does not ignore.
+struct Eyes {
+    /// `None`: the system cannot. Then only the key brings new files.
+    watcher: Option<RecommendedWatcher>,
+    folders: Arc<Mutex<BTreeSet<PathBuf>>>,
+    /// There is a folder that nobody watches yet.
+    is_new: Arc<AtomicBool>,
+}
+
+impl Eyes {
+    fn new(wake: Arc<Notify>) -> Eyes {
+        let folders = Arc::new(Mutex::new(BTreeSet::<PathBuf>::new()));
+        let is_new = Arc::new(AtomicBool::new(true));
+        let (known, has_new) = (folders.clone(), is_new.clone());
+        let changed = move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else {
+                return wake.notify_one();
+            };
+            // Git reads the files too, when Kea asks it.
+            if matches!(event.kind, EventKind::Access(_)) {
+                return;
+            }
+            let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut own = event.paths.iter();
+            // On a Mac, the ones that Git ignores are watched too.
+            if !own.any(|path| path.parent().is_some_and(|folder| known.contains(folder))) {
+                return;
+            }
+            if let EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) = event.kind {
+                for folder in event.paths.iter().filter(|path| path.is_dir()) {
+                    // One with this name can have been there before, and nobody watches the new one.
+                    known.retain(|known| !known.starts_with(folder));
+                    has_new.store(true, Ordering::Relaxed);
+                }
+            }
+            wake.notify_one();
+        };
+        Eyes {
+            watcher: notify::recommended_watcher(changed).ok(),
+            folders,
+            is_new,
+        }
+    }
+
+    /// Watches the folders that are new since the last time.
+    async fn look(mut self, root: PathBuf) -> Eyes {
+        if !self.is_new.swap(false, Ordering::Relaxed) {
+            return self;
+        }
+        let (wake, folders) = (self.is_new.clone(), self.folders.clone());
+        let looked = spawn_blocking(move || {
+            self.add_folders(&root);
+            self
+        });
+        looked.await.unwrap_or(Eyes {
+            watcher: None,
+            folders,
+            is_new: wake,
+        })
+    }
+
+    fn add_folders(&mut self, root: &Path) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        // A Mac watches all below a folder at once.
+        let has_all = |folder: &Path| cfg!(target_os = "macos") && folder.starts_with(root);
+        // That of Git, for a commit and the end of a merge.
+        for folder in changed::git_folder(root).into_iter().chain(folders(root)) {
+            let mut known = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            if !known.insert(folder.clone()) {
+                continue;
+            }
+            drop(known);
+            let mode = match has_all(&folder) {
+                true if folder != *root => continue,
+                true => RecursiveMode::Recursive,
+                false => RecursiveMode::NonRecursive,
+            };
+            // It can be gone already. When the system watches too much, the ones before still count.
+            let _ = watcher.watch(&folder, mode);
+        }
+    }
+}
+
+/// The folders of a worktree that Git does not ignore, and not those of another repository in it.
+fn folders(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let mut walk = WalkBuilder::new(root);
+    walk.hidden(false).ignore(false);
+    walk.filter_entry(|entry| {
+        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        let is_other = || entry.depth() > 0 && entry.path().join(".git").exists();
+        is_folder && entry.file_name() != OsStr::new(".git") && !is_other()
+    });
+    walk.build().flatten().map(|entry| entry.into_path())
 }
