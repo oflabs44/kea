@@ -20,7 +20,7 @@ use crate::registry::{Answer, Registry, fields};
 use crate::{cloud, guests, notify, tasks};
 
 /// A pane that did not end can end later without a word, such as after its worker answers again.
-const AGAIN: Duration = Duration::from_secs(30);
+pub const AGAIN: Duration = Duration::from_secs(30);
 
 /// Whoever ends the panes of a project has it, so that two never do it at the same time.
 #[derive(Default)]
@@ -51,6 +51,8 @@ fields! {
         files: Option<Vec<String>>,
         /// Their buffers
         buffers: Option<Vec<u64>>,
+        /// It is archived here, and not yet in your Cloudflare account or on another computer. Kea goes on by itself
+        waits: Option<String>,
     }
 
     struct Unarchive {
@@ -90,19 +92,18 @@ pub fn panes_of(model: &Model, id: ProjectId) -> Result<Vec<PaneId>, Refusal> {
 }
 
 async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Refusal> {
-    let done = Archived {
+    let mut done = Archived {
         panes: None,
         busy: None,
         why: None,
         files: None,
         buffers: None,
+        waits: None,
     };
     // Another computer can have put it away just now, and then its panes end already.
     let alone = match args.open {
         Some(StillOpen::Ask) => None,
-        Some(StillOpen::End) | None => {
-            Some((core.guests.0.lock().await, core.archives.0.lock().await))
-        }
+        Some(StillOpen::End) | None => Some(core.archives.0.lock().await),
     };
     let (id, panes, stage, is_in_use, is_guest) = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
@@ -145,6 +146,7 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
             why: Some(way.why),
             files,
             buffers,
+            waits: None,
         }
         .into());
     }
@@ -155,6 +157,7 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
             Err(Stays::All(refusal) | Stays::Some(refusal)) => Err(refusal),
         };
     }
+    let guests = guests::Claim::new(&core, id);
     core.act(|draft| draft.model.put_away(&ProjectRef::Id(id)))?;
     if !core.settled().await {
         back(&core, id, stage);
@@ -173,12 +176,10 @@ async fn archive(core: Arc<Core>, args: Archive) -> Result<Answer<Archived>, Ref
             }
         };
     }
-    let mut notices = Vec::new();
-    if let Some((mut asked, archives)) = alone {
-        drop(archives);
-        notices = guests::end(&core, &mut asked, id).await;
-    }
+    drop(alone);
+    let mut notices = guests.end().await;
     notices.extend(cloud::hears_of_archive(&core, id).await);
+    done.waits = (!notices.is_empty()).then(|| notices.join(". "));
     Ok(Answer {
         result: done,
         notices,
@@ -371,19 +372,23 @@ async fn tell(core: &Arc<Core>, project: &Project) {
     if files.is_empty() {
         return;
     }
-    let files = files.into_iter().map(|(_, file)| match &file[..] {
-        "" => "a text without a name".to_owned(),
-        _ => file,
-    });
-    let files: Vec<_> = files.collect();
+    let files = names_of(files.into_iter().map(|(_, file)| file));
     let is = match project.stage.goes() {
         true => "removed",
         false => "archived",
     };
     let title = format!("{} is {is}, but not here yet", project.name);
     let text = format!(
-        "Not saved on this computer: {}. Save or close it, and the project goes from the sidebar",
-        files.join(", ")
+        "Not saved on this computer: {files}. Save or close it, and the project goes from the sidebar"
     );
     notify::of_kea(core, &title, text).await;
+}
+
+/// Files with text that is not saved, for a person.
+pub fn names_of(files: impl IntoIterator<Item = String>) -> String {
+    let files = files.into_iter().map(|file| match &file[..] {
+        "" => "a text without a name".to_owned(),
+        _ => file,
+    });
+    files.collect::<Vec<_>>().join(", ")
 }

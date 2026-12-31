@@ -164,13 +164,13 @@ pub enum NotTold {
     Never,
 }
 
-/// Ends all that archived projects of this machine started on another one, and deletes it for removed ones. The second
-/// argument is as for [`Tells`].
+/// Ends all that archived projects of this machine started on another one, and deletes it for removed ones. Gives what is
+/// still there, or `None` when that machine was not reached or was lost. The second argument is as for [`Tells`].
 pub type Ends = Box<
     dyn Fn(
             FarGuests,
             Option<OsString>,
-        ) -> Pin<Box<dyn Future<Output = Result<(), NotEnded>> + Send>>
+        ) -> Pin<Box<dyn Future<Output = Option<Vec<StillThere>>> + Send>>
         + Send
         + Sync,
 >;
@@ -191,12 +191,30 @@ pub enum Away {
     Removed(ProjectId),
 }
 
-/// Why something of a project is still on another machine, in words for a person.
+impl Away {
+    pub fn id(self) -> ProjectId {
+        let (Away::Archived(id) | Away::Removed(id)) = self;
+        id
+    }
+}
+
+/// Something of a project is still on another machine.
+pub struct StillThere {
+    pub project: Away,
+    /// Of the project, as that machine knows it.
+    pub name: String,
+    pub why: NotEnded,
+}
+
 pub enum NotEnded {
-    /// That machine was not reached, or was lost.
-    Lost(String),
-    /// It refused, such as for text that is not saved.
-    Refused(String),
+    /// These files have text that is not saved. An empty one has no name.
+    Unsaved(Vec<String>),
+    /// The Kea there does not know how.
+    Old,
+    /// The settings there do not allow it to this machine.
+    NotAllowed,
+    /// In words for a person.
+    Other(String),
 }
 
 pub type Place = Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;

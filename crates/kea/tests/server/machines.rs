@@ -18,6 +18,7 @@ use kea_protocol::state::{PaneId, There};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home, LIMIT, Server, eventually};
+use crate::editor::{Editors, neovims};
 use crate::events::block_on;
 use crate::messages::{DOES, asks, is_linked};
 use crate::pick;
@@ -1686,6 +1687,67 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
     eventually("the place is gone again", || projects().len() == before);
 }
 
+/// How many places for guests are there.
+fn guests(far: &Home) -> usize {
+    let list = far.run(&["project", "list"]);
+    let all = list["projects"].as_array().unwrap().iter();
+    all.filter(|project| !project["guest_of"].is_null()).count()
+}
+
+/// Starts a program from a near pane there that lasts, and gives its process.
+fn starts_there(back: &Back, name: &str, more: &str) -> String {
+    let file = back.near.path.join(format!("{name}.pid"));
+    let script = format!("echo $$ >\"{}\"; exec sleep 1000", file.display());
+    let new = format!("tab new {more} --on pc -- sh -c '{script}'");
+    let (code, _, errors) = near_asks(&back.near, back.near_pane(), name, &new);
+    assert_eq!(code, 0, "{errors}");
+    let mut process = String::new();
+    eventually("the program runs", || {
+        process = fs::read_to_string(&file).unwrap_or_default();
+        process.ends_with('\n')
+    });
+    assert!(runs(&process));
+    process
+}
+
+fn runs(process: &str) -> bool {
+    let there = Command::new("kill").args(["-0", process.trim()]).output();
+    there.unwrap().status.success()
+}
+
+fn is_connected(near: &Near) -> bool {
+    let list = near.kea(&["machine", "list"]);
+    String::from_utf8_lossy(&list.stdout).contains("connected from here")
+}
+
+fn goes_away(near: &Near) {
+    near.host("pc", "exit 255");
+    eventually("the machine is away", || {
+        near.end_every_ssh();
+        !is_connected(near)
+    });
+}
+
+fn comes_back(near: &Near) {
+    fs::remove_file(near.path.join("hosts/pc")).unwrap();
+    eventually("the machine is back", || is_connected(near));
+}
+
+/// What a command on the near machine gives.
+fn gives(near: &Near, args: &[&str]) -> Value {
+    let out = near.kea(&[&["--json"], args].concat());
+    assert!(out.status.success(), "{args:?}: {}", said_by(&out));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// What the near machine told the person by itself.
+fn told(near: &Near) -> Vec<String> {
+    let list = gives(near, &["notify", "list"]);
+    let all = list["notifications"].as_array().unwrap().iter();
+    all.map(|one| format!("{}. {}", one["title"], one["text"]).replace('"', ""))
+        .collect()
+}
+
 /// At once, or when the other machine is back.
 #[test]
 fn archiving_a_local_project_ends_what_it_started_on_another_machine() {
@@ -1693,40 +1755,121 @@ fn archiving_a_local_project_ends_what_it_started_on_another_machine() {
     let _server = without_ssh(&far, server);
     let back = Back::new(&far);
     let near = &back.near;
-    let has_guest = || {
-        let list = far.run(&["project", "list"]);
-        let mut all = list["projects"].as_array().unwrap().iter();
-        all.any(|project| !project["guest_of"].is_null())
-    };
-    let starts = |name: &str| {
-        let new = "tab new --on pc -- sleep 1000";
-        let (code, _, errors) = near_asks(near, back.near_pane(), name, new);
-        assert_eq!(code, 0, "{errors}");
-        assert!(has_guest());
-    };
     let archive = || {
         let out = near.kea(&["project", "archive", "here", "--open", "end"]);
         assert!(out.status.success(), "{}", said_by(&out));
         said_by(&out)
     };
-    starts("first");
+    let process = starts_there(&back, "first", "");
     let said = archive();
-    assert!(!has_guest(), "{said}");
-    assert_eq!(said, "");
+    assert_eq!((guests(&far), runs(&process), &said[..]), (0, false, ""));
 
     near.kea(&["project", "unarchive", "here"]);
-    starts("second");
-    near.host("pc", "exit 255");
-    eventually("the machine is away", || {
-        near.end_every_ssh();
-        let list = near.kea(&["machine", "list"]);
-        !String::from_utf8_lossy(&list.stdout).contains("connected from here")
-    });
+    let process = starts_there(&back, "second", "");
+    goes_away(near);
     let said = archive();
     assert!(said.contains("pc cannot be reached now"), "{said}");
-    assert!(has_guest());
-    fs::remove_file(near.path.join("hosts/pc")).unwrap();
-    eventually("it ended there too", || !has_guest());
+    assert!(guests(&far) == 1 && runs(&process));
+    comes_back(near);
+    eventually("it ended there too", || guests(&far) == 0);
+    assert!(!runs(&process));
+}
+
+/// The text is safe, and the person hears of it once. After somebody saved it, the rest goes while the machine stays there.
+#[test]
+fn text_that_is_not_saved_there_keeps_what_an_archived_project_started() {
+    let Some(folder) = neovims().into_iter().next() else {
+        return;
+    };
+    let editors = Editors::new(&folder);
+    let back = Back::new(&editors.home);
+    let (process, pane) = has_text_there(&editors, &back);
+    goes_away(&back.near);
+    let words = ["project", "archive", "here", "--open", "end"];
+    let out = back.near.kea(&words);
+    assert!(out.status.success(), "{}", said_by(&out));
+    comes_back(&back.near);
+    eventually("the person hears it", || !told(&back.near).is_empty());
+    for _ in 0..2 {
+        goes_away(&back.near);
+        comes_back(&back.near);
+    }
+    goes_once_saved(&editors, &process, &pane);
+    let told = told(&back.near);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with("here is archived, but not yet on pc. Not saved there: ")
+            && told[0].contains("a.txt"),
+        "{told:?}"
+    );
+}
+
+/// The same, but the command says it.
+#[test]
+fn text_that_is_not_saved_there_keeps_what_a_removed_project_started() {
+    let Some(folder) = neovims().into_iter().next() else {
+        return;
+    };
+    let editors = Editors::new(&folder);
+    let back = Back::new(&editors.home);
+    let (process, pane) = has_text_there(&editors, &back);
+    let words = ["project", "remove", "here", "--open", "end"];
+    let gone = gives(&back.near, &[&words[..], &["--delete-all-data"]].concat());
+    let waits = gone["waits"].as_str().unwrap();
+    assert!(
+        waits.starts_with("here is removed, but not yet on pc. Not saved there: "),
+        "{waits}"
+    );
+    goes_once_saved(&editors, &process, &pane);
+    assert_eq!(told(&back.near), [] as [String; 0]);
+}
+
+/// A program and an editor with text that is not saved, in the place for guests: the process and the pane.
+fn has_text_there(editors: &Editors, back: &Back) -> (String, String) {
+    let far = &editors.home;
+    let process = starts_there(back, "first", "");
+    let list = far.run(&["project", "list"])["projects"].take();
+    let mut all = list.as_array().unwrap().iter();
+    let place = all.find(|project| !project["guest_of"].is_null()).unwrap();
+    let shown = far.run(&["project", "show", &place["id"].to_string()]);
+    let tab = shown["project"]["tabs"][0]["layout"]["pane"]["id"].to_string();
+    let pane = far.call(&["edit", &tab, "shop/a.txt"])["pane"].to_string();
+    editors.press(&pane, &["i", "h", "i", "escape"]);
+    eventually("the text is not saved", || {
+        far.call(&["editor", "show", &pane])["editor"]["unsaved"] == true
+    });
+    (process, pane)
+}
+
+fn goes_once_saved(editors: &Editors, process: &str, pane: &str) {
+    let far = &editors.home;
+    assert!(guests(far) == 1 && runs(process));
+    editors.type_text(pane, ":w");
+    editors.press(pane, &["enter"]);
+    eventually("it goes", || guests(far) == 0);
+    assert!(!runs(process));
+    let file = fs::read_to_string(far.path.join("shop/a.txt")).unwrap();
+    assert!(file.starts_with("hiline 1\n"), "{file}");
+}
+
+/// The command says what the person can do there. After that, the rest goes by itself.
+#[test]
+fn a_machine_with_a_limit_keeps_what_an_archived_project_started() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let process = starts_there(&back, "first", "");
+    allow(&far, &id_of(&back.near), "message");
+    let words = ["project", "archive", "here", "--open", "end"];
+    let waits = gives(&back.near, &words)["waits"].take();
+    let why = "here is archived, but not yet on pc. The settings there limit this computer. Give it 'control' in \
+               [allow], and the rest goes by itself";
+    assert_eq!(waits, why);
+    assert!(guests(&far) == 1 && runs(&process));
+    allow(&far, &id_of(&back.near), "control");
+    eventually("it goes", || guests(&far) == 0);
+    assert!(!runs(&process));
+    assert_eq!(told(&back.near), [] as [String; 0]);
 }
 
 /// At once, or when the other machine is back: also when the server here is a new one by then, and the project is gone.
@@ -1736,20 +1879,15 @@ fn removing_a_local_project_removes_what_it_started_on_another_machine() {
     let _server = without_ssh(&far, server);
     let mut back = Back::new(&far);
     let left = || {
-        let list = far.run(&["project", "list"]);
-        let all = list["projects"].as_array().unwrap().iter();
-        let guests = all.filter(|project| !project["guest_of"].is_null()).count();
         let tasks = far.run(&["task", "list"])["tasks"].take();
-        (guests, tasks.as_array().unwrap().len())
+        (guests(&far), tasks.as_array().unwrap().len())
     };
     let starts = |back: &Back, name: &str| {
         let pane = back.near_pane();
         let task = format!("{name}-task");
         let (_, task, errors) = near_asks(&back.near, pane, &task, "task create Prices --on pc");
         assert_eq!(left(), (1, 1), "{errors}");
-        let new = format!("tab new --task {} --on pc -- sleep 1000", task["task"]);
-        let (code, _, errors) = near_asks(&back.near, pane, name, &new);
-        assert_eq!(code, 0, "{errors}");
+        starts_there(back, name, &format!("--task {}", task["task"]))
     };
     let remove = |back: &Back| {
         let words = ["project", "remove", "here", "--open", "end"];
@@ -1759,22 +1897,17 @@ fn removing_a_local_project_removes_what_it_started_on_another_machine() {
         assert!(out.status.success(), "{}", said_by(&out));
         said_by(&out)
     };
-    starts(&back, "first");
+    let process = starts(&back, "first");
     let said = remove(&back);
-    assert_eq!(left(), (0, 0), "{said}");
+    assert_eq!((left(), runs(&process)), ((0, 0), false), "{said}");
     assert!(!said.contains("pc"), "{said}");
 
     back.near.kea(&["project", "new", "--local", "here"]);
-    starts(&back, "second");
-    back.near.host("pc", "exit 255");
-    eventually("the machine is away", || {
-        back.near.end_every_ssh();
-        let list = back.near.kea(&["machine", "list"]);
-        !String::from_utf8_lossy(&list.stdout).contains("connected from here")
-    });
+    let process = starts(&back, "second");
+    goes_away(&back.near);
     let said = remove(&back);
     assert!(said.contains("pc cannot be reached now"), "{said}");
-    assert_eq!(left(), (1, 1));
+    assert_eq!((left(), runs(&process)), ((1, 1), true));
     back.server.take().unwrap().kill();
     back.server = Some(back.near.serve_again());
     let list = back.near.kea(&["--json", "project", "list"]);
@@ -1782,6 +1915,7 @@ fn removing_a_local_project_removes_what_it_started_on_another_machine() {
     assert_eq!(list["projects"], json!([]));
     fs::remove_file(back.near.path.join("hosts/pc")).unwrap();
     eventually("it is gone there too", || left() == (0, 0));
+    assert!(!runs(&process));
 }
 
 /// The same project is on both machines, and the agent that gave the task reads the report after the pane is closed.

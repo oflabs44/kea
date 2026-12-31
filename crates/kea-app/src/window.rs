@@ -12432,7 +12432,9 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             fake.called(),
             [("project.archive", json!({ "project": 2 }))]
         );
-        fake.did(json!({}));
+        fake.did(json!({ "waits": "bar is archived, but not yet on pc" }));
+        fake.frame();
+        assert!(fake.has_text("not yet on pc"));
         fake.waits_for(1.0);
         fake.press("close-project-0-1000");
         let ask = json!({ "project": 1000, "open": "ask" });

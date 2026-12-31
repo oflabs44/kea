@@ -435,62 +435,68 @@ async fn end_guests(
     profile: Profile,
     guests: kea_server::FarGuests,
     agent: Option<std::ffi::OsString>,
-) -> Result<(), kea_server::NotEnded> {
-    use kea_client::Error;
-    use kea_server::{Away, NotEnded};
+) -> Option<Vec<kea_server::StillThere>> {
+    use kea_client::{Error, Reason};
+    use kea_server::{Away, NotEnded, StillThere};
     use serde_json::{Map, Value, json};
     let own = String::from(guests.from.machine.clone());
     let connection = reach(&profile, (&guests.on, &guests.name), guests.from, agent).await;
-    let connection = connection.map_err(NotEnded::Lost)?;
-    let connection = connection.ok_or(NotEnded::Lost("there is no way to it".to_owned()))?;
+    let connection = connection.ok()??;
     let call = async |command: &str, args: Value| {
         let args: Map<_, _> = serde_json::from_value(args).expect("it is an object");
-        let called = connection.call(command.to_owned(), args).await;
-        called.map(|called| called.result).map_err(|e| match e {
-            Error::Refused(refused) => NotEnded::Refused(refused.why),
-            e => NotEnded::Lost(e.to_string()),
-        })
+        match connection.call(command.to_owned(), args).await {
+            Ok(called) => Some(Ok(called.result)),
+            Err(Error::Refused(refused)) => Some(Err(refused)),
+            Err(_) => None,
+        }
     };
-    let list = call("project.list", json!({})).await?;
+    let list = call("project.list", json!({})).await?.ok()?;
     let all = list.get("projects").and_then(Value::as_array);
     // One that cannot go now does not keep the others.
-    let mut stay = Vec::new();
+    let mut still = Vec::new();
     for place in all.into_iter().flatten() {
         let of = &place["guest_of"];
         // Another machine can have a project with the same number.
         if of["machine"] != own {
             continue;
         }
-        let is_it = |away: &&Away| {
-            let (Away::Archived(id) | Away::Removed(id)) = away;
-            of["project"]["id"] == id.0
+        let mut all = guests.projects.iter();
+        let Some(project) = all.find(|one| of["project"]["id"] == one.id().0) else {
+            continue;
         };
         let mut args = json!({ "project": place["id"], "open": "end" });
-        let command = match guests.projects.iter().find(is_it) {
-            Some(Away::Archived(_)) => "project.archive",
-            Some(Away::Removed(_)) => {
+        let command = match project {
+            Away::Archived(_) => "project.archive",
+            Away::Removed(_) => {
                 args["delete_all_data"] = json!(true);
                 "project.remove"
             }
-            None => continue,
         };
-        let done = match call(command, args).await {
-            Err(NotEnded::Refused(why)) => {
-                stay.push(why);
-                continue;
+        let why = match call(command, args).await? {
+            Ok(done) => {
+                let Some(files) = done.get("files").and_then(Value::as_array) else {
+                    continue;
+                };
+                let files = files.iter().filter_map(Value::as_str);
+                NotEnded::Unsaved(files.map(str::to_owned).collect())
             }
-            done => done?,
+            Err(refused) => match refused.reason {
+                // Its last pane ended just now.
+                Reason::NoSuchProject => continue,
+                Reason::NotAllowed => NotEnded::NotAllowed,
+                // The first one that archives does not know that this machine may do it for its own project.
+                Reason::UnknownCommand | Reason::InvalidParams => NotEnded::Old,
+                _ => NotEnded::Other(refused.why),
+            },
         };
-        if let Some(files) = done.get("files").and_then(Value::as_array) {
-            let files = files.iter().filter_map(Value::as_str);
-            let files = files.collect::<Vec<_>>().join(", ");
-            stay.push(format!("text is not saved there: {files}"));
-        }
+        let name = of["project"]["name"].as_str().unwrap_or_default();
+        still.push(StillThere {
+            project: *project,
+            name: name.to_owned(),
+            why,
+        });
     }
-    match stay.is_empty() {
-        true => Ok(()),
-        false => Err(NotEnded::Refused(stay.join(". "))),
-    }
+    Some(still)
 }
 
 fn no_lend(error: kea_client::Error) -> kea_server::NoLend {

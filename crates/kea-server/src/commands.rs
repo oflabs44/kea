@@ -3232,10 +3232,10 @@ async fn project_remove(
         cloud::can_remove(&core, &project)?;
         tasks::can_cancel_all(&core, id).await?;
     }
-    let mut asked = core.guests.0.lock().await;
     // Before the last pane ends, so that what is left is for the person who waits here.
     let _clears = core.removals.0.lock().await;
     let ends = core.archives.0.lock().await;
+    let guests = guests::Claim::new(&core, id);
     core.act(|draft| draft.model.removes(&ProjectRef::Id(id)))?;
     if !core.settled().await {
         archive::back(&core, id, stage);
@@ -3272,8 +3272,7 @@ async fn project_remove(
     let waits = rest.waits.map(|why| {
         format!("the project is gone here. {why}. Kea goes on by itself: see 'kea cloud show'")
     });
-    let away = guests::end(&core, &mut asked, id).await;
-    let waits: Vec<_> = waits.into_iter().chain(away).collect();
+    let waits: Vec<_> = waits.into_iter().chain(guests.end().await).collect();
     result.waits = (!waits.is_empty()).then(|| waits.join(". "));
     Ok(Answer {
         result,

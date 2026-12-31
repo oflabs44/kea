@@ -947,7 +947,7 @@ mod tests {
                 Box::pin(async { answered.await.unwrap() })
             }),
             tells: Box::new(|_, _| Box::pin(async { Ok(()) })),
-            ends: Box::new(|_, _| Box::pin(async { Ok(()) })),
+            ends: Box::new(|_, _| Box::pin(async { Some(Vec::new()) })),
         };
         let starter = Starter {
             folder: folder.to_owned(),
