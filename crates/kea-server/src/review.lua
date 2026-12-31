@@ -84,7 +84,9 @@ local function remember(review, file)
     all = vim.list_slice(all, math.max(#all - MOST, 0) + 1)
   end
   kept.saw[file.path] = all
-  local disk = review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
+  -- What stands in a `.env` is mostly a secret, so only this Neovim knows it.
+  local is_secret = vim.startswith(vim.fs.basename(file.path), '.env')
+  local disk = not is_secret and review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
   if disk then
     disk:write(vim.mpack.encode(all))
     disk:close()
