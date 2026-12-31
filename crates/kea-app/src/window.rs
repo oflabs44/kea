@@ -12399,6 +12399,28 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     }
 
     #[test]
+    fn the_cross_of_a_helper_closes_its_terminals_and_no_other_agent_of_the_tab() {
+        let mut fake = Fake::empty();
+        let tabs = vec![tab(10, &[1]), tab(20, &[2, 3, 4])];
+        fake.has(vec![project(1000, "shop", tabs)]);
+        let does = |pane: u64| json!({ "from": 1, "state": "working", "pane": pane });
+        fake.has_tasks(&[(1, does(2), 0), (2, does(4), 0)]);
+        fake.called();
+        let mut closes = |pane| {
+            let what = Closes::Agent(HERE.on(PaneId(pane)));
+            fake.window.update(|s, tx| s.close_for_good(what, tx));
+            fake.called()
+        };
+        let close = |panes: Value| {
+            let mut args = panes;
+            args["busy"] = json!("ask");
+            [("pane.close", args)]
+        };
+        assert_eq!(closes(2), close(json!({ "pane": 2, "with": [3] })));
+        assert_eq!(closes(4), close(json!({ "pane": 4 })));
+    }
+
+    #[test]
     fn a_hidden_agent_can_only_end_or_stay() {
         let mut fake = Fake::empty();
         let mut shop = project(1, "shop", vec![tab(10, &[1])]);
