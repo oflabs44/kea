@@ -512,9 +512,12 @@ async fn run(
     input: &[u8],
 ) -> Result<std::process::Output, Refusal> {
     let mut command = Command::new(git);
+    // Git goes to the folder itself. For `current_dir`, this thread would wait until it is there, and a disk that does not
+    // answer would stop the server.
     command
+        .arg("-C")
+        .arg(folder)
         .args(words)
-        .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -567,5 +570,28 @@ fn read(said: &[u8], root: &Path, found: &mut BTreeMap<PathBuf, &'static str>) {
             _ => "changed",
         };
         found.insert(root.join(OsStr::from_bytes(&one[3..])), kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn only_git_goes_to_the_folder() {
+        let folder = std::env::temp_dir().join(format!("kea-changed-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let git = folder.join("git");
+        fs::write(&git, "#!/bin/sh\n/bin/pwd\necho \"$@\"\n").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let env = Environment(Vec::new());
+        let said = run(&git, &env, &folder, &["status"], &[], &[]).await;
+        let said = String::from_utf8(said.unwrap().stdout).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let here = std::env::current_dir().unwrap();
+        let wanted = format!("{}\n-C {} status\n", here.display(), folder.display());
+        assert_eq!(said, wanted);
     }
 }
