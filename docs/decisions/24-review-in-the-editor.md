@@ -15,6 +15,7 @@ We tried Neovim's own diff side by side: it needs two panes, cuts long lines, an
 3. **A file is seen when one goes past its last change.** One key does all.
 4. **Language servers also start in a worktree outside of the folders of the project,** when it is one of a repository there. They run code of that folder, so Kea believes only what the repository of the project itself lists, and not what the folder says of itself.
 5. **A review has a tab of its own,** because code needs the width. Each worktree has one.
+6. **One commit shows its own text,** which nobody can edit, and not the file of today: the lines can be others by now. A comment there still goes to the file of today.
 
 ## What it costs
 

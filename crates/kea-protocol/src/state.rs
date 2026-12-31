@@ -1344,6 +1344,8 @@ pub enum ComparedWith {
     Main,
     /// This commit or branch.
     Since(String),
+    /// Only what this commit changed, by its ID: its files as they were then, and the ones before it.
+    Commit(String),
 }
 
 // ---- What agents see of an editor ----

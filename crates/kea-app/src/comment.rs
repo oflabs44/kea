@@ -242,8 +242,8 @@ impl Window {
         })));
     }
 
-    /// When the comments are in the prompt of an agent, it gets the keys.
-    pub fn goes_to_agent(&mut self, tx: &mut Tx) {
+    /// When the comments are in the prompt of an agent, or a review shows what the person chose, that pane gets the keys.
+    pub fn goes_to_chosen(&mut self, tx: &mut Tx) {
         let Some((machine, answer)) = &mut self.sends else {
             return;
         };

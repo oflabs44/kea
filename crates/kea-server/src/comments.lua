@@ -10,7 +10,7 @@ local WIDEST = 100
 -- By buffer, and it outlives the server: `lines`, the text that the places are of, and `at`, by the ID of a comment: `first`
 -- and `last` (from 0), `from` and `to` (bytes, in the first and in the last line), `quote`, the words there, `whole`: it is
 -- about whole lines, and `gone`: somebody deleted them. `was` is then its place before, in the text `lines`.
--- A buffer with `b:kea_old` has the old text of that file, for a review (`review.lua`).
+-- A buffer with `b:kea_old` has a text that this file had once, for a review (`review.lua`).
 kept.comments = kept.comments or {}
 local files = kept.comments
 -- What the server said last, by ID.
