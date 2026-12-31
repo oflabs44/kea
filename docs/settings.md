@@ -236,4 +236,4 @@ Everything: Kea asks for no permission between your machines. These lines, in th
 "0123456789abcdef0123456789abcdef" = "read"
 ```
 
-The key is the ID of the other Kea, as `kea machine list` shows it. `message` is messages, and the names and status of the projects that are not local. `read` adds the screens of panes and every file that an editor has open (`editor read`). `control` is all, as without a line. It counts for [agents in panes there](agents.md#agents-on-two-machines), and for all that comes back over a connection that this machine made, at their next request.
+The key is the ID of the other Kea, as `kea machine list` shows it. `message` is messages, and the names and status of the projects that are not local. `read` adds the screens of panes and every file that an editor has open (`editor read`). `control` is all, as without a line. It counts for [agents in panes there](agents.md#agents-on-two-machines), and for all that comes back over a connection that this machine made, at their next request. A limit does not count for what a computer does in your account: it can archive and remove remote projects for all.

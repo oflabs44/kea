@@ -515,7 +515,7 @@ So one machine can copy files, screen content, and clipboard from the other, als
 
 The levels are for agents in panes of another machine, and for whoever comes backwards over a connection that this server made, not for the person over SSH. The called server enforces them. A command with `--on` in a pane says which machine and pane it is, as the server of that pane found it. There is no SSH key of its own for this ([decision 16](decisions/16-no-key-of-its-own-between-machines.md)): the two use the person's SSH.
 
-A limit is a guard against mistakes, not a wall: an agent runs as your user and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane. What the server starts, also in an editor, for a task, or for a plugin, has `KEA_STARTED`, and counts as no person. **What it does not see:** a program that cleared its environment and left its pane, such as with `setsid`. **A limit holds when both machines have this version:** an older `kea` says nothing of its pane, so it counts as a person.
+A limit is a guard against mistakes, not a wall: an agent runs as your user and can use your own SSH key, with a shell or with a `kea` that says nothing about its pane. What the server starts, also in an editor, for a task, or for a plugin, has `KEA_STARTED`, and counts as no person. **What it does not see:** a program that cleared its environment and left its pane, such as with `setsid`. **A limit holds when both machines have this version:** an older `kea` says nothing of its pane, so it counts as a person. **A limit does not count for what a computer does in your account: it can archive and remove remote projects for all.**
 
 ## 10. Status and resume
 

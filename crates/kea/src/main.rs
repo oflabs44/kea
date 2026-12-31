@@ -338,7 +338,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
 fn others(profile: &Profile) -> kea_server::Others {
     let (allows, names) = (kea_client::Allows::new(profile.clone()), profile.clone());
     let (machines, lends, tells) = (profile.clone(), profile.clone(), profile.clone());
-    let place = profile.clone();
+    let (place, ends) = (profile.clone(), profile.clone());
     kea_server::Others {
         place: Box::new(move || Settings::of(&place)?.project_folder(&kea_client::home()?)),
         // A wrong file has no machines: `kea machine list` says why.
@@ -369,39 +369,51 @@ fn others(profile: &Profile) -> kea_server::Others {
             })
         }),
         tells: Box::new(move |line, agent| Box::pin(tell(tells.clone(), line, agent))),
+        ends: Box::new(move |guests, agent| Box::pin(end_guests(ends.clone(), guests, agent))),
         allows: Box::new(move |machine| allows.level(machine)),
         name: Box::new(move |machine| kea_client::name_of(&names, machine)),
     }
 }
 
-/// The line of a task for a pane of another machine: over a connection that it lent, else as `kea send --on`.
-/// The host name is what that machine says of itself, so no SSH goes there: only to a machine of the settings.
-async fn tell(
-    profile: Profile,
-    line: kea_server::FarLine,
+/// Another machine for the server of this one: over a connection that it lent, else as with `--on`. `name`: what it says
+/// of itself, so no SSH goes there when the settings do not know it. `None`: there is no way to such a name.
+async fn reach(
+    profile: &Profile,
+    (id, name): (&kea_client::MachineId, &str),
+    from: kea_client::There,
     agent: Option<std::ffi::OsString>,
-) -> Result<(), kea_server::NotTold> {
-    use kea_client::{Machine, Reason, Role};
-    use kea_server::NotTold;
-    let known = kea_client::name_of(&profile, &line.to.machine);
-    let is_known = known.is_some();
-    let name = known.unwrap_or_else(|| line.to.host.clone());
-    let found = Machine::named(&profile, &name).map_err(|_| NotTold::Later)?;
-    let (Some(mut machine), Some(pane)) = (found, line.to.pane) else {
-        return Err(NotTold::Never);
+) -> Result<Option<kea_client::Connection>, String> {
+    let known = kea_client::name_of(profile, id);
+    let found = kea_client::Machine::named(profile, known.as_deref().unwrap_or(name))?;
+    let Some(mut machine) = found else {
+        return Ok(None);
     };
-    machine.through(profile.socket().map_err(|_| NotTold::Later)?);
-    if !is_known {
+    machine.through(profile.socket()?);
+    if known.is_none() {
         machine.never_dials();
     }
     if let Some(agent) = agent {
         machine.uses_agent(agent);
     }
-    machine.calls_from(line.from);
-    let connection = machine
-        .connect_to(Role::CommandLine, &line.to.machine)
-        .await;
+    machine.calls_from(from);
+    let connection = machine.connect_to(kea_client::Role::CommandLine, id).await;
+    connection.map(Some).map_err(|e| e.to_string())
+}
+
+/// The line of a task for a pane of another machine, as `kea send --on`.
+async fn tell(
+    profile: Profile,
+    line: kea_server::FarLine,
+    agent: Option<std::ffi::OsString>,
+) -> Result<(), kea_server::NotTold> {
+    use kea_client::Reason;
+    use kea_server::NotTold;
+    let to = (&line.to.machine, &line.to.host[..]);
+    let connection = reach(&profile, to, line.from, agent).await;
     let connection = connection.map_err(|_| NotTold::Later)?;
+    let (Some(connection), Some(pane)) = (connection, line.to.pane) else {
+        return Err(NotTold::Never);
+    };
     let args = [("pane", pane.0.into()), ("text", line.text.into())];
     let args = args.map(|(name, value): (&str, serde_json::Value)| (name.to_owned(), value));
     let sent = connection.call("message.send".to_owned(), args.into_iter().collect());
@@ -417,6 +429,42 @@ async fn tell(
         }
         Err(_) => Err(NotTold::Later),
     }
+}
+
+/// Archives the places for guests of these projects, which only their own machine can do.
+async fn end_guests(
+    profile: Profile,
+    guests: kea_server::FarGuests,
+    agent: Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    use serde_json::{Map, Value, json};
+    let own = String::from(guests.from.machine.clone());
+    let connection = reach(&profile, (&guests.on, &guests.name), guests.from, agent).await?;
+    let connection = connection.ok_or("there is no way to it")?;
+    let call = async |command: &str, args: Value| {
+        let args: Map<_, _> = serde_json::from_value(args).expect("it is an object");
+        let called = connection.call(command.to_owned(), args).await;
+        called
+            .map(|called| called.result)
+            .map_err(|e| e.to_string())
+    };
+    let list = call("project.list", json!({})).await?;
+    let is_ours = |project: &&Value| {
+        let of = &project["guest_of"];
+        let mut all = guests.projects.iter();
+        of["machine"] == own && all.any(|id| of["project"]["id"] == id.0)
+    };
+    let all = list.get("projects").and_then(Value::as_array);
+    for place in all.into_iter().flatten().filter(is_ours) {
+        let args = json!({ "project": place["id"], "open": "end" });
+        let stays = call("project.archive", args).await?;
+        if let Some(files) = stays.get("files").and_then(Value::as_array) {
+            let files = files.iter().filter_map(Value::as_str);
+            let files = files.collect::<Vec<_>>().join(", ");
+            return Err(format!("text is not saved there: {files}"));
+        }
+    }
+    Ok(())
 }
 
 fn no_lend(error: kea_client::Error) -> kea_server::NoLend {

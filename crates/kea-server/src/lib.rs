@@ -27,6 +27,7 @@ mod engine;
 mod environment;
 mod far;
 mod file;
+mod guests;
 mod hears;
 mod launch;
 mod launchd;
@@ -68,7 +69,7 @@ mod watch;
 
 use kea_protocol::client::Level;
 use kea_protocol::hello::MachineId;
-use kea_protocol::state::There;
+use kea_protocol::state::{ProjectId, There};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
 use std::io::{self, Write};
@@ -136,6 +137,7 @@ pub struct Others {
     pub machines: Machines,
     pub lends: Lends,
     pub tells: Tells,
+    pub ends: Ends,
 }
 
 /// Sends a line of Kea about a task to a pane of another machine, as `kea send` there. The second argument says which
@@ -160,6 +162,23 @@ pub enum NotTold {
     Later,
     /// It was refused, such as for a pane without an agent.
     Never,
+}
+
+/// Ends all that these projects of this machine started on another one. The second argument is as for [`Tells`]. An error
+/// says to a person what still runs there.
+pub type Ends = Box<
+    dyn Fn(FarGuests, Option<OsString>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+pub struct FarGuests {
+    pub on: MachineId,
+    /// In the settings, or else its host name.
+    pub name: String,
+    /// This machine.
+    pub from: There,
+    pub projects: Vec<ProjectId>,
 }
 
 pub type Place = Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>;
@@ -305,6 +324,7 @@ pub fn run(config: Config) -> io::Result<()> {
         far::connect(&core);
         tokio::spawn(cloud::run(core.clone()));
         tokio::spawn(archive::run(core.clone()));
+        tokio::spawn(guests::run(core.clone()));
         tokio::spawn(removal::run(core.clone()));
         tokio::spawn(tasks::carry_owed(core.clone()));
         tokio::spawn(launchd::tidy(left));

@@ -1686,6 +1686,49 @@ fn a_pane_of_another_machine_starts_work_without_a_project_there() {
     eventually("the place is gone again", || projects().len() == before);
 }
 
+/// At once, or when the other machine is back.
+#[test]
+fn archiving_a_local_project_ends_what_it_started_on_another_machine() {
+    let (far, server) = home();
+    let _server = without_ssh(&far, server);
+    let back = Back::new(&far);
+    let near = &back.near;
+    let has_guest = || {
+        let list = far.run(&["project", "list"]);
+        let mut all = list["projects"].as_array().unwrap().iter();
+        all.any(|project| !project["guest_of"].is_null())
+    };
+    let starts = |name: &str| {
+        let new = "tab new --on pc -- sleep 1000";
+        let (code, _, errors) = near_asks(near, back.near_pane(), name, new);
+        assert_eq!(code, 0, "{errors}");
+        assert!(has_guest());
+    };
+    let archive = || {
+        let out = near.kea(&["project", "archive", "here", "--open", "end"]);
+        assert!(out.status.success(), "{}", said_by(&out));
+        said_by(&out)
+    };
+    starts("first");
+    let said = archive();
+    assert!(!has_guest(), "{said}");
+    assert_eq!(said, "");
+
+    near.kea(&["project", "unarchive", "here"]);
+    starts("second");
+    near.host("pc", "exit 255");
+    eventually("the machine is away", || {
+        near.end_every_ssh();
+        let list = near.kea(&["machine", "list"]);
+        !String::from_utf8_lossy(&list.stdout).contains("connected from here")
+    });
+    let said = archive();
+    assert!(said.contains("pc cannot be reached now"), "{said}");
+    assert!(has_guest());
+    fs::remove_file(near.path.join("hosts/pc")).unwrap();
+    eventually("it ended there too", || !has_guest());
+}
+
 /// The same project is on both machines, and the agent that gave the task reads the report after the pane is closed.
 #[test]
 fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {

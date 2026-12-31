@@ -502,6 +502,7 @@ async fn lend(
     let was_there = matches!(core.far.link_to(&name), Some(MachineLink::Connected { .. }));
     core.far.says(&name, link, Some(&machine));
     if !was_there {
+        core.far.arrived.send_replace(());
         saw(&core, &machine);
     }
     let spare = async move {
@@ -855,6 +856,30 @@ fn known(core: &Core) -> Vec<FromMachine> {
     all
 }
 
+/// The machines that are connected with this one now, in either way, each with its name. And the names of those that are
+/// not.
+pub fn machines(core: &Core) -> (Vec<(MachineId, String)>, Vec<String>) {
+    let (mut there, mut away) = (BTreeMap::new(), BTreeSet::new());
+    for one in known(core) {
+        let name = (core.others.name)(&one.machine).unwrap_or(one.host);
+        match one.link {
+            MachineLink::Connected { .. } => drop(there.insert(one.machine, name)),
+            _ => drop(away.insert(name)),
+        }
+    }
+    for (name, out) in &core.far.lock().out {
+        match (&out.link, &out.machine) {
+            (MachineLink::Connected { .. }, Some(machine)) => {
+                there.insert(machine.clone(), name.clone());
+            }
+            (MachineLink::Itself, _) => {}
+            _ => drop(away.insert(name.clone())),
+        }
+    }
+    away.retain(|name| there.values().all(|one| one != name));
+    (there.into_iter().collect(), away.into_iter().collect())
+}
+
 /// Of the machine that was met with this name of the settings, or else has this host name.
 fn link_from(core: &Core, name: &str) -> Option<MachineLink> {
     let is_it = |one: &FromMachine| match (core.others.name)(&one.machine) {
@@ -922,6 +947,7 @@ mod tests {
                 Box::pin(async { answered.await.unwrap() })
             }),
             tells: Box::new(|_, _| Box::pin(async { Ok(()) })),
+            ends: Box::new(|_, _| Box::pin(async { Ok(()) })),
         };
         let starter = Starter {
             folder: folder.to_owned(),
