@@ -263,9 +263,14 @@ impl Window {
                     _ => team::shown(tab).collect(),
                 };
                 let panes: Vec<_> = panes.iter().map(|pane| id.machine.on(pane.id)).collect();
+                // As its row says it.
+                let of_tab = match (what, &group) {
+                    (Closes::Row(_), Some(group)) => teams.tab_name(id.machine, tab, &group.panes),
+                    _ => tab.name.as_deref(),
+                };
                 let main = group.map(|group| id.machine.on(group.main().id));
-                let name = match &tab.name {
-                    Some(name) => name.clone(),
+                let name = match of_tab {
+                    Some(name) => name.to_owned(),
                     None => teams.called(main.or(panes.first().copied())?)?,
                 };
                 (id.machine, panes, name)
