@@ -44,6 +44,10 @@ pub struct Comment {
     /// The words that it is about, by which its lines are found again.
     pub quote: String,
     pub text: String,
+    /// It is about lines that a change removed, which a review shows: the first of them in the old text, from 1. Then
+    /// `first` and `last` say where they would be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<u64>,
     pub state: CommentState,
 }
 
@@ -1179,6 +1183,10 @@ pub struct Tab {
 }
 
 /// How the panes of a tab share its space.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are few, and nearly all are panes"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
@@ -1330,8 +1338,8 @@ pub struct Editor {
     pub program: ProgramId,
     /// The Neovim that was found for it, as a path.
     pub command: Text,
-    /// The folder of the project that this Neovim is for. `None`: it is the one for files outside of
-    /// all folders.
+    /// The folder of the project that this Neovim is for, or a worktree of a repository there. `None`: it is the one
+    /// for files outside of all folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Text>,
     /// Of the Neovim. [`Life::Ending`]: it ended by itself, or the pane was ended after that.
@@ -1344,6 +1352,9 @@ pub struct Editor {
     /// The file is a page of the help.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub help: bool,
+    /// The file is one of a review: its name and which one it is, for the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
     pub window: Window,
 }
 

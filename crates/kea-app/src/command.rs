@@ -46,8 +46,12 @@ pub enum Action {
     List,
     /// Opens the panel with the hidden panes of the project.
     Hidden,
+    /// Finds a file that changed where this pane works.
+    Changed,
     /// Goes to the next agent that waits for the person.
     NextWaiting,
+    /// Goes through what changed where this pane works.
+    Review,
     /// Writes the file and the selected lines into the prompt of the agent.
     Mention,
     /// Opens the card to write about the selected lines, or about the line with the cursor.
@@ -164,6 +168,7 @@ pub const COMMANDS: &[Command] = &[
         "Mention the selection to the agent",
         Action::Mention,
     ),
+    command("editor.review", "Review what changed here", Action::Review),
     command(
         "editor.page",
         "Read as a page, or see the source",
@@ -252,11 +257,7 @@ pub const COMMANDS: &[Command] = &[
         "Errors and warnings",
         Action::Pick(PickSource::Diagnostics),
     ),
-    command(
-        "pick.changed",
-        "Changed files",
-        Action::Pick(PickSource::Changed),
-    ),
+    command("pick.changed", "Changed files", Action::Changed),
     command("pick.list", "The quickfix or location list", Action::List),
     command("theme.choose", "Change the theme", Action::Theme),
     command("sidebar.toggle", "Sidebar on or off", Action::Sidebar),

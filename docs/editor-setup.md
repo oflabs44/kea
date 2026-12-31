@@ -193,7 +193,7 @@ Each one starts for its files when its program is on the `PATH` of your login sh
 | PHP | `intelephense` | `intelephense` |
 | Lua | `lua_ls` | `lua-language-server` |
 
-**A language server can run code of the project**, such as build scripts of Rust or the Svelte configuration. It starts when a file of a project opens, and nobody asks: you made the folder a project, so Kea trusts it. That is also so when an agent runs `kea edit`. For code that you do not trust, turn them off first.
+**A language server can run code of the project**, such as build scripts of Rust or the Svelte configuration. It starts when a file of a project opens, and nobody asks: you made the folder a project, so Kea trusts it. A worktree of a repository in the project counts too, wherever it is, and no other folder does. That is also so when an agent runs `kea edit`. For code that you do not trust, turn them off first.
 
 In your `init.lua`:
 

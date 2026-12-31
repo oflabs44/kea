@@ -11,8 +11,10 @@ use kea_nvim::Value;
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Comment, CommentId, CommentState, Holds, PaneId, ProjectId, Selected, Status, TabId, WorkerId,
+    Comment, CommentId, CommentState, Content, Holds, PaneId, ProjectId, Selected, Status, TabId,
+    WorkerId,
 };
+use kea_protocol::text::Text;
 
 use crate::commands;
 use crate::core::Core;
@@ -78,6 +80,14 @@ impl Model {
     }
 }
 
+/// Of one that waits to be sent, until an editor says more.
+fn fresh(old: Option<u64>) -> CommentState {
+    match old {
+        Some(_) => CommentState::LinesGone,
+        None => CommentState::Open,
+    }
+}
+
 fn waits(one: &Comment) -> bool {
     one.state != CommentState::Sent
 }
@@ -122,6 +132,7 @@ pub fn for_neovim(all: &[Comment]) -> Value {
             quote,
             c.last.into(),
             says,
+            c.old.map_or(Value::Nil, Value::from),
         ])
     };
     all.iter().map(one).collect()
@@ -264,6 +275,11 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
         return refuse(Reason::NoEditor, "no editor with a file is open");
     };
     let (pane, editor) = commands::the_editor_of(&core, &pane).await?;
+    // The old text of a file in a review.
+    let said = editor.asks_only("old_place", vec![pane.0.into()]).await?;
+    if let Some(place) = old_place(&said) {
+        return keep(&core, pane, place, says);
+    }
     let view = editor.see(pane).await?;
     let Holds::File { file } = view.holds else {
         return refuse(
@@ -293,7 +309,46 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
             (line, line, read.map_or(String::new(), |read| read.text))
         }
     };
-    let quote = shortened(quote.trim_end_matches('\n').to_owned());
+    let place = Place {
+        file,
+        first,
+        last,
+        quote,
+        old: None,
+    };
+    keep(&core, pane, place, says)
+}
+
+/// What a new comment is about: see [`Comment`].
+struct Place {
+    file: Text,
+    first: u64,
+    last: u64,
+    quote: String,
+    old: Option<u64>,
+}
+
+/// What `old_place` of `review.lua` gave. `None`: the pane shows no old text.
+fn old_place(said: &Value) -> Option<Place> {
+    let [file, first, last, quote, old] = said.as_array()?.as_slice() else {
+        return None;
+    };
+    Some(Place {
+        file: crate::editor::file(file)?,
+        first: first.as_u64()?,
+        last: last.as_u64()?,
+        quote: text(quote)?,
+        old: old.as_u64(),
+    })
+}
+
+fn keep(
+    core: &Arc<Core>,
+    pane: PaneId,
+    place: Place,
+    says: String,
+) -> Result<Answer<Added>, Refusal> {
+    let quote = shortened(place.quote.trim_end_matches('\n').to_owned());
     let comment = core.act(|draft| {
         let id = draft.model.id();
         let project = draft.model.project_with(pane)?;
@@ -304,12 +359,13 @@ async fn write(core: Arc<Core>, args: Add) -> Result<Answer<Added>, Refusal> {
         }
         project.comments.push(Comment {
             id: CommentId(id),
-            file,
-            first,
-            last,
+            file: place.file,
+            first: place.first,
+            last: place.last,
             quote,
             text: says,
-            state: CommentState::Open,
+            old: place.old,
+            state: fresh(place.old),
         });
         Ok(id)
     })?;
@@ -440,6 +496,7 @@ async fn give(core: Arc<Core>, args: Send) -> Result<Answer<Sent>, Refusal> {
         last: line,
         quote: shortened(quote),
         text: says,
+        old: None,
         state: CommentState::Open,
     };
     send(core, args.pane, Some(fault)).await
@@ -465,7 +522,14 @@ async fn send(
                 agents.push((agent.project != project, folder, agent, program));
             }
         }
-        let sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
+        let mut sent = fault.map_or_else(|| model.comments(project), |fault| vec![fault]);
+        // From a review go only those of its repository: who works in another worktree cannot change these lines.
+        if let Content::Editor(editor) = &model.look(at)?.0.content
+            && editor.review.is_some()
+            && let Some(root) = changed::root(&crate::pick::path(&editor.file))
+        {
+            sent.retain(|one| crate::pick::path(&one.file).starts_with(root));
+        }
         Ok::<_, Refusal>((at, project, sent, agents, model.agent_meant()))
     })?;
     if sent.is_empty() || agents.is_empty() {
@@ -475,7 +539,14 @@ async fn send(
         };
         return refuse(Reason::InvalidParams, why);
     }
-    agents.sort_by_key(|(is_far, _, one, _)| (Some(one.status.pane) != meant, *is_far));
+    // Who works in the worktree of the lines comes first.
+    let file = crate::pick::path(&sent[0].file);
+    let root = changed::root(&file).and_then(|root| root.canonicalize().ok());
+    agents.sort_by_key(|(is_far, folder, one, _)| {
+        let is_there = (root.as_ref().zip(folder.canonicalize().ok()))
+            .is_some_and(|(root, folder)| folder.starts_with(root));
+        (!is_there, Some(one.status.pane) != meant, *is_far)
+    });
     let (mut rows, mut texts) = (Vec::new(), Vec::new());
     for (_, folder, agent, _) in &agents {
         let text = message(&core, &sent, is_fault, folder).await;
@@ -562,7 +633,7 @@ async fn send(
             Ok(()) => project.comments.retain(|one| waits(one) || is_it(one)),
             Err(_) => {
                 let own = project.comments.iter_mut().filter(|one| is_it(one));
-                own.for_each(|one| one.state = CommentState::Open);
+                own.for_each(|one| one.state = fresh(one.old));
             }
         }
         Ok(())
@@ -577,7 +648,7 @@ async fn restore(core: Arc<Core>, args: InProject) -> Result<Answer<Listed>, Ref
     core.act(|draft| {
         let project = draft.model.project(&ProjectRef::Id(project))?;
         for one in project.comments.iter_mut().filter(|one| !waits(one)) {
-            one.state = CommentState::Open;
+            one.state = fresh(one.old);
         }
         Ok(())
     })?;

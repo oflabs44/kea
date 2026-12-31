@@ -214,7 +214,7 @@ impl Hears {
         let (source, project) = of;
         let pane = match source {
             PickSource::Question(id) => core.look(|model| model.pane_that_asks(*id)).ok(),
-            PickSource::List(pane) => Some(*pane),
+            PickSource::List(pane) | PickSource::ChangedAt(pane) => Some(*pane),
             _ => None,
         };
         pane.is_some_and(|pane| self.hides_pane(core, &PaneName::Id(pane)))
@@ -274,7 +274,9 @@ impl Hears {
             } => {
                 match source {
                     PickSource::Question(id) => self.question(core, *id, named)?,
-                    PickSource::List(pane) => self.pane(core, PaneName::Id(*pane), named)?,
+                    PickSource::List(pane) | PickSource::ChangedAt(pane) => {
+                        self.pane(core, PaneName::Id(*pane), named)?
+                    }
                     _ => {}
                 }
                 match project {

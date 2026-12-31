@@ -110,7 +110,22 @@ Say "this function", "here", or "the selected code": the guide tells the agent t
 
 It moves nothing for you. In the middle of a command, or at a question of Neovim, the agent hears that it must try again. Details: [the protocol](protocol.md#what-agents-see-of-an-editor).
 
-**To comment on lines for an agent,** select them, or go to one line, and press the leader and then `w`. Write, and press Enter. The comment stands below the lines and follows them, also when an agent changes the file. It works on the page of a Markdown file too, for one sentence of a plan. The leader and `W` finds the comments of the project, and the leader and `S` shows the whole message, and pastes it into the prompt of the agent that you choose. Enter there is yours. A line of a file whose name begins with `.env` is not quoted there, but Kea keeps it with the comment in its state file, which only you can read. "Bring back the comments that you sent last" is in the panel. In your own `keys.toml` from before, add `"w" = "comment.add"`, `"W" = "pick.comments"`, and `"S" = "comment.send"`.
+**To review what an agent changed,** press the leader and then `R` in its pane, or run `kea editor review 7`. It works in the pane of a shell or an editor too: the folder of the pane says which repository, also when that is a worktree. A tab "Review" opens with the first change. The removed lines stand in red between the new ones, and the file is the real one, so `gd`, search, and editing work.
+
+| Key | What it does |
+| --- | --- |
+| `]c`, `[c` | The next and the previous change, also in the next file. Past its last change, a file is seen |
+| `]f`, `[f` | The next and the previous file. The one that you leave is not seen by that |
+| `go` | The old text of the file, and back. Lines there can be selected, copied, and commented |
+| The leader and `q` | All files, with how many lines came and went, and which you saw |
+
+- **It compares with** the commit where the branch left the main one, and shows also what is not committed and new files. `--since HEAD` is only what is not committed, and `--since <commit>` all after that one.
+- **When the agent changes a file that you saw,** it is open again, and `]c` goes only to what is new since then.
+- **The review itself changes nothing:** no file, no branch, and nothing that Git has staged.
+- **It ends with the editor.** A file that is new after the start needs another review.
+- In your own `keys.toml` from before, add `"R" = "editor.review"`.
+
+**To comment on lines for an agent,** select them, or go to one line, and press the leader and then `w`. Write, and press Enter. The comment stands below the lines and follows them, also when an agent changes the file. It works on the page of a Markdown file too, for one sentence of a plan. The leader and `W` finds the comments of the project, and the leader and `S` shows the whole message, and pastes it into the prompt of the agent that you choose. The one that works in the worktree of the lines comes first, and from a review go only the comments on its files. Enter there is yours. For a line that a review shows as removed, press `go` first. A line of a file whose name begins with `.env` is not quoted there, but Kea keeps it with the comment in its state file, which only you can read. "Bring back the comments that you sent last" is in the panel. In your own `keys.toml` from before, add `"w" = "comment.add"`, `"W" = "pick.comments"`, and `"S" = "comment.send"`.
 
 **To give an error to an agent,** open its card with `K` or a click, and take "Give this to an agent", or run `kea editor give <pane>`. You see the message, with the file, the line, and all that is wrong there in full, and choose the agent. It comes into its prompt, and Enter there is yours. A line of a file whose name begins with `.env` is not quoted.
 

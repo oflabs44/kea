@@ -8,7 +8,7 @@ use kea_nvim::Value;
 use kea_protocol::client::PickRow;
 use kea_protocol::rpc::Reason;
 use kea_protocol::state::{
-    Comment, CommentState, Diagnostic, PaneId, ProjectId, Severity, WorkerId,
+    Comment, CommentState, Content, Diagnostic, PaneId, ProjectId, Severity, WorkerId,
 };
 use kea_protocol::text::{Environment, Text};
 
@@ -28,7 +28,7 @@ const LONGEST: usize = 1000;
 /// Who has the rows.
 pub struct Given {
     core: Arc<Core>,
-    /// The folders of the project: a name begins after them.
+    /// The folders of the project, and for a list also that of its editor: a name begins after them.
     folders: Vec<Text>,
     /// Of the project: its editors are asked.
     worker: Option<WorkerId>,
@@ -43,8 +43,8 @@ pub enum What {
     Symbols,
     /// Of this file, in its order.
     Outline(Text),
-    /// By Git.
-    Changed,
+    /// By Git: where this pane works, or else in the folders of the project.
+    Changed(Option<PaneId>),
     Comments(ProjectId),
     /// The quickfix or location list of the editor in a pane.
     List(PaneId),
@@ -69,7 +69,13 @@ impl Given {
     pub fn new(core: Arc<Core>, what: What, project: ProjectId) -> Result<Given, Refusal> {
         let (folders, worker) = core.look(|model| {
             let project = &model.projects[model.position(&ProjectRef::Id(project))?];
-            Ok::<_, Refusal>((project.folders.clone(), project.worker.clone()))
+            let mut folders = project.folders.clone();
+            if let What::List(pane) = what
+                && let Content::Editor(editor) = &model.look(pane)?.0.content
+            {
+                folders.extend(editor.root.clone());
+            }
+            Ok::<_, Refusal>((folders, project.worker.clone()))
         })?;
         Ok(Given {
             core,
@@ -116,7 +122,7 @@ impl Given {
             What::Symbols if text.trim().is_empty() => Ok((Loaded::default(), Listing::Done)),
             What::Symbols => self.symbols(Of::Project(text)).await,
             What::Outline(file) => self.symbols(Of::File(file.clone())).await,
-            What::Changed => self.changed().await,
+            What::Changed(pane) => self.changed(*pane).await,
             What::Comments(project) => Ok(self.comments(*project)),
             What::List(pane) => self.list(*pane).await,
         };
@@ -138,13 +144,7 @@ impl Given {
 
     /// The name of a file from its folder on, to show.
     fn name(&self, file: &Text) -> String {
-        let file = super::path(file);
-        let folders = self.folders.iter().map(super::path);
-        let below = folders.filter_map(|folder| file.strip_prefix(folder).ok());
-        let name = below
-            .min_by_key(|name| name.as_os_str().len())
-            .unwrap_or(&file);
-        harmless(&name.to_string_lossy())
+        name_in(&self.folders, file)
     }
 
     async fn diagnostics(&self, is_now: bool) -> Result<(Loaded, Listing), Refusal> {
@@ -200,11 +200,18 @@ impl Given {
         Ok((Loaded { rows, says }, listing))
     }
 
-    async fn changed(&self) -> Result<(Loaded, Listing), Refusal> {
+    async fn changed(&self, pane: Option<PaneId>) -> Result<(Loaded, Listing), Refusal> {
         let look = |env: &Environment| on_path(env, "git").map(|git| (git, env.clone()));
         let found = self.core.login.find("git", look).await;
         let ((git, env), _) = found.or_else(|why| refuse(Reason::Command, why))?;
-        let folders: Vec<_> = self.folders.iter().map(super::path).collect();
+        let mut names = self.folders.clone();
+        // Such as the worktree of a helper. In a folder of the project, all of them count.
+        if let Some(pane) = pane
+            && let Some(root) = changed::root_outside(&self.core, pane, names.clone()).await?
+        {
+            names = vec![root.into_os_string().into()];
+        }
+        let folders: Vec<_> = names.iter().map(super::path).collect();
         let mut found = changed::of(&git, &env, &folders).await?;
         // Here, because the row of a deleted one has no file.
         let heard_of = self.core.look(HeardFolders::for_caller);
@@ -212,7 +219,7 @@ impl Given {
         let row = |(file, kind): (PathBuf, &'static str)| {
             let file = Text::from(file.into_os_string());
             PickRow {
-                text: self.name(&file),
+                text: name_in(&names, &file),
                 // One that is gone cannot open.
                 file: (kind != "deleted").then_some(file),
                 kind: Some(kind.to_owned()),
@@ -293,6 +300,16 @@ impl Given {
             ..PickRow::default()
         })
     }
+}
+
+fn name_in(folders: &[Text], file: &Text) -> String {
+    let file = super::path(file);
+    let folders = folders.iter().map(super::path);
+    let below = folders.filter_map(|folder| file.strip_prefix(folder).ok());
+    let name = below
+        .min_by_key(|name| name.as_os_str().len())
+        .unwrap_or(&file);
+    harmless(&name.to_string_lossy())
 }
 
 fn severity(of: Severity) -> &'static str {

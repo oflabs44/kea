@@ -64,7 +64,7 @@ use crate::streams::{Source, Stream};
 use crate::{
     archive, cloud, comments, conversations, dropped, editor, ending, engine, environment, file,
     guests, messages, notify, opening, orchestrator, plugin, questions, remote_control, removal,
-    servers, setup, shell, tasks,
+    review, servers, setup, shell, tasks,
 };
 
 pub fn all() -> Registry {
@@ -348,6 +348,7 @@ pub fn all() -> Registry {
     conversations::add(&mut all);
     questions::add(&mut all);
     comments::add(&mut all);
+    review::add(&mut all);
     messages::add(&mut all);
     opening::add(&mut all);
     dropped::add(&mut all);
@@ -2138,7 +2139,12 @@ async fn pick_outline(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRow
 }
 
 async fn pick_changed(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
-    known(&core, args, |_, _| Ok(What::Changed)).await
+    // An agent in a worktree means its own changes.
+    let pane = core.look(|model| match &args.pane {
+        Some(pane) if args.project.is_none() => model.resolve(pane).map(Some),
+        _ => Ok(None),
+    })?;
+    known(&core, args, move |_, _| Ok(What::Changed(pane))).await
 }
 
 async fn pick_list(core: Arc<Core>, args: KnownIn) -> Result<Answer<PickedRows>, Refusal> {
@@ -3146,6 +3152,8 @@ fn without_paths(pane: &mut Pane) {
     pane.folder = none();
     if let Content::Editor(editor) = &mut pane.content {
         (editor.file, editor.root) = (none(), None);
+        // It has the name of the file.
+        editor.review = None;
     }
 }
 
@@ -3971,10 +3979,35 @@ pub async fn edit_beside(
     Ok((pane, tab.ok()))
 }
 
+/// The same in a new tab with a name.
+pub async fn edit_in_tab(
+    core: Arc<Core>,
+    beside: PaneId,
+    file: Text,
+    name: &str,
+) -> Result<(TabId, PaneId), Refusal> {
+    let folders = core.look(|model| model.folders_of(beside))?;
+    let opening = OpenEditor {
+        goes_to: GoesTo::NewTab,
+        root: root_of(folders, &path_of(&file)).await,
+        file,
+        at: Some((1, 1)),
+        name: None,
+        direction: Direction::Right,
+        shows: None,
+    };
+    let NewPane { pane } = open_editor(core.clone(), beside, opening).await?.result;
+    core.act(|draft| {
+        let tab = draft.model.tab_of(pane).map(|(p, at)| p.tabs[at].id)?;
+        draft.model.tab(tab)?.name = Some(name.to_owned());
+        Ok((tab, pane))
+    })
+}
+
 /// A new pane with an editor.
 struct OpenEditor {
     goes_to: GoesTo,
-    /// The folder of the project that its Neovim is for.
+    /// The folder of the project that its Neovim is for, or a worktree of a repository there.
     root: Option<Text>,
     /// Empty: text without a file.
     file: Text,
@@ -4168,9 +4201,18 @@ async fn open_editor(
     }
 }
 
+/// The folder that the Neovim of a file is for: the one of the project, or else its worktree of a repository there. Its
+/// language servers start in it. `None`: they do not.
+async fn root_of(folders: Vec<Text>, file: &Path) -> Option<Text> {
+    match folder_around(folders.clone(), file).await {
+        None => pick::changed::worktree(folders, file).await,
+        found => found,
+    }
+}
+
 /// The folder of a project that a file is in: the deepest one. A folder can have two names, by a link,
 /// and must have one Neovim. So the real paths choose, and nobody sees them: the names stay as given.
-async fn root_of(folders: Vec<Text>, file: &Path) -> Option<Text> {
+async fn folder_around(folders: Vec<Text>, file: &Path) -> Option<Text> {
     let mut named = Vec::new();
     let mut resolved = Vec::new();
     for folder in folders {

@@ -17,7 +17,7 @@ Kea is an agentic developer environment. You and your agents work in the same pl
 ### What Kea never does
 
 Kea never calls a model, plans work, or decides which agent does what. It writes to an agent only to hand over a message. A conversation belongs to its project, so Kea keeps it there ([section 2](#conversations)).
-Pull requests, diffs, task lists, and orchestration are plugins, or they stay outside.
+Pull requests, task lists, and orchestration are plugins, or they stay outside. Pages of diffs are plugins. The editor shows what changed in its own files.
 
 **The test for each new core feature:** does it work the same for a plain shell, Claude Code, and Codex? If not, it is a plugin.
 

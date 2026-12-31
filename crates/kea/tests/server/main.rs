@@ -44,6 +44,7 @@ mod remote_control;
 mod removal;
 mod restart;
 mod resume;
+mod review;
 #[path = "../common/room.rs"]
 mod room;
 mod screens;

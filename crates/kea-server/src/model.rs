@@ -1082,6 +1082,7 @@ impl Model {
                 file,
                 unsaved: false,
                 help: false,
+                review: None,
                 window,
                 ..like
             },
@@ -1093,6 +1094,7 @@ impl Model {
                 file,
                 unsaved: false,
                 help: false,
+                review: None,
                 window,
             },
         };
@@ -1331,6 +1333,7 @@ impl Model {
                         editor.window = Window::Open;
                         editor.unsaved = *unsaved;
                         editor.help = shown.is_help;
+                        editor.review.clone_from(&shown.review);
                         if let Some(file) = &shown.file {
                             editor.file = file.clone();
                         }
