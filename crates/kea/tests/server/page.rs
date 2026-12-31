@@ -283,6 +283,26 @@ fn a_page_gives_the_keys_back_and_takes_each_change_once() {
 }
 
 #[test]
+fn a_comment_on_a_markdown_file_shows_on_its_page() {
+    on_each(|folder| {
+        let (editors, _, pane) = editors(folder);
+        block_on(async {
+            let connection = open(&editors.home).await;
+            let mut window = window(&connection, &pane).await;
+            sees(&mut window, "the page", |screen| screen.page().is_some()).await;
+            editors
+                .home
+                .run(&["comment", "add", "Why?", "--pane", &pane]);
+            sees(&mut window, "the comment on the page", |screen| {
+                let page = screen.page();
+                page.is_some_and(|(_, page)| page.comments().iter().any(|one| one.text == "Why?"))
+            })
+            .await;
+        });
+    });
+}
+
+#[test]
 fn a_file_that_is_open_opens_in_a_second_pane_without_an_error() {
     on_each(|folder| {
         let (editors, file, pane) = editors(folder);
