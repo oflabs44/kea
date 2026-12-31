@@ -17,6 +17,16 @@ pub enum Typed {
     Copy,
 }
 
+/// Empties the prompt of an agent, or the line of a shell: Cmd+Backspace on a Mac, Ctrl+Shift+Backspace
+/// elsewhere. A terminal pane gets Ctrl+U for it.
+pub fn empties(key: &kea_term::Key) -> bool {
+    let name = match cfg!(target_os = "macos") {
+        true => "super+backspace",
+        false => "ctrl+shift+backspace",
+    };
+    name.parse().as_ref() == Ok(key)
+}
+
 /// `None`: it is not for a terminal, such as Caps Lock or a key of the system.
 pub fn typed(event: &KeyEvent) -> Option<Typed> {
     let held = event.mods;
@@ -27,6 +37,8 @@ pub fn typed(event: &KeyEvent) -> Option<Typed> {
     match event.key {
         Key::Command('v') if shortcut => return Some(Typed::Paste),
         Key::Command('c') if shortcut => return Some(Typed::Copy),
+        // The one key with Cmd that goes on, for [`empties`].
+        Key::Backspace if held.logo && cfg!(target_os = "macos") => {}
         // Those of the system and its menus, such as Cmd+Q. `held.cmd` says nothing new: it comes with
         // Cmd on a Mac, and with Ctrl elsewhere.
         _ if held.logo => return None,
@@ -180,6 +192,19 @@ mod tests {
             false => CTRL | Mods::SHIFT,
         };
         assert_eq!(sent(Key::Command('v'), shortcut), Err(Some(Typed::Paste)));
+        let empty = match cfg!(target_os = "macos") {
+            true => Mods::LOGO | Mods::CMD,
+            false => CTRL | Mods::SHIFT,
+        };
+        let is_emptying = |mods| match typed(&KeyEvent {
+            key: Key::Backspace,
+            mods,
+        }) {
+            Some(Typed::Key(key)) => empties(&key),
+            _ => false,
+        };
+        assert!(is_emptying(empty));
+        assert!(!is_emptying(Mods::NONE) && !is_emptying(CTRL));
         assert_eq!(sent(Key::Command('c'), shortcut), Err(Some(Typed::Copy)));
     }
 }

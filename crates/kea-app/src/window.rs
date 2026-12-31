@@ -53,7 +53,7 @@ use crate::follow::{self, Kept};
 use crate::footer::{self, Says};
 use crate::gallery::Gallery;
 use crate::ground;
-use crate::keys::{Typed, key, typed};
+use crate::keys::{self, Typed, key, typed};
 use crate::layout::{self, Border, EDGE, Move, OVER, Places, Rect, STEP, TITLE, has, place, round};
 use crate::leader::{self, Leader, Press, Then};
 use crate::link::{
@@ -81,6 +81,9 @@ use crate::terminal::{Mouse, Shows, Terminal, Took};
 use crate::theme::{FONTS, Theme, look};
 use crate::tools::{self, Names, Tool};
 use crate::view::{View, Where, in_pane};
+
+/// How often an agent gets Ctrl+U to empty its prompt: enough for 32 rows. More than it needs does nothing.
+const ROWS_OF_A_PROMPT: usize = 64;
 
 /// What is with a terminal pane whose program ended.
 enum Over {
@@ -4665,9 +4668,21 @@ impl Window {
         }
         let is_whole = matches!(did, Did::Key(kea_term::Key::ENTER));
         self.half_line = self.focus().filter(|_| !is_whole);
+        let is_emptying = matches!(&did, Did::Key(key) if keys::empties(key));
+        // Only an agent gets many: in a program such as nano, Ctrl+U pastes.
+        let times = match self.agent(self.focus()) {
+            Some(agent) if agent.app.is_some() => ROWS_OF_A_PROMPT,
+            _ => 1,
+        };
         if let Some(terminal) = self.focused() {
             let now = tx.clock();
-            terminal.send(did, does, now);
+            // On a Mac, Neovim knows no Cmd+Backspace. Elsewhere it gets the key as before.
+            if !(is_emptying && terminal.empty(times)) {
+                if is_emptying && cfg!(target_os = "macos") {
+                    return;
+                }
+                terminal.send(did, does, now);
+            }
             if let What::Editor(editor) = &terminal.what
                 && let Some(asked) = &editor.asked
             {
@@ -11392,6 +11407,34 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
     fn typed_last(fake: &mut Fake) -> String {
         fake.called();
         fake.readers.last_mut().unwrap().1.heard().1
+    }
+
+    #[test]
+    fn the_key_that_empties_a_prompt_is_one_ctrl_u_and_many_for_an_agent() {
+        let (empties, once) = match cfg!(target_os = "macos") {
+            true => ("super+backspace", "\x15"),
+            false => ("ctrl+shift+backspace", "\x15"),
+        };
+        let empties: kea_term::Key = empties.parse().unwrap();
+        let mut fake = Fake::empty();
+        let shell = json!({ "program": 6, "command": "zsh", "state": { "running": { "pid": 2 } } });
+        has_program(&mut fake, shell, false);
+        fake.key(empties.clone());
+        assert_eq!(typed_last(&mut fake), once);
+
+        let Server::Known(work) = fake.server.borrow().clone() else {
+            panic!("the window knows the server");
+        };
+        let says = json!({ "state": "idle", "app": "claude-code" });
+        let statuses = vec![crate::sidebar::tests::status(1, says)];
+        let work = Work {
+            statuses,
+            ..Work::clone(&work)
+        };
+        fake.server.send_replace(Server::Known(Arc::new(work)));
+        fake.frame();
+        fake.key(empties);
+        assert_eq!(typed_last(&mut fake), once.repeat(ROWS_OF_A_PROMPT));
     }
 
     #[test]

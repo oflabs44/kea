@@ -195,6 +195,16 @@ impl Running {
         }
     }
 
+    /// Empties what is typed and not sent, see [`Terminal::empty`]. An editor has no prompt: `false`.
+    pub fn empty(&mut self, times: usize) -> bool {
+        let is_showing = self.contact == Contact::Showing;
+        match &mut self.what {
+            What::Terminal(terminal) => terminal.empty(times, is_showing),
+            What::Editor(_) => return false,
+        }
+        true
+    }
+
     /// For the right end of the footer: where the cursor is.
     pub fn says(&self) -> Option<Vec<Says>> {
         if self.contact != Contact::Showing {
