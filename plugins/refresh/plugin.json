@@ -1,11 +1,12 @@
 {
   "name": "refresh",
   "about": "Gives the orchestrator a fresh conversation in the same pane, when its own gets full",
-  "help": "It begins by itself when the conversation is as full as the setting orchestrator.refresh_at says. 'kea refresh now 7' begins at once, for the pane of an orchestrator in Claude Code. When it rests, with nothing in its background, it writes what is open into the README of the project. A new conversation reads that in a hidden pane, and then takes its place in pane 7. Its role, its tasks, and what is half typed there stay, and messages wait meanwhile. Until then nothing of the old one changes, and when something fails, it goes on. 'kea refresh back 7' opens the old one again. 'ready', 'later', and 'took' are for the two agents.",
+  "help": "It begins by itself when the conversation is as full as the setting orchestrator.refresh_at says, but not in a project where the plugin is off. 'kea refresh now 7' begins at once, for the pane of an orchestrator in Claude Code. When it rests, with nothing in its background, it writes what is open into the README of the project. A new conversation reads that in a hidden pane, and then takes its place in pane 7. Its role, its tasks, and what is half typed there stay, and messages wait meanwhile. Until then nothing of the old one changes, and when something fails, it goes on. 'kea refresh back 7' opens the old one again. 'ready', 'later', and 'took' are for the two agents.",
   "run": [
     "kea agent list --json",
     "kea settings get orchestrator.refresh_at --json",
     "kea project show {project} --json",
+    "kea plugin list --json",
     "kea task list --json",
     "kea task read {task} --json",
     "kea messages --json",

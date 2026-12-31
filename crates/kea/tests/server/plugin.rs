@@ -833,6 +833,46 @@ fn the_refresh_may_run_each_line_that_it_has() {
     assert_eq!(has, may);
 }
 
+/// `start` belongs to no project, so only the plugin itself can leave one alone. Else its old conversation writes its
+/// notes for nothing, because Kea refuses `ready` from its pane.
+#[test]
+fn a_refresh_does_not_begin_by_itself_where_the_plugin_is_off() {
+    let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
+    let mark = home.mark();
+    home.run(&["project", "new", "--local", "site", "--folder", &mark]);
+    // Kea lists its agents in this order, so `shop` is decided when `site` waits.
+    let [off, on] = ["shop", "site"].map(|project| {
+        let pane = claude(&home, project);
+        has(&home, &pane.to_string(), project);
+        home.run(&["pane", "orchestrator", &pane.to_string()]);
+        let context = ["--tokens", "60", "--window", "100"];
+        home.run(&[&["agent", "context", &pane.to_string()][..], &context].concat());
+        pane
+    });
+    home.run(&["settings", "set", "orchestrator.refresh_at", "off"]);
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/refresh");
+    home.call(&["plugin", "add", folder]);
+    home.call(&["plugin", "off", "refresh", "--project", "shop"]);
+    home.run(&["settings", "set", "orchestrator.refresh_at", "60"]);
+    let looks_and_says = |what: String| {
+        home.call(&["plugin", "load", "refresh"]);
+        eventually(&what, || {
+            let says = home.call(&["refresh", "show"])["text"].to_string();
+            says.contains(&what)
+        });
+    };
+    let waits = |pane: u64| format!("Pane {pane}: waits for a calm moment");
+
+    looks_and_says(waits(on));
+    let says = home.call(&["refresh", "show"])["text"].to_string();
+    assert!(!says.contains(&format!("Pane {off}:")), "{says}");
+    home.call(&["plugin", "on", "refresh", "--project", "shop"]);
+    looks_and_says(waits(off));
+    // Also one that waits already.
+    home.call(&["plugin", "off", "refresh", "--project", "shop"]);
+    looks_and_says(format!("Pane {off}: no refresh"));
+}
+
 /// The new conversation shows with the open tasks that it looked. A helper can report while it reads.
 #[test]
 fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
@@ -880,8 +920,10 @@ fn a_refresh_goes_on_only_with_the_open_tasks_of_its_pane() {
 }
 
 /// A shell that the system shows as `claude`, and that says it is one.
-fn claude(home: &Home) -> u64 {
-    let pane = tab(home, DOES);
+fn claude(home: &Home, project: &str) -> u64 {
+    let mark = home.mark();
+    let tab = home.run(&["tab", "new", project, "--", "sh", "-c", DOES, &mark]);
+    let pane = tab["pane"].as_u64().unwrap();
     for line in [
         &*format!("exec /bin/bash -c 'exec -a claude /bin/bash -c \"$0\" claude' '{DOES}'"),
         r"printf '\033]7501;state=idle:app=claude-code\033\\'",
@@ -907,7 +949,7 @@ fn has(home: &Home, pane: &str, id: &str) {
 fn a_refresh_begins_by_itself_at_the_level_of_the_settings_and_only_the_seat_or_the_person_ends_it()
 {
     let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
-    let (leads, helps) = (claude(&home), claude(&home));
+    let (leads, helps) = (claude(&home, "shop"), claude(&home, "shop"));
     let seat = leads.to_string();
     has(&home, &seat, "one");
     home.run(&["pane", "orchestrator", &seat]);
@@ -962,7 +1004,7 @@ fn a_refresh_begins_by_itself_at_the_level_of_the_settings_and_only_the_seat_or_
 #[test]
 fn after_the_way_back_the_old_conversation_first_hears_that_another_one_worked() {
     let (home, _server) = with_project(with_node(Home::with_workers(Way::Session)));
-    let pane = claude(&home);
+    let pane = claude(&home, "shop");
     let to = pane.to_string();
     let has = |id: &str| has(&home, &to, id);
     has("new");
