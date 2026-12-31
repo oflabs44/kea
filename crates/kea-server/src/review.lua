@@ -154,7 +154,8 @@ end
 -- `new`, or none for the file itself.
 local function shown_in(win)
   local review = kept.reviews[vim.w[win].kea_pane]
-  local path = review and M.name_of(win)
+  -- A text of the file has its place too, such as after a jump back to it.
+  local path = review and (vim.b[api.nvim_win_get_buf(win)].kea_text_of or M.name_of(win))
   for at, file in ipairs(review and review.files or {}) do
     if file.path == path then
       local side = vim.b[api.nvim_win_get_buf(win)].kea_side

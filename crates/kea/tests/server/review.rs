@@ -613,6 +613,10 @@ fn one_commit_shows_its_own_text_and_the_person_chooses_it() {
         let text = || home.call(&["editor", "read", pane])["text"].clone();
         let next = &["]", "c"];
         to(&["]", "f"], &format!("cart  2 of 2, {of}"), 4);
+        // A jump back to the file before is a place in the review too.
+        let strange = STRANGE.replace('\n', "\u{fffd}");
+        to(&["ctrl+o"], &format!("{strange}  1 of 2, {of}"), 20);
+        to(&["]", "f"], &format!("cart  2 of 2, {of}"), 4);
         editors.press(pane, &["d", "d"]);
         assert_eq!(text(), then.trim_end(), "nobody changes a commit");
 
@@ -648,7 +652,6 @@ fn one_commit_shows_its_own_text_and_the_person_chooses_it() {
         // What they saw of it is a part of the branch.
         to(next, &format!("cart  2 of 2, {of}"), 8);
         to(next, &format!("cart  2 of 2, {of}"), 10);
-        let strange = STRANGE.replace('\n', "\u{fffd}");
         to(next, &format!("{strange}  1 of 2, {of}"), 20);
         let branch = home.call(&["editor", "review", &works, "--branch"]);
         assert_eq!(
