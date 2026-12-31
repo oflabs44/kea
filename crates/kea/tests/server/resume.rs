@@ -48,6 +48,11 @@ while read -r line; do
     my $b = "pid=$ARGV[0]:time=" . time . ":argv=" . join(",", map { encode_base64($_, "") } qw(claude --resume forged))
       . ":cwd=" . encode_base64("/etc", "");
     print "\e]7577;$b:mac=" . sha256_hex("$b:$ENV{OSC7577_TOKEN}") . "\e\\"' $$
+  # Another conversation, and then so much output that the worker gets a picture and drops the report.
+  if [ "$line" = other ]; then
+    echo '{ "hook_event_name": "UserPromptSubmit", "session_id": "other" }' | "$KEA_BIN" guide resumes
+    yes | head -c 5000000
+  fi
   # The end of a turn, as its link says it. The last answer comes into the file after that.
   if [ "$line" = turn ]; then
     file="$HOME/.claude/projects/-usr/$2.jsonl"
@@ -422,6 +427,61 @@ fn agents_that_the_shutdown_ended_come_back_with_the_next_server_too() {
     }
     sleep(NO_SHUTDOWN);
     assert_eq!(started(&home).len(), 11);
+}
+
+/// A disk that is slow with `resume.json`: until somebody reads from the pipe or removes it, the server cannot write there.
+struct Held(std::path::PathBuf);
+
+impl Held {
+    fn new(home: &Home) -> Held {
+        let file = home.folder().join("resume.json.new");
+        let made = std::process::Command::new("mkfifo").arg(&file).status();
+        assert!(made.unwrap().success());
+        Held(file)
+    }
+
+    /// The server that waited for it must be gone.
+    fn ends(self) {
+        fs::remove_file(self.0).unwrap();
+    }
+}
+
+#[test]
+fn no_agent_starts_before_the_disk_has_who_still_waits() {
+    let (home, server) = home(Way::Session);
+    let panes = ["a", "b", "c", "d", "e"].map(|name| tab(&home, &["--", "claude", "x", name]));
+    have_said(&home, 5);
+    kill_workers(&home, server);
+    let held = Held::new(&home);
+    let server = serve(&home);
+    sleep(Duration::from_secs(2));
+    assert_eq!(started(&home).len(), 5);
+    server.kill();
+    held.ends();
+    let _server = serve(&home);
+    eventually("each came back once", || started(&home).len() == 10);
+    for pane in panes {
+        runs(&home, pane);
+    }
+}
+
+#[test]
+fn a_report_stays_in_the_output_until_the_disk_has_it() {
+    let (home, server) = home(Way::Session);
+    let pane = tab(&home, &["--", "claude", "x", "first"]);
+    have_said(&home, 1);
+    let held = Held::new(&home);
+    home.run(&["pane", "send", &pane.to_string(), "other", "--enter"]);
+    shows(&home, pane, "did other");
+    // Longer than a server needs until it gives the worker a picture.
+    sleep(Duration::from_secs(2));
+    server.kill();
+    held.ends();
+    let _server = serve(&home);
+    eventually("it goes on with the other one", || {
+        let again = home.run(&["pane", "again", &pane.to_string()]);
+        again["command"] == "claude --resume other"
+    });
 }
 
 #[test]

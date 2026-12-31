@@ -387,9 +387,10 @@ impl Core {
         self.saver.tried(revision).await
     }
 
-    /// The same for everything until now.
+    /// The same for everything until now, also for how the programs go on: the next server needs both.
     pub async fn settled(&self) -> bool {
         let revision = self.current().to_save;
+        self.resumes.settled().await;
         self.tried(revision).await
     }
 
