@@ -512,29 +512,25 @@ fn asks_who(home: &Home, pane: u64) -> Value {
     })
 }
 
-/// As with a network drive that is gone. Here the disk only has much to do: each name of the file leads through all the
-/// links again.
+/// As with a network drive that is gone. Here the disk only has much to do: the folder leads through many links.
 #[test]
 fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
     let editors = Editors::new(&neovims()[0]);
     let home = &editors.home;
     let slow = home.path.join("shop/slow");
     fs::create_dir_all(slow.join("a")).unwrap();
-    // The numbers fit a Mac, which takes 1023 bytes in a link and 1024 in a path.
+    // A Mac takes 1023 bytes in a link.
+    let long = if cfg!(target_os = "macos") { 100 } else { 780 };
     for link in 0..31 {
-        let to = format!("{}{}", "a/../".repeat(100), link + 1);
+        let to = format!("{}{}", "a/../".repeat(long), link + 1);
         symlink(to, slow.join(link.to_string())).unwrap();
     }
     fs::create_dir(slow.join("31")).unwrap();
-    for name in 0..12 {
-        agent(&editors, &format!("agent{name}"), &home.path.join("shop"));
+    for name in 0..36 {
+        agent(&editors, &format!("agent{name}"), &slow.join("0"));
     }
-    let file = slow.join("0/file");
-    fs::write(&file, "one\n").unwrap();
-    let pane = editors.edit(file.to_str().unwrap(), &[]);
-    for _ in 0..12 {
-        home.run(&["comment", "add", "Why?", "--pane", &pane]);
-    }
+    let pane = editors.edit("shop/a.txt", &[]);
+    home.run(&["comment", "add", "Why?", "--pane", &pane]);
     let done = AtomicBool::new(false);
     let longest = std::thread::scope(|scope| {
         let others = scope.spawn(|| {
@@ -548,8 +544,8 @@ fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
         });
         let asked = asks_who(home, pane.parse().unwrap());
         done.store(true, Ordering::Relaxed);
-        assert_eq!(asked["total"], 12, "{asked}");
+        assert_eq!(asked["total"], 36, "{asked}");
         others.join().unwrap()
     });
-    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    assert!(longest < Duration::from_millis(500), "it took {longest:?}");
 }

@@ -1214,7 +1214,7 @@ They have all their rows at once, and the letters are matched as for a file. Neo
 | --- | --- |
 | `diagnostics` | The errors and warnings, the worst first. What is known comes at once, and the state stays `runs` until no server can say more, at most 10 seconds |
 | `changed` | The files that differ from the last commit of Git, by their names. A `deleted` one has no `file` |
-| `{"changed_at": 5}` | The same where pane 5 works. In a repository outside of the folders of the project, such as the worktree of a helper, only its files |
+| `{"changed_at": 5}` | The same where pane 5 works. In another repository than the folders of the project, such as the worktree of a helper, only its files. That is also so when it is inside of such a folder |
 | `symbols` | Names in the whole project by the language servers. Each other `text` asks them again, and takes the question before it back. Without a `text`, there are none |
 | `outline` | The symbols of the file that the person sees, in its order |
 | `{"list": 5}` | The quickfix list of the editor in pane 5, or its location list when that was opened last. Each row has its number as `row`, and the one where Neovim is has `recommended`. `pane.edit` with this `row` moves Neovim's place in the list too, so `:cnext` goes on from there. It does not when the list is another one by then |
