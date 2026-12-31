@@ -18,7 +18,6 @@ use kea_protocol::state::{PaneId, There};
 use serde_json::{Value, json};
 
 use crate::client::{Client, Home, LIMIT, Server, eventually};
-use crate::editor::{Editors, neovims};
 use crate::events::block_on;
 use crate::messages::{DOES, asks, is_linked};
 use crate::pick;
@@ -356,7 +355,6 @@ pub fn far_client_in(server: &Server, pane: Option<PaneId>) -> (Client, &'static
         name: None,
         app: None,
         project: None,
-        guest_of: None,
     };
     client.ask(&Ask::Caller(there)).unwrap();
     (client, id)
@@ -570,7 +568,12 @@ fn a_giver_that_may_only_read_does_not_hear_the_command() {
     let (near, pane) = (&back.near, back.near_pane());
     let worker = tab(&far, DOES);
     let next = near_next(near, pane);
-    let (code, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    let (code, task, errors) = near_asks(
+        near,
+        pane,
+        "new",
+        "task create Prices --project shop --on pc",
+    );
     assert_eq!(code, 0, "{errors}");
     let id = &task["task"];
     in_far_pane(
@@ -817,59 +820,6 @@ fn a_window_has_of_a_computer_of_the_account_only_what_that_one_allows() {
     drop(near_server);
 }
 
-/// Else the person loses sight of an agent that they started. No other computer hears of it.
-#[test]
-fn work_for_a_local_project_shows_on_its_own_computer_and_on_no_other() {
-    let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let back = Back::new(&far);
-    let third = Home::new();
-    let _third = third.serve();
-    back.near.leads_to("studio", &third);
-    let entry = |name: &str, profile: &str| {
-        format!("[machines.{name}]\naddresses = [\"{name}\"]\nprofile = {profile:?}\n")
-    };
-    let both = entry("pc", far.profile()) + &entry("studio", third.profile());
-    back.near.settings(&both);
-    eventually("the third one is connected too", || {
-        back.near.kea(&["machine", "list"]);
-        third.run(&["machine", "list"])["machines"][0]["connection"] == "connected from there"
-    });
-
-    let new = format!(
-        "\"$KEA_BIN\" tab new --on {} --name prices -- sh -c '{DOES}'",
-        back.host
-    );
-    let lead = tab(&far, DOES);
-    let said = in_far_pane(&far, lead, "starts", &new);
-    let near = kea_client::MachineId::try_from(id_of(&back.near))
-        .ok()
-        .unwrap();
-    let hears = |home: &Home| {
-        let profile = Profile::choose(Some(home.profile().into())).unwrap();
-        let mut machine = Machine::named(&profile, &back.host).unwrap().unwrap();
-        machine.through(home.socket());
-        block_on(async {
-            let connection = machine.connect_to(Role::App, &near).await.unwrap();
-            let mut changes = connection.subscribe_account(None).await.unwrap();
-            changes.next().await.unwrap()
-        })
-    };
-    let own = hears(&far);
-    let [project] = &own.changed[..] else {
-        panic!("{said} {own:?}");
-    };
-    assert_eq!(project.name, "shop");
-    assert_eq!(project.tabs[0].name.as_deref(), Some("prices"));
-    let other = hears(&third);
-    assert!(
-        other.projects.is_empty() && other.changed.is_empty(),
-        "{other:?}"
-    );
-    let all = serde_json::to_string(&other).unwrap();
-    assert!(!all.contains("shop") && !all.contains("prices"), "{all}");
-}
-
 /// The whole way of an orchestrator here with a worker there, with no line in any settings, by the lines of the guide.
 #[test]
 fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
@@ -878,6 +828,8 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
+    // The project of the near one is local, so the worker is in one of this machine.
+    far.run(&["project", "new", "--local", "tools"]);
     let help = near.kea(&["machine", "--help"]);
     let help = String::from_utf8(help.stdout).unwrap();
     let guide: Vec<_> = (help.lines())
@@ -899,10 +851,11 @@ fn an_agent_starts_a_worker_on_another_machine_and_hears_of_it() {
         assert_eq!(code, 0, "{command}: {errors}");
         out
     };
-    let task = ran("task", task_new.to_owned())["task"].to_string();
+    let task = ran("task", format!("{task_new} --project tools"))["task"].to_string();
     let program = format!("sh -c '{DOES}' {}", far.mark());
     let tab_new = fill(tab_new, &[("7", &task)])
         .replace("claude 'Run \"$KEA_BIN\" task read, and do it'", &program)
+        .replace("tab new", "tab new tools")
         .replace("--on pc", "--on pc --json");
     let worker = ran("tab", tab_new)["pane"].as_u64().unwrap();
 
@@ -1055,7 +1008,6 @@ fn a_caller_of_another_machine_lends_nothing() {
         name: None,
         app: None,
         project: None,
-        guest_of: None,
     };
     let refused = client.ask(&Ask::Lend(victim)).unwrap_err();
     assert_eq!(refused, Reason::NotAllowed);
@@ -1599,389 +1551,102 @@ fn the_giver_on_a_machine_that_was_away_hears_once_that_the_task_is_done() {
     assert_eq!(all["messages"].as_array().unwrap().len(), 1, "{all}");
 }
 
-/// A pane names no project: what it starts goes to one place for its own project, which goes with its last pane.
+/// A local project is on its computer only, and so is all that it starts. A project there that is named is another thing.
 #[test]
-fn a_pane_of_another_machine_starts_work_without_a_project_there() {
+fn a_pane_of_a_local_project_starts_something_elsewhere_only_in_a_project_that_it_names() {
     let (far, server) = home();
     let _server = without_ssh(&far, server);
     let back = Back::new(&far);
     let near = &back.near;
     let pane = back.near_pane();
-    let projects = || {
-        far.run(&["project", "list"])["projects"]
-            .as_array()
-            .unwrap()
-            .clone()
+    let state = || {
+        (
+            far.run(&["project", "list"])["projects"].take(),
+            far.run(&["task", "list"])["tasks"].take(),
+        )
     };
-    let before = projects().len();
-    let (code, task, errors) = near_asks(near, pane, "task", "task create Prices --on pc");
-    assert_eq!(code, 0, "{errors}");
-    let new = format!("tab new --task {} --on pc", task["task"]);
-    let (code, first, errors) = near_asks(near, pane, "first", &new);
-    assert_eq!(code, 0, "{errors}");
-    let (code, second, errors) = near_asks(near, pane, "second", "tab new --on pc");
-    assert_eq!(code, 0, "{errors}");
-    let all = projects();
-    assert_eq!(all.len(), before + 1, "{all:?}");
-    let guest = &all[before];
-    assert_eq!(
-        (&guest["name"], &guest["guest_of"]["project"]["name"]),
-        (&json!("here"), &json!("here")),
-        "{guest}"
-    );
-    assert_eq!(guest["tabs"].as_array().unwrap().len(), 2, "{guest}");
-
-    // An agent in it hears whom it helps and who gave its task, and it has no README of its own.
-    let hello = |tab: &Value, name: &str| {
-        let pane = tab["pane"].as_u64().unwrap();
-        in_far_pane(&far, pane, name, "\"$KEA_BIN\" guide hello")
-    };
-    let heard = hello(&first, "with-task");
-    let gave = format!("is from the agent in pane {pane} on ");
-    assert!(
-        heard.contains("You help \"here\", a project of another machine"),
-        "{heard}"
-    );
-    assert!(heard.contains(&gave), "{heard}");
-    // The task is here, and so is its thread: Kea brings the note to the other machine.
-    let tells = format!("task reply {} --wake ", task["task"]);
-    assert!(heard.contains(&tells), "{heard}");
-    let first_pane = first["pane"].to_string();
-    let why = far.fails(&["pane", "orchestrator", &first_pane]).2;
-    assert!(why.contains("its orchestrator is there"), "{why}");
-    let heard = hello(&second, "without-task");
-    assert!(
-        heard.contains("You help \"here\"") && !heard.contains("You are a helper"),
-        "{heard}"
-    );
-    let refused = far.kea(&["project", "notes", &guest["id"].to_string()]);
-    assert!(
-        said_by(&refused).contains("the README is there"),
-        "{}",
-        said_by(&refused)
-    );
-    assert!(!far.path.join("kea/here-2").exists());
-
-    // It stays for a task that is not done, also without a pane, and goes when that ends. Not `close`: a shell that
-    // still reads its startup files is busy, so its pane would be hidden, and the place would stay.
-    for tab in [first, second] {
-        far.run(&["pane", "end", &tab["pane"].to_string()]);
+    let before = state();
+    for (name, command) in [
+        ("tab", "tab new --on pc"),
+        ("task", "task create Prices --on pc"),
+    ] {
+        let (code, _, errors) = near_asks(near, pane, name, command);
+        let why = error(&errors).1;
+        assert_eq!(code, 1, "{why}");
+        assert!(why.starts_with("\"here\" is only on "), "{why}");
+        for way in ["kea project local \"here\" --off", "<project>"] {
+            assert!(why.contains(way), "{why}");
+        }
     }
-    let has_no_pane = || {
-        let all = projects();
-        let guest = all.iter().find(|project| project["id"] == guest["id"]);
-        guest.is_some_and(|guest| {
-            let is_empty = |list: &str| guest[list].as_array().is_none_or(Vec::is_empty);
-            is_empty("tabs") && is_empty("hidden")
-        })
-    };
-    eventually("the place has no pane", has_no_pane);
-    far.run(&["task", "cancel", &task["task"].to_string()]);
-    eventually("the place is gone", || projects().len() == before);
+    assert_eq!(state(), before);
 
-    // And with its last pane, when there is no task.
-    let (code, third, errors) = near_asks(near, pane, "third", "tab new --on pc");
-    assert_eq!(code, 0, "{errors}");
-    assert_eq!(projects().len(), before + 1);
-    far.run(&["pane", "end", &third["pane"].to_string()]);
-    eventually("the place is gone again", || projects().len() == before);
-}
-
-/// How many places for guests are there.
-fn guests(far: &Home) -> usize {
-    let list = far.run(&["project", "list"]);
-    let all = list["projects"].as_array().unwrap().iter();
-    all.filter(|project| !project["guest_of"].is_null()).count()
-}
-
-/// Starts a program from a near pane there that lasts, and gives its process.
-fn starts_there(back: &Back, name: &str, more: &str) -> String {
-    let file = back.near.path.join(format!("{name}.pid"));
-    let script = format!("echo $$ >\"{}\"; exec sleep 1000", file.display());
-    let new = format!("tab new {more} --on pc -- sh -c '{script}'");
-    let (code, _, errors) = near_asks(&back.near, back.near_pane(), name, &new);
-    assert_eq!(code, 0, "{errors}");
-    let mut process = String::new();
-    eventually("the program runs", || {
-        process = fs::read_to_string(&file).unwrap_or_default();
-        process.ends_with('\n')
-    });
-    assert!(runs(&process));
-    process
-}
-
-fn runs(process: &str) -> bool {
-    let there = Command::new("kill").args(["-0", process.trim()]).output();
-    there.unwrap().status.success()
-}
-
-fn is_connected(near: &Near) -> bool {
-    let list = near.kea(&["machine", "list"]);
-    String::from_utf8_lossy(&list.stdout).contains("connected from here")
-}
-
-fn goes_away(near: &Near) {
-    near.host("pc", "exit 255");
-    eventually("the machine is away", || {
-        near.end_every_ssh();
-        !is_connected(near)
-    });
-}
-
-fn comes_back(near: &Near) {
-    fs::remove_file(near.path.join("hosts/pc")).unwrap();
-    eventually("the machine is back", || is_connected(near));
-}
-
-/// What a command on the near machine gives.
-fn gives(near: &Near, args: &[&str]) -> Value {
-    let out = near.kea(&[&["--json"], args].concat());
-    assert!(out.status.success(), "{args:?}: {}", said_by(&out));
-    serde_json::from_slice(&out.stdout).unwrap()
-}
-
-/// What the near machine told the person by itself.
-fn told(near: &Near) -> Vec<String> {
-    let list = gives(near, &["notify", "list"]);
-    let all = list["notifications"].as_array().unwrap().iter();
-    all.map(|one| format!("{}. {}", one["title"], one["text"]).replace('"', ""))
-        .collect()
-}
-
-/// At once, or when the other machine is back.
-#[test]
-fn archiving_a_local_project_ends_what_it_started_on_another_machine() {
-    let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let back = Back::new(&far);
-    let near = &back.near;
-    let archive = || {
-        let out = near.kea(&["project", "archive", "here", "--open", "end"]);
-        assert!(out.status.success(), "{}", said_by(&out));
-        said_by(&out)
-    };
-    let process = starts_there(&back, "first", "");
-    let said = archive();
-    assert_eq!((guests(&far), runs(&process), &said[..]), (0, false, ""));
-
-    near.kea(&["project", "unarchive", "here"]);
-    let process = starts_there(&back, "second", "");
-    goes_away(near);
-    let said = archive();
-    assert!(said.contains("pc cannot be reached now"), "{said}");
-    assert!(guests(&far) == 1 && runs(&process));
-    comes_back(near);
-    eventually("it ended there too", || guests(&far) == 0);
-    assert!(!runs(&process));
-}
-
-/// The text is safe, and the person hears of it once. After somebody saved it, the rest goes while the machine stays there.
-#[test]
-fn text_that_is_not_saved_there_keeps_what_an_archived_project_started() {
-    let Some(folder) = neovims().into_iter().next() else {
-        return;
-    };
-    let editors = Editors::new(&folder);
-    let back = Back::new(&editors.home);
-    let (process, pane) = has_text_there(&editors, &back);
-    goes_away(&back.near);
-    let words = ["project", "archive", "here", "--open", "end"];
-    let out = back.near.kea(&words);
-    assert!(out.status.success(), "{}", said_by(&out));
-    comes_back(&back.near);
-    eventually("the person hears it", || !told(&back.near).is_empty());
-    for _ in 0..2 {
-        goes_away(&back.near);
-        comes_back(&back.near);
-    }
-    goes_once_saved(&editors, &process, &pane);
-    let told = told(&back.near);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(
-        told[0].starts_with("here is archived, but not yet on pc. Not saved there: ")
-            && told[0].contains("a.txt"),
-        "{told:?}"
-    );
-}
-
-/// The same, but the command says it.
-#[test]
-fn text_that_is_not_saved_there_keeps_what_a_removed_project_started() {
-    let Some(folder) = neovims().into_iter().next() else {
-        return;
-    };
-    let editors = Editors::new(&folder);
-    let back = Back::new(&editors.home);
-    let (process, pane) = has_text_there(&editors, &back);
-    let words = ["project", "remove", "here", "--open", "end"];
-    let gone = gives(&back.near, &[&words[..], &["--delete-all-data"]].concat());
-    let waits = gone["waits"].as_str().unwrap();
-    assert!(
-        waits.starts_with("here is removed, but not yet on pc. Not saved there: "),
-        "{waits}"
-    );
-    goes_once_saved(&editors, &process, &pane);
-    assert_eq!(told(&back.near), [] as [String; 0]);
-}
-
-/// A program and an editor with text that is not saved, in the place for guests: the process and the pane.
-fn has_text_there(editors: &Editors, back: &Back) -> (String, String) {
-    let far = &editors.home;
-    let process = starts_there(back, "first", "");
-    let list = far.run(&["project", "list"])["projects"].take();
-    let mut all = list.as_array().unwrap().iter();
-    let place = all.find(|project| !project["guest_of"].is_null()).unwrap();
-    let shown = far.run(&["project", "show", &place["id"].to_string()]);
-    let tab = shown["project"]["tabs"][0]["layout"]["pane"]["id"].to_string();
-    let pane = far.call(&["edit", &tab, "shop/a.txt"])["pane"].to_string();
-    editors.press(&pane, &["i", "h", "i", "escape"]);
-    eventually("the text is not saved", || {
-        far.call(&["editor", "show", &pane])["editor"]["unsaved"] == true
-    });
-    (process, pane)
-}
-
-fn goes_once_saved(editors: &Editors, process: &str, pane: &str) {
-    let far = &editors.home;
-    assert!(guests(far) == 1 && runs(process));
-    editors.type_text(pane, ":w");
-    editors.press(pane, &["enter"]);
-    eventually("it goes", || guests(far) == 0);
-    assert!(!runs(process));
-    let file = fs::read_to_string(far.path.join("shop/a.txt")).unwrap();
-    assert!(file.starts_with("hiline 1\n"), "{file}");
-}
-
-/// The command says what the person can do there. After that, the rest goes by itself.
-#[test]
-fn a_machine_with_a_limit_keeps_what_an_archived_project_started() {
-    let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let back = Back::new(&far);
-    let process = starts_there(&back, "first", "");
-    allow(&far, &id_of(&back.near), "message");
-    let words = ["project", "archive", "here", "--open", "end"];
-    let waits = gives(&back.near, &words)["waits"].take();
-    let why = "here is archived, but not yet on pc. The settings there limit this computer. Give it 'control' in \
-               [allow], and the rest goes by itself";
-    assert_eq!(waits, why);
-    assert!(guests(&far) == 1 && runs(&process));
-    allow(&far, &id_of(&back.near), "control");
-    eventually("it goes", || guests(&far) == 0);
-    assert!(!runs(&process));
-    assert_eq!(told(&back.near), [] as [String; 0]);
-}
-
-/// At once, or when the other machine is back: also when the server here is a new one by then, and the project is gone.
-#[test]
-fn removing_a_local_project_removes_what_it_started_on_another_machine() {
-    let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let mut back = Back::new(&far);
-    let left = || {
-        let tasks = far.run(&["task", "list"])["tasks"].take();
-        (guests(&far), tasks.as_array().unwrap().len())
-    };
-    let starts = |back: &Back, name: &str| {
-        let pane = back.near_pane();
-        let task = format!("{name}-task");
-        let (_, task, errors) = near_asks(&back.near, pane, &task, "task create Prices --on pc");
-        assert_eq!(left(), (1, 1), "{errors}");
-        starts_there(back, name, &format!("--task {}", task["task"]))
-    };
-    let remove = |back: &Back| {
-        let words = ["project", "remove", "here", "--open", "end"];
-        let out = back
-            .near
-            .kea(&[&words[..], &["--delete-all-data"]].concat());
-        assert!(out.status.success(), "{}", said_by(&out));
-        said_by(&out)
-    };
-    let process = starts(&back, "first");
-    let said = remove(&back);
-    assert_eq!((left(), runs(&process)), ((0, 0), false), "{said}");
-    assert!(!said.contains("pc"), "{said}");
-
-    back.near.kea(&["project", "new", "--local", "here"]);
-    let process = starts(&back, "second");
-    goes_away(&back.near);
-    let said = remove(&back);
-    assert!(said.contains("pc cannot be reached now"), "{said}");
-    assert_eq!((left(), runs(&process)), ((1, 1), true));
-    back.server.take().unwrap().kill();
-    back.server = Some(back.near.serve_again());
-    let list = back.near.kea(&["--json", "project", "list"]);
-    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
-    assert_eq!(list["projects"], json!([]));
-    fs::remove_file(back.near.path.join("hosts/pc")).unwrap();
-    eventually("it is gone there too", || left() == (0, 0));
-    assert!(!runs(&process));
-}
-
-/// The same project is on both machines, and the agent that gave the task reads the report after the pane is closed.
-#[test]
-fn a_project_of_the_same_name_there_is_not_in_the_way_and_a_report_stays() {
-    let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let back = Back::new(&far);
-    let near = &back.near;
-    let pane = back.near_pane();
-    far.run(&["project", "new", "--local", "here"]);
-    let (code, task, errors) = near_asks(near, pane, "task", "task create Prices --on pc");
+    far.run(&["project", "new", "--local", "tools"]);
+    let new = "task create Prices --project tools --on pc";
+    let (code, task, errors) = near_asks(near, pane, "named", new);
     assert_eq!(code, 0, "{errors}");
     let task = &task["task"];
-    let new = format!("tab new --task {task} --on pc");
-    let (code, tab, errors) = near_asks(near, pane, "tab", &new);
+    let new = format!("tab new tools --task {task} --on pc");
+    let (code, tab, errors) = near_asks(near, pane, "named-tab", &new);
     assert_eq!(code, 0, "{errors}");
-    let names = || {
-        let all = far.run(&["project", "list"]);
-        let all = all["projects"].as_array().unwrap().iter();
-        all.map(|one| one["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert!(names().contains(&"here 2".to_owned()), "{:?}", names());
-
     let worker = tab["pane"].as_u64().unwrap();
     let does = format!(
-        "\"$KEA_BIN\" guide hello; \"$KEA_BIN\" task claim {task}; \"$KEA_BIN\" task complete {task} 'All of them are right'"
+        "\"$KEA_BIN\" guide hello; \"$KEA_BIN\" task complete {task} 'All of them are right'"
     );
     let heard = in_far_pane(&far, worker, "done", &does);
-    assert!(heard.contains("You help \"here\", a project"), "{heard}");
+    let gave = format!("is from the agent in pane {pane} on ");
+    assert!(heard.contains(&gave), "{heard}");
+    // The task is here, and so is its thread: Kea brings the note to the other machine.
+    let tells = format!("task reply {task} --wake ");
+    assert!(heard.contains(&tells), "{heard}");
+    // The agent that gave the task reads the report after the pane is closed.
     far.run(&["pane", "end", &worker.to_string()]);
-    eventually("the pane is gone", || {
-        !far.kea(&["capture", &worker.to_string()]).status.success()
-    });
     let show = format!("task read {task} --on pc");
     let (code, shown, errors) = near_asks(near, pane, "show", &show);
     assert_eq!(code, 0, "{errors}");
-    assert!(
-        shown.to_string().contains("All of them are right"),
-        "{shown}"
-    );
-
-    // Nobody sees the place now, so it makes room for a name that a person chooses.
-    far.run(&["project", "new", "--local", "here 2"]);
-    assert_eq!(names().iter().filter(|name| *name == "here 2").count(), 1);
+    let shown = shown.to_string();
+    assert!(shown.contains("All of them are right"), "{shown}");
 }
 
-/// What a helper starts on the machine of the project that it helps goes to that project.
+/// An older Kea made it, for what a local project of another machine started here.
 #[test]
-fn a_helper_starts_work_back_in_the_project_itself() {
+fn an_old_place_for_guests_is_a_local_project_with_all_that_it_had() {
     let (far, server) = home();
-    let _server = without_ssh(&far, server);
-    let back = Back::new(&far);
-    let near = &back.near;
-    let pane = back.near_pane();
-    let (code, tab, errors) = near_asks(near, pane, "tab", "tab new --on pc");
-    assert_eq!(code, 0, "{errors}");
-    let new = format!("\"$KEA_BIN\" tab new --on {}", back.host);
-    let said = in_far_pane(&far, tab["pane"].as_u64().unwrap(), "back", &new);
-    let list = near.kea(&["--json", "project", "list"]);
-    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
-    let [project] = &list["projects"].as_array().unwrap()[..] else {
-        panic!("{list}")
+    let task = far.run(&["task", "create", "Prices", "--project", "shop"])["task"].to_string();
+    let new = ["tab", "new", "shop", "--task", &task, "--", "sleep", "1000"];
+    let pane = far.run(&new)["pane"].to_string();
+    let has = || {
+        let project = far.run(&["project", "show", "shop"])["project"].take();
+        assert_eq!(project["guest_of"], Value::Null);
+        let task = far.run(&["task", "read", &task])["task"].take();
+        (project["tabs"].clone(), task["state"].clone())
     };
-    assert_eq!(project["tabs"].as_array().unwrap().len(), 2, "{said}");
+    eventually("it runs", || has().0.to_string().contains("running"));
+    let before = has();
+    server.kill();
+
+    let of = json!({
+        "machine": "c".repeat(32), "host": "mac", "project": { "id": 1, "name": "shop" }
+    });
+    let files = [("state.json", "projects"), ("work.json", "tasks")];
+    for (file, list) in files {
+        let path = far.folder().join(file);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for one in saved[list].as_array_mut().unwrap() {
+            match list {
+                "projects" => one["guest_of"] = of.clone(),
+                _ => {
+                    one["from_there"] = json!({ "machine": of["machine"], "host": "mac", "pane": 1, "guest_of": of });
+                }
+            }
+        }
+        fs::write(&path, saved.to_string()).unwrap();
+    }
+    for _ in 0..2 {
+        let server = far.serve();
+        eventually("all of it is there", || has() == before);
+        far.run(&["pane", "orchestrator", &pane]);
+        server.kill();
+    }
 }
 
 /// The task and its thread are only on the far machine, and its giver works on the near one.
@@ -1993,7 +1658,12 @@ fn a_giver_on_another_machine_answers_the_question_that_blocks_its_task() {
     let pane = back.near_pane();
     let worker = tab(&far, DOES);
     let near_takes = near_next(near, pane);
-    let (code, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    let (code, task, errors) = near_asks(
+        near,
+        pane,
+        "new",
+        "task create Prices --project shop --on pc",
+    );
     assert_eq!(code, 0, "{errors}");
     let id = &task["task"];
     let asks =
@@ -2025,7 +1695,12 @@ fn a_giver_on_another_machine_hears_two_equal_answers() {
     let pane = back.near_pane();
     let worker = tab(&far, DOES);
     let _takes = near_next(near, pane);
-    let (_, task, errors) = near_asks(near, pane, "new", "task create Prices --on pc");
+    let (_, task, errors) = near_asks(
+        near,
+        pane,
+        "new",
+        "task create Prices --project shop --on pc",
+    );
     let id = &task["task"];
     let claim = format!("\"$KEA_BIN\" task claim {id}");
     in_far_pane(&far, worker, "claims", &claim);
@@ -2061,53 +1736,4 @@ fn a_pane_of_another_machine_that_has_no_part_in_a_task_does_not_unblock_it() {
     let shown = far.run(&["task", "read", &id.to_string()]);
     assert_eq!(shown["task"]["state"], "waits");
     assert_eq!(shown["thread"].as_array().unwrap().len(), 1, "{shown}");
-}
-
-/// The place for guests goes with its last pane, before the server saves what was said there. When it comes back, with
-/// another number, it has that too.
-#[test]
-fn what_a_guest_said_just_before_it_ended_belongs_to_its_project() {
-    let far = Home::new();
-    let _far_server = far.serve();
-    let back = Back::new(&far);
-    let shell = back.near.kea(&["--json", "tab", "new", "here", "--", "sh"]);
-    let shell: Value = serde_json::from_slice(&shell.stdout).unwrap();
-    let shell = shell["pane"].as_u64().unwrap();
-
-    let (bin, talks) = (far.path.join("bin"), far.path.join(".claude/projects/-usr"));
-    fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(&talks).unwrap();
-    let line =
-        json!({ "type": "user", "uuid": "p1", "cwd": "/usr", "message": { "content": "One" } });
-    fs::write(talks.join("own.jsonl"), format!("{line}\n")).unwrap();
-    let script = "#!/bin/bash\n[ \"$0\" = claude ] || exec -a claude /bin/bash -c \"$(tail -n +3 \"$0\")\" claude \"$@\"\n\
-                  \"$KEA_BIN\" agent turn done own \"$HOME/.claude/projects/-usr/own.jsonl\"\n\
-                  exec \"$KEA_BIN\" pane end \"$KEA_PANE\"\n";
-    let claude = bin.join("claude");
-    fs::write(&claude, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&claude, mode).unwrap();
-
-    let guests = || {
-        let all = far.run(&["project", "list"])["projects"].take();
-        let all = all.as_array().unwrap().clone().into_iter();
-        let guests = all.filter(|project| !project["guest_of"].is_null());
-        guests.map(|project| project["id"].to_string()).next()
-    };
-    let starts = |name: &str, command: &str| {
-        let command = format!("tab new --on pc -- {command}");
-        let (code, _, errors) = near_asks(&back.near, shell, name, &command);
-        assert_eq!(code, 0, "{errors}");
-    };
-    starts("first", &claude.display().to_string());
-    eventually("its place is gone", || guests().is_none());
-    let saved = || {
-        let all = fs::read_dir(far.folder().join("conversations"));
-        let mut all = all.into_iter().flatten().flatten();
-        all.any(|one| one.path().join("claude-own/conversation.json").exists())
-    };
-    eventually("it is saved", saved);
-    starts("second", "sleep 100");
-    let list = far.run(&["conversation", "list", &guests().unwrap()]);
-    assert_eq!(list["conversations"].as_array().unwrap().len(), 1, "{list}");
 }

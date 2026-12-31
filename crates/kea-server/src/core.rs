@@ -29,7 +29,6 @@ use crate::conversations::{Reads, Saves};
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
-use crate::guests::Guests;
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
 use crate::mark;
@@ -107,7 +106,6 @@ pub struct Core {
     pub far: crate::far::Far,
     pub cloud: Cloud,
     pub archives: Archives,
-    pub guests: Guests,
     pub removals: Removals,
     claude: OnceLock<Claude>,
     run: String,
@@ -203,7 +201,6 @@ impl Core {
             far: Default::default(),
             cloud,
             archives: Archives::default(),
-            guests: Guests::default(),
             removals: Removals::default(),
             claude: OnceLock::new(),
             messages,
@@ -770,12 +767,12 @@ impl Core {
         self.revision.subscribe()
     }
 
-    /// The same as [`Core::since`], with only what [`Project::is_shown_to`] this other computer.
+    /// The same as [`Core::since`], with only what is in the account. `to`: the other computer that hears it.
     pub fn since_for_account(&self, after: Option<&Position>, to: Option<&MachineId>) -> Changed {
         let current = self.current();
         let mut changed = self.changed(&current, after);
         let model = &current.model;
-        let own = || model.projects.iter().filter(|one| one.is_shown_to(to));
+        let own = || model.projects.iter().filter(|one| !one.place.is_local());
         let ids: HashSet<_> = own().map(|project| project.id).collect();
         let has = |project: Option<ProjectId>| project.is_some_and(|id| ids.contains(&id));
         let has_pane = |pane: PaneId| {
@@ -788,7 +785,7 @@ impl Core {
             changed.notifications = Some(model.notifications.list.clone());
         }
         changed.projects.retain(|id| ids.contains(id));
-        changed.changed.retain(|project| project.is_shown_to(to));
+        changed.changed.retain(|project| !project.place.is_local());
         let keys: HashSet<_> = own().map(|project| project.key(&self.machine)).collect();
         changed.order.retain(|key| keys.contains(key));
         changed.top.retain(|key| keys.contains(key));

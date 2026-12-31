@@ -32,8 +32,7 @@ const AGAIN: Duration = Duration::from_secs(300);
 
 pub struct Saves {
     pub store: Store,
-    /// Each project as it was last, also one that is gone: a place for guests goes with its last pane, and what was said
-    /// there is saved only after that.
+    /// Each project as it was last, also one that is gone: what was said there can be saved only after that.
     known: Mutex<BTreeMap<ProjectId, Named>>,
     /// The projects that somebody removed. Nothing of them is saved any more. Whoever saves or names reads it meanwhile, so
     /// that none of it comes after the deletion, and neither waits for the other.

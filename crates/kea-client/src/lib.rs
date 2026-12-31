@@ -46,10 +46,10 @@ pub use kea_protocol::rpc::{Cause, Reason};
 pub use kea_protocol::state::{
     Action, After, Agent, AgentRole, Asked, Axis, Comment, CommentId, CommentState, Computer,
     Content, Diagnosis, Direction, Doubt, Editor, EditorView, Entry, EntryKind, FarProject,
-    FooterWord, Giver, Guest, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need,
-    Notification, NotificationState, Owner, PAGE_ICONS, Pane, PaneId, PaneStatus, Part, Place,
-    Places, PluginPage, PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId,
-    Reported, Ring, ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot, Stage,
+    FooterWord, Giver, Helps, HiddenPane, Holds, Label, Layout, Level, Life, Need, Notification,
+    NotificationState, PAGE_ICONS, Pane, PaneId, PaneStatus, Part, Place, Places, PluginPage,
+    PluginView, Position, Project, ProjectId, ProjectKey, Question, QuestionId, Reported, Ring,
+    ScreenState, Section, Seen, Selected, Selection, Sender, Severity, Spot, Stage,
     Status as ProgramStatus, Tab, TabId, Task, TaskState, Terminal, There, Truth, View, WaitsFor,
     Wanted, Watch, Who, Worker, WorkerState, with_worker,
 };

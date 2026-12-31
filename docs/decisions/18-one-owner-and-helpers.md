@@ -4,7 +4,7 @@ Decided by Oladayo on 27 December 2026: "i think we can no longer tie a session 
 
 **Changed by [decision 19](19-local-or-in-cloudflare.md):** point 1 counts only for a local project. A remote one, in the account, has no owner, and its files are the same on each computer.
 
-**Point 2 is ended by [decision 20](20-project-owns-conversations.md)** (29 December 2026): a local project is completely on one server, with all its agents. Agents on two servers need a remote project. So the place for guests goes, and with it what point 3 says of guests. Kea of today still has both.
+**Point 2 is ended by [decision 20](20-project-owns-conversations.md)** (29 December 2026): a local project is completely on one server, with all its agents. Agents on two servers need a remote project. So there is no place for guests any more, and what point 3 says of guests is over too. A place that an older Kea made is a normal local project now.
 
 ## Decision
 

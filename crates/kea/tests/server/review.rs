@@ -519,14 +519,14 @@ fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
     let home = &editors.home;
     let slow = home.path.join("shop/slow");
     fs::create_dir_all(slow.join("a")).unwrap();
-    // A Mac takes 1023 bytes in a link.
+    // A Mac takes 1023 bytes in a link. Linux follows 40 links, and counts on when it has to begin again.
     let long = if cfg!(target_os = "macos") { 100 } else { 780 };
-    for link in 0..31 {
+    for link in 0..19 {
         let to = format!("{}{}", "a/../".repeat(long), link + 1);
         symlink(to, slow.join(link.to_string())).unwrap();
     }
-    fs::create_dir(slow.join("31")).unwrap();
-    for name in 0..36 {
+    fs::create_dir(slow.join("19")).unwrap();
+    for name in 0..60 {
         agent(&editors, &format!("agent{name}"), &slow.join("0"));
     }
     let pane = editors.edit("shop/a.txt", &[]);
@@ -544,7 +544,7 @@ fn a_slow_disk_does_not_stop_the_server_when_comments_go_out() {
         });
         let asked = asks_who(home, pane.parse().unwrap());
         done.store(true, Ordering::Relaxed);
-        assert_eq!(asked["total"], 36, "{asked}");
+        assert_eq!(asked["total"], 60, "{asked}");
         others.join().unwrap()
     });
     assert!(longest < Duration::from_millis(500), "it took {longest:?}");

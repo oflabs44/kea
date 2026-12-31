@@ -85,12 +85,21 @@ pub struct There {
     /// The agent in it, as [`Reported::app`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
-    /// The project of that pane.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The project of that pane. An older Kea can have `guest_of` in its place: the project that the pane helped.
+    #[serde(default, alias = "guest_of", deserialize_with = "far_project")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<FarProject>,
-    /// Whose that project is, when it is a place for guests. Then `project` is not there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guest_of: Option<Box<Guest>>,
+}
+
+fn far_project<'de, D: Deserializer<'de>>(from: D) -> Result<Option<FarProject>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Own(FarProject),
+        Helped { project: FarProject },
+    }
+    let said = Option::<Said>::deserialize(from)?;
+    Ok(said.map(|(Said::Own(project) | Said::Helped { project })| project))
 }
 
 impl There {
@@ -104,15 +113,9 @@ impl There {
 
     /// Takes the name of a local project out, for each computer but its own, and who was in its pane. `None`: for all.
     pub fn hide_local(&mut self, to: Option<&MachineId>) {
-        let is_shown = |machine: &MachineId, project: &FarProject| {
-            project.cloud.is_some() || to == Some(machine)
-        };
-        let machine = &self.machine;
-        let project = self.project.take_if(|project| !is_shown(machine, project));
-        let guest_of = self
-            .guest_of
-            .take_if(|guest| !is_shown(&guest.machine, &guest.project));
-        if project.is_some() || guest_of.is_some() {
+        let is_own = to == Some(&self.machine);
+        let is_hidden = |project: &mut FarProject| project.cloud.is_none() && !is_own;
+        if self.project.take_if(is_hidden).is_some() {
             (self.name, self.app) = (None, None);
         }
     }
@@ -164,24 +167,6 @@ pub struct FarProject {
     /// Its ID in the account, when it is not local. The machine that hears this can have the same project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
-}
-
-/// Whose a project is. In a message it is the field `guest_of`, or nothing: an older program reads each one as its
-/// own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Owner {
-    /// A place for what a project of another machine started here.
-    Guest {
-        guest_of: Guest,
-    },
-    Here {},
-}
-
-impl Default for Owner {
-    fn default() -> Owner {
-        Owner::Here {}
-    }
 }
 
 /// Where a project is, as the person chose it. In a message, one that is not local has `local: false` and `cloud`. A
@@ -246,15 +231,6 @@ impl Place {
             Place::Cloud { id } => Some(id),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Guest {
-    pub machine: MachineId,
-    /// The host name of the machine, only to show it.
-    pub host: String,
-    /// The one that owns the work, with its name when the place was made.
-    pub project: FarProject,
 }
 
 /// A text from a program in one pane to the agent in another one.
@@ -986,8 +962,6 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Stage::is_active")]
     pub stage: Stage,
     #[serde(flatten)]
-    pub owner: Owner,
-    #[serde(flatten)]
     pub place: Place,
 }
 
@@ -1043,20 +1017,6 @@ impl RemoteControl {
     }
 }
 
-impl Project {
-    /// Whether that other computer hears of it without a line in any settings: it is in the account, or it is the place
-    /// here for the work of a project that is in the account or on that computer.
-    pub fn is_shown_to(&self, other: Option<&MachineId>) -> bool {
-        let is_theirs = match &self.owner {
-            Owner::Guest { guest_of } => {
-                guest_of.project.cloud.is_some() || other == Some(&guest_of.machine)
-            }
-            Owner::Here {} => false,
-        };
-        !self.place.is_local() || is_theirs
-    }
-}
-
 /// Which project it is on all machines of the person: its ID in their Cloudflare account, or for a local one
 /// `<machine>:<number>`. Only compare it: the account can have any text as an ID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1104,14 +1064,11 @@ impl From<ProjectKey> for String {
 }
 
 impl Project {
-    /// `machine`: the one that has it. A place for guests has the key of their project.
+    /// `machine`: the one that has it.
     pub fn key(&self, machine: &MachineId) -> ProjectKey {
-        match (&self.owner, &self.place) {
-            (Owner::Guest { guest_of }, _) => {
-                ProjectKey::local(&guest_of.machine, guest_of.project.id)
-            }
-            (Owner::Here {}, Place::Cloud { id }) => ProjectKey(id.clone()),
-            (Owner::Here {}, Place::Local) => ProjectKey::local(machine, self.id),
+        match &self.place {
+            Place::Cloud { id } => ProjectKey(id.clone()),
+            Place::Local => ProjectKey::local(machine, self.id),
         }
     }
 
@@ -1128,11 +1085,6 @@ impl Project {
             .iter()
             .for_each(|tab| all(&tab.layout, &mut shown));
         (shown.into_iter()).chain(self.hidden.iter().map(|hidden| &hidden.pane))
-    }
-
-    /// A place for guests without a pane. It is there only for its tasks.
-    pub fn is_empty_guest_place(&self) -> bool {
-        self.owner != Owner::Here {} && self.tabs.is_empty() && self.hidden.is_empty()
     }
 }
 
@@ -1869,6 +1821,25 @@ pub enum WorkerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_place_for_a_local_project_names_nobody_to_other_computers() {
+        let (own, other) = ("a".repeat(32), "b".repeat(32));
+        let hidden = |cloud: &str| {
+            let text = format!(
+                r#"{{"machine":"{own}","host":"pc","pane":2,"name":"prices","app":"claude",
+                    "guest_of":{{"machine":"{other}","host":"mac","project":{{"id":1,"name":"shop"{cloud}}}}}}}"#
+            );
+            // It is saved again before another computer asks.
+            let there: There = serde_json::from_str(&text).unwrap();
+            let saved = serde_json::to_string(&there).unwrap();
+            let mut there: There = serde_json::from_str(&saved).unwrap();
+            there.hide_local(None);
+            there.who().is_unknown() && there.project.is_none()
+        };
+        assert!(hidden(""));
+        assert!(!hidden(r#","cloud":"c""#));
+    }
 
     /// The giver is one type here, and up to two fields that may be missing in a saved file and in a message.
     #[test]

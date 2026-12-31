@@ -2328,9 +2328,6 @@ impl Window {
         let Some(work) = self.machines[HERE.0].server.now().cloned() else {
             return;
         };
-        let Some(here) = &work.machine else {
-            return;
-        };
         for at in (1..self.machines.len()).map(At) {
             let Whence::Account(id) = &self.machines[at.0].whence else {
                 continue;
@@ -2355,7 +2352,7 @@ impl Window {
                 look,
                 ..
             } = &self.changes;
-            match machine::of_account(profile, computer, here, &look.subscribe(), wake) {
+            match machine::of_account(profile, computer, &look.subscribe(), wake) {
                 // An `At` is a place in this list, so none ever moves.
                 Ok(new) => match old {
                     Some(at) => self.machines[at] = new,
@@ -5622,7 +5619,6 @@ pub mod tests {
 
     pub fn project(id: u64, name: &str, tabs: Vec<Tab>) -> Project {
         Project {
-            owner: Default::default(),
             id: ProjectId(id),
             name: name.to_owned(),
             folders: Vec::new(),
@@ -7895,22 +7891,6 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             );
             seen(&mut fake, "The agent failed");
         }
-    }
-
-    #[test]
-    fn a_project_without_its_owner_says_so_beside_a_name_of_any_length() {
-        let mut fake = Fake::new(1, pane(1));
-        let name = "a project with a very long name";
-        let mut guest = project(1, name, vec![tab(10, &[1])]);
-        guest.owner = serde_json::from_value(json!({ "guest_of": {
-            "machine": "c".repeat(32), "host": "elsewhere", "project": { "id": 1, "name": name }
-        }}))
-        .unwrap();
-        fake.has(vec![guest]);
-        let (wide, x) = seen(&mut fake, "not connected");
-        let font = fake.window.state.theme.font;
-        assert!(wide >= 0.8 * advance("not connected", font) && x + wide < SIDE);
-        assert!(seen(&mut fake, name).0 > 0.0);
     }
 
     #[test]
@@ -12415,6 +12395,28 @@ export const render = () => <box h={300}><text>{times}</text><box label="shy" pi
             "files": ["b.rs"], "buffers": [8],
         }));
         assert!(fake.has_text("b.rs"));
+    }
+
+    #[test]
+    fn the_cross_of_a_helper_closes_its_terminals_and_no_other_agent_of_the_tab() {
+        let mut fake = Fake::empty();
+        let tabs = vec![tab(10, &[1]), tab(20, &[2, 3, 4])];
+        fake.has(vec![project(1000, "shop", tabs)]);
+        let does = |pane: u64| json!({ "from": 1, "state": "working", "pane": pane });
+        fake.has_tasks(&[(1, does(2), 0), (2, does(4), 0)]);
+        fake.called();
+        let mut closes = |pane| {
+            let what = Closes::Agent(HERE.on(PaneId(pane)));
+            fake.window.update(|s, tx| s.close_for_good(what, tx));
+            fake.called()
+        };
+        let close = |panes: Value| {
+            let mut args = panes;
+            args["busy"] = json!("ask");
+            [("pane.close", args)]
+        };
+        assert_eq!(closes(2), close(json!({ "pane": 2, "with": [3] })));
+        assert_eq!(closes(4), close(json!({ "pane": 4 })));
     }
 
     #[test]

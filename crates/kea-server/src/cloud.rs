@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::Reason;
-use kea_protocol::state::{self, Owner, Place, Project, ProjectId, Stage};
+use kea_protocol::state::{self, Place, Project, ProjectId, Stage};
 use kea_protocol::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -580,7 +580,6 @@ async fn agree(
     let Some(mut account) = account.filter(|account| account.secret == secret) else {
         return Ok(());
     };
-    let is_member = account.known.is_some();
     let mut known = account.known.clone().unwrap_or_default();
     let mut mine: BTreeMap<String, (ProjectId, String, Stage)> = core.look(|model| {
         let mine = model.projects.iter().filter_map(|project| {
@@ -632,7 +631,7 @@ async fn agree(
                 core.cloud.tell(&json!({ "t": "take", "id": one.id }));
                 continue;
             }
-            None => arrive(core, &one, is_member).await?,
+            None => arrive(core, &one).await?,
             Some((_, name, _)) if *name == one.name => {}
             Some((_, name, _)) if last.is_some_and(|last| last.name() != name) => {
                 core.cloud
@@ -751,10 +750,8 @@ fn origin(machine: &MachineId, project: ProjectId) -> String {
     format!("{}:{}", String::from(machine.clone()), project.0)
 }
 
-/// A project that another computer made. What it started here before is in a place for guests. That place becomes the
-/// project, so its panes, programs, and tasks go on as they are. `is_new`: it came into the account while this computer
-/// was in it. Else it can be an old copy of a project that is local now, and where it came from proves nothing.
-async fn arrive(core: &Arc<Core>, one: &Listed, is_new: bool) -> Result<(), String> {
+/// A project that another computer made.
+async fn arrive(core: &Arc<Core>, one: &Listed) -> Result<(), String> {
     let place = (core.others.place)()?;
     let name = one.name.clone();
     let made = spawn_blocking(move || notes::folder(&place, &name)).await;
@@ -762,29 +759,9 @@ async fn arrive(core: &Arc<Core>, one: &Listed, is_new: bool) -> Result<(), Stri
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let new = core.act(|draft| {
-        let guests = draft.model.projects.iter().find(|project| {
-            let Owner::Guest { guest_of } = &project.owner else {
-                return false;
-            };
-            let of = &guest_of.project;
-            of.cloud.as_ref() == Some(&one.id)
-                || is_new && one.origin == Some(origin(&guest_of.machine, of.id))
-        });
-        let guests = guests.map(|project| (project.id, project.name == one.name));
-        let name = match guests {
-            Some((_, true)) => one.name.clone(),
-            Some((_, false)) => draft.model.free_name(&one.name),
-            None => {
-                draft.model.free(&one.name);
-                draft.model.free_name(&one.name)
-            }
-        };
-        let id = match guests {
-            Some((id, _)) => id,
-            None => draft.model.new_project(name.clone(), Vec::new()),
-        };
+        let name = draft.model.free_name(&one.name);
+        let id = draft.model.new_project(name, Vec::new());
         let project = draft.model.project(&ProjectRef::Id(id))?;
-        (project.name, project.owner) = (name, Owner::Here {});
         project.notes_folder = Some(Text::from(made.clone().into_os_string()));
         project.place = Place::Cloud { id: one.id.clone() };
         if one.archived {
@@ -894,15 +871,11 @@ pub fn add(all: &mut Registry) {
 }
 
 async fn project_local(core: Arc<Core>, args: ProjectLocal) -> Result<Answer<Nothing>, Refusal> {
-    let (is_guest, is_local) = core.look(|model| {
+    let is_local = core.look(|model| {
         let project = &model.projects[model.position(&args.project)?];
         model.is_active(project.id)?;
-        Ok::<_, Refusal>((project.owner != Owner::Here {}, project.place.is_local()))
+        Ok::<_, Refusal>(project.place.is_local())
     })?;
-    if is_guest {
-        let why = "this is a place for a project of another machine. Do it on that one";
-        return refuse(Reason::InvalidParams, why);
-    }
     let place = match args.off {
         Some(true) if !is_local => return Ok(Nothing {}.into()),
         Some(true) => {

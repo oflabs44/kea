@@ -18,7 +18,7 @@ use crate::machine::{At, HERE, On};
 use crate::order::{Did, To};
 use crate::panel::Choice;
 use crate::shortcuts::InList;
-use crate::sidebar::{Owned, Waiting, blocks, find};
+use crate::sidebar::{Waiting, blocks, find};
 use crate::team::{self, Teams};
 use crate::theme::Theme;
 use crate::window::{Hears, Window};
@@ -250,7 +250,24 @@ impl Window {
     fn closes_panes(&self, what: Closes) -> Option<(About, Vec<Call>)> {
         let teams = Teams::new(&self.machines);
         let (machine, panes, name) = match what {
-            Closes::Agent(pane) => (pane.machine, vec![pane], teams.called(pane)?),
+            Closes::Agent(pane) => {
+                // With what its row stands for beside it.
+                let blocks = blocks(&self.machines);
+                let mut groups = blocks.iter().flat_map(|block| teams.rows(&block.members));
+                let with = groups.find_map(|group| {
+                    let mut seats = group.agents.iter();
+                    let seat = seats.find(|seat| seat.id() == pane)?;
+                    Some(
+                        seat.with
+                            .iter()
+                            .map(|one| pane.machine.on(one.id))
+                            .collect(),
+                    )
+                });
+                let with: Vec<_> = with.unwrap_or_default();
+                let panes = std::iter::once(pane).chain(with).collect();
+                (pane.machine, panes, teams.called(pane)?)
+            }
             Closes::Row(id) | Closes::Tab(id) => {
                 let work = self.machines[id.machine.0].server.now()?;
                 let mut tabs = work.projects.iter().flat_map(|project| &project.tabs);
@@ -263,9 +280,14 @@ impl Window {
                     _ => team::shown(tab).collect(),
                 };
                 let panes: Vec<_> = panes.iter().map(|pane| id.machine.on(pane.id)).collect();
+                // As its row says it.
+                let of_tab = match (what, &group) {
+                    (Closes::Row(_), Some(group)) => teams.tab_name(id.machine, tab, &group.panes),
+                    _ => tab.name.as_deref(),
+                };
                 let main = group.map(|group| id.machine.on(group.main().id));
-                let name = match &tab.name {
-                    Some(name) => name.clone(),
+                let name = match of_tab {
+                    Some(name) => name.to_owned(),
                     None => teams.called(main.or(panes.first().copied())?)?,
                 };
                 (id.machine, panes, name)
@@ -291,9 +313,6 @@ impl Window {
     fn closes_project(&self, id: On<ProjectId>, goes: Goes) -> Option<(About, Vec<Call>)> {
         let blocks = blocks(&self.machines);
         let block = blocks.iter().find(|block| block.has(id))?;
-        if matches!(block.owner, Owned::Away(_)) {
-            return None;
-        }
         let is_there = |at: At| self.machines[at.0].server.now().is_some();
         let away = block.members.iter().filter(|(at, ..)| !is_there(*at));
         let away: Vec<_> = away
@@ -314,10 +333,7 @@ impl Window {
         tasks.sort_unstable();
         tasks.dedup_by(|one, other| one.0 && one == other);
         let (first, _, project) = members.clone().next()?;
-        let name = match block.owner {
-            Owned::Here => &project.name,
-            Owned::Away(guest) | Owned::Removed(guest) => &guest.project.name,
-        };
+        let name = &project.name;
         let open = [(tabs, "tab"), (hidden, "hidden pane")];
         let open = open.into_iter().filter(|(count, _)| *count > 0);
         let open: Vec<_> = open.map(|(count, one)| counted(count, one)).collect();

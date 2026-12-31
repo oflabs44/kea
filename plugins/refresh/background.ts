@@ -91,6 +91,13 @@ const given = async (kea: Kea, seat: number): Promise<Task[]> => {
 	return tasks.filter((task) => task.from === seat && task.state !== "done");
 };
 
+/** `kea plugin off` in a project. Kea refuses only the calls from its panes, and `start` belongs to no project. */
+async function isOffIn(kea: Kea, id: number) {
+	const plugins: { name: string; off: string[] }[] = (await ask(kea, "kea plugin list --json")).plugins;
+	const { name } = await project(kea, id);
+	return plugins.some((plugin) => plugin.name === "refresh" && plugin.off.includes(name));
+}
+
 /** Each pane of a project, also those in a split and the hidden ones. */
 function panes(within: any): { id: number; name?: string; folder: string; content: any }[] {
 	if (typeof within !== "object" || within === null) return [];
@@ -282,6 +289,10 @@ async function step(kea: Kea, pane: number, refresh: Refresh): Promise<void> {
 		case "waits": {
 			const isCalm = rests(seat) && now() - (seat.since ?? refresh.since) >= CALM;
 			if (isCalm && now() >= (refresh.after ?? 0)) {
+				// It can be off since it began to wait.
+				if ((await seatOf(kea, pane)).byItself && (await isOffIn(kea, seat.project))) {
+					return keep(kea, pane, { refresh: { is: "off" }, byItself: false });
+				}
 				// Before its agent does the work for nothing.
 				await promptsIn(kea, (await known(kea, pane)).id);
 				const readme = await sumOf(kea, await readmeOf(kea, seat.project));
@@ -413,16 +424,18 @@ async function tell(kea: Kea, all: Seats) {
 /** Begins a refresh where a conversation is as full as the settings say. */
 async function look(kea: Kea) {
 	const level: number | "off" = (await ask(kea, "kea settings get orchestrator.refresh_at --json")).value;
-	for (const { pane, app, role, context } of await agents(kea)) {
+	for (const { pane, project, app, role, context } of await agents(kea)) {
 		if (role?.orchestrator === undefined || app !== "claude-code" || context == null) continue;
 		const isFull = level !== "off" && context.percent >= level;
 		const { refresh, last, byItself, isDone } = await seatOf(kea, pane);
-		if (refresh.is === "off" && isFull && !isDone) {
+		const mayBegin = (refresh.is === "off" && isFull && !isDone) || (refresh.is === "waits" && byItself);
+		const isOff = mayBegin && (await isOffIn(kea, project));
+		if (refresh.is === "off" && isFull && !isDone && !isOff) {
 			await keep(kea, pane, { refresh: { is: "waits", since: now() }, byItself: true });
 		} else if (refresh.is === "off" && !isFull && isDone && now() - (last?.at ?? 0) > SETTLES) {
 			await keep(kea, pane, { isDone: false });
-		} else if (refresh.is === "waits" && !isFull && byItself) {
-			// It compacted by itself, or somebody changed the setting.
+		} else if (refresh.is === "waits" && (!isFull || isOff) && byItself) {
+			// It compacted by itself, somebody changed the setting, or switched the plugin off here.
 			await keep(kea, pane, { refresh: { is: "off" }, byItself: false });
 		}
 	}

@@ -33,6 +33,10 @@ static VIEW: Icon = Icon::svg(
     "view",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.75h12.5v10.5H1.75zM1.75 6h12.5M4.5 9.75h7"/></svg>"#,
 );
+static PANES: Icon = Icon::svg(
+    "panes",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.75h12.5v10.5H1.75zM8 2.75v10.5"/></svg>"#,
+);
 /// For a file that nobody chose yet. One that is open has the sign of its kind.
 static PAGE: Icon = Icon::svg(
     "page",
@@ -139,6 +143,8 @@ pub enum Sign {
     /// The logo that the person has for this agent, by its number in [`logos`].
     Own(u64),
     Page,
+    /// Those of one tab.
+    Panes,
     File(File),
     /// That of its card. Only a warning and an error have one, and the others keep the place.
     Note(Level),
@@ -201,6 +207,20 @@ impl Sign {
         place.child(self.icon((layout::icon::FULL, layout::icon::TINY), color, theme))
     }
 
+    /// On the second line of a row, as quiet as its words.
+    pub fn small(self, theme: &Theme) -> El {
+        self.icon((layout::icon::TINY, layout::icon::TINY), theme.quiet, theme)
+    }
+
+    /// The same for all files. The plus of an empty pane would look like a button.
+    pub fn kind(self) -> Self {
+        match self {
+            Self::File(_) => Self::Page,
+            Self::Empty => Self::Panes,
+            kind => kind,
+        }
+    }
+
     /// Where a chat has the picture of who writes.
     pub fn picture(self, theme: &Theme) -> El {
         // With a logo of 20, each cell of that of Pi is 5 points wide.
@@ -216,6 +236,7 @@ impl Sign {
             Self::View => icon(&VIEW, size).color(rgb(color)),
             Self::Agent => icon(&AGENT, size).color(rgb(color)),
             Self::Page => icon(&PAGE, size).color(rgb(color)),
+            Self::Panes => icon(&PANES, size).color(rgb(color)),
             // With a quarter of its width free on each side, as its rules ask. Each of its 4 cells is 3 points wide, so
             // its edges are sharp.
             Self::Pi => icon(&PI, logo),

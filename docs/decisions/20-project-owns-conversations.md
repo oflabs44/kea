@@ -53,7 +53,7 @@ Two smaller points can still change: saving begins on the day it is built, and K
 | Transfer | **Not built** |
 | Remote to local deletes it in the account | **Not built.** `kea project local` takes the name, tasks, and threads out of the account. The Git repository stays there |
 | Removing a project deletes nothing | **Changed:** archiving deletes nothing, and removing deletes all data of the project ([record 22](22-archive-and-remove.md)). Both are built |
-| A local project is completely on one server | **Not so yet.** What it starts on another computer still gets a place for guests there |
+| A local project is completely on one server | Built: what it would start on another computer is refused |
 
 ## What it costs
 

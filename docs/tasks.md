@@ -96,6 +96,7 @@ A pane that does a task of another pane stands below that one, with a line to it
 - **A task from the person** makes no connection, and in a circle the newest task makes none.
 - **When the pane of the orchestrator is closed,** its agents stand by themselves again.
 - **An agent in another project,** or one of a hidden orchestrator, stays where it is. Under the mouse, and to a screen reader, its row says "for" and the name.
+- **A helper in the same tab** as its orchestrator says "beside" and the name of that one, in the place of the computer.
 - **A hidden agent** has its row there too, and a click brings it back. It still counts in "2 hidden".
 - **A task that waits for the person** gives its agent the orange dot, also when its program says that it is done. "Next waiting agent" goes there.
 - **The keys** for the next tab and the next waiting agent follow the order that one sees.

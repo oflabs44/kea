@@ -13,8 +13,8 @@ use kea_protocol::frame::MAX_JSON;
 use kea_protocol::hello::MachineId;
 use kea_protocol::rpc::{Cause, Reason};
 use kea_protocol::state::{
-    After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FooterWord,
-    Guest, HiddenPane, Label, Layout, Life, Owner, Pane, PaneId, PaneStatus, Part, PluginView,
+    After, Agent, AgentRole, Axis, Computer, Content, Context, Direction, Editor, FarProject,
+    FooterWord, HiddenPane, Label, Layout, Life, Pane, PaneId, PaneStatus, Part, PluginView,
     Project, ProjectId, ProjectKey, Reported, ScreenState, Section, Seen, Stage, Status, Tab,
     TabId, Task, Terminal, View, Was, Who, Window, Worker, WorkerId, WorkerState,
 };
@@ -30,7 +30,7 @@ use crate::notify::Notifications;
 use crate::person::{self, Person};
 use crate::questions;
 use crate::registry::folded;
-use crate::tasks;
+use crate::{sys, tasks};
 
 /// What the tab of an orchestrator is called, and the orchestrator itself without a name.
 pub const LEAD: &str = "Orchestrator";
@@ -244,9 +244,6 @@ pub struct Model {
     pub views: Vec<PluginView>,
     /// The other computers of the account, as it last said, also while it cannot be reached.
     pub computers: Vec<Computer>,
-    /// The local projects of this machine that somebody removed. Another machine that was away then can still have
-    /// something of them: see `guests`.
-    pub removed: Vec<ProjectId>,
 }
 
 impl Model {
@@ -282,7 +279,6 @@ impl Model {
 
     pub fn new_project(&mut self, name: String, folders: Vec<Text>) -> ProjectId {
         let id = ProjectId(self.id());
-        self.free(&name);
         self.projects.push(Arc::new(Project {
             id,
             name,
@@ -295,7 +291,6 @@ impl Model {
             orchestrator: None,
             remote_control: None,
             stage: Stage::Active,
-            owner: Owner::Here {},
             place: Default::default(),
         }));
         id
@@ -373,11 +368,7 @@ impl Model {
             NewPlace::Beside(side, other) => NewPlace::Beside(side, self.key(other, machine)?),
         };
         // Those without a place get the one that the person sees now, so that only one project moves.
-        let own = self
-            .projects
-            .iter()
-            .filter(|one| one.owner == Owner::Here {});
-        let own: Vec<_> = own.map(|one| one.key(machine)).collect();
+        let own: Vec<_> = self.projects.iter().map(|one| one.key(machine)).collect();
         for key in among.into_iter().chain(own) {
             if !self.has_place(&key) {
                 self.order.push(key);
@@ -486,56 +477,26 @@ impl Model {
         Ok(())
     }
 
-    /// A place for guests that has this name gets another one: nobody chose it, and often nobody sees it.
-    pub fn free(&mut self, name: &str) {
-        let has = |project: &Arc<Project>| project.name == name && project.owner != Owner::Here {};
-        if let Some(at) = self.projects.iter().position(has) {
-            let other = self.numbered(name, |_| true);
-            Arc::make_mut(&mut self.projects[at]).name = other;
-        }
-    }
-
-    /// Where a pane of another machine starts something without a word of a project. For a guest of a project of this
-    /// machine (`here`), that is the project itself. For any other, it is the place for its project, made when there
-    /// is none. A project that is not local can be here too, and then it is that one.
-    pub fn guest_place(&mut self, of: Guest, here: &MachineId) -> ProjectId {
-        if of.machine == *here {
-            return of.project.id;
-        }
-        let cloud = of.project.cloud.as_deref();
-        let is_same = |project: &&Arc<Project>| cloud.is_some() && project.place.id() == cloud;
-        if let Some(found) = self.projects.iter().find(is_same) {
-            return found.id;
-        }
-        let is_theirs = |project: &&Arc<Project>| {
-            matches!(&project.owner, Owner::Guest { guest_of }
-                if (&guest_of.machine, guest_of.project.id) == (&of.machine, of.project.id))
+    /// Where a pane of another computer, `host`, starts something without a word of a project: in its own, `of`.
+    pub fn same_project(&self, host: &str, of: &FarProject) -> Result<ProjectRef, Refusal> {
+        let (name, here) = (&of.name, sys::host_name());
+        let Some(cloud) = of.cloud.as_deref() else {
+            let why = format!(
+                "{name:?} is only on {host}, so nothing was started on {here}. Make it remote: 'kea project local {name:?} \
+                 --off'. Or start it on {host}, without '--on'. Or name a project of {here}: '--project <project>'"
+            );
+            return refuse(Reason::InvalidParams, why);
         };
-        if let Some(found) = self.projects.iter().find(is_theirs) {
-            return found.id;
-        }
-        // The project of the same work can be on both machines. The window shows the name in `of`.
-        let id = self.new_project(self.numbered(&of.project.name, |_| true), Vec::new());
-        let new = self.projects.last_mut().expect("it was just made");
-        Arc::make_mut(new).owner = Owner::Guest { guest_of: of };
-        id
-    }
-
-    /// Takes away this place for guests when it has nothing left. Any other project stays.
-    pub fn leave_guest_place(&mut self, id: ProjectId) {
-        let is_used = |project: &Project| {
-            let mut workers = self.workers.iter();
-            !project.is_empty_guest_place()
-                || workers.any(|worker| worker.project == Some(id) && worker.has_others())
-                // They would go with it, and somebody still waits for them, or did not read the report yet.
-                || (self.tasks.iter()).any(|task| task.project == id && tasks::is_wanted(task))
-        };
-        // One that goes for good has more to delete: see `removal`.
-        let is_left =
-            |project: &Arc<Project>| project.id == id && !project.stage.goes() && !is_used(project);
-        if let Some(at) = self.projects.iter().position(is_left) {
-            self.projects.remove(at);
-        }
+        let mut all = self.projects.iter();
+        let found = all.find(|project| project.place.id() == Some(cloud));
+        let id = found.map(|project| ProjectRef::Id(project.id));
+        id.ok_or_else(|| {
+            let why = format!(
+                "{name:?} is not on {here}, so nothing was started. How {here} is connected to your account: \
+                 'kea cloud show' there"
+            );
+            Refusal::new(Reason::NoSuchProject, why)
+        })
     }
 
     /// A free name for a project of this folder: that of the folder, with a number when another project has it.
@@ -552,22 +513,16 @@ impl Model {
             true => format!("Folder {name}"),
             false => name.to_owned(),
         };
-        // A place for guests makes room for it.
-        self.numbered(&name, |project| project.owner == Owner::Here {})
+        self.free_name(&name)
     }
 
-    /// This name, with a number when another one of these projects has it.
     /// This name, or one with a number when a project has it.
     pub fn free_name(&self, name: &str) -> String {
-        self.numbered(name, |_| true)
-    }
-
-    fn numbered(&self, name: &str, counts: impl Fn(&Project) -> bool) -> String {
         // With room for the number.
         let name = &name[..name.floor_char_boundary(LONGEST_NAME - 20)];
         let is_free = |name: &String| {
             let mut projects = self.projects.iter();
-            !projects.any(|project| project.name == *name && counts(project))
+            !projects.any(|project| project.name == *name)
         };
         let numbered = (2..).map(|number| format!("{name} {number}"));
         let mut names = std::iter::once(name.to_owned()).chain(numbered);
@@ -979,7 +934,6 @@ impl Model {
     /// Takes a pane away, wherever it is.
     pub fn remove(&mut self, id: PaneId) -> Result<(), Refusal> {
         let place = self.find(id)?.0;
-        let project = self.projects[place.project()].id;
         match place {
             Place::Tab(..) => self.take_out(&[(id, Closed::Ended)])?,
             Place::Hidden(at, hidden_at) => {
@@ -988,7 +942,6 @@ impl Model {
                     .remove(hidden_at);
             }
         }
-        self.leave_guest_place(project);
         Ok(())
     }
 
@@ -1955,15 +1908,11 @@ impl Model {
         let at = place.project();
         let project = &self.projects[at];
         let before = project.orchestrator;
-        let why = match (is_on, &project.owner) {
-            (true, Owner::Guest { guest_of }) => format!(
-                "pane {} helps a project of {}, and its orchestrator is there",
-                id.0, guest_of.host
-            ),
-            (true, _) if !can_lead(pane) => {
+        let why = match is_on {
+            true if !can_lead(pane) => {
                 format!("pane {} has no agent, but a file or a view", id.0)
             }
-            (false, _) if before != Some(id) => {
+            false if before != Some(id) => {
                 format!("pane {} is not the orchestrator of its project", id.0)
             }
             _ => {
@@ -2414,13 +2363,6 @@ impl Model {
         let mut names = HashSet::new();
         let mut workers = HashSet::new();
         let mut is_new = |id: u64| id < self.next_id && ids.insert(id);
-        // Else another machine would delete what a new one started there.
-        if !self.removed.iter().all(|id| is_new(id.0)) {
-            return refuse(
-                Reason::System,
-                "a number of a removed project is used again",
-            );
-        }
         for project in &self.projects {
             check_name(&project.name)?;
             if project.name.bytes().all(|b| b.is_ascii_digit()) {
@@ -3087,7 +3029,6 @@ mod tests {
                 orchestrator: None,
                 remote_control: None,
                 stage: Stage::Active,
-                owner: Owner::Here {},
                 place: Default::default(),
             })],
             order: Vec::new(),
@@ -3105,7 +3046,6 @@ mod tests {
             footer: Vec::new(),
             views: Vec::new(),
             computers: Vec::new(),
-            removed: Vec::new(),
         };
         let answers = [
             (PaneId(3), Closed::Hidden),
@@ -3149,7 +3089,6 @@ mod tests {
                 footer: Vec::new(),
                 views: Vec::new(),
                 computers: Vec::new(),
-                removed: Vec::new(),
             };
             let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
             let runs = Runs::Program {
@@ -3189,7 +3128,6 @@ mod tests {
             footer: Vec::new(),
             views: Vec::new(),
             computers: Vec::new(),
-            removed: Vec::new(),
         };
         let shop = ProjectRef::Id(model.new_project("shop".to_owned(), Vec::new()));
         let runs = Runs::Program {
