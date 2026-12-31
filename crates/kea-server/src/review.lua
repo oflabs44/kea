@@ -109,7 +109,9 @@ local function remember(review, file)
   vim.list_extend(all, new)
   all = vim.list_slice(all, math.max(#all - MOST, 0) + 1)
   kept.saw[file.path] = all
-  local disk = review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
+  -- What stands in a `.env` is mostly a secret, so only this Neovim knows it.
+  local is_secret = vim.startswith(vim.fs.basename(file.path), '.env')
+  local disk = not is_secret and review.folder and io.open(saw_in(review, file) .. '.new', 'wb')
   if disk then
     disk:write(vim.mpack.encode(all))
     disk:close()
@@ -543,7 +545,10 @@ function M.old_place(pane)
     M.end_selection()
   end
   local lines = api.nvim_buf_get_lines(api.nvim_win_get_buf(win), 0, -1, false)
-  local quote, now = table.concat(lines, '\n', first, last), on_disk(file)
+  -- A file of today can be anything, such as a pipe, or too long (`LONGEST` of `changed.rs`).
+  local stat = vim.uv.fs_stat(file.path)
+  local is_short = stat and stat.type == 'file' and stat.size <= 1048576
+  local quote, now = table.concat(lines, '\n', first, last), is_short and on_disk(file) or ''
   if now == '' then
     return { file.path, first, last, quote, first }
   end

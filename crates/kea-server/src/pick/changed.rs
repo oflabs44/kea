@@ -1,7 +1,7 @@
 //! The files that differ from the last commit of Git, for the picker, or from an earlier one, for a review. `git` says
 //! it, and starts nothing that the repository names: whoever made that repository would else run programs here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -405,13 +405,14 @@ pub async fn texts(differs: &Differs) -> Result<BTreeMap<PathBuf, Changed>, Refu
         let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
         let sizes = asks.git(&["cat-file", "--batch-check"], input.as_bytes());
         let sizes = String::from_utf8(sizes.await?.unwrap_or_default()).unwrap_or_default();
+        // Each side of a file counts, also when others have the same text: Neovim gets one for each.
         let (mut short, mut all, mut input) = (Vec::new(), 0_u64, String::new());
-        for (id, about) in ids.iter().zip(sizes.lines()) {
+        for ((nth, id), about) in ids.iter().enumerate().zip(sizes.lines()) {
             let size = about.split(' ').nth(2);
             let size = size.and_then(|size| size.parse::<u64>().ok());
             if let Some(size) = size.filter(|size| *size <= LONGEST && all + size <= ALL) {
                 all += size;
-                short.push((*id).to_owned());
+                short.push(nth);
                 input += &format!("{id}\n");
             }
         }
@@ -420,15 +421,17 @@ pub async fn texts(differs: &Differs) -> Result<BTreeMap<PathBuf, Changed>, Refu
             return refuse(Reason::System, "Git does not give the old texts");
         };
         let mut rest = &said[..];
-        let texts = short.into_iter().map(|id| (id, object(&mut rest)));
-        let is_text = |text: &&[u8]| preview::is_text(text);
-        let texts: HashMap<_, _> = texts
-            .filter_map(|(id, text)| Some((id, text.filter(is_text)?.to_owned())))
-            .collect();
+        let mut texts = vec![None; ids.len()];
+        for nth in short {
+            let text = object(&mut rest).filter(|text| preview::is_text(text));
+            texts[nth] = text.map(<[u8]>::to_owned);
+        }
         let files = files.clone();
         let look = move || {
-            let text = |side: &Option<Side>| match side {
-                Some(side) => texts.get(&side.id).cloned(),
+            let mut texts = texts.into_iter();
+            // In the order in which Git was asked.
+            let mut text = |side: &Option<Side>| match side {
+                Some(_) => texts.next().flatten(),
                 None => Some(Vec::new()),
             };
             let compared = files.into_iter().filter_map(|(file, sides)| {
@@ -638,9 +641,12 @@ async fn run(
     input: &[u8],
 ) -> Result<std::process::Output, Refusal> {
     let mut command = Command::new(git);
+    // Git goes to the folder itself. For `current_dir`, this thread would wait until it is there, and a disk that does not
+    // answer would stop the server.
     command
+        .arg("-C")
+        .arg(folder)
         .args(words)
-        .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -693,5 +699,28 @@ fn read(said: &[u8], root: &Path, found: &mut BTreeMap<PathBuf, &'static str>) {
             _ => "changed",
         };
         found.insert(root.join(OsStr::from_bytes(&one[3..])), kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn only_git_goes_to_the_folder() {
+        let folder = std::env::temp_dir().join(format!("kea-changed-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let git = folder.join("git");
+        fs::write(&git, "#!/bin/sh\n/bin/pwd\necho \"$@\"\n").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let env = Environment(Vec::new());
+        let said = run(&git, &env, &folder, &["status"], &[], &[]).await;
+        let said = String::from_utf8(said.unwrap().stdout).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let here = std::env::current_dir().unwrap();
+        let wanted = format!("{}\n-C {} status\n", here.display(), folder.display());
+        assert_eq!(said, wanted);
     }
 }

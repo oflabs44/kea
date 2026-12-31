@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -1307,10 +1308,24 @@ pub struct Editor {
     /// The file is one of a review: its name and which one it is, for the header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
-    /// The pane is for a review, also while it shows another file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The pane is for a review, also while it shows another file. One that a later Kea made in its own way is none here.
+    #[serde(default, deserialize_with = "known_reviews")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reviews: Option<Reviews>,
     pub window: Window,
+}
+
+fn known_reviews<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Reviews>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        Known(Reviews),
+        Later(IgnoredAny),
+    }
+    Ok(match Option::<Said>::deserialize(from)? {
+        Some(Said::Known(reviews)) => Some(reviews),
+        Some(Said::Later(_)) | None => None,
+    })
 }
 
 /// What a review goes through.
