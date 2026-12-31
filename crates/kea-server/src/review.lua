@@ -492,7 +492,7 @@ function M.review_step(by)
   end
   arrive(win)
   M.tell_soon()
-  local waits = M.comments_in(review.root)
+  local waits = M.comments_waiting(review.root)
   local text = waits == 0 and 'Nothing is left.' or waits == 1 and '1 comment waits to be sent.'
     or ('%d comments wait to be sent.'):format(waits)
   M.note({ title = #files == 1 and 'You saw the file' or ('You saw all %d files'):format(#files), text = text }, 'kea_review')
