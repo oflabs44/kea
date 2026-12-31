@@ -51,9 +51,9 @@ async fn ask(core: &Arc<Core>, projects: &[Away]) -> Vec<(String, NotEnded)> {
 
 /// For the command that put the project away, which has `core.guests`. Gives what a person must know.
 pub async fn end(core: &Arc<Core>, done: &mut BTreeSet<Away>, id: ProjectId) -> Vec<String> {
-    let all = away(core).into_iter();
+    let mut all = away(core).into_iter();
     let is_it = |one: &Away| matches!(one, Away::Archived(own) | Away::Removed(own) if *own == id);
-    let Some(project) = all.filter(is_it).last() else {
+    let Some(project) = all.find(is_it) else {
         return Vec::new();
     };
     let left = ask(core, &[project]).await.into_iter();

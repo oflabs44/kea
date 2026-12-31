@@ -453,6 +453,8 @@ async fn end_guests(
     };
     let list = call("project.list", json!({})).await?;
     let all = list.get("projects").and_then(Value::as_array);
+    // One that cannot go now does not keep the others.
+    let mut stay = Vec::new();
     for place in all.into_iter().flatten() {
         let of = &place["guest_of"];
         // Another machine can have a project with the same number.
@@ -472,15 +474,23 @@ async fn end_guests(
             }
             None => continue,
         };
-        let stays = call(command, args).await?;
-        if let Some(files) = stays.get("files").and_then(Value::as_array) {
+        let done = match call(command, args).await {
+            Err(NotEnded::Refused(why)) => {
+                stay.push(why);
+                continue;
+            }
+            done => done?,
+        };
+        if let Some(files) = done.get("files").and_then(Value::as_array) {
             let files = files.iter().filter_map(Value::as_str);
             let files = files.collect::<Vec<_>>().join(", ");
-            let why = format!("text is not saved there: {files}");
-            return Err(NotEnded::Refused(why));
+            stay.push(format!("text is not saved there: {files}"));
         }
     }
-    Ok(())
+    match stay.is_empty() {
+        true => Ok(()),
+        false => Err(NotEnded::Refused(stay.join(". "))),
+    }
 }
 
 fn no_lend(error: kea_client::Error) -> kea_server::NoLend {
