@@ -246,7 +246,10 @@ impl Asks {
         let name = format!("{name}^{{commit}}");
         let words = ["rev-parse", "--verify", "--quiet", "--end-of-options"];
         let said = self.git(&[&words[..], &[&name]].concat(), &[]).await?;
-        Ok(said.map(|said| line(&said)))
+        // `^name` is all but that commit, and Git says its ID with the `^`.
+        Ok(said
+            .map(|said| line(&said))
+            .filter(|id| !id.starts_with('^')))
     }
 
     async fn base(&self, with: &ComparedWith) -> Result<String, Refusal> {

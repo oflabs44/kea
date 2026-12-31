@@ -199,6 +199,7 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         for (more, why) in [
             ("nothing", "invalid_params"),
             ("--output=x", "invalid_params"),
+            ("^HEAD", "invalid_params"),
         ] {
             let since = format!("--since={more}");
             let refused = editors.home.fails(&["editor", "review", &works, &since]);
