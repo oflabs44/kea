@@ -384,6 +384,15 @@ impl Card<'_> {
             .rows
             .iter()
             .find(|row| About::of(row.is) == Some(about))?;
+        if let Some(fan) = row.fan(theme) {
+            let fan =
+                fan.key("fan")
+                    .on_hover_change(move |s: &mut Window, is_there, tx: &mut Tx| {
+                        s.peek(about, is_there, tx)
+                    });
+            let fan = fan.anchored(about.key(), rune::Side::Bottom, rune::Align::Start, 0.0);
+            return Some(fan.anchored_flip(false));
+        }
         let says = self.says(about, row, file, home, theme)?;
         let gap = sidebar::SIDE + BESIDE;
         let width = WIDTH.min(self.width - sidebar::WIDTH - BESIDE - 8.0);
@@ -577,6 +586,10 @@ impl Card<'_> {
         let whose = row.beside.as_deref();
         let whose = whose.filter(|_| matches!(about, About::Tab(_)));
         lines.extend(whose.map(|whose| line(&FOR, whose, theme)));
+        lines.extend(row.with.iter().map(|one| Line {
+            sign: one.sign.small(theme).opacity(0.7),
+            says: one.name.clone(),
+        }));
         let machine = &self.machines[at.0];
         lines.push(line(sidebar::sign_of_machine(at), &machine.name[..], theme));
         // Why its machine is quiet.

@@ -201,6 +201,11 @@ impl Sign {
         place.child(self.icon((layout::icon::FULL, layout::icon::TINY), color, theme))
     }
 
+    /// Beside another one in a row.
+    pub fn small(self, theme: &Theme) -> El {
+        self.icon((layout::icon::SMALL, layout::icon::TINY), theme.ink, theme)
+    }
+
     /// Where a chat has the picture of who writes.
     pub fn picture(self, theme: &Theme) -> El {
         // With a logo of 20, each cell of that of Pi is 5 points wide.

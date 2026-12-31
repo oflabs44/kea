@@ -9,7 +9,7 @@ use std::process::Command;
 use kea_client::theme::mix;
 use kea_client::{
     FooterWord, Guest, Owner, Pane, PaneId, PaneStatus, ProgramStatus, Project, ProjectId,
-    ProjectKey, Question, QuestionId, Section, TabId,
+    ProjectKey, Question, QuestionId, Section, Tab, TabId,
 };
 use kea_term::Rgb;
 use rune::text::measure;
@@ -85,6 +85,15 @@ pub const BETWEEN: f32 = 2.0;
 pub const APART: f32 = 10.0;
 /// How strong the sign of a tab without an agent is.
 const QUIET: f32 = 0.55;
+/// In the trial with small signs: the place of one, and at most so many.
+const SMALL: f32 = 22.0;
+const MOST_SIGNS: usize = 3;
+/// From the right edge of the row to the last sign, so that it stands below the state.
+const SIGNS_RIGHT: f32 = 6.0;
+/// In the trial with a stack: how far a card behind is further in, and lower.
+const EDGE_IN: f32 = 5.0;
+const EDGE_BELOW: f32 = 2.5;
+const INSIDE: f32 = 2.0;
 /// The size of the sign of a state. Without one, its place stays free, so that the machines stand below each other.
 const STATE: f32 = 10.0;
 /// So far the cross in its place reaches over each side of it.
@@ -215,6 +224,12 @@ pub enum HeldOver {
     End(Section),
 }
 
+/// Two panes of one tab.
+static BESIDE: Icon = Icon::svg(
+    "beside",
+    r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M1.75 2.75h12.5v10.5H1.75zM8 2.75v10.5"/></svg>"#,
+);
+
 static CLOUD: Icon = Icon::svg(
     "cloud",
     r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M4.5 12.75a3 3 0 0 1-.4-5.97 4 4 0 0 1 7.8-.03 3 3 0 0 1-.4 6z"/></svg>"#,
@@ -243,6 +258,45 @@ impl Kept {
     }
 }
 
+/// Trial: how the sidebar shows the panes that share a tab. `KEA_TRIAL` chooses it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Trial {
+    /// One row for each tab, with the edges of cards behind it. The panes come out under the mouse, and stay out in the
+    /// tab that the window shows.
+    Stack,
+    /// What is no agent is a small sign in the row. Another agent of the tab has a row right below, further in.
+    Signs,
+    /// All panes stand below the first one, further in, always.
+    Outline,
+}
+
+pub fn trial() -> Trial {
+    static TRIAL: std::sync::LazyLock<Trial> =
+        std::sync::LazyLock::new(|| match std::env::var("KEA_TRIAL").as_deref() {
+            Ok("stack") => Trial::Stack,
+            Ok("outline") => Trial::Outline,
+            _ => Trial::Signs,
+        });
+    *TRIAL
+}
+
+/// A pane that shares the row of another one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct With {
+    pub at: Waiting,
+    pub sign: Sign,
+    pub name: String,
+    pub status: Option<ProgramStatus>,
+    pub is_current: bool,
+}
+
+/// The ground around the rows of the tab that the window shows, when it has several.
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
+pub enum Shared {
+    No,
+    Yes { is_first: bool, is_last: bool },
+}
+
 /// How the line of the tree goes at a row. It goes down from an orchestrator, or another agent that others work for.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Tree {
@@ -254,6 +308,8 @@ pub enum Tree {
         /// With more room above it.
         is_apart: bool,
     },
+    /// The row belongs to the one above, in the same tab. `passes`: the line goes by at its left, to later rows.
+    Within { is_deep: bool, passes: bool },
 }
 
 impl Tree {
@@ -266,14 +322,15 @@ impl Tree {
     fn indent(self) -> f32 {
         match self {
             Tree::None => 0.0,
-            Tree::On { .. } => INDENT,
+            Tree::On { .. } | Tree::Within { is_deep: false, .. } => INDENT,
+            Tree::Within { is_deep: true, .. } => 2.0 * INDENT,
         }
     }
 
     fn above(self) -> f32 {
         match self {
             Tree::On { is_apart: true, .. } => APART,
-            Tree::None | Tree::On { .. } => 0.0,
+            Tree::None | Tree::On { .. } | Tree::Within { .. } => 0.0,
         }
     }
 }
@@ -304,6 +361,11 @@ pub struct Row<'a> {
     /// Below the name: where it is. Each one of a team says it, and all else when that is not the machine of the
     /// person.
     pub under: Option<Place<'a>>,
+    /// In the place of that: the pane whose tab it shares, when it stands apart from that one.
+    pub shares: Option<String>,
+    /// The other panes that this row stands for.
+    pub with: Vec<With>,
+    pub ground: Shared,
     /// Its machine is not connected, and the row is as it was last: so nothing jumps.
     pub is_old: bool,
     /// What its cross closes.
@@ -402,6 +464,7 @@ pub enum Is {
     Tab {
         id: On<TabId>,
         goes: Option<On<PaneId>>,
+        main: On<PaneId>,
     },
     /// One that works for another one, or that shares its tab with one.
     Agent {
@@ -717,7 +780,13 @@ fn below<'a>(
             let machine = group.machine;
             let has_team = !group.agents.is_empty();
             // Its orchestrator is in another project, or hidden. The rows below an orchestrator say all of its agents.
-            let ids: Vec<_> = group.panes.iter().map(|pane| machine.on(pane.id)).collect();
+            let whole = |panes: &[&'a Pane], mates: &[&'a Pane]| match trial() {
+                // A stack hides its other agents, so its row says their state.
+                Trial::Stack => [panes, mates].concat(),
+                Trial::Signs | Trial::Outline => panes.to_vec(),
+            };
+            let panes = whole(&group.panes, &group.mates);
+            let ids: Vec<_> = panes.iter().map(|pane| machine.on(pane.id)).collect();
             let lead = ids.iter().find_map(|pane| teams.lead(*pane));
             let lead = lead.filter(|_| !has_team);
             let leads = ids.iter().any(|pane| teams.leads(*pane));
@@ -735,7 +804,15 @@ fn below<'a>(
                 (Of::Tab, _) | (_, None) => {
                     let of_tab = teams.tab_name(machine, group.tab, &group.panes);
                     let name = self::name(of_tab, group.main(), &group.panes, agent, leads);
-                    (Is::Tab { id: tab, goes }, name)
+                    let main = machine.on(group.main().id);
+                    (
+                        Is::Tab {
+                            id: tab,
+                            goes,
+                            main,
+                        },
+                        name,
+                    )
                 }
             };
             let row = Row::new(is, name);
@@ -748,19 +825,18 @@ fn below<'a>(
                     &group.main().content,
                     agent.map(|agent| &agent.reported),
                 )),
-                is_current: focus.is_some_and(|focus| group.has(focus)),
+                is_current: focus.is_some_and(|focus| ids.contains(&focus)),
                 leads,
-                status: urgent(teams, seen, ids),
-                files: files(&group.panes),
+                status: urgent(teams, seen, ids.iter().copied()),
+                files: files(&panes),
                 beside: lead.map(|lead| format!("for {lead}")),
-                under: under(machine),
-                // Beside another agent, its cross closes no more than its own pane.
-                closes: match (group.agent, goes) {
-                    (Some(_), Some(pane)) => Some(Closes::Agent(pane)),
-                    _ => row.closes,
-                },
+                under: under(machine).filter(|_| group.beside.is_none()),
+                shares: group.beside.and_then(|main| teams.called(main)),
                 ..row
             });
+            let seat = (machine, Some(group.tab));
+            let others = (&group.panes[1..], &group.mates[..]);
+            self::others(teams, &mut rows, seat, others, focus, seen);
             // Many that are done share one row. The one that has the keys keeps its own.
             let mut done = teams.done(&group);
             if done.len() <= MOST_DONE {
@@ -768,20 +844,36 @@ fn below<'a>(
             }
             done.retain(|agent| Some(agent.id()) != focus);
             let is_shown = |agent: &&Agent| done.iter().all(|done| done.id() != agent.id());
-            rows.extend(group.agents.iter().filter(is_shown).map(|agent| {
+            for seat in (group.agents.iter()).filter(|seat| is_shown(&&seat.agent)) {
+                let agent = &seat.agent;
                 let (id, pane) = (agent.id(), agent.pane);
+                let own: Vec<_> = std::iter::once(pane)
+                    .chain(seat.with.iter().copied())
+                    .collect();
+                let panes = whole(&own, &seat.mates);
+                let ids = || panes.iter().map(|pane| id.machine.on(pane.id));
                 let reported = teams.reported(id).map(|agent| &agent.reported);
-                Row {
+                rows.push(Row {
                     tree: Tree::ON,
                     sign: Some(Sign::of(&pane.content, reported)),
-                    is_current: Some(id) == focus,
-                    status: teams.shows(id, seen),
-                    files: files(&[pane]),
+                    is_current: ids().any(|id| Some(id) == focus),
+                    status: urgent(teams, seen, ids()),
+                    files: files(&panes),
                     beside: teams.says(id).map(str::to_owned),
-                    under: under(id.machine),
+                    under: under(id.machine).filter(|_| seat.beside.is_none()),
+                    shares: seat.beside.and_then(|main| teams.called(main)),
                     ..Row::new(Is::Agent { at: agent.place() }, teams.name(*agent).into())
-                }
-            }));
+                });
+                let others = (&seat.with[..], &seat.mates[..]);
+                self::others(
+                    teams,
+                    &mut rows,
+                    (id.machine, agent.tab),
+                    others,
+                    focus,
+                    seen,
+                );
+            }
             if !done.is_empty() {
                 let panes: Vec<_> = done.iter().map(|agent| agent.pane).collect();
                 let lead = machine.on(group.main().id);
@@ -815,12 +907,94 @@ fn below<'a>(
     }
     let mut goes_on = false;
     for (nth, row) in rows.iter_mut().enumerate().rev() {
-        if let Tree::On { is_last, is_apart } = &mut row.tree {
-            (*is_last, *is_apart) = (!goes_on, helpers.contains(&nth));
+        match &mut row.tree {
+            Tree::On { is_last, is_apart } => {
+                (*is_last, *is_apart) = (!goes_on, helpers.contains(&nth));
+                goes_on = true;
+            }
+            Tree::Within { passes, .. } => *passes = goes_on,
+            Tree::None => goes_on = false,
         }
-        goes_on = row.tree != Tree::None;
+    }
+    // One ground goes around the rows of the tab that the window shows.
+    let mut start = 0;
+    while start < rows.len() {
+        let is_within = |row: &&Row| matches!(row.tree, Tree::Within { .. });
+        let count = 1 + rows[start + 1..].iter().take_while(is_within).count();
+        let tab = &mut rows[start..start + count];
+        if count > 1 && tab.iter().any(|row| row.is_current) {
+            for (nth, row) in tab.iter_mut().enumerate() {
+                let (is_first, is_last) = (nth == 0, nth + 1 == count);
+                row.ground = Shared::Yes { is_first, is_last };
+            }
+        }
+        start += count;
     }
     rows
+}
+
+/// The other panes of the row that was pushed last: in it, or in rows of their own right below.
+fn others<'a>(
+    teams: &Teams<'a>,
+    rows: &mut Vec<Row<'a>>,
+    (machine, tab): (At, Option<&'a Tab>),
+    (with, mates): (&[&'a Pane], &[&'a Pane]),
+    focus: Option<On<PaneId>>,
+    seen: &HashSet<On<PaneId>>,
+) {
+    let Some(row) = rows.last_mut() else {
+        return;
+    };
+    let one = |pane: &&'a Pane| {
+        let agent = Agent { machine, tab, pane };
+        let reported = teams.reported(agent.id()).map(|agent| &agent.reported);
+        With {
+            at: agent.place(),
+            sign: Sign::of(&pane.content, reported),
+            // Not the name of the tab.
+            name: agent::title(pane, reported),
+            status: teams.shows(agent.id(), seen),
+            is_current: Some(agent.id()) == focus,
+        }
+    };
+    let (with, mates) = (with.iter().map(one), mates.iter().map(one));
+    let below: Vec<_> = match trial() {
+        Trial::Stack => {
+            row.with = with.chain(mates).collect();
+            match row.is_current {
+                true => std::mem::take(&mut row.with),
+                false => return,
+            }
+        }
+        Trial::Signs => {
+            row.with = with.collect();
+            mates.collect()
+        }
+        Trial::Outline => with.chain(mates).collect(),
+    };
+    // What has a row of its own says its state there.
+    if !below.is_empty() && trial() != Trial::Signs {
+        row.is_current &= !below.iter().any(|one| one.is_current);
+        let own = match row.is {
+            Is::Agent {
+                at: Waiting::Shown(_, pane) | Waiting::Hidden(pane),
+            } => Some(pane),
+            Is::Tab { main, .. } => Some(main),
+            _ => None,
+        };
+        row.status = own.and_then(|pane| teams.shows(pane, seen));
+    }
+    let is_deep = row.tree != Tree::None;
+    rows.extend(below.into_iter().map(|one| Row {
+        tree: Tree::Within {
+            is_deep,
+            passes: false,
+        },
+        sign: Some(one.sign),
+        is_current: one.is_current,
+        status: one.status,
+        ..Row::new(Is::Agent { at: one.at }, one.name.into())
+    }));
 }
 
 impl<'a> Row<'a> {
@@ -839,6 +1013,9 @@ impl<'a> Row<'a> {
             beside: None,
             kept: None,
             under: None,
+            shares: None,
+            with: Vec::new(),
+            ground: Shared::No,
             is_old: false,
             closes: match is {
                 Is::Open(id) | Is::Folded(id) | Is::Bare(id) => Some(Closes::Project(id)),
@@ -953,11 +1130,16 @@ pub fn next_waiting(
         {
             for group in groups {
                 let (at, tab) = (group.machine, group.machine.on(group.tab.id));
-                for pane in &group.panes {
+                for pane in group.panes.iter().chain(&group.mates) {
                     add(at.on(pane.id), Waiting::Shown(tab, at.on(pane.id)));
                 }
-                for agent in &group.agents {
-                    add(agent.id(), agent.place());
+                for seat in &group.agents {
+                    for pane in seat.all() {
+                        add(
+                            seat.machine.on(pane.id),
+                            Agent { pane, ..seat.agent }.place(),
+                        );
+                    }
                 }
             }
             for (at, _, project) in &own {
@@ -1071,6 +1253,17 @@ impl Sidebar<'_> {
     pub fn view(&self, theme: &Theme) -> El {
         let rows = self.listed.rows.iter().map(|row| {
             let status = row.status.map(word);
+            let with = row.with.iter();
+            let with = with.map(|one| {
+                (
+                    one.at,
+                    one.sign,
+                    &one.name,
+                    one.status.map(word),
+                    one.is_current,
+                )
+            });
+            let with: Vec<_> = with.collect();
             (
                 (
                     (row.is, row.tree, row.section),
@@ -1081,6 +1274,7 @@ impl Sidebar<'_> {
                     row.leads,
                 ),
                 (status, row.files, &row.beside, &row.under, row.is_old),
+                (&row.shares, with, row.ground),
                 (row.takes_tab, &row.gone, row.closes.is_some(), row.kept),
             )
         });
@@ -1463,13 +1657,17 @@ impl Row<'_> {
         }
     }
 
+    fn has_two(&self) -> bool {
+        self.under.is_some() || self.shares.is_some()
+    }
+
     fn height(&self) -> f32 {
-        if self.under.is_some() { TWO } else { ROW }
+        if self.has_two() { TWO } else { ROW }
     }
 
     /// The height of its first line, which its sign, name, and state stand in the middle of.
     fn first(&self) -> f32 {
-        if self.under.is_some() { FIRST } else { ROW }
+        if self.has_two() { FIRST } else { ROW }
     }
 
     /// At the right end of the first line, the same in each row: how the agent does.
@@ -1487,16 +1685,20 @@ impl Row<'_> {
 
     /// The second line: its computer, from `left` on, where the name begins.
     fn computer(&self, left: f32, theme: &Theme) -> Option<El> {
+        let line = row().absolute(left, TWO - SECOND - 6.0);
+        let line = line.size(WIDTH - 2.0 * SIDE - left - 12.0, SECOND);
+        if let Some(main) = &self.shares {
+            let sign = icon(&BESIDE, layout::icon::TINY).color(rgb(theme.quiet));
+            let name = named(&format!("beside {main}"), theme.font, theme.quiet);
+            let at = row().h(SECOND).min_w(0.0).items_center().gap(GAP);
+            return Some(line.child(at.child(sign).child(name)));
+        }
         let under = self.under.as_ref()?;
         let sign = icon(under.sign(), layout::icon::TINY).color(rgb(theme.quiet));
         let name = named(&under.name, theme.font, theme.quiet);
         let at = row().h(SECOND).shrink().min_w(0.0).items_center().gap(GAP);
         let at = under.pressed(at.label(under.said()).child(sign).child(name));
-        let line = row().absolute(left, TWO - SECOND - 6.0);
-        Some(
-            line.size(WIDTH - 2.0 * SIDE - left - 12.0, SECOND)
-                .child(at),
-        )
+        Some(line.child(at))
     }
 
     /// Under the mouse, or when it has the keys.
@@ -1509,7 +1711,15 @@ impl Row<'_> {
             }
         };
         let key = format!("close-{key}");
-        cross(format!("{does} {}", self.name), false, theme)
+        // It closes all that the row stands for, so it names that.
+        let with = self.with.iter().map(|one| format!(", {}", one.name));
+        let says = format!("{does} {}{}", self.name, with.collect::<String>());
+        let cross = cross(says.clone(), false, theme);
+        let cross = match self.with.is_empty() {
+            true => cross,
+            false => cross.help(says),
+        };
+        cross
             .key(key.clone())
             .role("button")
             .focusable(true)
@@ -1534,7 +1744,18 @@ impl Row<'_> {
             return named(&self.name, font, ink).group_color(rgb(theme.ink));
         }
         // After the name: the sign of its files, the state, and the edge.
-        let room = WIDTH - 2.0 * SIDE - left - self.files.width() - STEP - STATE - 12.0;
+        let room = WIDTH
+            - 2.0 * SIDE
+            - left
+            - self.files.width()
+            - if self.has_two() {
+                0.0
+            } else {
+                self.signs_width()
+            }
+            - STEP
+            - STATE
+            - 12.0;
         // Also a chosen one starts from the colour at rest, so that the light can be seen on it.
         shimmer.over(&self.name, font, resting(theme), theme.ink, room)
     }
@@ -1585,6 +1806,9 @@ impl Row<'_> {
             true => back.fill(ground::chosen(theme)),
             false => back.fill(ground::hover(theme)).group_opacity(0.0, 1.0),
         };
+        let line = line
+            .children(self.around(left, theme))
+            .children(self.stack(left, theme));
         let line = line.child(back);
         let line = match is_chosen {
             true => line.current(Current::Page),
@@ -1629,7 +1853,7 @@ impl Row<'_> {
                     .child(self.new_tab(theme))
                     .child(self.end(theme))
             }
-            Is::Tab { id, goes } => {
+            Is::Tab { id, goes, .. } => {
                 let line = line.key(tab_key(id));
                 let line = line.on_press(move |s: &mut Window, tx: &mut Tx| s.click(id, goes, tx));
                 self.filled(line, ink, shimmer, theme)
@@ -1684,15 +1908,169 @@ impl Row<'_> {
         line.pl(left)
             .children(sign)
             .child(self.aged(name.children(self.files.view(theme))))
+            .children(self.signs(theme).filter(|_| !self.has_two()))
             .child(self.end(theme))
             .children(self.computer(words, theme))
+            .children(self.signs(theme).filter(|_| self.has_two()).map(|signs| {
+                let top = TWO - SMALL - 5.0;
+                signs.pin(None, Some(top), Some(SIGNS_RIGHT), None)
+            }))
+    }
+
+    /// The ground of the tab that the window shows, at this one of its rows.
+    fn around(&self, left: f32, theme: &Theme) -> Option<El> {
+        let Shared::Yes { is_first, is_last } = self.ground else {
+            return None;
+        };
+        // All rows of the tab begin where the first one does.
+        let left = if is_first { left } else { left - INDENT };
+        let more = round::CONTROL;
+        let above = if is_first { 0.0 } else { BETWEEN };
+        let height = self.height() + above;
+        // Each part shows only its own share of one round ground.
+        let (top, bottom) = (
+            if is_first { 0.0 } else { more },
+            if is_last { 0.0 } else { more },
+        );
+        let ground = el()
+            .absolute(0.0, -top)
+            .size(WIDTH - 2.0 * SIDE - left, height + top + bottom)
+            .radius(round::CONTROL)
+            .fill(ground::control(theme));
+        let part = el()
+            .absolute(left, -above)
+            .size(WIDTH - 2.0 * SIDE - left, height);
+        Some(part.clip_corners([0.0; 4]).child(ground))
+    }
+
+    /// The cards of a closed stack: that of the row, and the edges of at most two behind it. They take no room.
+    fn stack(&self, left: f32, theme: &Theme) -> Vec<El> {
+        if trial() != Trial::Stack || self.with.is_empty() {
+            return Vec::new();
+        }
+        let behind = self.with.len().min(2) as f32;
+        let (width, height) = (WIDTH - 2.0 * SIDE - left, self.height());
+        let card = |nth: f32| {
+            let card = el()
+                .absolute(left + nth * EDGE_IN, 0.0)
+                .radius(round::CONTROL);
+            let card = card.size(
+                width - 2.0 * nth * EDGE_IN,
+                height - (behind - nth) * EDGE_BELOW,
+            );
+            ground::outlined(card.fill(rgb(theme.sidebar)), theme)
+        };
+        (0..=behind as u8)
+            .rev()
+            .map(|nth| card(f32::from(nth)))
+            .collect()
+    }
+
+    /// The other panes as small signs, at the right.
+    fn signs(&self, theme: &Theme) -> Option<El> {
+        if trial() != Trial::Signs || self.with.is_empty() {
+            return None;
+        }
+        let all = self.with.iter().take(MOST_SIGNS).map(|one| {
+            let (Waiting::Shown(_, pane) | Waiting::Hidden(pane)) = one.at;
+            let strength = if one.is_current { 1.0 } else { QUIET };
+            let part = el().size(SMALL, SMALL).center().radius(round::PART);
+            let part = match one.is_current {
+                true => part.fill(ground::chosen(theme)),
+                false => part.hover_fill(ground::hover(theme)),
+            };
+            let urgent = one.status.filter(|status| rank(*status) < 2);
+            let dot = urgent.and_then(|status| agent::dot(status, theme));
+            let dot = dot.map(|dot| dot.size(5.0, 5.0).absolute(SMALL - 7.0, 2.0));
+            let part = part
+                .key(format!("with-{}", agent_key(pane)))
+                .role("button")
+                .label(one.name.clone())
+                .help(one.name.clone())
+                .cursor(Cursor::Pointer)
+                .child(one.sign.small(theme).opacity(strength))
+                .children(dot);
+            match one.at {
+                Waiting::Shown(tab, pane) => part
+                    .press_on_down()
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click(tab, Some(pane), tx)),
+                Waiting::Hidden(_) => part,
+            }
+        });
+        let more = self.with.len().saturating_sub(MOST_SIGNS);
+        let more = (more > 0).then(|| {
+            text(format!("+{more}"))
+                .font(theme.font)
+                .color(rgb(theme.quiet))
+                .nowrap()
+        });
+        Some(row().ml(STEP).items_center().children(all).children(more))
+    }
+
+    fn signs_width(&self) -> f32 {
+        match (trial(), self.with.len()) {
+            (Trial::Stack | Trial::Outline, _) | (_, 0) => 0.0,
+            (_, count) => {
+                let more = if count > MOST_SIGNS { 20.0 } else { 0.0 };
+                STEP + count.min(MOST_SIGNS) as f32 * SMALL + more
+            }
+        }
+    }
+
+    /// The panes behind the card of a stack, while the mouse rests on it. They lie over the rows below.
+    pub fn fan(&self, theme: &Theme) -> Option<El> {
+        if trial() != Trial::Stack || self.with.is_empty() {
+            return None;
+        }
+        let left = self.tree.indent();
+        let rows = self.with.iter().map(|one| {
+            let (Waiting::Shown(_, pane) | Waiting::Hidden(pane)) = one.at;
+            let row = Row {
+                sign: Some(one.sign),
+                status: one.status,
+                ..Row::new(Is::Agent { at: one.at }, one.name.clone().into())
+            };
+            let line = rune::row()
+                .key(format!("fan-{}", agent_key(pane)))
+                .label(one.name.clone())
+                .w_full()
+                .h(ROW)
+                .pr(12.0 - INSIDE)
+                .radius(round::PART)
+                .items_center()
+                .hover_group()
+                .hover_fill(ground::hover(theme));
+            let line = match one.at {
+                Waiting::Shown(tab, pane) => line
+                    .press_on_down()
+                    .on_press(move |s: &mut Window, tx: &mut Tx| s.click(tab, Some(pane), tx)),
+                Waiting::Hidden(_) => line,
+            };
+            row.filled(line, resting(theme), Shimmer::Still, theme)
+                .pl(SIDE - INSIDE)
+        });
+        let card = col()
+            .w_full()
+            .px(INSIDE)
+            .py(INSIDE)
+            .radius(round::CONTROL)
+            .fill(rgb(theme.floats));
+        let card = ground::lifted(ground::outlined(card, theme), theme).children(rows);
+        Some(col().w(WIDTH - 2.0 * SIDE).pl(left).child(card))
     }
 
     /// The line of the tree at this row: down from the row above, round the corner to the ground of this one, in the
     /// middle of its first line, and on to the next one.
     fn line(&self, colour: Rgb) -> Option<[El; 2]> {
-        let Tree::On { is_last, .. } = self.tree else {
-            return None;
+        let is_last = match self.tree {
+            Tree::On { is_last, .. } => is_last,
+            Tree::Within { passes: true, .. } => {
+                let down = el()
+                    .absolute(STEM, -BETWEEN)
+                    .size(LINE, self.height() + BETWEEN);
+                return Some([down.fill(rgb(colour)), el()]);
+            }
+            Tree::None | Tree::Within { .. } => return None,
         };
         let above = BETWEEN + self.tree.above();
         let top = self.first() / 2.0 + LINE / 2.0 - TURN;
@@ -1797,8 +2175,8 @@ pub fn state(status: ProgramStatus, theme: &Theme) -> Option<El> {
 
 /// Of the row that this pane of a tab has: its own one, or that of the tab.
 pub fn key(machines: &[Machine], tab: On<TabId>, pane: Option<On<PaneId>>) -> String {
-    let has_row = |pane: &On<PaneId>| team::has_row(machines, *pane);
-    pane.filter(has_row).map_or(tab_key(tab), agent_key)
+    let row = pane.and_then(|pane| team::row_of(machines, pane));
+    row.map_or(tab_key(tab), agent_key)
 }
 
 fn tab_key(tab: On<TabId>) -> String {
@@ -1884,6 +2262,7 @@ pub mod tests {
             };
             let tree = match row.tree {
                 Tree::None => "",
+                Tree::Within { .. } => "»",
                 Tree::On {
                     is_last: false,
                     is_apart: false,
@@ -1917,9 +2296,17 @@ pub mod tests {
             let leads = if row.leads { " [leads]" } else { "" };
             let under = row.under.as_ref();
             let under = under.map_or(String::new(), |under| format!(" @ {}", seen(under)));
+            let shares = row
+                .shares
+                .map_or(String::new(), |main| format!(" & {main}"));
+            let with: String = row
+                .with
+                .iter()
+                .map(|one| format!(" +{}", one.name))
+                .collect();
             let old = if row.is_old { " ~" } else { "" };
             format!(
-                "{is} {}{current}{leads}{state}{beside}{under}{old}",
+                "{is} {}{current}{leads}{state}{beside}{under}{shares}{with}{old}",
                 row.name
             )
             .trim_end()
@@ -1954,7 +2341,7 @@ pub mod tests {
         };
         let open = [
             "v shop",
-            "- Checkout Asks permission",
+            "- Checkout Asks permission +sh +sh",
             "- Pi* Working",
             "- sh",
             "+ 2 hidden Done",
@@ -1971,7 +2358,7 @@ pub mod tests {
         work.statuses.push(status(8, json!({ "state": "blocked" })));
         assert_eq!(said(&work, 6)[0], "> shop Needs you (1 working)");
         fold(&mut work, 1);
-        assert_eq!(said(&work, 6)[1], "- Checkout Failed");
+        assert_eq!(said(&work, 6)[1], "- Checkout Failed +sh +sh");
         assert_eq!(said(&work, 6)[4], "+ 2 hidden Needs you");
     }
 
@@ -2118,7 +2505,8 @@ pub mod tests {
         let open = [
             "v shop",
             "- sh* @ mac",
-            "├ sh (task 2) @ mac",
+            // In the tab of the one above.
+            "├ sh (task 2) & sh",
             "├ sh Needs you (Merge it) @ mac",
             "├ sh (task 5) @ mac",
             "└ sh (task 8) @ mac",
@@ -2204,44 +2592,43 @@ pub mod tests {
         let mut work = led();
         let rows = [
             "v shop",
-            "- Orchestrator* [leads] Idle @ mac",
+            "- Orchestrator* [leads] Idle @ mac +sh",
+            "» Pi Done",
             "├ prices Working (task 1) @ mac",
-            "├ Pi Idle (task 2) @ mac",
+            "├ Pi Idle (task 2) @ mac +sh",
             "┆├ Board",
-            "├ Pi Done",
-            "├ ideas Working",
-            "└ sh",
+            "└ ideas Working",
         ];
         assert_eq!(said(&work, 1), rows);
-        // The shell beside it has no row, so its orchestrator has the mark. Pi has its own.
+        // A shell has no row, so its agent has the mark. Pi has its own.
         let current = |work: &Work, pane| {
             let rows = said(work, pane);
             rows.iter().position(|row| row.contains('*'))
         };
         assert_eq!(
             [3, 2, 7].map(|pane| current(&work, pane)),
-            [Some(1), Some(5), Some(7)]
+            [Some(1), Some(2), Some(4)]
         );
         // The line goes on to the row of the hidden ones.
         work.projects[0].hidden = hidden(&[9]);
         let rows = said(&work, 1);
-        assert_eq!(rows[7..], ["├ sh", "└+ 1 hidden"]);
+        assert_eq!(rows[6..], ["├ ideas Working", "└+ 1 hidden"]);
         fold(&mut work, 1);
         assert_eq!(said(&work, 1), ["> shop* Done (2 working)"]);
         fold(&mut work, 1);
         // Nobody works for it: no room, as nothing stands between.
         work.tasks.clear();
-        assert_eq!(said(&work, 1)[2], "├ Board");
+        assert_eq!(said(&work, 1)[3], "├ Board");
         // Without an orchestrator, a plain list in the order of the tabs.
         work.projects[0].orchestrator = None;
         let plain = [
             "v shop",
             "- Board",
-            "- Claude* Idle",
-            "- Pi Done",
+            "- Claude* Idle +sh",
+            "» Pi Done",
             "- prices Working",
             "- ideas Working",
-            "- Pi Done",
+            "- Pi Done +sh",
             "+ 1 hidden",
         ];
         assert_eq!(said(&work, 1), plain);
@@ -2253,12 +2640,11 @@ pub mod tests {
         // The helper 6 is in the tab 60 with the shell 7.
         work.projects[0].tabs[4].name = Some("tests-that-hang".to_owned());
         let rows = said(&work, 1);
-        assert_eq!(rows[3], "├ tests-that-hang Idle (task 2) @ mac");
-        assert_eq!(rows[7], "└ sh");
+        assert_eq!(rows[4], "├ tests-that-hang Idle (task 2) @ mac +sh");
         // Without an agent, the tab has its name.
         work.tasks.pop();
         work.statuses.pop();
-        assert_eq!(said(&work, 1)[6], "└ tests-that-hang");
+        assert_eq!(said(&work, 1)[6], "└ tests-that-hang +sh");
     }
 
     #[test]
@@ -2282,24 +2668,16 @@ pub mod tests {
         let agent = |id| Closes::Agent(on(id));
         assert_eq!(
             closes,
-            [
-                agent(1),
-                agent(4),
-                agent(6),
-                tab(80),
-                agent(2),
-                tab(50),
-                tab(60)
-            ]
+            [tab(10), agent(2), agent(4), agent(6), tab(80), tab(50)]
         );
         let block = &blocks(&machines)[0].members;
         let mut at = on(1);
-        let steps = [0; 7].map(|_| {
+        let steps = [0; 6].map(|_| {
             let (tab, pane) = team::step(&machines, block, Some(at), 1).unwrap();
             at = pane.unwrap_or(on(tab.id.0 / 10));
             at.id.0
         });
-        assert_eq!(steps, [4, 6, 8, 2, 5, 7, 1]);
+        assert_eq!(steps, [2, 4, 6, 8, 5, 1]);
         // The window scrolls to the row that a pane has.
         let row = |pane| key(&machines, HERE.on(TabId(10)), Some(on(pane)));
         assert_eq!([1, 2, 3].map(row), ["tab-0-10", "agent-0-2", "tab-0-10"]);
@@ -2491,6 +2869,10 @@ pub mod tests {
         let tab = Is::Tab {
             id: HERE.on(TabId(10)),
             goes: None,
+            main: On {
+                machine: HERE,
+                id: PaneId(1),
+            },
         };
         let there = Is::Folded(At(1).on(ProjectId(1)));
         // Nothing jumps.
