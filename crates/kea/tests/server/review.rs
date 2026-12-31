@@ -168,14 +168,11 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         to(&["[", "c"], "gone  3 of 4, deleted, seen", 1);
 
         // An agent goes on, and only that is new.
+        to(&["[", "f"], "cart  2 of 4, seen", 4);
         let cart = fs::read_to_string(tax.join("cart")).unwrap();
         fs::write(tax.join("cart"), cart.replace("six\n", "six\n6.5\n")).unwrap();
-        eventually("Neovim has the new text", || {
-            header(&editors, pane);
-            editors.press(pane, &["]", "c"]);
-            header(&editors, pane) == "cart  2 of 4"
-        });
-        to(&[], "cart  2 of 4", 8);
+        to(&[], "cart  2 of 4", 4);
+        to(next, "cart  2 of 4", 8);
         to(next, "cart  2 of 4, seen", 8);
         fs::write(tax.join("cart"), &cart).unwrap();
         assert!(!ran.exists(), "Kea started a program of the repository");
@@ -206,12 +203,20 @@ fn a_review_goes_through_all_changes_and_changes_nothing() {
         goes(&editors, pane, next, "logo  3 of 4, new", 1);
         goes(&editors, pane, next, "logo  3 of 4, new, seen", 1);
 
+        // Too long to compare, and the one after it still gets its own text.
+        fs::write(tax.join("big"), "long\n".repeat(300_000)).unwrap();
+        git(&tax, &["add", "big"]);
+        git(&tax, &["commit", "-qm", "c", "big"]);
+        fs::write(tax.join("big"), "short\n").unwrap();
         // Neovim still has its text.
         fs::remove_file(tax.join("cart")).unwrap();
         let again = ["editor", "review", &works, "--since", "HEAD"];
         let pane = editors.home.call(&again)["pane"].to_string();
         let all = editors.home.call(&["pick", "list", "--pane", &pane]);
-        assert!(all.to_string().contains("cart +0 −10 "), "{all}");
+        assert!(
+            all.to_string().contains("cart +0 −10 ") && all.to_string().contains("big no text"),
+            "{all}"
+        );
     });
 }
 

@@ -18,4 +18,4 @@ We tried Neovim's own diff side by side: it needs two panes, cuts long lines, an
 
 ## What it costs
 
-The "seen" and the review are in Neovim, so they are gone when it ends. A long removed line is cut at the edge of the pane, and `go` shows all of it. Files over 1 MiB and files without text are in the list, but not compared line by line.
+The "seen" and the review are in Neovim, so they are gone when it ends. A long removed line is cut at the edge of the pane, and `go` shows all of it. Files over 1 MiB, those after the first 64 MiB, and files without text are in the list, but not compared line by line.

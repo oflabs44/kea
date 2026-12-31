@@ -27,6 +27,8 @@ const TIME: Duration = Duration::from_secs(10);
 const DISK: Duration = Duration::from_secs(1);
 /// In bytes. A larger text is not compared line by line.
 const LONGEST: u64 = 1 << 20;
+/// The same for all old texts together, which are in memory at once.
+const ALL: u64 = 64 << 20;
 /// With more files, nobody goes through them one by one.
 const MOST: usize = 2000;
 
@@ -227,15 +229,27 @@ pub async fn since(
             );
             return refuse(Reason::NoRoom, why);
         }
-        // By their IDs, so that no name of a file is a part of what Git is asked.
+        // By their IDs, so that no name of a file is a part of what Git is asked. Their sizes first: one can be larger
+        // than the memory.
         let input: String = ids.iter().map(|(_, id)| format!("{id}\n")).collect();
+        let sizes = asks(&["cat-file", "--batch-check"], input.as_bytes()).await?;
+        let sizes = String::from_utf8(sizes.unwrap_or_default()).unwrap_or_default();
+        let (mut short, mut all, mut input) = (Vec::new(), 0_u64, String::new());
+        for ((file, id), about) in ids.iter().zip(sizes.lines()) {
+            let size = about.split(' ').nth(2);
+            let size = size.and_then(|size| size.parse::<u64>().ok());
+            if let Some(size) = size.filter(|size| *size <= LONGEST && all + size <= ALL) {
+                all += size;
+                short.push(file);
+                input += &format!("{id}\n");
+            }
+        }
         let Some(said) = asks(&["cat-file", "--batch"], input.as_bytes()).await? else {
             return refuse(Reason::System, "Git does not give the old texts");
         };
         let mut rest = &said[..];
-        for (file, _) in &ids {
-            let old = object(&mut rest)
-                .filter(|old| old.len() as u64 <= LONGEST && preview::is_text(old));
+        for file in short {
+            let old = object(&mut rest).filter(|old| preview::is_text(old));
             if let Some(one) = files.get_mut(file) {
                 one.old = old.map(<[u8]>::to_owned);
             }
@@ -291,7 +305,7 @@ fn differ(
         if kind != "new" {
             ids.push((place(name), id.to_owned()));
         }
-        let old = Some(Vec::new());
+        let old = (kind == "new").then(Vec::new);
         files.insert(place(name), Changed { kind, old });
     }
     for name in others.split(|byte| *byte == 0) {
