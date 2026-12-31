@@ -163,9 +163,10 @@ fn of_another_repository(folder: &Path, git: Option<&Path>) -> io::Result<Option
             "is a repository, and there is no 'git' to look where it is from".to_owned(),
         ));
     };
-    // What Kea wrote there itself: see `cloud/files.rs`.
-    let of_kea = remotes(git, &own.join("kea"))?;
+    // First all, and then what Kea wrote there itself: see `cloud/files.rs`. It can write that just now, and the other way
+    // around its own address would look like one of somebody else.
     let all = remotes(git, &own.join("config"))?;
+    let of_kea = remotes(git, &own.join("kea"))?;
     if all.iter().any(|one| !of_kea.contains(one)) {
         return Ok(Some("is a repository with another origin".to_owned()));
     }

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kea_protocol::state::{Project, ProjectId, Stage};
+use kea_protocol::state::{Owner, Project, ProjectId, Stage};
 use kea_protocol::text::Text;
 use tokio::task::spawn_blocking;
 use tokio::time::{MissedTickBehavior, interval};
@@ -218,6 +218,10 @@ pub async fn clear(core: &Arc<Core>, id: ProjectId) -> Rest {
         core.learn(|model| {
             let key = own.key(&core.machine);
             model.projects.retain(|project| project.id != id);
+            // The account knows of the others.
+            if own.place.is_local() && own.owner == (Owner::Here {}) {
+                model.removed.push(id);
+            }
             model.forget_in_sidebar(&key);
         });
     }

@@ -21,6 +21,7 @@ use tokio::time::{Instant, sleep, timeout};
 use super::{FromAccount, Link};
 use crate::core::Core;
 use crate::editor::on_path;
+use crate::file;
 
 /// Nobody wrote to a file for so long, so it is whole.
 const QUIET: Duration = Duration::from_secs(2);
@@ -407,13 +408,14 @@ impl Keeper {
         if name == "origin" {
             config += "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n";
         }
-        let file = own.join("kea");
-        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        let before = std::fs::read_to_string(own.join("kea")).unwrap_or_default();
         if !before.contains(&format!("url = \"{remote}\"\n")) {
             // What Kea knows is of another repository, such as of an account before.
             self.git(&["update-ref", "-d", THEIRS]).await?;
         }
-        std::fs::write(file, config).map_err(|e| e.to_string())?;
+        // In one step: `notes::fate` and each Git of an agent can read it now.
+        let written = spawn_blocking(move || file::swap(&own, "kea", config.as_bytes())).await;
+        (written.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         self.git(&["config", "include.path", "kea"]).await?;
         let until = Instant::now() + Duration::from_secs(lives / 2);
         self.access = Some(Access {

@@ -29,6 +29,7 @@ use crate::conversations::{Reads, Saves};
 use crate::editor::{self, Editor};
 use crate::engine::{Engine, Terminal};
 use crate::file::{self, Loaded, MAX_STATE, Saver};
+use crate::guests::Guests;
 use crate::link::{self, Link, Origin};
 use crate::login::Login;
 use crate::mark;
@@ -106,6 +107,7 @@ pub struct Core {
     pub far: crate::far::Far,
     pub cloud: Cloud,
     pub archives: Archives,
+    pub guests: Guests,
     pub removals: Removals,
     claude: OnceLock<Claude>,
     run: String,
@@ -201,6 +203,7 @@ impl Core {
             far: Default::default(),
             cloud,
             archives: Archives::default(),
+            guests: Guests::default(),
             removals: Removals::default(),
             claude: OnceLock::new(),
             messages,
