@@ -35,6 +35,11 @@ pub const TERM: &str = "xterm-256color";
 /// 2.1.356. Not for Neovim, whose terminal shows none.
 const CLAUDE_IMAGES: &str = "CLAUDE_CODE_FORCE_TERMINAL_IMAGES";
 
+/// Without it, one `←` at an empty prompt moves the conversation of a Claude Code to a service that all panes share. Its
+/// messages do not find it there, and Kea takes it for the agent of the pane that started the service. Tried with
+/// 2.1.356. What the person gives wins.
+const CLAUDE_STAYS: &str = "CLAUDE_CODE_DISABLE_AGENT_VIEW";
+
 /// Whether a variable belongs to the terminal, multiplexer, or service that asked, and would tell
 /// the new program that it runs there. Adapted from Kea v1 (`src/pty.rs`, see `NOTICE.md`), with
 /// what systemd sets (`systemd.exec(5)`).
@@ -175,7 +180,11 @@ pub fn for_pane(
     claude: Option<u16>,
 ) -> Environment {
     let own = Text::Utf8(own_pane(pane, worker));
-    let mut all = for_program(base, starter);
+    let stays = (
+        Text::Utf8(CLAUDE_STAYS.to_owned()),
+        Text::Utf8("1".to_owned()),
+    );
+    let mut all = with(&Environment(vec![stays]), for_program(base, starter));
     all.0.push((Text::Utf8("KEA_PANE".to_owned()), own));
     let images = Text::Utf8(CLAUDE_IMAGES.to_owned());
     all.0.push((images, Text::Utf8("1".to_owned())));

@@ -608,7 +608,12 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
     };
     let new = ["tab", "new", "shop"];
     let split = ["split", "3"];
-    for (file, command) in [("new", &new[..]), ("split", &split[..])] {
+    // A conversation of Claude Code stays in its pane, unless the person wants it otherwise.
+    let otherwise = ["--env=CLAUDE_CODE_DISABLE_AGENT_VIEW=0"];
+    for (file, command, own, stays) in [
+        ("new", &new[..], &[][..], "1"),
+        ("split", &split[..], &otherwise[..], "0"),
+    ] {
         let given = [
             "--env=SET=a=b",
             "--env",
@@ -637,7 +642,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
                 "{error}"
             );
         }
-        let out = asks(file, &[command, &given].concat());
+        let out = asks(file, &[command, &given, own].concat());
         assert!(out.status.success(), "{out:?}");
         exists(&home, file);
         let env = fs::read_to_string(home.path.join(file)).unwrap();
@@ -654,6 +659,7 @@ fn a_program_gets_a_variable_of_its_caller_only_by_name() {
         assert_eq!(all("BOTH"), ["last"]);
         assert_eq!(all("TERM"), ["xterm-256color"]);
         assert_eq!(all("CLAUDE_CODE_FORCE_TERMINAL_IMAGES"), ["1"]);
+        assert_eq!(all("CLAUDE_CODE_DISABLE_AGENT_VIEW"), [stays]);
         assert!(all("OTHER").is_empty() && all("TMUX").is_empty(), "{env}");
         assert_eq!(all("KEA_PANE").len(), 1);
     }
